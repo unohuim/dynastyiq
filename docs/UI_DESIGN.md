@@ -23,6 +23,14 @@ images. League navigation logos have their own identity order; applying that
 logo order to team rows is not permitted. Reference artwork does not override
 the established avatar-selection behavior.
 
+League reference images govern visual styling only. Statistical columns,
+categories, labels, values and report controls must retain the former Teams
+implementation's existing statistics payload contract. Do not substitute the
+artwork's Record/Pts columns or a fixed category subset. Both viewport sizes
+expose the same report-defined categories; horizontal table scrolling preserves
+access on mobile. Keep the existing report, season, game-type and range controls,
+rate slices, Ranks, Averages and Starters controls in the new visual style.
+
 ## Silent background updates
 
 Automatic feed refreshes, polling, reconnections, retries and revalidation must

@@ -7,7 +7,8 @@ import LeagueIcon from './LeagueIcon.vue';
 import LeagueCap from './LeagueCap.vue';
 import LeagueDraft from './LeagueDraft.vue';
 import { createLeagueState } from './league-state';
-import { formatStatValue, statValueForKey } from '../../components/StatsPage/stats-utils';
+import { formatStatValue, locallySlicedStatsRows, statValueForKey } from '../../components/StatsPage/stats-utils';
+import { splitLeagueOwnerHeadings, teamRankSumHeadings, buildCompetitionRankMaps, isRankableStatKey, teamAggregateRankRows, formatCap, formatDesktopNumber, formatDesktopAverage } from '../../components/StatsPage/stats-desktop';
 const props = defineProps({ payload: { type: Object, required: true } });
 const page = usePage();
 const notify = inject('notify', () => {});
@@ -17,13 +18,23 @@ const teamQuery = ref('');
 const teamSearchOpen = ref(false);
 const teamSearchField = ref(null);
 function toggleTeamSearch() { teamSearchOpen.value = !teamSearchOpen.value; if (teamSearchOpen.value) nextTick(() => teamSearchField.value?.focus()); }
-const teamSort = ref('name');
+const teamSort = ref('');
 const direction = ref(1);
 const stats = reactive({ teams: null, players: null });
 const loading = reactive({ teams: false, players: false });
 const failure = reactive({ teams: '', players: '' });
 const report = ref(props.payload.selectedLeagueStatsPerspective ?? '');
 const slice = ref('total');
+const teamFilters = reactive({ season: '', gameType: '2', period: 'season', from: '', to: '', starters: false });
+const showRanks = ref(false);
+const showAverages = ref(false);
+const teamReportOptions = computed(() => stats.teams?.perspectives?.length ? stats.teams.perspectives : props.payload.leagueStatsPerspectives ?? []);
+const teamSeasons = computed(() => stats.teams?.meta?.availableSeasons ?? []);
+const teamGameTypes = computed(() => stats.teams?.meta?.availableGameTypes ?? ['2']);
+const teamBaseHeadings = computed(() => splitLeagueOwnerHeadings(stats.teams?.headings ?? []).stats);
+const teamHeadings = computed(() => showRanks.value ? teamRankSumHeadings(teamBaseHeadings.value) : teamBaseHeadings.value);
+const teamReportRows = computed(() => locallySlicedStatsRows(stats.teams?.data ?? [], stats.teams?.headings ?? [], slice.value, stats.teams?.meta?.canSlice !== false));
+const teamRanks = computed(() => buildCompetitionRankMaps(teamAggregateRankRows(teamReportRows.value, showAverages.value), teamBaseHeadings.value));
 const state = reactive(createLeagueState(props.payload, { nextTick, loadStats, notify,
     csrf: page.props.shell?.csrf, signal: controller.signal,
     logosChanged: () => router.reload({ only: ['teams', 'leagues', 'activeLeague'], preserveScroll: true }),
@@ -36,13 +47,16 @@ const realTeams = computed(() => state.teams.filter(team => !String(team.id).sta
 const selectedTeam = ref(realTeams.value.find(team => team.owned_by_me)?.id ?? realTeams.value[0]?.id ?? null);
 const metric = (row, key) => row == null ? null : statValueForKey(row, key);
 const teamRows = computed(() => {
-    const rows = realTeams.value.filter(team => team.name.toLowerCase().includes(teamQuery.value.toLowerCase().trim())).map(team => {
-        const result = (stats.teams?.data ?? []).find(row => String(row.fantasy_team_id ?? row.platform_team_id ?? row.__platform_team_id ?? row.id) === String(team.id) || row.name === team.name || row.team === team.name);
-        return { ...team, result, cap: metric(result, 'cap_hit') ?? metric(result, 'aav') };
-    });
+    const source = stats.teams ? teamReportRows.value.map((result, sourceIndex) => {
+        const id = result.fantasy_team_id ?? result.platform_team_id ?? result.__platform_team_id ?? result.id;
+        const team = realTeams.value.find(item => String(item.id) === String(id) || item.name === result.name || item.name === result.fantasy_team_name);
+        return { ...team, id: id ?? team?.id ?? `report-${sourceIndex}`, name: result.name ?? result.fantasy_team_name ?? team?.name ?? '', result, sourceIndex, cap: metric(result, 'cap_hit') ?? metric(result, 'aav') };
+    }) : realTeams.value.map(team => ({ ...team, result: null, sourceIndex: -1, cap: null }));
+    const rows = source.filter(team => team.name.toLowerCase().includes(teamQuery.value.toLowerCase().trim()));
     return rows.sort((a, b) => {
-        const av = teamSort.value === 'name' ? a.name : teamSort.value === 'standing_points' ? a.standing_points : metric(a.result, teamSort.value);
-        const bv = teamSort.value === 'name' ? b.name : teamSort.value === 'standing_points' ? b.standing_points : metric(b.result, teamSort.value);
+        if (!teamSort.value) return a.sourceIndex - b.sourceIndex;
+        const av = teamSort.value === 'name' ? a.name : teamValue(a, teamSort.value);
+        const bv = teamSort.value === 'name' ? b.name : teamValue(b, teamSort.value);
         if (av == null && bv == null) return a.name.localeCompare(b.name);
         if (av == null) return 1; if (bv == null) return -1;
         return (typeof av === 'number' && typeof bv === 'number' ? av - bv : String(av).localeCompare(String(bv), undefined, { numeric: true })) * direction.value;
@@ -72,16 +86,49 @@ const statsVersions = { teams: 0, players: 0 };
 const requests = { headers: { 'X-DIQ-Leagues-Workspace': '1', Accept: 'application/json', 'X-CSRF-TOKEN': page.props.shell?.csrf ?? '' }, signal: controller.signal };
 function show(value) { return value == null || value === '' ? '—' : typeof value === 'number' ? value.toLocaleString('en-US', { maximumFractionDigits: 2 }) : value; }
 function sort(key) { direction.value = teamSort.value === key ? -direction.value : key === 'name' ? 1 : -1; teamSort.value = key; }
+function teamValue(team, key) {
+    const normalized = String(key).toLowerCase();
+    if (showRanks.value && normalized === '__rank_sum') {
+        const ranks = teamBaseHeadings.value.filter(heading => isRankableStatKey(heading.key) && String(heading.key).toLowerCase() !== 'gp')
+            .map(heading => teamRanks.value.get(String(heading.key).toLowerCase())?.get(team.sourceIndex)).filter(value => value != null);
+        return ranks.length ? ranks.reduce((sum, rank) => sum + rank, 0) : null;
+    }
+    if (showRanks.value && isRankableStatKey(key)) return teamRanks.value.get(normalized)?.get(team.sourceIndex) ?? null;
+    if (showAverages.value && team.result?.__team_average) return team.result.__team_average[key] ?? team.result.__team_average[normalized] ?? metric(team.result, key);
+    return metric(team.result, key);
+}
+function teamDisplay(team, key) {
+    const value = teamValue(team, key);
+    if (value == null || value === '') return '—';
+    if (showRanks.value && (key === '__rank_sum' || isRankableStatKey(key))) return String(value);
+    if (['aav', 'cap_hit', 'contract_value', 'contract_value_num'].includes(String(key).toLowerCase())) return formatCap(value);
+    const formatted = formatStatValue(key, value);
+    return showAverages.value ? formatDesktopAverage(formatted) : formatDesktopNumber(formatted);
+}
+function toggleRanks() { showRanks.value = !showRanks.value; if (showRanks.value) { teamSort.value = '__rank_sum'; direction.value = 1; } else if (teamSort.value === '__rank_sum') teamSort.value = ''; }
+function reloadTeams() { return loadStats('teams', true); }
 async function loadStats(resource, force = false, quiet = false) {
     if ((!force && loading[resource]) || !props.payload.leagueStatsPayloadUrl || !state.canShowLeagueStats || stats[resource] && !force) return;
     const version = ++statsVersions[resource];
     if (!quiet) { loading[resource] = true; failure[resource] = ''; }
     try {
-        const params = new URLSearchParams({ resource, slice: slice.value });
+        const params = new URLSearchParams({ resource, slice: resource === 'teams' ? 'total' : slice.value });
+        if (resource === 'teams') {
+            params.set('period', teamFilters.period); params.set('game_type', teamFilters.gameType); params.set('availability', '0');
+            if (teamFilters.period === 'season' && teamFilters.season) params.set('season_id', teamFilters.season);
+            if (teamFilters.period === 'range') { if (teamFilters.from) params.set('from', teamFilters.from); if (teamFilters.to) params.set('to', teamFilters.to); }
+            if (teamFilters.starters) params.set('starters', '1');
+        }
         if (report.value) params.set('perspective', String(report.value));
         const response = await fetch(`${props.payload.leagueStatsPayloadUrl}?${params}`, requests);
         const data = await response.json(); if (response.status === 202) throw new Error(data.message ?? 'League statistics are being prepared. Try again shortly.'); if (!response.ok) throw new Error(data.message ?? 'Statistics could not be loaded.');
-        if (!disposed && version === statsVersions[resource]) stats[resource] = data;
+        if (!disposed && version === statsVersions[resource]) {
+            stats[resource] = data;
+            if (resource === 'teams') {
+                if (!teamFilters.season && data.meta?.season) teamFilters.season = String(data.meta.season);
+                if (data.selectedPerspective) report.value = data.selectedPerspective;
+            }
+        }
     } catch (error) { if (!disposed && !quiet && version === statsVersions[resource]) failure[resource] = error.message; }
     finally { if (!disposed && version === statsVersions[resource]) loading[resource] = false; }
 }
@@ -144,11 +191,32 @@ onBeforeUnmount(() => { disposed = true; controller.abort(); });
                                 <div v-for="item in [[realTeams.length, 'Teams', 'teams'], [averageCap == null ? '—' : state.capMoney(averageCap), 'Avg Cap', 'coins'], ['—', 'vs Last Season', 'trend'], ['—', 'Parity Rating', 'trophy'], [state.leagueShapeDivisionLabel() || '—', 'Divisions', 'shield']]" :key="item[1]" class="flex items-center gap-2 rounded-xl border border-[#28445a] bg-gradient-to-b from-[#102536] to-[#071723] px-3 py-4"><LeagueIcon :name="item[2]" class="size-6 shrink-0 text-sky-300"/><div class="min-w-0"><strong class="block truncate text-sm">{{ item[0] }}</strong><p class="mt-1 truncate text-[9px] text-slate-400">{{ item[1] }}</p></div></div>
                             </div>
                             <section class="overflow-hidden border-y border-[#243f53] bg-[#04131f]/80 lg:rounded-2xl lg:border" aria-label="Teams and standings">
-                                <div class="relative flex items-center gap-2 px-4 py-4 lg:px-5"><div class="min-w-0 flex-1"><h2 class="flex items-center gap-2 text-xl font-bold lg:text-2xl"><LeagueIcon name="teams" class="size-6 text-slate-200 lg:hidden"/><span class="lg:hidden">Teams</span><span class="hidden lg:inline">Teams &amp; Standings</span></h2><p class="mt-1 hidden text-xs text-slate-400 lg:block">Performance, cap, and roster efficiency across your league.</p></div><div class="hidden shrink-0 rounded-full bg-[#142e43] p-1 lg:flex"><button type="button" class="rounded-full px-4 py-2 text-xs" :class="state.activeLeagueTab !== 'standings' ? 'bg-gradient-to-b from-sky-400 to-blue-600 shadow-[0_0_12px_#008cff88]' : 'text-slate-300'" @click="selectTab('teams')">Teams</button><button type="button" class="rounded-full px-4 py-2 text-xs" :class="state.activeLeagueTab === 'standings' ? 'bg-gradient-to-b from-sky-400 to-blue-600 shadow-[0_0_12px_#008cff88]' : 'text-slate-300'" @click="selectTab('standings')">Standings</button></div><label class="bg-[#04131f]" :class="teamSearchOpen ? 'absolute inset-y-2 left-4 right-24 flex items-center lg:static' : 'hidden'"><span class="sr-only">Search teams</span><input ref="teamSearchField" v-model="teamQuery" type="search" placeholder="Search teams" class="w-full rounded-full border-[#2c495c] bg-[#102636] px-3 py-2 text-[10px] text-white focus:border-sky-400 focus:ring-sky-400 sm:w-36"/></label><button type="button" aria-label="Search team list" class="grid size-8 shrink-0 place-items-center rounded-full border border-[#2b475c] bg-[#102637] text-slate-200" @click="toggleTeamSearch"><LeagueIcon name="search" class="size-4"/></button><button type="button" aria-label="Sort teams by points" class="grid size-8 shrink-0 place-items-center rounded-full border border-[#2b475c] bg-[#102637] text-slate-200" @click="sort('standing_points')"><LeagueIcon name="filters" class="size-4"/></button></div>
+                                <div class="relative flex items-center gap-2 px-4 py-4 lg:px-5"><div class="min-w-0 flex-1"><h2 class="flex items-center gap-2 text-xl font-bold lg:text-2xl"><LeagueIcon name="teams" class="size-6 text-slate-200 lg:hidden"/><span class="lg:hidden">Teams</span><span class="hidden lg:inline">Teams &amp; Standings</span></h2><p class="mt-1 hidden text-xs text-slate-400 lg:block">Performance, cap, and roster efficiency across your league.</p></div><div class="hidden shrink-0 rounded-full bg-[#142e43] p-1 lg:flex"><button type="button" class="rounded-full px-4 py-2 text-xs" :class="state.activeLeagueTab !== 'standings' ? 'bg-gradient-to-b from-sky-400 to-blue-600 shadow-[0_0_12px_#008cff88]' : 'text-slate-300'" @click="selectTab('teams')">Teams</button><button type="button" class="rounded-full px-4 py-2 text-xs" :class="state.activeLeagueTab === 'standings' ? 'bg-gradient-to-b from-sky-400 to-blue-600 shadow-[0_0_12px_#008cff88]' : 'text-slate-300'" @click="selectTab('standings')">Standings</button></div><label class="bg-[#04131f]" :class="teamSearchOpen ? 'absolute inset-y-2 left-4 right-24 flex items-center lg:static' : 'hidden'"><span class="sr-only">Search teams</span><input ref="teamSearchField" v-model="teamQuery" type="search" placeholder="Search teams" class="w-full rounded-full border-[#2c495c] bg-[#102636] px-3 py-2 text-[10px] text-white focus:border-sky-400 focus:ring-sky-400 sm:w-36"/></label><button type="button" aria-label="Search team list" class="grid size-8 shrink-0 place-items-center rounded-full border border-[#2b475c] bg-[#102637] text-slate-200" @click="toggleTeamSearch"><LeagueIcon name="search" class="size-4"/></button></div>
+                                <div v-if="state.canShowLeagueStats" class="flex flex-wrap items-center gap-2 border-t border-[#1c3446] px-4 py-3 text-[11px]" aria-label="Team report controls">
+                                    <select v-if="teamReportOptions.length" v-model="report" aria-label="Team report" class="max-w-48 rounded-lg border-[#29485d] bg-[#102636] py-1.5 text-[11px]" @change="reloadTeams"><option v-for="item in teamReportOptions" :key="item.slug ?? item.value" :value="item.slug ?? item.value">{{ item.name ?? item.label }}</option></select>
+                                    <select v-if="teamSeasons.length" v-model="teamFilters.season" aria-label="Team season" class="rounded-lg border-[#29485d] bg-[#102636] py-1.5 text-[11px]" @change="reloadTeams"><option v-for="season in teamSeasons" :key="season" :value="String(season)">{{ season }}</option></select>
+                                    <select v-model="teamFilters.gameType" aria-label="Team game type" class="rounded-lg border-[#29485d] bg-[#102636] py-1.5 text-[11px]" @change="reloadTeams"><option v-for="type in teamGameTypes" :key="type" :value="String(type)">{{ ({1: 'Preseason', 2: 'Regular season', 3: 'Playoffs'})[type] ?? type }}</option></select>
+                                    <select v-if="stats.teams?.meta?.supportsDateRange !== false" v-model="teamFilters.period" aria-label="Team period" class="rounded-lg border-[#29485d] bg-[#102636] py-1.5 text-[11px]" @change="teamFilters.period !== 'range' && reloadTeams()"><option value="season">Season</option><option value="range">Range</option></select>
+                                    <template v-if="teamFilters.period === 'range'"><input v-model="teamFilters.from" type="date" aria-label="Team range start" class="rounded-lg border-[#29485d] bg-[#102636] py-1.5 text-[11px]"/><input v-model="teamFilters.to" type="date" aria-label="Team range end" class="rounded-lg border-[#29485d] bg-[#102636] py-1.5 text-[11px]"/><button type="button" :disabled="!teamFilters.from || !teamFilters.to || teamFilters.from > teamFilters.to" class="rounded-lg bg-sky-700 px-3 py-1.5 disabled:opacity-40" @click="reloadTeams">Apply range</button></template>
+                                    <select v-if="stats.teams?.meta?.canSlice !== false" v-model="slice" aria-label="Team statistics rate" class="rounded-lg border-[#29485d] bg-[#102636] py-1.5 text-[11px]"><option value="total">Total</option><option value="pgp">P/GP</option><option value="p60">Per 60</option></select>
+                                    <button type="button" :aria-pressed="showRanks" class="rounded-lg border border-[#29485d] px-3 py-1.5" :class="showRanks ? 'bg-sky-700 text-white' : 'bg-[#102636]'" @click="toggleRanks">Ranks</button>
+                                    <button type="button" :aria-pressed="showAverages" class="rounded-lg border border-[#29485d] px-3 py-1.5" :class="showAverages ? 'bg-sky-700 text-white' : 'bg-[#102636]'" @click="showAverages = !showAverages">Averages</button>
+                                    <button type="button" :aria-pressed="teamFilters.starters" class="rounded-lg border border-[#29485d] px-3 py-1.5" :class="teamFilters.starters ? 'bg-sky-700 text-white' : 'bg-[#102636]'" @click="teamFilters.starters = !teamFilters.starters; reloadTeams()">Starters</button>
+                                </div>
                                 <div class="min-h-6 px-4 text-[10px] text-slate-400"><span v-if="loading.teams" role="status" class="animate-pulse motion-reduce:animate-none">Loading league statistics…</span><span v-else-if="failure.teams" class="text-amber-200">{{ failure.teams }} <button type="button" class="text-sky-300" @click="loadStats('teams', true)">Retry</button></span><span v-else-if="!state.canShowLeagueStats">Align scoring categories in league settings to enable statistics.</span></div>
-                                <table class="w-full table-fixed text-left text-[11px] lg:text-xs"><thead class="border-y border-[#1c3446] text-[10px] uppercase text-slate-300"><tr><th class="w-8 py-3 pl-3 lg:w-10">#</th><th class="py-3"><button type="button" @click="sort('name')">Team {{ teamSort === 'name' ? direction === 1 ? '↑' : '↓' : '' }}</button></th><th v-if="state.activeLeagueTab !== 'standings'" class="hidden w-20 text-right lg:table-cell">Cap</th><th v-for="key in (state.activeLeagueTab === 'standings' ? [] : ['gp','a','g','sog'])" :key="key" class="hidden w-14 text-right lg:table-cell"><button type="button" @click="sort(key)">{{ key }} {{ teamSort === key ? direction === 1 ? '↑' : '↓' : '' }}</button></th><th class="w-20 text-right" :class="state.activeLeagueTab === 'standings' ? '' : 'lg:hidden'">Record</th><th class="w-12 pr-3 text-right" :class="state.activeLeagueTab === 'standings' ? '' : 'lg:hidden'">Pts</th></tr></thead><tbody><tr v-for="(team, index) in teamRows" :key="team.id" class="border-b border-[#193244]" :class="String(selectedTeam) === String(team.id) ? 'bg-gradient-to-r from-[#0746c0] via-[#06427a] to-[#071e30] shadow-[inset_3px_0_0_#00d7ff,inset_0_1px_0_#008cff,inset_0_-1px_0_#008cff]' : 'hover:bg-[#112b3d]'">
-                                    <td class="py-3 pl-3 text-slate-400">{{ index + 1 }}</td><td class="py-3"><button type="button" class="flex max-w-full items-center gap-2 text-left focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-sky-300 lg:gap-3" @click="selectRoster(team)"><span v-if="state.hasTeamOwnerAvatars(team)" class="isolate flex shrink-0 -space-x-1.5"><img v-for="(avatar, avatarIndex) in state.teamOwnerAvatarUrls(team)" :key="`${team.id}-${avatarIndex}-${avatar}`" :src="avatar" alt="" class="relative size-7 shrink-0 rounded-full object-cover ring-2 ring-[#071e30] lg:size-8" :class="avatarIndex === 0 ? 'z-30' : avatarIndex === 1 ? 'z-20' : 'z-10'" loading="lazy"/></span><span v-else class="grid size-7 shrink-0 place-items-center rounded-full bg-slate-100 text-[9px] font-bold text-slate-800 lg:size-8">TM</span><span class="truncate font-medium">{{ team.name }}</span></button></td><td v-if="state.activeLeagueTab !== 'standings'" class="hidden py-3 text-right lg:table-cell">{{ team.cap == null ? '—' : state.capMoney(team.cap) }}</td><td v-for="key in (state.activeLeagueTab === 'standings' ? [] : ['gp','a','g','sog'])" :key="key" class="hidden py-3 text-right lg:table-cell">{{ show(metric(team.result, key)) }}</td><td class="py-3 text-right" :class="state.activeLeagueTab === 'standings' ? '' : 'lg:hidden'">{{ team.record ?? '—' }}</td><td class="py-3 pr-3 text-right font-bold" :class="state.activeLeagueTab === 'standings' ? '' : 'lg:hidden'">{{ show(team.standing_points) }}</td>
-                                </tr></tbody></table><p v-if="!teamRows.length" class="p-8 text-center text-xs text-slate-400">No teams match your search.</p><button type="button" class="px-5 py-4 text-xs font-semibold text-sky-400" @click="selectTab(state.activeLeagueTab === 'standings' ? 'teams' : 'standings')">{{ state.activeLeagueTab === 'standings' ? 'View Teams' : 'View Full Standings' }} ↗</button>
+                                <div class="overflow-x-auto overscroll-x-contain" role="region" aria-label="Team statistics" tabindex="0">
+                                    <table class="w-full whitespace-nowrap text-left text-[11px] lg:text-xs">
+                                        <thead class="border-y border-[#1c3446] text-[10px] uppercase text-slate-300"><tr>
+                                            <th class="w-8 px-3 py-3">Rk</th>
+                                            <th class="min-w-44 py-3 pr-4"><button type="button" @click="sort('name')">{{ (stats.teams?.headings ?? []).find(heading => ['name', 'player'].includes(String(heading.key).toLowerCase()))?.label ?? 'Team' }} {{ teamSort === 'name' ? direction === 1 ? '↑' : '↓' : '' }}</button></th>
+                                            <th v-for="heading in teamHeadings" :key="heading.key" class="min-w-16 px-3 py-3 text-right" :aria-sort="teamSort === heading.key ? direction === 1 ? 'ascending' : 'descending' : 'none'"><button type="button" @click="sort(heading.key)">{{ heading.label ?? heading.name ?? heading.key }} {{ teamSort === heading.key ? direction === 1 ? '↑' : '↓' : '' }}</button></th>
+                                        </tr></thead>
+                                        <tbody><tr v-for="(team, index) in teamRows" :key="team.id" class="border-b border-[#193244]" :class="String(selectedTeam) === String(team.id) ? 'bg-gradient-to-r from-[#0746c0] via-[#06427a] to-[#071e30] shadow-[inset_3px_0_0_#00d7ff,inset_0_1px_0_#008cff,inset_0_-1px_0_#008cff]' : 'hover:bg-[#112b3d]'">
+                                            <td class="px-3 py-3 text-slate-400">{{ index + 1 }}</td><td class="py-3 pr-4"><button type="button" class="flex max-w-full items-center gap-2 text-left focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-sky-300 lg:gap-3" @click="selectRoster(team)"><span v-if="state.hasTeamOwnerAvatars(team)" class="isolate flex shrink-0 -space-x-1.5"><img v-for="(avatar, avatarIndex) in state.teamOwnerAvatarUrls(team)" :key="`${team.id}-${avatarIndex}-${avatar}`" :src="avatar" alt="" class="relative size-7 shrink-0 rounded-full object-cover ring-2 ring-[#071e30] lg:size-8" :class="avatarIndex === 0 ? 'z-30' : avatarIndex === 1 ? 'z-20' : 'z-10'" loading="lazy"/></span><span v-else class="grid size-7 shrink-0 place-items-center rounded-full bg-slate-100 text-[9px] font-bold text-slate-800 lg:size-8">TM</span><span class="truncate font-medium">{{ team.name }}</span></button></td>
+                                            <td v-for="heading in teamHeadings" :key="heading.key" class="px-3 py-3 text-right tabular-nums" :class="teamSort === heading.key ? 'font-semibold text-white' : 'text-slate-300'">{{ teamDisplay(team, heading.key) }}</td>
+                                        </tr></tbody>
+                                    </table>
+                                </div><p v-if="!teamRows.length" class="p-8 text-center text-xs text-slate-400">No teams match your search.</p><button type="button" class="px-5 py-4 text-xs font-semibold text-sky-400" @click="selectTab(state.activeLeagueTab === 'standings' ? 'teams' : 'standings')">{{ state.activeLeagueTab === 'standings' ? 'View Teams' : 'View Full Standings' }} ↗</button>
                             </section>
                         </div>
                         <aside class="hidden space-y-4 xl:block" aria-label="League highlights"><section class="rounded-2xl border border-[#29485d] bg-gradient-to-br from-[#142c3f] to-[#04131e] p-4"><h2 class="flex items-center gap-2 font-semibold"><LeagueIcon name="trend" class="size-5 text-sky-300"/>League Snapshot</h2><dl class="mt-5 grid grid-cols-3 gap-3 text-center"><div><dd class="text-lg font-bold">{{ realTeams.length }}</dd><dt class="mt-1 text-[10px] text-slate-400">Teams</dt></div><div><dd class="text-lg font-bold">{{ averageCap == null ? '—' : state.capMoney(averageCap) }}</dd><dt class="mt-1 text-[10px] text-slate-400">Avg Cap</dt></div><div><dd class="text-lg font-bold">—</dd><dt class="mt-1 text-[10px] text-slate-400">vs Last Season</dt></div></dl></section><section class="rounded-2xl border border-[#29485d] bg-[#091b29] p-4"><h2 class="flex items-center gap-2 font-semibold"><LeagueIcon name="trophy" class="size-5 text-sky-300"/>Top Offense</h2><div v-for="team in topOffense" :key="team.id" class="mt-4 flex justify-between gap-2 text-xs"><span class="truncate">{{ team.name }}</span><strong>{{ show(metric(team.result, 'g')) }}</strong></div><p v-if="!topOffense.length" class="mt-4 text-xs text-slate-400">Statistics not available yet.</p></section><section class="rounded-2xl border border-[#29485d] bg-[#091b29] p-4"><h2 class="flex items-center gap-2 font-semibold"><LeagueIcon name="activity" class="size-5 text-sky-300"/>Recent Activity</h2><p class="mt-4 text-xs leading-relaxed text-slate-400">{{ active.synced_at ? `League synced ${new Date(active.synced_at).toLocaleDateString()}` : 'No stored activity available.' }}</p></section></aside>

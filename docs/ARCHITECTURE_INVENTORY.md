@@ -6,6 +6,10 @@ requests. Legacy community/shared roster consumers retain their existing routes.
 Authority: `docs/architecture/ui/LeaguesHubLayout.yaml` and
 `docs/architecture/ui/InertiaAppShell.yaml`.
 
+Leagues Teams retains the existing statistics endpoint's category schema and
+values, reusing the legacy pure rate/ranking/formatting helpers in Vue. Visual
+references do not define statistical columns or replace report data.
+
 The SAT model landing page is Vue/Inertia-owned under the shared application shell.
 Its peer Pregame view monitors the Sep2026 historical pilot through existing
 model-owned records. Scoped area task allocation, health, coverage,

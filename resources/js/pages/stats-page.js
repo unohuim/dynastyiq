@@ -1,4 +1,4 @@
-import { leagueRosterHeadings, sortData, statValueForKey } from '../components/StatsPage/stats-utils.js';
+import { leagueRosterHeadings, locallySlicedStatsRows, shouldSliceStatKey, sortData, statValueForKey } from '../components/StatsPage/stats-utils.js';
 import { renderStatsDesktop } from '../components/StatsPage/stats-desktop.js';
 import { StatsMobile } from '../components/StatsPage/stats-mobile.js';
 import { StatsColumnGroupAdapter } from './stats-column-group-adapter.js';
@@ -1325,86 +1325,11 @@ export class StatsPageShell {
   }
 
   locallySlicedRows(rows, headings) {
-    if (!this.canSlice() || this.state.slice === 'total') return rows;
-
-    const slice = this.state.slice;
-    const keys = new Set((Array.isArray(headings) ? headings : [])
-      .map((heading) => String(heading?.key ?? ''))
-      .filter((key) => key !== '' && this.shouldSliceStatKey(key)));
-
-    return (Array.isArray(rows) ? rows : []).map((row) => {
-      const totals = row?.__slice_totals && typeof row.__slice_totals === 'object' ? row.__slice_totals : {};
-      const gamesPlayed = Number(totals.gp ?? row?.gp ?? 0);
-      const toiSeconds = Number(totals.toi_total_seconds ?? row?.toi_total_seconds ?? (Number(row?.toi_seconds ?? 0) * gamesPlayed));
-      const next = {
-        ...row,
-        stats: row?.stats && typeof row.stats === 'object' ? { ...row.stats } : undefined,
-      };
-
-      keys.forEach((key) => {
-        const total = Number(totals[key] ?? statValueForKey(row, key));
-        if (!Number.isFinite(total)) return;
-
-        if (slice === 'pgp') {
-          next[key] = gamesPlayed > 0 ? Math.round((total / gamesPlayed) * 100) / 100 : 0;
-        } else if (slice === 'p60') {
-          next[key] = toiSeconds > 0 ? Math.round((total / (toiSeconds / 3600)) * 100) / 100 : 0;
-        }
-
-        if (next.stats) {
-          next.stats[key] = next[key];
-        }
-      });
-
-      return next;
-    });
+    return locallySlicedStatsRows(rows, headings, this.state.slice, this.canSlice());
   }
 
   shouldSliceStatKey(key) {
-    const normalized = String(key).toLowerCase();
-    if (
-      normalized.endsWith('_pg')
-      || normalized.endsWith('_p60')
-      || normalized.endsWith('_per_gp')
-      || normalized.endsWith('_per_60')
-      || normalized.endsWith('_percentage')
-      || normalized.endsWith('_pct')
-      || normalized.endsWith('_p')
-      || normalized === 'gaa'
-      || normalized === 'sv_pct'
-      || normalized === 'shooting_percentage'
-    ) {
-      return false;
-    }
-
-    return !new Set([
-      '__rk',
-      '__owner',
-      'age',
-      'team',
-      'league',
-      'pos',
-      'position',
-      'pos_type',
-      'type',
-      'player',
-      'name',
-      'gp',
-      'toi',
-      'toi_seconds',
-      'toi_total_seconds',
-      'contract',
-      'contract_value',
-      'contract_value_num',
-      'contract_last_year',
-      'contract_last_year_num',
-      'contract_term',
-      'contract_length',
-      'contract_type',
-      'drafted_overall_pick',
-      'drafted_year',
-      'drafted_label',
-    ]).has(normalized);
+    return shouldSliceStatKey(key);
   }
 
   prospectHeadings(headings, settings) {

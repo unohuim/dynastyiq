@@ -1964,3 +1964,7 @@ export function renderStatsDesktop(
     });
     observer.observe(container, { childList: true });
 }
+
+// Reuse the established report contracts from Vue without mounting the legacy renderer.
+export { splitLeagueOwnerHeadings, teamRankSumHeadings, buildCompetitionRankMaps,
+    isRankableStatKey, teamAggregateRankRows, formatCap, formatDesktopNumber, formatDesktopAverage };

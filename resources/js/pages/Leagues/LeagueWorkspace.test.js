@@ -3,12 +3,13 @@ import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 import { createApp, h, nextTick, reactive, ref } from 'vue';
 import Workspace from './LeagueWorkspace.vue';
 import { createLeagueState } from './league-state';
+import { locallySlicedStatsRows } from '../../components/StatsPage/stats-utils';
 const mocks = vi.hoisted(() => ({ reload: vi.fn(), notify: vi.fn(), fetch: vi.fn() }));
 vi.mock('@inertiajs/vue3', () => ({ Head: { render: () => null }, Link: { props: ['href'], template: '<a :href="href"><slot /></a>' }, router: { reload: mocks.reload }, usePage: () => ({ props: { shell: { csrf: 'test-csrf' } } }) }));
 vi.mock('reka-ui', async () => {
     const { h } = await import('vue');
     const wrapper = { setup: (_, { slots, attrs }) => () => h('div', attrs, slots.default?.()) };
-    return { DialogRoot: { props: ['open'], setup: (props, { slots }) => () => props.open ? h('div', slots.default?.()) : null }, DialogPortal: wrapper, DialogOverlay: wrapper, DialogContent: wrapper, DialogTitle: wrapper, DialogDescription: wrapper };
+    return { ...await vi.importActual('reka-ui'), DialogRoot: { props: ['open'], setup: (props, { slots }) => () => props.open ? h('div', slots.default?.()) : null }, DialogPortal: wrapper, DialogOverlay: wrapper, DialogContent: wrapper, DialogTitle: wrapper, DialogDescription: wrapper };
 });
 const league = (extra = {}) => ({ id: 1, name: 'Champions League of Hockey', platform: 'fantrax', logo_url: null, visible: true, href: '/leagues/1', visibility_url: '/leagues/1/visibility', ...extra });
 const payload = (extra = {}) => ({ leagues: [league(), league({ id: 2, name: 'Super Duper League', href: '/leagues/2', visibility_url: '/leagues/2/visibility' })], leagueOptions: [league(), league({ id: 2, name: 'Super Duper League', href: '/leagues/2', visibility_url: '/leagues/2/visibility' })], activeLeague: league(), activeLeagueId: 1, currentUserId: 7, teams: [{ id: 'one', name: 'Calgary Gunners', owned_by_me: true, players: [] }, { id: 'two', name: 'Arizona Diamondbacks', players: [] }], canShowLeagueStats: false, canEditLeagueSettings: true, canManageLeague: true, leagueShape: {}, leagueStatsPerspectives: [], scoringAlignmentCategories: [], scoringMappingOptions: [], fantraxContractCodes: [], orderUrl: '/leagues/order', playersPayloadUrl: '/leagues/1/players-payload', capSettingsUpdateUrl: '/leagues/1/cap-settings', drafting: { rows: [], status_text: 'Scheduled', has_canonical_draft: false, create_url: '/leagues/1/drafts' }, ...extra });
@@ -100,9 +101,9 @@ it('updates team avatars in place when refreshed metadata arrives', async () => 
     expect(host.querySelector('tbody tr img').getAttribute('src')).toBe('/new.png');
     expect(host.querySelectorAll('tbody tr')).toHaveLength(1);
 });
-it('keeps an unavailable record or points value unknown rather than zero', () => {
-    mount(); const rows = host.querySelectorAll('tbody tr');
-    expect(rows[0].textContent).toContain('—'); expect(rows[0].textContent).not.toContain('0–0');
+it('does not invent record or points columns absent from the statistics report', () => {
+    mount(); const header = host.querySelector('thead');
+    expect(header.textContent).not.toContain('Record'); expect(header.textContent).not.toContain('Pts');
 });
 it('shows an explicit explanation when league scoring has not been aligned', () => {
     mount(); expect(host.textContent).toContain('Align scoring categories in league settings');
@@ -234,4 +235,119 @@ it('presents a preparing report as retryable instead of treating it as empty sta
     mocks.fetch.mockResolvedValue({ ok: true, status: 202, json: async () => ({ status: 'preparing' }) });
     mount({ canShowLeagueStats: true, leagueStatsPayloadUrl: '/leagues/1/stats-payload' }); await settle();
     expect(host.textContent).toContain('being prepared'); expect(button('Retry')).toBeDefined();
+});
+
+// The former Teams view consumed these report-defined headings and totals.
+const teamReport = (extra = {}) => ({
+    headings: [{ key: 'name', label: 'Team' }, { key: 'cap_hit', label: 'Cap' }, { key: 'gp', label: 'GP' }, { key: 'g', label: 'G' }, { key: 'a', label: 'A' }, { key: 'pts', label: 'PTS' }, { key: 'ppp', label: 'PPP' }, { key: 'sv_pct', label: 'SV%' }, { key: 'gaa', label: 'GAA' }],
+    data: [
+        { fantasy_team_id: 'two', name: 'Arizona Diamondbacks', cap_hit: 2000000, gp: 20, g: 8, a: 12, pts: 20, ppp: 0, sv_pct: 0.91, gaa: 2.5, toi_total_seconds: 7200, __team_average: { cap_hit: 1000000, gp: 10, g: 4, a: 6, pts: 10, ppp: 0, sv_pct: 0.91, gaa: 2.5 } },
+        { fantasy_team_id: 'one', name: 'Calgary Gunners', cap_hit: 3000000, gp: 10, g: 8, a: 4, pts: 12, ppp: 3, sv_pct: 0.92, gaa: 2, toi_total_seconds: 3600, __team_average: { cap_hit: 3000000, gp: 10, g: 8, a: 4, pts: 12, ppp: 3, sv_pct: 0.92, gaa: 2 } },
+    ],
+    meta: { season: '20262027', availableSeasons: ['20252026', '20262027'], availableGameTypes: ['2', '3'], canSlice: true, supportsDateRange: true },
+    ...extra,
+});
+const mountReport = async (data = teamReport()) => {
+    mocks.fetch.mockResolvedValue({ ok: true, json: async () => data });
+    mount({ canShowLeagueStats: true, leagueStatsPayloadUrl: '/leagues/1/stats-payload', leagueStatsPerspectives: [{ slug: 'standard', name: 'Standard' }, { slug: 'advanced', name: 'Advanced' }], selectedLeagueStatsPerspective: 'standard' });
+    await settle();
+};
+const change = async (label, value) => {
+    const input = host.querySelector(`[aria-label="${label}"]`); input.value = value;
+    input.dispatchEvent(new Event('change', { bubbles: true })); await settle();
+};
+const tableHeadings = () => [...host.querySelectorAll('[aria-label="Team statistics"] th')].map(cell => cell.textContent.trim().replace(/ [↑↓]$/, ''));
+const tableCells = () => [...host.querySelectorAll('[aria-label="Team statistics"] tbody tr')].map(row => [...row.cells].map(cell => cell.textContent.trim()));
+
+it('renders exactly the report-defined team categories in their supplied order', async () => {
+    await mountReport();
+    expect(tableHeadings()).toEqual(['Rk', 'Team', 'Cap', 'GP', 'G', 'A', 'PTS', 'PPP', 'SV%', 'GAA']);
+});
+it('uses report points instead of unpopulated standings metadata', async () => {
+    await mountReport(); expect(tableCells()[0][6]).toBe('20'); expect(tableCells()[1][6]).toBe('12');
+    expect(tableHeadings()).not.toContain('Record');
+});
+it('preserves zero-valued scoring categories', async () => {
+    await mountReport(); expect(tableCells()[0][7]).toBe('0');
+});
+it('retains goalie categories alongside skater categories in a team report', async () => {
+    await mountReport(); expect(tableHeadings().slice(-2)).toEqual(['SV%', 'GAA']);
+    expect(tableCells()[0][8]).not.toBe('—'); expect(tableCells()[0][9]).not.toBe('—');
+});
+it('keeps identical report columns available on mobile through horizontal table scrolling', async () => {
+    await mountReport(); const region = host.querySelector('[aria-label="Team statistics"]');
+    expect(region.classList.contains('overflow-x-auto')).toBe(true);
+    expect([...region.querySelectorAll('th, td')].some(cell => cell.classList.contains('hidden'))).toBe(false);
+});
+it('uses the existing cap formatter for the supplied cap category', async () => {
+    await mountReport(); expect(tableCells()[0][2]).toBe('$2.00');
+});
+it('preserves server report team order before the user sorts', async () => {
+    await mountReport(); expect(tableCells()[0][1]).toContain('Arizona'); expect(tableCells()[1][1]).toContain('Calgary');
+});
+it('shows only the returned report team rows rather than adding empty metadata rows', async () => {
+    await mountReport(teamReport({ data: [teamReport().data[1]] }));
+    expect(tableCells()).toHaveLength(1); expect(tableCells()[0][1]).toContain('Calgary');
+});
+it('sorts by the actual points category when its header is selected', async () => {
+    await mountReport(); await click('PTS'); expect(tableCells()[0][6]).toBe('20');
+    await click('PTS ↓'); expect(tableCells()[0][6]).toBe('12');
+});
+it('reads nested report statistic values through the existing value helper', async () => {
+    await mountReport(teamReport({ data: [{ fantasy_team_id: 'one', name: 'Calgary Gunners', stats: { pts: 41 } }] }));
+    expect(tableCells()[0][6]).toBe('41');
+});
+it('requests the chosen existing team perspective', async () => {
+    await mountReport(); await change('Team report', 'advanced');
+    expect(new URL(mocks.fetch.mock.calls.at(-1)[0], 'https://diq.test').searchParams.get('perspective')).toBe('advanced');
+});
+it('requests the selected report season', async () => {
+    await mountReport(); await change('Team season', '20252026');
+    expect(new URL(mocks.fetch.mock.calls.at(-1)[0], 'https://diq.test').searchParams.get('season_id')).toBe('20252026');
+});
+it('requests the selected game type', async () => {
+    await mountReport(); await change('Team game type', '3');
+    expect(new URL(mocks.fetch.mock.calls.at(-1)[0], 'https://diq.test').searchParams.get('game_type')).toBe('3');
+});
+it('submits an explicit date range through the existing report parameters', async () => {
+    await mountReport(); await change('Team period', 'range');
+    await fill('Team range start', '2026-11-01'); await fill('Team range end', '2026-11-20'); await click('Apply range');
+    const params = new URL(mocks.fetch.mock.calls.at(-1)[0], 'https://diq.test').searchParams;
+    expect(params.get('period')).toBe('range'); expect(params.get('from')).toBe('2026-11-01'); expect(params.get('to')).toBe('2026-11-20'); expect(params.has('season_id')).toBe(false);
+});
+it('uses the former local per-game calculation without requesting a second aggregate', async () => {
+    await mountReport(); const count = mocks.fetch.mock.calls.length;
+    await change('Team statistics rate', 'pgp'); expect(tableCells()[0][6]).toBe('1');
+    expect(mocks.fetch).toHaveBeenCalledTimes(count);
+});
+it('uses the former local per-sixty calculation', async () => {
+    await mountReport(); await change('Team statistics rate', 'p60'); expect(tableCells()[0][6]).toBe('10');
+});
+it('leaves save percentage and GAA unchanged by rate slicing', async () => {
+    await mountReport(); const before = tableCells()[0].slice(-2); await change('Team statistics rate', 'pgp');
+    expect(tableCells()[0].slice(-2)).toEqual(before);
+});
+it('shows the payload team averages when Averages is selected', async () => {
+    await mountReport(); await click('Averages'); expect(tableCells()[0][6]).toBe('10.00');
+    expect(button('Averages').getAttribute('aria-pressed')).toBe('true');
+});
+it('restores category competition ranks and the rank sum after cap', async () => {
+    await mountReport(); await click('Ranks');
+    expect(tableHeadings().slice(0, 5)).toEqual(['Rk', 'Team', 'Cap', 'Sum', 'GP']);
+    const goalsIndex = tableHeadings().indexOf('G'); expect(tableCells().map(row => row[goalsIndex])).toEqual(['1', '1']);
+    expect(button('Ranks').getAttribute('aria-pressed')).toBe('true');
+});
+it('uses the existing starters flag when Starters is selected', async () => {
+    await mountReport(); await click('Starters');
+    const params = new URL(mocks.fetch.mock.calls.at(-1)[0], 'https://diq.test').searchParams;
+    expect(params.get('starters')).toBe('1'); expect(params.get('slice')).toBe('total');
+});
+it('replaces team categories with the returned report schema after a report change', async () => {
+    await mountReport(); mocks.fetch.mockResolvedValue({ ok: true, json: async () => teamReport({ headings: [{ key: 'name', label: 'Team' }, { key: 'hits', label: 'Hits' }] }) });
+    await change('Team report', 'advanced'); expect(tableHeadings()).toEqual(['Rk', 'Team', 'Hits']);
+});
+it('keeps source totals intact when reusing the legacy rate helper', () => {
+    const rows = [{ gp: 10, pts: 20, stats: { pts: 20 } }];
+    const result = locallySlicedStatsRows(rows, [{ key: 'pts' }], 'pgp', true);
+    expect(result[0].pts).toBe(2); expect(rows[0].pts).toBe(20); expect(rows[0].stats.pts).toBe(20);
 });

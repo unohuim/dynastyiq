@@ -2158,10 +2158,6 @@ final class LeagueController extends Controller
                     'id' => (string) $team->platform_team_id,
                     'name' => (string) $team->name,
                     'logo_url' => $team->logo_url,
-                    'record' => is_string(data_get($team->extras, 'standings.record'))
-                        ? data_get($team->extras, 'standings.record') : null,
-                    'standing_points' => is_numeric(data_get($team->extras, 'standings.points'))
-                        ? (float) data_get($team->extras, 'standings.points') : null,
                     'owner_avatar_url' => $ownerAvatar,
                     'owner_avatar_urls' => $ownerAvatars,
                     'owned_by_me' => $authId ? in_array((int) $authId, $ownerIds, true) : false,

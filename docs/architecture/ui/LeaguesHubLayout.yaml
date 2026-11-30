@@ -8,6 +8,8 @@ location:
   - resources/js/pages/Leagues/LeagueDraft.vue
   - resources/js/pages/Leagues/LeagueCap.vue
   - resources/js/pages/Leagues/league-state.js
+  - resources/js/components/StatsPage/stats-utils.js
+  - resources/js/components/StatsPage/stats-desktop.js
   - app/View/Components/LeaguesHubLayout.php
   - resources/views/components/leagues-hub-layout.blade.php
   - resources/js/components/LeaguesHubLayout.js
@@ -35,6 +37,7 @@ rules:
   - League list option rows may be reordered through the existing per-user order endpoint using accessible Vue move controls or legacy SortableList. Visible league navigation must reflect the persisted order without changing provider membership.
   - League navigation icons should prefer the current user's linked team logo when available, then the platform league logo, then initials.
   - Team-row identity is a separate contract from league navigation icons. Reuse teamOwnerAvatarUrls and hasTeamOwnerAvatars from the existing page adapter; never substitute a direct logo_url check. The backend supplies unique active linked owners' Discord avatars in owner_avatar_urls and a singular owner_avatar_url fallback. The helper renders up to three supplied owners, otherwise the singular fallback, otherwise the existing team placeholder. Provider imports and UI migrations must preserve this selection contract.
+  - Team statistical columns, category labels, category order and values come from the existing leagues.stats.payload response with resource teams, not reference artwork. Preserve its combined skater/goalie headings, the existing report/season/game-type/date-range controls, and local totals/per-game/per-sixty, Ranks, Averages and Starters behavior. Reuse the established formatting, rate and competition-ranking helpers. Team metadata supplies identity and avatars, not replacement standings or scoring values. Unknown provider standings must not replace actual report points or introduce unsupported columns. Desktop and mobile expose the same categories; mobile may scroll the table horizontally.
   - League sync status feedback should remain transient in the shared left navigation, be driven by LeagueSyncStatusUpdated broadcasts, and use per-league bottom progress bars rather than row-level badges or border states.
   - Draft Central tab bodies must use a viewport-constrained available height so the main league page does not become the scroll container.
   - Draft Central tabs that display long content, including Live, Available, My Picks, and Watchlist, must share the same available panel height and scroll internally.

@@ -77,7 +77,7 @@ Unchanged roster, report, salary, projection, scoring and watchlist endpoints ke
 | File | Authored `it(...)` cases |
 | --- | ---: |
 | `tests/Feature/LeaguesAccessTest.php` | 62 |
-| `resources/js/pages/Leagues/LeagueWorkspace.test.js` | 43 |
+| `resources/js/pages/Leagues/LeagueWorkspace.test.js` | 65 |
 
 No tests, CI, lint, builds, migrations or operational commands were run. Source review and `git diff --check` are the checks performed. No migration is required.
 
@@ -118,3 +118,59 @@ mocked-network suite, fixed clock, DOM assertions, and in-place metadata update
 assertion retained. Six avatar cases added; component file now has 43 cases.
 Tests/build/browser checks remain unrun under the execution policy. Source review
 and whitespace diff checking are the performed checks. No migration required.
+
+## Teams report compatibility follow-up
+
+Files: `app/Http/Controllers/LeagueController.php`,
+`resources/js/pages/Leagues/LeagueWorkspace.vue`,
+`resources/js/pages/Leagues/LeagueWorkspace.test.js`,
+`resources/js/components/StatsPage/stats-utils.js`,
+`resources/js/components/StatsPage/stats-desktop.js`,
+`resources/js/pages/stats-page.js`,
+`docs/architecture/ui/LeaguesHubLayout.yaml`, `docs/UI_DESIGN.md`,
+`docs/ARCHITECTURE_INVENTORY.md`, and this report.
+
+The new table consumes the former Teams report's headings and values, including
+both skater and goalie categories. Removed the unpopulated metadata-only
+`record`/`standing_points` fields introduced with the redesign. The legacy rate
+methods now delegate to the same extracted pure functions used by Vue; their
+formulas and exclusions are unchanged. Existing pure desktop heading, formatter
+and competition-rank helpers are exported for reuse without mounting its renderer.
+
+| Canonical coverage category | Authored coverage |
+| --- | --- |
+| A — request validation | N/A: endpoint authorization/validation unchanged |
+| B — normalization/defaults | COVERED: report season, game type, source team order and rate exclusions |
+| C — persistence/database | N/A: no stored-data/schema change |
+| D — response contract | Source-reviewed: the existing report endpoint is unchanged; unsupported metadata fields removed |
+| E — HTTP read contract | Existing `LeaguesAccessTest.php` entry/read matrix remains; existing statistics endpoint is reused |
+| F — events/queues | N/A: no new events or jobs |
+| G — frontend state/DOM | COVERED: 22 new cases below; existing sync/identity/error cases retained |
+
+Requirements: (1) SATISFIED — report headings determine categories, order and
+labels; (2) SATISFIED — values use the existing report rather than standings
+metadata; (3) SATISFIED — same categories on mobile/desktop;
+(4) SATISFIED — report, season, game type and date range controls restored;
+(5) SATISFIED — shared local rate, average and rank behavior preserved;
+(6) SATISFIED — Starters uses the existing request flag;
+(7) SATISFIED — source totals remain unchanged;
+(8) SATISFIED — documentation distinguishes styling from data authority.
+These describe authored code and source review, not executed test results.
+
+Endpoint × verb matrix: unchanged authorized GET `leagues.stats.payload` supplies
+the table; no new endpoint or permission bypass. Existing league-access/read tests
+and the authorization matrix above remain applicable. The request parameter
+assertions mock HTTP; they are not live server verification.
+
+Frontend checklist and named assertions:
+
+- Schema: `renders exactly the report-defined team categories in their supplied order`, `retains goalie categories alongside skater categories in a team report`, `replaces team categories with the returned report schema after a report change`.
+- Values: `uses report points instead of unpopulated standings metadata`, `preserves zero-valued scoring categories`, `reads nested report statistic values through the existing value helper`, `uses the existing cap formatter for the supplied cap category`.
+- Display: `keeps identical report columns available on mobile through horizontal table scrolling`, `preserves server report team order before the user sorts`, `shows only the returned report team rows rather than adding empty metadata rows`, `sorts by the actual points category when its header is selected`.
+- Requests: `requests the chosen existing team perspective`, `requests the selected report season`, `requests the selected game type`, `submits an explicit date range through the existing report parameters`, `uses the existing starters flag when Starters is selected`.
+- Calculations: `uses the former local per-game calculation without requesting a second aggregate`, `uses the former local per-sixty calculation`, `leaves save percentage and GAA unchanged by rate slicing`, `shows the payload team averages when Averages is selected`, `restores category competition ranks and the rank sum after cap`, `keeps source totals intact when reusing the legacy rate helper`.
+
+The modified component suite has 65 `it(...)` cases; the untouched PHP suite
+retains 62. No tests, builds, lint, browser or operational commands were run.
+Only source review and whitespace diff checking were performed. Existing human
+verification commands above still apply. No migration required.
