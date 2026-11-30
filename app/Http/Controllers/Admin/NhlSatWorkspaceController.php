@@ -60,8 +60,27 @@ class NhlSatWorkspaceController extends Controller
         abort_if($pilot === null, 409, 'Sep2026 pilot source is unavailable.');
         $input = $request->validate(['area' => ['nullable', Rule::in(array_keys(NhlPregameWorkstreams::AREAS))],
             'game_id' => ['nullable', 'integer', 'min:1'],
+            'data_game_id' => ['nullable', 'integer', 'min:1', 'required_with:data_source_id,health_checked_at'],
+            'data_source_id' => ['nullable', 'integer', 'min:1', 'required_with:data_game_id'],
+            'health_checked_at' => ['nullable', 'string', 'max:80', 'required_with:data_game_id'],
             'issue_code' => ['nullable', Rule::in(array_keys(\App\Services\NhlPregameSourceRepairs::definitions()))],
             'run_id' => ['required_with:issue_code', 'integer', 'min:1']]);
+        if (isset($input['data_game_id'])) {
+            abort_if(isset($input['area']) || isset($input['game_id']) || isset($input['issue_code']) || isset($input['run_id']), 422, 'Choose one repair scope.');
+            $source = $workspace->completenessRepairSource((int) $input['data_game_id'], (int) $input['data_source_id'], $input['health_checked_at']);
+            $game = DB::table('nhl_games')->where('nhl_game_id', $input['data_game_id'])->where('game_type', 2)
+                ->whereIn('game_state', ['OFF', 'FINAL'])->first();
+            abort_if($game === null, 409, 'This game is no longer eligible for historical context repair.');
+            $run = $orchestrator->queueBackfill([(string) $game->season_id], (int) $source->id, $request->user()?->id, [
+                'game_ids' => [(int) $game->nhl_game_id], 'only_missing' => false, 'source_preflight' => true,
+                'trigger' => 'manual_completeness_repair', 'train_season_ids' => array_map('strval', $source->train_season_ids ?? []),
+                'context_version' => \App\Services\NhlPregameContextBuilder::VERSION,
+                'pipeline_version' => NhlPregameContextOrchestrator::CHECKPOINT_PIPELINE,
+            ]);
+
+            return response()->json(['message' => 'Context rebuild queued for this game only. Source blockers remain visible if imports need repair.',
+                'progress' => $workspace->progress($run)], 202);
+        }
         if (isset($input['issue_code'])) {
             abort_if(isset($input['area']) || isset($input['game_id']), 422, 'Choose one repair scope.');
             $latest = NhlPregameContextRun::latestForModel((int) $pilot->id);

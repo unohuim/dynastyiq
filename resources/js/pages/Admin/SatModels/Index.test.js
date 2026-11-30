@@ -790,7 +790,7 @@ it('updates diagnoses quietly after a repair is verified', async () => {
 const storedHealth = (extra = {}) => ({ scope: 'Shared Pregame facts · completed regular-season games',
     complete_through: '2025-10-10', latest_context_date: '2025-10-12', latest_results_included: null,
     fully_complete_pct: 95, confirmed_complete_pct: 95, complete_games: 95, eligible_games: 100,
-    incomplete_days: 3, unverified_days: 0, ...extra });
+    incomplete_days: 3, unverified_days: 0, completeness: { complete_games: 95, partial_games: 3, missing_games: 2, eligible_games: 100, complete_pct: 95, incomplete_days: 3, complete_through: '2025-10-10', reasons: {} }, ...extra });
 
 it('leads with saved data completeness rather than the active run percentage', () => {
     mount({ pregame: pregame({ data_health: storedHealth(), run: { id: 253, status: 'running', rebuilt_pct: 8, total: 5248, completed: 420 } }) });
@@ -823,12 +823,13 @@ it('labels missing results evidence without displaying the snapshot cutoff as it
 it('shows unverified days and a confirmed percentage without certifying every game', () => {
     mount({ pregame: pregame({ data_health: storedHealth({ fully_complete_pct: null, confirmed_complete_pct: 60, unverified_days: 7 }) }) });
     const header = host.querySelector('[aria-label="Pregame data health"]');
-    expect(header.textContent).toContain('Not fully verified'); expect(header.textContent).toContain('60% confirmed');
-    expect(header.textContent).toContain('7 additional days need verification');
+    expect(header.querySelector('[data-health-complete]').textContent).toBe('95%');
+    expect(header.textContent).toContain('7 days need audit verification');
+    expect(header.textContent).not.toContain('60% confirmed');
 });
 it('keeps an opened maintenance disclosure open during quiet health updates', async () => {
     mount({ pregame: pregame({ data_health: storedHealth() }) }); await click('Maintenance activity');
-    props.pregame = pregame({ data_health: storedHealth({ incomplete_days: 2 }) }); await nextTick();
+    props.pregame = pregame({ data_health: storedHealth({ completeness: { ...storedHealth().completeness, incomplete_days: 2 } }) }); await nextTick();
     expect(button('Maintenance activity').getAttribute('aria-expanded')).toBe('true');
     expect(host.querySelector('[data-health-days]').textContent).toBe('2');
 });
@@ -943,7 +944,7 @@ it('keeps unavailable supplemental source evidence explicit', () => {
 });
 it('never claims an unknown complete through boundary has no earlier gaps', () => {
     mount({ pregame: pregame({ data_health: { complete_through: null } }) });
-    expect(host.textContent).toContain('No uninterrupted fully verified date range yet.');
+    expect(host.querySelector('[data-health-through]').textContent).toBe('Not assessed');
     expect(host.textContent).not.toContain('No earlier incomplete or unverified game dates');
 });
 it('opens supplemental maintenance inside the existing workspace', async () => {
@@ -983,4 +984,95 @@ it('shows supplemental worker activity separately from base allocations', () => 
 it('does not display zero shared workers when a source observation is unavailable', () => {
     mount({ pregame: pregame({ inventory: sharedInventory(), inventory_activity: [{ source_id: 1, available: true, workers: [] }, { source_id: 2, available: false, workers: [] }] }) });
     expect(host.querySelector('[aria-label="Pregame data health"]').textContent).toContain('Active workers: —');
+});
+
+const dataGap = (status, gameId) => ({ game_id: gameId, date: '2026-10-10', status, source_model_ids: [1],
+    details: [{ entity: 'player', player_id: 101, team_id: 1, window: 'l10', strength: 'EV', missing_metrics: ['ipp'], unavailable_metrics: [], missing_history_games: 0 }] });
+const dataCoverage = () => ({ complete_games: 95, partial_games: 3, missing_games: 2, eligible_games: 100, complete_pct: 95, incomplete_days: 3,
+    reasons: { metric_rows: { games: 5, samples: [dataGap('partial', 2026020001), dataGap('missing', 2026020002)] } } });
+it('shows populated data coverage even when no audit checkpoint is verified', () => {
+    mount({ pregame: pregame({ data_health: storedHealth({ complete_games: 0, confirmed_complete_pct: 0, fully_complete_pct: null, completeness: dataCoverage() }) }) });
+    expect(host.querySelector('[data-health-complete]').textContent).toBe('95%');
+    expect(host.querySelector('[aria-label="Pregame data health"]').textContent).toContain('95 / 100 games complete');
+    expect(host.textContent).toContain('Audit verification · 0 / 100 games');
+});
+it('does not invent a completeness percentage from legacy verified counts', () => {
+    mount({ pregame: pregame({ data_health: { confirmed_complete_pct: 0, complete_games: 0, eligible_games: 100 } }) });
+    expect(host.querySelector('[data-health-complete]').textContent).toBe('Not assessed');
+});
+it('opens only partial game samples from the partial count', async () => {
+    mount({ pregame: pregame({ data_health: storedHealth({ completeness: dataCoverage() }) }) });
+    await click('3 partial games');
+    const findings = host.querySelector('[aria-label="Shared data findings"]');
+    expect(findings.textContent).toContain('2026020001');
+    expect(findings.textContent).not.toContain('2026020002');
+    expect(mocks.post).not.toHaveBeenCalled();
+});
+it('opens only missing game samples from the missing count', async () => {
+    mount({ pregame: pregame({ data_health: storedHealth({ completeness: dataCoverage() }) }) });
+    await click('2 missing games');
+    const findings = host.querySelector('[aria-label="Shared data findings"]');
+    expect(findings.textContent).toContain('2026020002');
+    expect(findings.textContent).not.toContain('2026020001');
+});
+it('opens all gap causes from the incomplete days count', async () => {
+    mount({ pregame: pregame({ data_health: storedHealth({ completeness: dataCoverage() }) }) });
+    await click('View incomplete days');
+    expect(host.querySelector('[aria-label="Shared data findings"]').textContent).toContain('2026020001');
+    expect(host.querySelector('[aria-label="Shared data findings"]').textContent).toContain('2026020002');
+});
+it('restores all gap samples from a filtered drawer without requesting the server', async () => {
+    mount({ pregame: pregame({ data_health: storedHealth({ completeness: dataCoverage() }) }) });
+    await click('3 partial games'); await click('Show all data gaps');
+    expect(host.querySelector('[aria-label="Shared data findings"]').textContent).toContain('2026020002');
+    expect(mocks.get).not.toHaveBeenCalled();
+});
+it('shows the specific missing metric window and strength', async () => {
+    mount({ pregame: pregame({ data_health: storedHealth({ completeness: dataCoverage() }) }) });
+    await click('3 partial games');
+    expect(host.textContent).toContain('Player 101 · l10 · EV');
+    expect(host.textContent).toContain('Missing rows: ipp');
+});
+it('requires confirmation before rebuilding a single sampled game', async () => {
+    mount({ pregame: pregame({ counts_checked_at: '2026-11-26T16:00:00+00:00', data_health: storedHealth({ completeness: dataCoverage() }) }) });
+    await click('3 partial games'); await click('Rebuild this game · Sep2026');
+    expect(mocks.post).not.toHaveBeenCalled();
+    await click('Confirm rebuild 2026020001 · Sep2026');
+    expect(mocks.post).toHaveBeenCalledWith(`${base}/pregame/repair`, { data_game_id: 2026020001, data_source_id: 1, health_checked_at: '2026-11-26T16:00:00+00:00' }, expect.any(Object));
+});
+it('drops single game rebuild confirmation when the saved assessment changes', async () => {
+    mount({ pregame: pregame({ counts_checked_at: 'old', data_health: storedHealth({ completeness: dataCoverage() }) }) });
+    await click('3 partial games'); await click('Rebuild this game · Sep2026');
+    props.pregame = pregame({ counts_checked_at: 'new', data_health: storedHealth({ completeness: dataCoverage() }) }); await nextTick();
+    expect(button('Confirm rebuild 2026020001 · Sep2026')).toBeUndefined();
+});
+it('does not permit a single game context rebuild while the base run is active', async () => {
+    mount({ pregame: pregame({ counts_checked_at: 'now', run: { id: 12, status: 'running' }, data_health: storedHealth({ completeness: dataCoverage() }) }) });
+    await click('3 partial games');
+    expect(button('Rebuild this game · Sep2026').disabled).toBe(true);
+});
+it('retains the displayed data coverage through quiet activity updates', async () => {
+    mount({ pregame: pregame({ data_health: storedHealth({ completeness: dataCoverage() }) }) });
+    const value = host.querySelector('[data-health-complete]');
+    props.pregameActivity = { source_id: 1, worker_activity: activity([]) }; await nextTick();
+    expect(host.querySelector('[data-health-complete]')).toBe(value);
+    expect(value.textContent).toBe('95%');
+});
+it('keeps audit verification collapsed and independent through quiet data refreshes', async () => {
+    mount({ pregame: pregame({ data_health: storedHealth() }) });
+    const control = host.querySelector('[aria-controls="pregame-audit-verification"]');
+    expect(control.getAttribute('aria-expanded')).toBe('false');
+    control.click(); await nextTick();
+    expect(control.getAttribute('aria-expanded')).toBe('true');
+    props.pregame = pregame({ data_health: storedHealth({ complete_games: 0 }) }); await nextTick();
+    expect(control.getAttribute('aria-expanded')).toBe('true');
+    expect(host.querySelector('[data-health-complete]').textContent).toBe('95%');
+    expect(mocks.post).not.toHaveBeenCalled();
+});
+it('routes the main data gap action to findings instead of running a missing rows only legacy repair', async () => {
+    mount({ pregame: pregame({ data_health: storedHealth({ completeness: dataCoverage() }) }) });
+    await click('Review data gaps');
+    expect(host.querySelector('[aria-label="Shared data findings"]')).not.toBeNull();
+    expect(mocks.post).not.toHaveBeenCalled();
+    expect(host.querySelector('#sat-pregame-issues-panel').textContent).not.toContain('Repair Sep2026 source');
 });

@@ -832,16 +832,11 @@ use the affected source and total observed missing games, with a source-specific
 when there are no observed team gaps. Retain the existing repair process and its
 broader player/metric completeness checks.
 Shared Pregame health keeps data findings separate from source maintenance history.
-The header totals all source seasons and shows complete-through, latest saved
-completed-game context, explicit results-through evidence and incomplete/unverified
-dates independently. An unknown complete-through boundary must not claim earlier
-dates have no gaps. Missing source results-through markers remain unknown.
+The main action opens Review data gaps when actual incomplete data is detected; it must not blindly submit the older presence-only repair for new metric gaps. The header totals all source seasons and leads with Data complete: saved-data percentage and complete/eligible game counts. Show partial and missing game counts as controls opening their matching gap samples; Incomplete days opens all data gaps. Keep the newest completed-game context date unchanged. Saved-data complete-through, explicit results-through evidence and audit verification remain distinct. An unknown complete-through boundary must not claim earlier dates have no gaps. Missing source results-through markers remain unknown.
 View issues explains each shared-data reason with counts and bounded actual-game
 samples, Inspect facts and source-specific maintenance actions. Inspect facts
 retains source/cutoff and explicit historical season definitions. A supplemental
-season's issue must not enable a misleading Sep2026 repair action. Source actions
-reuse existing model controls without navigating away or modifying prediction
-selection. Shared worker totals deduplicate observed processes across sources;
+season's issue must not enable a misleading Sep2026 repair action. Source actions reuse existing model controls without navigating away or modifying prediction selection. A targeted context rebuild requires confirmation naming the game and source, shows missing window/strength/metric dimensions and explains raw historical sources must be repaired first. It submits only the displayed game/source and assessment identity; it never schedules the whole season. Shared worker totals deduplicate observed processes across sources;
 source allocations and claims remain labelled Sep2026.
 
 Use real date coverage cells and a claim-capacity ring. An unmeasured freshness
@@ -913,3 +908,10 @@ checkbox beside the section heading. Changes request page one and filtering is
 server-side before pagination. One game means one NHL game, not one date containing
 several games. Unknown discoveries remain visible until counts resolve. Hiding a
 run does not pause, cancel or delete it; active hidden work keeps status polling on.
+
+Saved-data completeness and audit verification use separate displays. Legacy audit
+flags must never supply or suppress the headline data percentage. Keep verification
+in a compact accessible disclosure with the standard caret, calm transition and
+reduced-motion support. Unassessed coverage stays unavailable. Explain legitimate
+empty history and zero exposure without treating them as missing games. Preserve
+rendered values, filter selection and disclosure state through quiet refresh.

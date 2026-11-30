@@ -23,6 +23,31 @@ class NhlPregameContextBuilder
 
     public const EVALUATION_BUCKET_VERSION = 1;
 
+    /** Describe persisted metric dimensions from the builder's own empty-window formulas, without reading results. */
+    public function storedMetricShape(bool $isPlayer, array $training): array
+    {
+        $empty = collect();
+        if ($isPlayer) {
+            $windows = $this->playerHistoryWindows($empty, 0, 'home', '00000000', $training);
+
+            return $this->metricSources([
+                'all' => array_map(fn (): array => $this->summaryMetrics($empty), $windows),
+                'strength' => collect(['EV', 'PP', 'PK'])->mapWithKeys(fn ($strength): array => [
+                    $strength => array_map(fn ($window): array => $this->strengthWindowMetrics($empty,
+                        in_array($window, ['train', 'venue_train', 'opponent_train'], true)), array_combine(array_keys($windows), array_keys($windows))),
+                ])->all(),
+            ], [], true);
+        }
+
+        return $this->metricSources($this->teamMetrics($empty, '00000000', $training), [
+            'opponent' => $this->headToHeadMetrics($empty, '00000000', $training),
+            'schedule' => array_fill_keys(['days_rest', 'opponent_days_rest', 'back_to_back', 'games_last_4_days',
+                'games_last_7_days', 'three_in_four', 'games_including_target_last_7_days', 'third_in_seven',
+                'fourth_in_seven', 'back_to_back_fourth_in_seven', 'days_on_road', 'travel_km_since_last_game',
+                'travel_mi_since_last_game', 'travel_km_last_7_days'], null),
+        ], false);
+    }
+
     /** Compute one owned area/page while preserving the canonical historical formulas and other areas. */
     public function buildAreaPage(NhlPregameContextRun $run, int $gameId, string $area, int $afterPlayerId = 0, ?Closure $isStopped = null): array
     {

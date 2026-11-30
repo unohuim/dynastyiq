@@ -169,6 +169,48 @@ beforeEach(function (): void {
         return $base;
     };
 
+
+    $this->completeDataGame = function (?NhlPregameContextRun $run = null, int $gameId = 2022020001, string $date = '2022-10-10'): NhlPregameContextRun {
+        if ($run === null) {
+            $run = ($this->sharedGame)($gameId, $date);
+        } else {
+            ($this->healthGame)($run, $gameId, $date);
+        }
+        foreach ([1, 2] as $teamId) {
+            $goalieId = 200 + $teamId;
+            \App\Models\Player::withoutEvents(fn () => \App\Models\Player::firstOrCreate(['nhl_id' => $goalieId],
+                ['first_name' => 'Goalie', 'last_name' => (string) $teamId, 'nhl_team_id' => $teamId, 'is_goalie' => true]));
+            DB::table('nhl_game_summaries')->insert(['nhl_game_id' => $gameId, 'nhl_team_id' => $teamId, 'nhl_player_id' => $goalieId, 'toi' => 3600]);
+            $row = (array) DB::table('nhl_player_game_pregame_contexts')->where('nhl_game_id', $gameId)->where('nhl_team_id', $teamId)->first();
+            unset($row['id']);
+            $row['nhl_player_id'] = $goalieId;
+            DB::table('nhl_player_game_pregame_contexts')->insert($row);
+        }
+        foreach (['team', 'player'] as $entity) {
+            $foreign = $entity.'_context_id';
+            $contexts = DB::table('nhl_'.$entity.'_game_pregame_contexts')->where('nhl_game_id', $gameId)->get();
+            DB::table('nhl_'.$entity.'_game_pregame_context_metrics')->whereIn($foreign, $contexts->pluck('id'))->delete();
+            $shape = app(NhlPregameContextBuilder::class)->storedMetricShape($entity === 'player', $this->pilot->train_season_ids);
+            foreach ($contexts as $context) {
+                $metrics = [];
+                foreach ($shape as $window => $strengths) {
+                    foreach ($strengths as $strength => $values) {
+                        foreach ($values as $key => $value) {
+                            $metrics[] = [$foreign => $context->id, 'metric_key' => $key, 'window_key' => $window,
+                                'strength' => $strength, 'measure_key' => 'value', 'value' => $value,
+                                'sample_games' => $values['games'] ?? null, 'exposure_seconds' => $values['toi_seconds'] ?? null];
+                        }
+                    }
+                }
+                foreach (array_chunk($metrics, 100) as $chunk) {
+                    DB::table('nhl_'.$entity.'_game_pregame_context_metrics')->insert($chunk);
+                }
+            }
+        }
+
+        return $run;
+    };
+
 });
 
 afterEach(function (): void {
@@ -878,15 +920,15 @@ it('queues a follow-up health audit after pilot maintenance settles', function (
     expect($this->production->fresh()->status)->toBe('complete');
 });
 
-it('checks only one hundred games per delivery and publishes no partial percentage', function (): void {
+it('checks only ten games per delivery and publishes no partial percentage', function (): void {
     for ($game = 1; $game <= 101; $game++) {
         ($this->repairGame)(2022021000 + $game, '20222023', '2022-10-10', false);
     }
     $workspace = app(NhlSatPregameWorkspace::class);
     expect($workspace->advanceHealthRefresh($this->pilot))->toBeFalse();
     expect($workspace->healthCache()->get($workspace->healthKey($this->pilot)))->toBeNull();
-    expect($workspace->healthCache()->get($workspace->healthKey($this->pilot).':checkpoint')['offset'])->toBe(100);
-    expect($workspace->advanceHealthRefresh($this->pilot))->toBeTrue();
+    expect($workspace->healthCache()->get($workspace->healthKey($this->pilot).':checkpoint')['offset'])->toBe(10);
+    ($this->publishHealth)();
     expect(data_get($workspace->healthCache()->get($workspace->healthKey($this->pilot)), 'data_health.eligible_games'))->toBe(101);
 });
 
@@ -898,7 +940,7 @@ it('restarts its bounded checkpoint if the historical population changes', funct
     expect($workspace->advanceHealthRefresh($this->pilot))->toBeFalse();
     ($this->repairGame)(2022022200, '20222023', '2022-10-10', false);
     expect($workspace->advanceHealthRefresh($this->pilot))->toBeFalse();
-    expect($workspace->healthCache()->get($workspace->healthKey($this->pilot).':checkpoint')['offset'])->toBe(100);
+    expect($workspace->healthCache()->get($workspace->healthKey($this->pilot).':checkpoint')['offset'])->toBe(10);
 });
 
 it('releases the worker delivery when another audit page remains', function (): void {
@@ -1078,4 +1120,191 @@ it('counts upcoming snapshots without adding them to completed game completeness
     DB::table('nhl_games')->update(['game_state' => 'FUT']);
     ($this->read)()->assertJsonPath('props.pregame.snapshots.teams', 2)
         ->assertJsonPath('props.pregame.data_health.eligible_games', 0);
+});
+
+it('measures saved data after a requested build without requiring legacy audit flags', function (): void {
+    $response = $this->actingAs($this->admin)->withHeader('X-DIQ-SAT-Workspace', '1')
+        ->postJson(route('admin.nhl-sat-models.context.build', $this->pilot))->assertAccepted();
+    $run = NhlPregameContextRun::findOrFail($response->json('progress.id'));
+    ($this->completeDataGame)($run);
+    $this->assertDatabaseHas('nhl_player_game_pregame_context_metrics', ['metric_key' => 'sat', 'window_key' => 'l5', 'strength' => 'EV', 'value' => 0]);
+    ($this->read)()->assertJsonPath('props.pregame.data_health.completeness.complete_pct', 100)
+        ->assertJsonPath('props.pregame.data_health.completeness.complete_games', 1)
+        ->assertJsonPath('props.pregame.data_health.confirmed_complete_pct', 0)
+        ->assertJsonPath('props.pregame.health', 'recorded');
+});
+
+it('partitions games into complete partial and missing without dropping any denominator', function (): void {
+    ($this->completeDataGame)();
+    ($this->sharedGame)(2022020002, '2022-10-11');
+    ($this->repairGame)(2022020003, '20222023', '2022-10-11', false);
+    ($this->read)()->assertJsonPath('props.pregame.data_health.completeness.complete_games', 1)
+        ->assertJsonPath('props.pregame.data_health.completeness.partial_games', 1)
+        ->assertJsonPath('props.pregame.data_health.completeness.missing_games', 1)
+        ->assertJsonPath('props.pregame.data_health.completeness.complete_pct', 33.3)
+        ->assertJsonPath('props.pregame.data_health.completeness.incomplete_days', 1);
+});
+
+it('requires every canonical metric key even when another unknown key preserves the row count', function (): void {
+    ($this->completeDataGame)();
+    DB::table('nhl_player_game_pregame_context_metrics')->where('metric_key', 'ipp')->where('window_key', 'l5')
+        ->where('strength', 'EV')->update(['metric_key' => 'unknown_field']);
+    $response = ($this->read)()->assertJsonPath('props.pregame.data_health.completeness.partial_games', 1);
+    expect($response->json('props.pregame.data_health.completeness.reasons.metric_rows.samples.0.details.0.missing_metrics'))->toContain('ipp');
+});
+
+it('requires every window and strength rather than one metric row per snapshot', function (string $window, string $strength): void {
+    ($this->completeDataGame)();
+    DB::table('nhl_player_game_pregame_context_metrics')->where('window_key', $window)->where('strength', $strength)->delete();
+    ($this->read)()->assertJsonPath('props.pregame.data_health.completeness.partial_games', 1)
+        ->assertJsonPath('props.pregame.data_health.completeness.reasons.metric_rows.games', 1);
+})->with([['l10', 'PP'], ['l20', 'PK'], ['train', 'EV'], ['opponent_l5', 'ALL']]);
+
+it('accepts zero prior games and undefined zero exposure rates', function (): void {
+    ($this->completeDataGame)();
+    ($this->read)()->assertJsonPath('props.pregame.data_health.completeness.complete_pct', 100)
+        ->assertJsonPath('props.pregame.data_health.completeness.reasons', []);
+});
+
+it('does not demand twenty appearances from a player with two usable recent appearances', function (): void {
+    ($this->completeDataGame)();
+    $rows = DB::table('nhl_player_game_pregame_context_metrics')->where('window_key', 'l20')->where('strength', 'PP');
+    (clone $rows)->where('metric_key', 'games')->update(['value' => 2]);
+    (clone $rows)->whereIn('metric_key', ['sat', 'sog', 'goals'])->update(['value' => 0]);
+    ($this->read)()->assertJsonPath('props.pregame.data_health.completeness.complete_pct', 100);
+});
+
+it('identifies recorded missing history separately from legitimate empty history', function (): void {
+    ($this->completeDataGame)();
+    DB::table('nhl_player_game_pregame_context_metrics')->where('metric_key', 'individual_missing_games')
+        ->where('window_key', 'l5')->where('strength', 'EV')->update(['value' => 1]);
+    ($this->read)()->assertJsonPath('props.pregame.data_health.completeness.partial_games', 1)
+        ->assertJsonPath('props.pregame.data_health.completeness.reasons.metric_values.samples.0.details.0.missing_history_games', 1);
+});
+
+it('counts missing rate values when a positive exposure makes the rate calculable', function (): void {
+    ($this->completeDataGame)();
+    $rows = DB::table('nhl_player_game_pregame_context_metrics')->where('window_key', 'l5')->where('strength', 'EV');
+    (clone $rows)->where('metric_key', 'games')->update(['value' => 1]);
+    (clone $rows)->where('metric_key', 'toi_seconds')->update(['value' => 600]);
+    (clone $rows)->whereIn('metric_key', ['sat', 'sog', 'goals'])->update(['value' => 0]);
+    $response = ($this->read)()->assertJsonPath('props.pregame.data_health.completeness.partial_games', 1);
+    expect($response->json('props.pregame.data_health.completeness.reasons.metric_values.samples.0.details.0.unavailable_metrics'))->toContain('sat_per_60');
+});
+
+it('requires participating goalies rather than accepting skater only summaries', function (): void {
+    ($this->completeDataGame)();
+    DB::table('nhl_game_summaries')->whereIn('nhl_player_id', [201, 202])->delete();
+    ($this->read)()->assertJsonPath('props.pregame.data_health.completeness.reasons.goalie_context.games', 1);
+});
+
+it('stops the data complete boundary at the first partial game independently of audit flags', function (): void {
+    ($this->completeDataGame)();
+    ($this->sharedGame)(2022020002, '2022-10-11');
+    ($this->completeDataGame)(gameId: 2022020003, date: '2022-10-12');
+    ($this->read)()->assertJsonPath('props.pregame.data_health.completeness.complete_through', '2022-10-10')
+        ->assertJsonPath('props.pregame.data_health.latest_context_date', '2022-10-12');
+});
+
+it('reports an empty completeness population as unavailable instead of zero', function (): void {
+    ($this->read)()->assertJsonPath('props.pregame.data_health.completeness.complete_pct', null)
+        ->assertJsonPath('props.pregame.data_health.completeness.eligible_games', 0);
+});
+
+it('uses matching supplemental metric keys without rewriting either source', function (): void {
+    ($this->completeDataGame)();
+    ($this->supplementGame)();
+    $ids = DB::table('nhl_player_game_pregame_contexts')->where('model_run_id', $this->pilot->id)->pluck('id');
+    DB::table('nhl_player_game_pregame_context_metrics')->whereIn('player_context_id', $ids)->where('metric_key', 'ipp')->where('window_key', 'l5')->delete();
+    ($this->read)()->assertJsonPath('props.pregame.data_health.completeness.complete_pct', 100);
+    expect(DB::table('nhl_player_game_pregame_context_metrics')->whereIn('player_context_id', $ids)->where('metric_key', 'ipp')->where('window_key', 'l5')->count())->toBe(0);
+});
+
+it('cannot patch required historical metrics with a differently defined supplemental Train', function (): void {
+    ($this->completeDataGame)();
+    ($this->supplementGame)();
+    $ids = DB::table('nhl_player_game_pregame_contexts')->where('model_run_id', $this->pilot->id)->pluck('id');
+    DB::table('nhl_player_game_pregame_context_metrics')->whereIn('player_context_id', $ids)->where('metric_key', 'ipp')->where('window_key', 'train')->delete();
+    ($this->read)()->assertJsonPath('props.pregame.data_health.completeness.partial_games', 1);
+});
+
+it('queues only the displayed incomplete game after explicit scoped repair and keeps other games untouched', function (): void {
+    ($this->sharedGame)();
+    ($this->completeDataGame)(gameId: 2022020002, date: '2022-10-11');
+    ($this->publishHealth)();
+    $payload = app(NhlSatPregameWorkspace::class)->payload();
+    $response = $this->actingAs($this->admin)->postJson('/admin/nhl-sat-models/pregame/repair', [
+        'data_game_id' => 2022020001, 'data_source_id' => $this->pilot->id, 'health_checked_at' => $payload['counts_checked_at'],
+    ])->assertAccepted();
+    $run = NhlPregameContextRun::findOrFail($response->json('progress.id'));
+    expect($run->options['game_ids'])->toBe([2022020001]);
+    expect($run->options['only_missing'])->toBeFalse();
+    $this->assertDatabaseHas('nhl_pregame_context_runs', ['id' => $run->id, 'model_run_id' => $this->pilot->id]);
+    $this->actingAs($this->admin)->getJson('/admin/nhl-sat-models/pregame/health')
+        ->assertJsonPath('data_health.completeness.partial_games', 1)
+        ->assertJsonPath('data_health.completeness.complete_games', 1);
+    Bus::assertDispatched(PrepareNhlPregameContextRunJob::class, fn ($job): bool => $job->runId === $run->id);
+});
+
+it('rejects unknown stale or mixed completeness repair scope', function (array $overrides, int $status): void {
+    ($this->sharedGame)();
+    ($this->publishHealth)();
+    $payload = app(NhlSatPregameWorkspace::class)->payload();
+    $this->actingAs($this->admin)->postJson('/admin/nhl-sat-models/pregame/repair', array_merge([
+        'data_game_id' => 2022020001, 'data_source_id' => $this->pilot->id, 'health_checked_at' => $payload['counts_checked_at'],
+    ], $overrides))->assertStatus($status);
+    Bus::assertNotDispatched(PrepareNhlPregameContextRunJob::class);
+})->with([[['data_game_id' => 999], 422], [['data_source_id' => 999], 422], [['health_checked_at' => 'old'], 409], [['area' => 'players'], 422]]);
+
+it('keeps a confirmed supplemental game rebuild in that sources prediction season and Train definition', function (): void {
+    ($this->completeDataGame)(gameId: 2026020001, date: '2026-10-10');
+    DB::table('nhl_games')->where('nhl_game_id', 2026020001)->update(['season_id' => '20262027']);
+    ($this->supplementGame)(2026020001);
+    DB::table('nhl_player_game_pregame_contexts')->where('model_run_id', $this->pilot->id)->delete();
+    DB::table('nhl_team_game_pregame_contexts')->where('model_run_id', $this->pilot->id)->delete();
+    DB::table('nhl_player_game_pregame_context_metrics')->where('metric_key', 'ipp')->delete();
+    ($this->publishHealth)();
+    $payload = app(NhlSatPregameWorkspace::class)->payload();
+    $response = $this->actingAs($this->admin)->postJson('/admin/nhl-sat-models/pregame/repair', [
+        'data_game_id' => 2026020001, 'data_source_id' => $this->production->id, 'health_checked_at' => $payload['counts_checked_at'],
+    ])->assertAccepted();
+    $run = NhlPregameContextRun::findOrFail($response->json('progress.id'));
+    expect($run->model_run_id)->toBe($this->production->id);
+    expect($run->season_ids)->toBe(['20262027']);
+    expect($run->options['train_season_ids'])->toBe(['20252026']);
+    expect(DB::table('nhl_team_game_pregame_contexts')->where('model_run_id', $this->pilot->id)->count())->toBe(0);
+});
+
+it('preserves active source admission and never cancels a run to perform a completeness repair', function (): void {
+    ($this->sharedGame)();
+    ($this->publishHealth)();
+    $payload = app(NhlSatPregameWorkspace::class)->payload();
+    $active = ($this->build)(['status' => 'running', 'season_ids' => ['20222023']]);
+    $this->actingAs($this->admin)->postJson('/admin/nhl-sat-models/pregame/repair', [
+        'data_game_id' => 2022020001, 'data_source_id' => $this->pilot->id, 'health_checked_at' => $payload['counts_checked_at'],
+    ])->assertUnprocessable();
+    expect($active->fresh()->status)->toBe('running');
+    Bus::assertNotDispatched(PrepareNhlPregameContextRunJob::class);
+});
+
+it('flags missing travel and rest values when stored prior game history exists', function (): void {
+    ($this->completeDataGame)();
+    $rows = DB::table('nhl_team_game_pregame_context_metrics')->where('window_key', 'l20');
+    (clone $rows)->whereIn('metric_key', ['wins', 'win_pct', 'goals_for', 'goals_against', 'goals_for_per_game', 'goals_against_per_game',
+        'sat_for', 'sat_against', 'sat_for_per_game', 'sat_against_per_game', 'sog_for', 'sog_against'])->update(['value' => 0]);
+    (clone $rows)->where('metric_key', 'games')->update(['value' => 1]);
+    $response = ($this->read)()->assertJsonPath('props.pregame.data_health.completeness.partial_games', 1);
+    expect($response->json('props.pregame.data_health.completeness.reasons.metric_values.samples.0.details.0.unavailable_metrics'))->toContain('travel_km_since_last_game');
+});
+
+it('does not mark a finished game incomplete for extra unused anticipated player rows', function (): void {
+    ($this->completeDataGame)();
+    $row = (array) DB::table('nhl_player_game_pregame_contexts')->first();
+    unset($row['id']);
+    \App\Models\Player::withoutEvents(fn () => \App\Models\Player::create(['nhl_id' => 999, 'first_name' => 'Unused', 'last_name' => 'Player', 'is_goalie' => false]));
+    $row['nhl_player_id'] = 999;
+    $row['participant_source'] = 'anticipated_lineup';
+    DB::table('nhl_player_game_pregame_contexts')->insert($row);
+    ($this->read)()->assertJsonPath('props.pregame.data_health.completeness.complete_pct', 100)
+        ->assertJsonPath('props.pregame.health', 'recorded');
 });

@@ -1,5 +1,12 @@
 # Architecture Inventory
 
+Pregame health now measures saved-data coverage independently of audit verification.
+The builder supplies required metric dimensions; bounded worker audits check rows,
+participants and calculable values without loading full metric payloads. The panel
+shows complete/partial/missing game counts and scoped, confirmed context rebuilds
+for displayed findings. Authority: `admin/NhlSatWorkspace.yaml` and
+`stats/NhlPregameContextEvidence.yaml`.
+
 Shared Pregame now reads Sep2026 base facts plus explicitly named sat_v2
 supplemental facts by entity/game/cutoff. Health spans source seasons rather than
 Train/Test roles; inspection retains original parent/source IDs and historical

@@ -22,7 +22,7 @@ class NhlSatPregameWorkspace
     /** Invalidate the shared summary when either explicit source definition changes. */
     public function healthKey(NhlModelRun $pilot): string
     {
-        return 'sat-pregame-health:v3:'.$pilot->id.':'.sha1(json_encode([
+        return 'sat-pregame-health:v4:'.$pilot->id.':'.sha1(json_encode([
             array_map(fn ($source): array => [(int) $source->id, $source->train_season_ids, $this->sourceSeasons($source)], $this->sources($pilot)),
             NhlPregameContextBuilder::VERSION,
             NhlPregameSourceRepairs::AUDIT_VERSION,
@@ -418,8 +418,9 @@ class NhlSatPregameWorkspace
                 'note' => $key === 'goalies' ? 'No separate goalie processing pool or verified goalie coverage count is recorded.'
                     : ($stage === 'context' ? 'Shares context claims with the other context workstreams; do not add these counts together.' : 'League references are prepared before each context date.')];
         }
-        $health = (int) $facts['data_health']['incomplete_games'] > 0 ? 'attention'
-            : ((int) $facts['data_health']['unverified_games'] > 0 || $facts['teams'] === 0 ? 'incomplete' : 'recorded');
+        $data = $facts['data_health']['completeness'];
+        $health = $data['partial_games'] + $data['missing_games'] > 0 ? 'attention'
+            : ($data['eligible_games'] === 0 ? 'incomplete' : 'recorded');
         $history = NhlPregameContextRun::query()->where('model_run_id', $pilot->id)->orderByDesc('id')->limit(10)->get()
             ->map(fn ($item) => $this->progress($item));
 
@@ -548,6 +549,125 @@ class NhlSatPregameWorkspace
         return $preferred;
     }
 
+    /** Measure required stored rows with compact SQL masks, never hydrating an entire game's metric table. */
+    private function metricCompleteness(string $entity, \Illuminate\Support\Collection $rows, \Illuminate\Support\Collection $selected, NhlModelRun $primary, array $sources, array $shapes): array
+    {
+        if ($selected->isEmpty()) {
+            return ['missing_rows' => 0, 'unavailable_values' => 0, 'issues' => []];
+        }
+        $bits = [];
+        foreach ($shapes as $shape) {
+            foreach ($shape as $strengths) {
+                foreach ($strengths as $values) {
+                    foreach (array_keys($values) as $key) {
+                        if (! isset($bits[$key])) {
+                            if (count($bits) >= 62) {
+                                throw new \RuntimeException('Pregame metric coverage exceeds its bounded integer schema.');
+                            }
+                            $bits[$key] = 1 << count($bits);
+                        }
+                    }
+                }
+            }
+        }
+        $case = 'CASE metric_key';
+        $bindings = [];
+        foreach ($bits as $key => $bit) {
+            $case .= ' WHEN ? THEN '.$bit;
+            $bindings[] = $key;
+        }
+        $case .= ' ELSE 0 END';
+        $foreign = $entity === 'player' ? 'player_context_id' : 'team_context_id';
+        $metadata = ['games', 'toi_seconds', 'individual_missing_games', 'sog', 'corsi_for', 'corsi_against', 'sog_for', 'sog_against',
+            'days_rest', 'games_last_7_days'];
+        $query = DB::table('nhl_'.$entity.'_game_pregame_context_metrics')->whereIn($foreign, $rows->pluck('id'))
+            ->where('measure_key', 'value')->select([$foreign, 'window_key', 'strength'])
+            ->selectRaw('SUM('.$case.') AS present_mask', $bindings)
+            ->selectRaw('SUM(CASE WHEN value IS NULL THEN '.$case.' ELSE 0 END) AS null_mask', $bindings)
+            ->groupBy($foreign, 'window_key', 'strength');
+        foreach ($metadata as $key) {
+            $query->selectRaw('MAX(CASE WHEN metric_key = ? THEN value END) AS '.$key, [$key]);
+        }
+        $parents = $rows->keyBy('id');
+        $definitions = collect($sources)->mapWithKeys(fn ($source): array => [(int) $source->id =>
+            implode(',', collect($source->train_season_ids ?? [])->map('strval')->unique()->sort()->all())]);
+        $identity = fn ($row): string => implode('|', [$row->nhl_game_id, $row->nhl_team_id,
+            $entity === 'player' ? $row->nhl_player_id : '', $this->cutoffKey($row)]);
+        $definition = fn ($window, $row): string => in_array($window, ['train', 'venue_train', 'opponent_train'], true)
+            ? $definitions->get($row->model_run_id, '') : 'rolling';
+        $groups = [];
+        $records = $query->get()->sortBy(fn ($metric): int => (int) $parents[$metric->{$foreign}]->model_run_id === (int) $primary->id ? 0 : 1);
+        foreach ($records as $metric) {
+            $parent = $parents[$metric->{$foreign}];
+            $key = $identity($parent).'|'.$metric->window_key.'|'.$metric->strength.'|'.$definition($metric->window_key, $parent);
+            $group = $groups[$key] ?? ['present' => 0, 'nonnull' => 0, 'values' => []];
+            $group['present'] |= (int) $metric->present_mask;
+            $group['nonnull'] |= (int) $metric->present_mask & ~((int) $metric->null_mask);
+            foreach ($metadata as $name) {
+                // A numeric base value, including zero, takes precedence over the supplement.
+                $group['values'][$name] ??= $metric->{$name};
+            }
+            $groups[$key] = $group;
+        }
+        $issues = [];
+        $missingRows = 0;
+        $unavailable = 0;
+        foreach ($selected as $parent) {
+            foreach ($shapes[$parent->model_run_id] as $window => $strengths) {
+                foreach ($strengths as $strength => $values) {
+                    $group = $groups[$identity($parent).'|'.$window.'|'.$strength.'|'.$definition($window, $parent)]
+                        ?? ['present' => 0, 'nonnull' => 0, 'values' => []];
+                    $expected = array_sum(array_intersect_key($bits, $values));
+                    $missing = $expected & ~$group['present'];
+                    $data = $group['values'];
+                    $requiredValues = $bits['games'] ?? 0;
+                    if (($data['games'] ?? 0) > 0) {
+                        $counts = ['games', 'toi_seconds', 'sat', 'sog', 'goals', 'assists', 'points', 'individual_missing_games',
+                            'usable_games', 'corsi_for', 'corsi_against', 'wins', 'goals_for', 'goals_against', 'sat_for', 'sat_against', 'sog_for', 'sog_against',
+                            'win_pct', 'goals_for_per_game', 'goals_against_per_game', 'sat_for_per_game', 'sat_against_per_game'];
+                        $requiredValues |= array_sum(array_intersect_key($bits, array_flip($counts), $values));
+                        if (($data['toi_seconds'] ?? 0) > 0) {
+                            $requiredValues |= array_sum(array_intersect_key($bits,
+                                array_flip(['sat_per_60', 'sog_per_60', 'goals_per_60', 'corsi_for_per_60', 'corsi_against_per_60']), $values));
+                        }
+                        if (($data['sog'] ?? $data['sog_for'] ?? 0) > 0) {
+                            $requiredValues |= $bits['shooting_pct'] ?? 0;
+                        }
+                        if (($data['corsi_for'] ?? 0) + ($data['corsi_against'] ?? 0) > 0) {
+                            $requiredValues |= $bits['corsi_pct'] ?? 0;
+                        }
+                    }
+                    if ($window === 'pregame') {
+                        $requiredValues = 0;
+                        $history = $groups[$identity($parent).'|l20|ALL|rolling']['values']['games'] ?? 0;
+                        if ($history > 0) {
+                            $requiredValues |= array_sum(array_intersect_key($bits,
+                                array_flip(['days_rest', 'travel_km_since_last_game', 'travel_mi_since_last_game'])));
+                        }
+                        if ($history > ($data['games_last_7_days'] ?? 0)) {
+                            $requiredValues |= $bits['travel_km_last_7_days'] ?? 0;
+                        }
+                    }
+                    $nulls = $requiredValues & $expected & ~$group['nonnull'] & $group['present'];
+                    $historyGap = ($data['individual_missing_games'] ?? 0) > 0;
+                    $missingRows += substr_count(decbin($missing), '1');
+                    $unavailable += substr_count(decbin($nulls), '1') + (int) $historyGap;
+                    if (($missing !== 0 || $nulls !== 0 || $historyGap) && count($issues) < 6) {
+                        $issues[] = ['entity' => $entity, 'team_id' => (int) $parent->nhl_team_id,
+                            'source_model_id' => (int) $parent->model_run_id,
+                            'player_id' => $entity === 'player' ? (int) $parent->nhl_player_id : null,
+                            'window' => $window, 'strength' => $strength,
+                            'missing_metrics' => array_keys(array_filter($bits, fn ($bit): bool => ($missing & $bit) !== 0)),
+                            'unavailable_metrics' => array_keys(array_filter($bits, fn ($bit): bool => ($nulls & $bit) !== 0)),
+                            'missing_history_games' => (int) ($data['individual_missing_games'] ?? 0)];
+                    }
+                }
+            }
+        }
+
+        return ['missing_rows' => $missingRows, 'unavailable_values' => $unavailable, 'issues' => $issues];
+    }
+
     /** Audit the combined inventory in bounded pages; source roles never partition factual coverage. */
     private function dataHealthPage(NhlModelRun $pilot, array $checkpoint): array
     {
@@ -566,9 +686,19 @@ class NhlSatPregameWorkspace
         $dates = $checkpoint['dates'] ?? [];
         $totals = $checkpoint['totals'] ?? ['complete' => 0, 'incomplete' => 0, 'unverified' => 0];
         $reasons = $checkpoint['reasons'] ?? [];
+        $dataTotals = $checkpoint['data_totals'] ?? ['complete' => 0, 'partial' => 0, 'missing' => 0];
+        $dataDates = $checkpoint['data_dates'] ?? [];
+        $dataReasons = $checkpoint['data_reasons'] ?? [];
+        $shapes = [];
+        foreach (['team', 'player'] as $entity) {
+            foreach ($sources as $source) {
+                $shapes[$entity][$source->id] = app(NhlPregameContextBuilder::class)
+                    ->storedMetricShape($entity === 'player', $source->train_season_ids ?? []);
+            }
+        }
         $latestContext = $checkpoint['latest_context'] ?? null;
         $offset = (int) ($checkpoint['offset'] ?? 0);
-        $batch = $games->slice($offset, 100);
+        $batch = $games->slice($offset, 10);
         $ids = $batch->pluck('nhl_game_id');
         $raw = [];
         foreach (['team', 'player'] as $entity) {
@@ -578,8 +708,9 @@ class NhlSatPregameWorkspace
         }
         $teams = $this->withMetricPresence($raw['team'], 'team', $pilot, $sources)->groupBy('nhl_game_id');
         $players = $this->withMetricPresence($raw['player'], 'player', $pilot, $sources)->groupBy('nhl_game_id');
-        $summaries = DB::table('nhl_game_summaries')->whereIn('nhl_game_id', $ids)->where('toi', '>', 0)
-            ->get(['nhl_game_id', 'nhl_team_id', 'nhl_player_id'])->groupBy('nhl_game_id');
+        $summaries = DB::table('nhl_game_summaries as summary')->leftJoin('players as player', 'player.nhl_id', '=', 'summary.nhl_player_id')
+            ->whereIn('summary.nhl_game_id', $ids)->where('summary.toi', '>', 0)
+            ->get(['summary.nhl_game_id', 'summary.nhl_team_id', 'summary.nhl_player_id', 'player.is_goalie'])->groupBy('nhl_game_id');
         $ownerIds = $raw['team']->pluck('run_id')->merge($raw['player']->pluck('run_id'))->filter()->unique();
         $latestIds = DB::table('nhl_pregame_context_run_games as candidate')->join('nhl_pregame_context_runs as source_run', 'source_run.id', '=', 'candidate.run_id')
             ->whereIn('source_run.model_run_id', $sourceIds)->whereIn('candidate.nhl_game_id', $ids)
@@ -608,6 +739,55 @@ class NhlSatPregameWorkspace
                 || $expected->contains(fn ($summary): bool => ! $playerRows->contains(fn ($row): bool => $row->nhl_player_id === $summary->nhl_player_id && $row->nhl_team_id === $summary->nhl_team_id));
             $selected = $teamRows->values()->merge($playerRows->values());
             $missingMetrics = $selected->contains(fn ($row): bool => ! $row->has_metrics);
+            $gaps = [];
+            if (! $hasTeams) {
+                $gaps['team_context'] = [];
+            }
+            if ($missingPlayers) {
+                $gaps['player_context'] = [];
+            }
+            foreach ([$game->home_team_id, $game->away_team_id] as $teamId) {
+                $goalies = $expected->filter(fn ($row): bool => $row->nhl_team_id === $teamId && (bool) $row->is_goalie);
+                if ($goalies->isEmpty() || $goalies->contains(fn ($goalie): bool => ! $playerRows->contains('nhl_player_id', $goalie->nhl_player_id))) {
+                    $gaps['goalie_context'] = [];
+                }
+            }
+            $participantKeys = $expected->map(fn ($row): string => $row->nhl_team_id.'|'.$row->nhl_player_id)->flip();
+            $requiredPlayerRows = $playerRows->filter(fn ($row): bool => $participantKeys->has($row->nhl_team_id.'|'.$row->nhl_player_id));
+            foreach (['team' => $teamRows, 'player' => $requiredPlayerRows] as $entity => $selectedRows) {
+                $availableRows = $raw[$entity]->where('nhl_game_id', $id)
+                    ->filter(fn ($row): bool => $this->cutoffKey($row) === $cutoff);
+                $coverage = $this->metricCompleteness($entity, $availableRows, $selectedRows, $pilot, $sources, $shapes[$entity]);
+                if ($coverage['missing_rows'] > 0) {
+                    $gaps['metric_rows'] = array_merge($gaps['metric_rows'] ?? [], $coverage['issues']);
+                }
+                if ($coverage['unavailable_values'] > 0) {
+                    $gaps['metric_values'] = array_merge($gaps['metric_values'] ?? [], $coverage['issues']);
+                }
+            }
+            $hasAnySnapshot = $raw['team']->contains('nhl_game_id', $id) || $raw['player']->contains('nhl_game_id', $id);
+            $dataState = ! $hasAnySnapshot ? 'missing' : ($gaps === [] ? 'complete' : 'partial');
+            $dataTotals[$dataState]++;
+            $dataDates[$game->game_date] ??= ['complete' => 0, 'partial' => 0, 'missing' => 0];
+            $dataDates[$game->game_date][$dataState]++;
+            $repairSources = collect($sources)->filter(fn ($source): bool => in_array((string) $game->season_id, $this->sourceSeasons($source), true)
+                || $selected->contains('model_run_id', $source->id))->pluck('id');
+            foreach ($gaps as $reason => $details) {
+                $dataReasons[$reason] ??= ['games' => 0, 'samples' => []];
+                $dataReasons[$reason]['games']++;
+                if (collect($dataReasons[$reason]['samples'])->where('status', $dataState)->count() < 10) {
+                    $ownersForReason = collect($details)->pluck('source_model_id')->filter()->unique();
+                    if ($ownersForReason->isEmpty()) {
+                        $ownersForReason = $selected->pluck('model_run_id')->unique();
+                    }
+                    if ($ownersForReason->isEmpty()) {
+                        $ownersForReason = $repairSources->take(1);
+                    }
+                    $dataReasons[$reason]['samples'][] = ['game_id' => $id, 'date' => $game->game_date,
+                        'status' => $dataState, 'source_model_ids' => $ownersForReason->values()->all(),
+                        'details' => array_slice($details, 0, 6)];
+                }
+            }
             $owners = $selected->pluck('run_id')->merge($selected->pluck('metric_run_id'))->filter()->unique();
             $contributing = $selected->pluck('model_run_id')->merge($selected->pluck('metric_source_id'))->filter()->unique();
             $checks = $work->get($id, collect());
@@ -664,10 +844,11 @@ class NhlSatPregameWorkspace
             $dates[$game->game_date] ??= ['complete' => 0, 'incomplete' => 0, 'unverified' => 0];
             $dates[$game->game_date][$state]++;
         }
-        $nextOffset = min($games->count(), $offset + 100);
+        $nextOffset = min($games->count(), $offset + 10);
         if ($nextOffset < $games->count()) {
             return ['complete' => false, 'checkpoint' => ['population' => $population, 'offset' => $nextOffset,
-                'dates' => $dates, 'totals' => $totals, 'reasons' => $reasons, 'latest_context' => $latestContext]];
+                'dates' => $dates, 'totals' => $totals, 'reasons' => $reasons, 'latest_context' => $latestContext,
+                'data_totals' => $dataTotals, 'data_dates' => $dataDates, 'data_reasons' => $dataReasons]];
         }
         $through = null;
         foreach ($dates as $date => $counts) {
@@ -676,7 +857,19 @@ class NhlSatPregameWorkspace
             }
             $through = $date;
         }
+        $dataThrough = null;
+        foreach ($dataDates as $date => $counts) {
+            if ($counts['partial'] > 0 || $counts['missing'] > 0) {
+                break;
+            }
+            $dataThrough = $date;
+        }
         return ['complete' => true, 'health' => ['scope' => 'Shared Pregame facts · completed regular-season games',
+            'completeness' => ['complete_games' => $dataTotals['complete'], 'partial_games' => $dataTotals['partial'],
+                'missing_games' => $dataTotals['missing'], 'eligible_games' => $games->count(),
+                'complete_pct' => $games->isEmpty() ? null : floor(1000 * $dataTotals['complete'] / $games->count()) / 10,
+                'incomplete_days' => collect($dataDates)->filter(fn ($counts): bool => $counts['partial'] + $counts['missing'] > 0)->count(),
+                'complete_through' => $dataThrough, 'reasons' => $dataReasons],
             'eligible_games' => $games->count(), 'complete_games' => $totals['complete'], 'incomplete_games' => $totals['incomplete'], 'unverified_games' => $totals['unverified'],
             'fully_complete_pct' => $games->isEmpty() || $totals['unverified'] > 0 ? null : round(100 * $totals['complete'] / $games->count(), 1),
             'confirmed_complete_pct' => $games->isEmpty() ? null : round(100 * $totals['complete'] / $games->count(), 1),
@@ -685,6 +878,20 @@ class NhlSatPregameWorkspace
             'incomplete_days' => collect($dates)->filter(fn ($counts): bool => $counts['incomplete'] > 0)->count(),
             'unverified_days' => collect($dates)->filter(fn ($counts): bool => $counts['unverified'] > 0 && $counts['incomplete'] === 0)->count(),
             'total_days' => count($dates), 'reasons' => $reasons, 'checked_at' => now()->toIso8601String()]];
+    }
+
+    /** Admit a targeted context rebuild only for a game/source in the displayed saved completeness findings. */
+    public function completenessRepairSource(int $gameId, int $sourceId, string $checkedAt): NhlModelRun
+    {
+        $payload = $this->payload();
+        abort_unless(($payload['counts_checked_at'] ?? null) === $checkedAt, 409, 'The health assessment changed. Refresh the findings before rebuilding.');
+        $samples = collect(data_get($payload, 'data_health.completeness.reasons', []))->flatMap(fn ($reason) => $reason['samples']);
+        abort_unless($samples->contains(fn ($sample): bool => (int) $sample['game_id'] === $gameId
+            && in_array($sourceId, $sample['source_model_ids'], true)), 422, 'Choose an affected game and source from the displayed completeness findings.');
+        $pilot = $this->pilot();
+        abort_unless($pilot !== null && in_array($sourceId, $this->sourceIds($pilot), true), 409, 'The Pregame sources changed. Refresh the findings.');
+
+        return NhlModelRun::findOrFail($sourceId);
     }
 
     /** Read a bounded per-game fact union, retaining source parents and explicit window definitions. */

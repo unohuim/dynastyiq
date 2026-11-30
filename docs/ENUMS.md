@@ -4,7 +4,7 @@
 
 - `health_snapshot.available` describes a published full audit, independently of maintenance and actual completeness. `status` values are `pending`, `queued`, `building`, `available`, `failed`. A retained available summary can coexist with a queued/building/failed replacement. `checked_at` is the published assessment time; refresh reads never advance it. `message` is a safe initial-preparation failure explanation and `refresh_url` is an explicit super-admin action.
 - `pregameActivity.source_id` binds live `run`, worker, task, automation and allocation metadata to the same historical pilot as the cached summary. It never replaces statistical health. Live-only unavailable detail counts remain null rather than triggering a historical/source-repair scan.
-- Health summary cache identity version `v3` includes both explicit source IDs and season definitions, context version and source-audit version. Internal checkpoints hold population/source-generation identity, offset and accumulated evidence; they are not public completeness percentages. Partial audits never replace published health.
+- Health summary cache identity version `v4` includes both explicit source IDs and season definitions, context version and source-audit version. Internal checkpoints hold population/source-generation identity, offset and accumulated evidence; they are not public completeness percentages. Partial audits never replace published health.
 
 ## Vue leagues workspace
 
@@ -59,12 +59,21 @@
 
 ### Shared Pregame inventory and inspection
 
-- Health cache identity `sat-pregame-health:v3` includes both explicit source IDs, historical season definitions, source seasons, context version and source-audit version. Existing shared cache/checkpoint publication remains unchanged.
+- Health cache identity `sat-pregame-health:v4` includes both explicit source IDs, historical season definitions, source seasons, context version and source-audit version. Existing shared cache/checkpoint publication remains unchanged.
 - `inventory`: `label` = `Shared Pregame facts`, `primary_source_id`, `read_only_union=true`, `latest_saved_date` and `sources`. Source `role` is `base` or `supplement`; `available` records resolution; `team_snapshots` and `player_snapshots` count contributed deduplicated snapshot identities, not individual supplemented metric fields. Unknown counts remain null.
 - `inventory_activity` contains source ID/name plus the existing worker activity contract per source. Allocations, run controls, legacy claims and repairs remain Sep2026-owned unless an explicit source's existing model actions are selected.
 - `data_health.scope` = `Shared Pregame facts · completed regular-season games`. `reasons` maps `team_context`, `player_context`, `metric_presence`, `source_warning`, `verification`, `source_outdated` to `games` and at most ten `samples` (`game_id`, `date`, `source_model_ids`). A game may have multiple reasons. Sample limits do not change total counts.
 - Inspector `source_model_id` retains the base ID for compatibility; `source_models` lists explicit source identities; each returned context retains its original `model_run_id`. Each metric adds `source_model_id`, `source_cutoff_at`, `window_definition_key`, `window_season_ids` while retaining its actual parent foreign key. Historical window definition keys identify sorted season sets; rolling windows use `rolling` and null season IDs. Different cutoffs remain separate; null cutoffs never merge across sources.
 - Inspector precedence is non-null base, then non-null supplement, then available null. Base zero is valid. Differently defined historical periods remain separate. An individual supplemented row does not certify full-window completeness.
+
+
+### Saved-data completeness
+
+- `data_health.completeness` reports `eligible_games`, `complete_games`, `partial_games`, `missing_games`, `complete_pct`, `incomplete_days`, `complete_through` and `reasons`. The three game counts partition completed regular-season games. `complete_pct` is complete divided by eligible, rounded down to one decimal so an incomplete inventory never displays 100%; an empty population remains null. A partial game has saved context but lacks required data; a missing game has no current-version team or player snapshot in either source.
+- Completeness reasons are `team_context`, `player_context`, `goalie_context`, `metric_rows`, `metric_values`. Each contains affected `games` and at most ten samples per `partial`/`missing` status. Samples retain game/date/source IDs and up to six metric detail entries (entity, team/player/source ID, window, strength, missing metric keys, unavailable metric keys, missing historical-game count). One game may appear under multiple causes.
+- Required dimensions match `NhlPregameContextBuilder::storedMetricShape()`, including schedule rows. A legitimate null from no history or zero denominator is not a missing row. Schedule nulls remain legitimate without prior history; when prior games provide a rest/distance basis, missing rest or travel values are data gaps. Presence does not certify source quality. Recorded missing-history counts and null calculable counts/rates prevent data-complete status. Audit metadata remains separate in the existing `data_health` fields; it cannot lower `completeness.complete_pct`.
+- Health-summary audit deliveries assess at most ten games and keep both completeness and verification accumulators in their existing cache checkpoint. No partial summary is published.
+- POST workspace repair accepts an exclusive completeness scope: `data_game_id`, `data_source_id`, `health_checked_at`. They must match a displayed cached finding and current source. Trigger `manual_completeness_repair` schedules exactly that completed game's source-owned context with `only_missing=false`, current context version and source Train definition. Existing per-source admission and cancellation fences remain unchanged. This does not automatically import missing historical sources or change other games.
 
 ## Pregame comparison progress
 
