@@ -36,7 +36,7 @@ beforeEach(function (): void {
     $this->withoutVite();
     Bus::fake();
     Http::preventStrayRequests();
-    config(['cache.default' => 'array', 'nhl-pregame.workspace_model_name' => 'Sep2026']);
+    config(['cache.default' => 'array', 'nhl-pregame.health_cache_store' => 'array', 'nhl-pregame.workspace_model_name' => 'Sep2026']);
     $this->mock(\App\Services\PlatformState::class)->shouldReceive('seeded')->andReturn(true);
     $this->pilot = NhlModelRun::create(['run_key' => 'activity-pilot', 'name' => 'Sep2026', 'model_family' => 'sat',
         'workflow_stage' => 'training', 'status' => 'complete', 'train_season_ids' => ['20242025'], 'target_season_id' => '20252026']);
@@ -323,9 +323,9 @@ it('observes real provider lifecycle registration and serves the same execution 
     Event::dispatch(new JobProcessing('redis', $job));
     expect(($this->snapshot)()['workers'])->toHaveCount(1);
     $this->actingAs($admin)->withHeaders(['X-Inertia' => 'true', 'X-Inertia-Partial-Component' => 'Admin/SatModels/Index',
-        'X-Inertia-Partial-Data' => 'pregame'])->get('/admin/nhl-sat-models')->assertOk()
-        ->assertJsonPath('props.pregame.worker_activity.workers.0.pid', 42)
-        ->assertJsonPath('props.pregame.worker_activity.workers.0.task', 'Preparing game selection');
+        'X-Inertia-Partial-Data' => 'pregameActivity'])->get('/admin/nhl-sat-models')->assertOk()
+        ->assertJsonPath('props.pregameActivity.worker_activity.workers.0.pid', 42)
+        ->assertJsonPath('props.pregameActivity.worker_activity.workers.0.task', 'Preparing game selection');
     Event::dispatch(new JobProcessed('redis', $job));
     expect(($this->snapshot)()['workers'])->toBe([]);
     Bus::assertNothingDispatched();
@@ -402,8 +402,8 @@ it('serves committed date progress for an observed execution through authorized 
     expect(($this->snapshot)()['workers'])->toHaveCount(1);
     $this->assertDatabaseHas('nhl_pregame_context_run_days', ['id' => $this->day, 'game_count' => 5, 'completed_games' => 3]);
     $this->actingAs($admin)->withHeaders(['X-Inertia' => 'true', 'X-Inertia-Partial-Component' => 'Admin/SatModels/Index',
-        'X-Inertia-Partial-Data' => 'pregame'])->get('/admin/nhl-sat-models')->assertOk()
-        ->assertJsonPath('props.pregame.worker_activity.workers.0.pool', 'context')
-        ->assertJsonPath('props.pregame.worker_activity.workers.0.work_progress.percent', 60);
+        'X-Inertia-Partial-Data' => 'pregameActivity'])->get('/admin/nhl-sat-models')->assertOk()
+        ->assertJsonPath('props.pregameActivity.worker_activity.workers.0.pool', 'context')
+        ->assertJsonPath('props.pregameActivity.worker_activity.workers.0.work_progress.percent', 60);
     Bus::assertNothingDispatched();
 });

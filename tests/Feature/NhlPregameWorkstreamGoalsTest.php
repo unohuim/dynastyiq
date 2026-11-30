@@ -23,7 +23,7 @@ beforeEach(function (): void {
     $this->withoutVite();
     Bus::fake();
     Http::preventStrayRequests();
-    config(['cache.default' => 'array', 'cache.stores.redis.driver' => 'array', 'nhl-pregame.workspace_model_name' => 'Sep2026']);
+    config(['cache.default' => 'array', 'cache.stores.redis.driver' => 'array', 'nhl-pregame.health_cache_store' => 'array', 'nhl-pregame.workspace_model_name' => 'Sep2026']);
     Cache::flush();
     $this->mock(\App\Services\PlatformState::class)->shouldReceive('seeded')->andReturn(true);
     $this->mock(\App\Services\NhlSeasonGameEvaluation::class)->shouldReceive('readiness')->andReturn(['ready' => false, 'reasons' => []]);
@@ -62,8 +62,20 @@ beforeEach(function (): void {
     };
     $this->task = fn (string $area) => DB::table('nhl_pregame_workstream_tasks as t')
         ->join('nhl_pregame_workstream_goals as g', 'g.id', '=', 't.goal_id')->where('g.area', $area)->orderByDesc('t.id')->first('t.*');
-    $this->read = fn () => $this->actingAs($this->admin)->withHeaders(['X-Inertia' => 'true',
-        'X-Inertia-Partial-Component' => 'Admin/SatModels/Index', 'X-Inertia-Partial-Data' => 'pregame'])->get('/admin/nhl-sat-models');
+    $this->read = function () {
+        // Simulate the worker's published evidence before inspecting the read-only HTTP surface.
+        $workspace = app(\App\Services\NhlSatPregameWorkspace::class);
+        $pilot = $workspace->pilot();
+        if ($pilot !== null) {
+            $published = false;
+            for ($page = 0; $page < 100 && ! $published; $page++) {
+                $published = $workspace->advanceHealthRefresh($pilot);
+            }
+            expect($published)->toBeTrue();
+        }
+        return $this->actingAs($this->admin)->withHeaders(['X-Inertia' => 'true',
+            'X-Inertia-Partial-Component' => 'Admin/SatModels/Index', 'X-Inertia-Partial-Data' => 'pregame'])->get('/admin/nhl-sat-models');
+    };
     $this->missingSources = function (): NhlPregameContextRun {
         ($this->game)();
         DB::table('nhl_game_summaries')->delete();

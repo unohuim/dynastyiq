@@ -74,7 +74,8 @@ class NhlModelRunController extends Controller
             'filters' => ['status' => $input['status'] ?? null],
             'seasonOptions' => fn (): array => $this->shotAttemptSeasonOptions(),
             'statuses' => NhlModelRun::statuses(),
-            'pregame' => \Inertia\Inertia::defer(fn (): array => app(\App\Services\NhlSatPregameWorkspace::class)->payload()),
+            'pregame' => \Inertia\Inertia::optional(fn (): array => app(\App\Services\NhlSatPregameWorkspace::class)->payload()),
+            'pregameActivity' => \Inertia\Inertia::optional(fn (): array => app(\App\Services\NhlSatPregameWorkspace::class)->activity()),
         ]);
     }
 

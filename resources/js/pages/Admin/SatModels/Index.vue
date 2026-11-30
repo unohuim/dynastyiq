@@ -6,7 +6,22 @@ import { DialogRoot, DialogPortal, DialogOverlay, DialogContent, DialogTitle, Di
 
 const props = defineProps({ models: { type: Array, default: () => [] }, pagination: { type: Array, default: () => [] },
     filters: { type: Object, default: () => ({}) }, seasonOptions: { type: Array, default: () => [] },
-    statuses: { type: Array, default: () => [] }, headerSummary: { type: Object, default: () => ({}) }, pregame: { type: Object, default: null } });
+    statuses: { type: Array, default: () => [] }, headerSummary: { type: Object, default: () => ({}) }, pregame: { type: Object, default: null }, pregameActivity: { type: Object, default: null } });
+const lastHealth = ref(null);
+const lastActivity = ref(null);
+const healthFailure = ref('');
+const healthLoading = ref(false);
+const activityUnavailable = ref(false);
+let activityLoading = false;
+watch(() => props.pregame, value => { if (value) lastHealth.value = value; }, { immediate: true });
+watch(() => props.pregameActivity, value => { if (value) { lastActivity.value = value; activityUnavailable.value = false; } }, { immediate: true });
+const pregame = computed(() => {
+    const saved = lastHealth.value;
+    const activity = lastActivity.value;
+    if (!saved || activity?.source_id !== saved.source?.id) return saved;
+    const { source_id, ...live } = activity;
+    return { ...saved, ...live };
+});
 const heroArtwork = '/images/sat-models-rink.png';
 const iconPaths = {
     models: ['m12 3 9 5-9 5-9-5 9-5Z', 'm3 12 9 5 9-5', 'm3 16 9 5 9-5'],
@@ -55,7 +70,7 @@ const streamDescending = ref(false);
 const expanded = ref('goalies');
 const panel = ref(null);
 const maintenanceOpen = ref(false);
-const dataHealth = computed(() => props.pregame?.data_health ?? {});
+const dataHealth = computed(() => pregame.value?.data_health ?? {});
 const healthDate = value => value ? new Date(`${value}T12:00:00Z`).toLocaleDateString('en-CA', { month: 'short', day: 'numeric', year: 'numeric', timeZone: 'America/Toronto' }) : 'Not verified';
 const panelModel = ref(null);
 watch(() => props.models, rows => {
@@ -90,24 +105,28 @@ const number = value => value == null ? '—' : Number(value).toLocaleString();
 const time = value => !value || !Number.isFinite(Date.parse(value)) ? '—' : new Date(value).toLocaleString([], { month: 'short', day: 'numeric', hour: 'numeric', minute: '2-digit' });
 const label = value => String(value ?? 'unavailable').replaceAll('_', ' ').replace(/^./, letter => letter.toUpperCase());
 const healthLabels = { recorded: 'Coverage recorded', attention: 'Needs attention', incomplete: 'Incomplete', unavailable: 'Source unavailable' };
+const healthLabel = computed(() => pregame.value?.health_snapshot?.available === false ? 'Awaiting assessment' : healthLabels[pregame.value?.health]);
 const tone = state => state === 'idle' ? 'text-slate-300 bg-slate-500/10' : ['failed', 'attention', 'expired', 'blocked', 'outdated'].includes(state) ? 'text-red-300 bg-red-400/10'
     : ['running', 'working', 'queued', 'claimed', 'updating'].includes(state) ? 'text-sky-300 bg-sky-400/10'
         : ['paused', 'pausing', 'stopped', 'incomplete', 'unavailable', 'waiting', 'unconfirmed', 'unknown', 'unassessed', 'assessing'].includes(state) ? 'text-amber-300 bg-amber-400/10' : 'text-emerald-300 bg-emerald-400/10';
 const modelValue = (model, key) => key === 'train' ? model.train.join(', ') : key === 'training' ? model.training?.excluded_rate ?? -1 : model[key] ?? '';
 const orderedModels = computed(() => props.models.filter(model => [model.name, model.version, model.train.join(' ')].join(' ').toLowerCase().includes(search.value.toLowerCase()))
     .sort((a, b) => String(modelValue(a, sort.value)).localeCompare(String(modelValue(b, sort.value)), undefined, { numeric: true }) * (descending.value ? -1 : 1)));
-const streams = computed(() => [...(props.pregame?.workstreams ?? [])].sort((a, b) => String(a[streamSort.value] ?? '').localeCompare(String(b[streamSort.value] ?? ''), undefined, { numeric: true }) * (streamDescending.value ? -1 : 1)));
-const pilotModel = computed(() => props.models.find(model => model.id === props.pregame?.source?.id)
-    ?? (props.pregame?.source ? { ...props.pregame.source, automation: props.pregame.automation } : null));
-const pilot = computed(() => props.pregame?.source);
-const run = computed(() => props.pregame?.run);
+const streams = computed(() => [...(pregame.value?.workstreams ?? [])].sort((a, b) => String(a[streamSort.value] ?? '').localeCompare(String(b[streamSort.value] ?? ''), undefined, { numeric: true }) * (streamDescending.value ? -1 : 1)));
+const pilotModel = computed(() => {
+    const model = props.models.find(item => item.id === pregame.value?.source?.id);
+    return model ? { ...model, automation: pregame.value.automation ?? model.automation }
+        : pregame.value?.source ? { ...pregame.value.source, automation: pregame.value.automation } : null;
+});
+const pilot = computed(() => pregame.value?.source);
+const run = computed(() => pregame.value?.run);
 const rebuiltPercent = computed(() => run.value?.rebuilt_pct ?? (run.value?.total > 0
     ? Math.round(1000 * Number(run.value.completed ?? 0) / run.value.total) / 10 : run.value?.status === 'completed' ? 100 : null));
-const managedGoals = computed(() => props.pregame?.workstream_goals?.available === true);
-const goalAreas = computed(() => props.pregame?.workstream_goals?.areas ?? []);
+const managedGoals = computed(() => pregame.value?.workstream_goals?.available === true);
+const goalAreas = computed(() => pregame.value?.workstream_goals?.areas ?? []);
 const selectedArea = computed(() => goalAreas.value.find(area => area.key === selectedAreaKey.value));
-const sourceRepairs = computed(() => props.pregame?.source_repairs ?? []);
-const diagnoses = computed(() => props.pregame?.diagnoses ?? []);
+const sourceRepairs = computed(() => pregame.value?.source_repairs ?? []);
+const diagnoses = computed(() => pregame.value?.diagnoses ?? []);
 const diagnosisEvidence = evidence => Object.entries(evidence).map(([key, value]) => {
     const names = { player_id: 'NHL player', player_name: 'Player', available_strength_seconds: 'Available exposure (seconds)', event_id: 'Event', team_id: 'NHL team', side: 'Venue',
         boxscore_rows: 'Boxscore rows', active_goalie_ids: 'Active goalies in boxscore',
@@ -118,7 +137,7 @@ const diagnosisEvidence = evidence => Object.entries(evidence).map(([key, value]
     return `${names[key] ?? label(key)}: ${Array.isArray(value) ? value.join(', ') || 'none' : value && typeof value === 'object' ? Object.entries(value).map(([strength, seconds]) => `${strength} ${seconds}`).join(', ') : value ?? 'unavailable'}`;
 }).join(' · ');
 function repairDiagnosis(diagnosis) {
-    mutate('post', props.pregame.repair_url, { issue_code: diagnosis.code, run_id: diagnosis.run_id });
+    mutate('post', pregame.value.repair_url, { issue_code: diagnosis.code, run_id: diagnosis.run_id });
 }
 const sourceRepairCounts = computed(() => ({ total: sourceRepairs.value.length,
     repaired: sourceRepairs.value.filter(game => game.state === 'repaired').length,
@@ -126,17 +145,17 @@ const sourceRepairCounts = computed(() => ({ total: sourceRepairs.value.length,
     failed: sourceRepairs.value.filter(game => game.state === 'failed').length }));
 const repairStep = state => ({ queued: 'Queued', discovering: 'Discovering', importing: 'Importing',
     building_context: 'Building context', repaired: 'Repaired', failed: 'Failed', paused: 'Paused' }[state] ?? label(state));
-const active = computed(() => goalAreas.value.some(area => ['working', 'queued', 'assessing', 'outdated'].includes(area.state)) || (props.pregame?.worker_activity?.workers ?? []).some(worker => worker.state === 'running') || props.models.some(model => model.status === 'running' || ['queued', 'running', 'pausing'].includes(model.pregame?.status)) || ['queued', 'running', 'pausing'].includes(run.value?.status));
+const active = computed(() => goalAreas.value.some(area => ['working', 'queued', 'assessing', 'outdated'].includes(area.state)) || (pregame.value?.worker_activity?.workers ?? []).some(worker => worker.state === 'running') || props.models.some(model => model.status === 'running' || ['queued', 'running', 'pausing'].includes(model.pregame?.status)) || ['queued', 'running', 'pausing'].includes(run.value?.status));
 const lastExecutions = ref(null);
-watch(() => [props.pregame?.source?.id, props.pregame?.worker_activity], ([source, activity], previous) => {
+watch(() => [pregame.value?.source?.id, pregame.value?.worker_activity], ([source, activity], previous) => {
     if (source !== previous?.[0]) lastExecutions.value = null;
     if (source && activity?.available) lastExecutions.value = activity;
 }, { immediate: true });
-const executionAvailable = computed(() => managedGoals.value && !props.pregame?.workstream_goals?.legacy_active || props.pregame?.worker_activity?.available === true);
+const executionAvailable = computed(() => !activityUnavailable.value && (managedGoals.value && !pregame.value?.workstream_goals?.legacy_active || pregame.value?.worker_activity?.available === true));
 const executions = computed(() => {
     const latest = new Map();
     const observed = managedGoals.value ? goalAreas.value.flatMap(area => area.workers)
-        .concat(props.pregame?.workstream_goals?.legacy_active ? (lastExecutions.value?.workers ?? []).map(worker => ({ ...worker, pool: 'legacy' })) : [])
+        .concat(pregame.value?.workstream_goals?.legacy_active ? (lastExecutions.value?.workers ?? []).map(worker => ({ ...worker, pool: 'legacy' })) : [])
         : lastExecutions.value?.workers ?? [];
     for (const worker of observed) {
         const key = `${worker.server}:${worker.pid}`;
@@ -172,7 +191,7 @@ const poolRows = computed(() => {
         const running = workers.filter(worker => worker.state === 'running').length;
         const complete = Number(run.value?.stages?.[row.key] ?? 0);
         const total = Number(run.value?.stages?.total ?? 0);
-        const claims = (props.pregame?.workers ?? []).filter(claim => claim.stage === row.key);
+        const claims = (pregame.value?.workers ?? []).filter(claim => claim.stage === row.key);
         let state = 'idle';
         if (running > 0) state = 'working';
         else if (!executionAvailable.value || workers.some(worker => ['unknown', 'unconfirmed'].includes(worker.state))) state = 'unknown';
@@ -195,13 +214,13 @@ const elapsed = (start, end = null) => {
     return `${seconds}s`;
 };
 const stagePercent = stage => run.value?.stages?.total > 0 ? Math.min(100, 100 * Number(run.value.stages[stage] ?? 0) / run.value.stages.total) : null;
-const canUpdate = computed(() => pilot.value && props.pregame?.workstream_goals?.available !== false && !['queued', 'running', 'pausing', 'paused'].includes(run.value?.status));
+const canUpdate = computed(() => pilot.value && pregame.value?.workstream_goals?.available !== false && !['queued', 'running', 'pausing', 'paused'].includes(run.value?.status));
 const issueAction = computed(() => run.value?.replaceable_outdated_repair ? 'replace'
     : ['paused', 'pausing'].includes(run.value?.status) || (run.value?.retryable && !diagnoses.value.length) ? 'resume' : 'repair');
 const issueActionLabel = computed(() => issueAction.value === 'replace'
     ? confirmation.value === 'replace' ? 'Confirm replacement' : 'Replace outdated repair'
     : issueAction.value === 'resume' ? 'Continue repair' : runActive.value ? 'Repair in progress' : repairLabel.value);
-const canRepairIssue = computed(() => pilot.value && (props.pregame?.issues?.length ?? 0) > 0
+const canRepairIssue = computed(() => pilot.value && (pregame.value?.issues?.length ?? 0) > 0
     && (issueAction.value === 'replace' && managedGoals.value || issueAction.value === 'resume' || canUpdate.value));
 watch(() => [run.value?.id, run.value?.replaceable_outdated_repair], () => {
     if (confirmation.value === 'replace') confirmation.value = null;
@@ -214,8 +233,8 @@ const heroCards = computed(() => [
     { label: 'Best Test Corr.', icon: 'check', value: props.headerSummary.best_test_correlation == null ? null : `${props.headerSummary.best_test_correlation}%`, help: 'Unavailable until a comparable correlation is recorded' },
     { label: 'Avg. Lift', icon: 'trend', value: props.headerSummary.average_lift == null ? null : `${props.headerSummary.average_lift}%`, sublabel: '(vs. Baseline)', help: 'Unavailable until a comparable baseline lift is recorded' },
 ]);
-const testCoverage = computed(() => props.pregame?.coverage?.find(item => String(item.season) === String(pilot.value?.test)));
-const seasonCoverage = computed(() => (props.pregame?.coverage ?? []).map(season => ({ ...season,
+const testCoverage = computed(() => pregame.value?.coverage?.find(item => String(item.season) === String(pilot.value?.test)));
+const seasonCoverage = computed(() => (pregame.value?.coverage ?? []).map(season => ({ ...season,
     scope: season.scope || (String(season.season) === String(pilot.value?.test) ? 'Test' : 'Train'),
     season_label: season.season_label ?? `${String(season.season).slice(0, 4)}–${String(season.season).slice(6, 8)}`,
     missing: Math.max(0, Number(season.games) - Number(season.covered)),
@@ -228,15 +247,15 @@ const repairLabel = computed(() => {
     const roles = ['Train', 'Test'].filter(role => coverageGaps.value.some(season => season.scope.includes(role)));
     return `Repair ${number(missing)} missing ${roles.join(' + ')} game${missing === 1 ? '' : 's'}`;
 });
-const claimLimit = computed(() => Number(props.pregame?.limits?.league ?? 0) + Number(props.pregame?.limits?.context ?? 0));
+const claimLimit = computed(() => Number(pregame.value?.limits?.league ?? 0) + Number(pregame.value?.limits?.context ?? 0));
 const assignedLimit = computed(() => managedGoals.value ? goalAreas.value.reduce((total, area) => total + area.worker_limit, 0) : claimLimit.value);
 const liveClaims = computed(() => managedGoals.value
     ? goalAreas.value.reduce((total, area) => total + Number(area.counts.claimed ?? 0) + Number(area.counts.working ?? 0), 0)
-    : (props.pregame?.workers ?? []).filter(item => item.state === 'claimed').length);
+    : (pregame.value?.workers ?? []).filter(item => item.state === 'claimed').length);
 const claimUse = computed(() => assignedLimit.value ? Math.round(100 * (managedGoals.value ? goalAreas.value.reduce((total, area) => total + area.workers.length, 0) : liveClaims.value) / assignedLimit.value) : null);
 const dateMonths = computed(() => {
     const groups = new Map();
-    for (const day of props.pregame?.dates ?? []) {
+    for (const day of pregame.value?.dates ?? []) {
         const key = day.date.slice(0, 7);
         if (!groups.has(key)) groups.set(key, { key, label: new Date(`${day.date}T12:00:00Z`).toLocaleDateString('en', { month: 'short', timeZone: 'UTC' }), days: [] });
         groups.get(key).days.push(day);
@@ -269,11 +288,37 @@ function schedule() { if (!disposed) { clearTimeout(timer); timer = setTimeout(p
 function refresh() {
     if (disposed || refreshing) return;
     refreshing = true;
-    router.reload({ only: ['models', 'pregame', 'pagination', 'headerSummary'], preserveState: true, preserveScroll: true, showProgress: false,
-        onFinish: () => { refreshing = false; schedule(); }, onError: () => {} });
+    if (tab.value === 'pregame') {
+        Promise.allSettled([loadHealth(), loadActivity()]).finally(() => { refreshing = false; schedule(); });
+        return;
+    }
+    router.reload({ only: ['models', 'pagination', 'headerSummary'], preserveState: true, preserveScroll: true, showProgress: false,
+        onFinish: () => { refreshing = false; schedule(); }, onError: () => { if (!lastHealth.value) healthFailure.value = 'Unable to load pregame health. Try again.'; } });
 }
 function poll() { if (document.hidden) { schedule(); return; } refresh(); }
-onMounted(schedule);
+async function loadHealth() {
+    if (healthLoading.value || disposed) return;
+    healthLoading.value = true; healthFailure.value = '';
+    try {
+        const { data } = await axios.get(`${base}/pregame/health`, { ...requestOptions, timeout: 15000 });
+        if (!data || !Object.prototype.hasOwnProperty.call(data, 'source')) throw new Error('Invalid health response.');
+        if (!disposed) lastHealth.value = data;
+    } catch {
+        if (!disposed && !lastHealth.value) healthFailure.value = 'Unable to load pregame health. Try again.';
+    } finally { if (!disposed) healthLoading.value = false; }
+}
+async function loadActivity() {
+    if (activityLoading || disposed) return;
+    activityLoading = true;
+    try {
+        const { data } = await axios.get(`${base}/pregame/activity`, { ...requestOptions, timeout: 15000 });
+        if (!disposed && data?.source_id != null) { lastActivity.value = data; activityUnavailable.value = false; }
+    } catch { if (!disposed) activityUnavailable.value = true; }
+    finally { activityLoading = false; }
+}
+function loadInitialHealth() { if (!pregame.value) loadHealth(); if (!lastActivity.value) loadActivity(); }
+watch(tab, value => { if (value === 'pregame') loadInitialHealth(); });
+onMounted(() => { schedule(); if (tab.value === 'pregame') loadInitialHealth(); });
 onBeforeUnmount(() => { disposed = true; clearTimeout(timer); controller.abort(); });
 function closePanel() { if (busy.value) return; panel.value = null; panelModel.value = null; failure.value = ''; errors.value = {}; }
 function openPanel(value, model = null) { panel.value = value; panelModel.value = model; failure.value = ''; errors.value = {}; confirmation.value = null; }
@@ -307,14 +352,14 @@ function pilotAction(action) {
             confirmation.value = 'replace'; replacementRunId.value = run.value?.id;
             return;
         }
-        mutate('post', props.pregame.replace_url, { run_id: replacementRunId.value, confirmed: true }, () => {
+        mutate('post', pregame.value.replace_url, { run_id: replacementRunId.value, confirmed: true }, () => {
             confirmation.value = null; replacementRunId.value = null;
         }).then(() => { if (failure.value) refresh(); });
         return;
     }
     if (['build', 'stop'].includes(action) && confirmation.value !== action) { openPanel('maintenance'); confirmation.value = action; return; }
     confirmation.value = null;
-    mutate('post', action === 'repair' ? (props.pregame.repair_url ?? `${base}/pregame/repair`) : `${base}/${pilot.value.id}/context/${action}`);
+    mutate('post', action === 'repair' ? (pregame.value.repair_url ?? `${base}/pregame/repair`) : `${base}/${pilot.value.id}/context/${action}`);
 }
 async function openSettings(model) {
     if (!model || loading.value) return;
@@ -330,21 +375,21 @@ function toggleAutomation(model) { mutate('patch', model.automation.toggle_url, 
     if (panelModel.value?.id === model.id) panelModel.value = { ...panelModel.value, automation: { ...model.automation, enabled: data.enabled } };
 }); }
 function workerPanel() {
-    Object.assign(limits, props.pregame?.limits ?? {});
+    Object.assign(limits, pregame.value?.limits ?? {});
     for (const area of goalAreas.value) areaLimits[area.key] = area.worker_limit;
     openPanel('workers');
 }
 function allocateArea(area, value) {
     if (busy.value) return;
     const areas = Object.fromEntries(goalAreas.value.map(item => [item.key, item.key === area.key ? Number(value) : item.worker_limit]));
-    mutate('put', props.pregame.goals_url, { areas });
+    mutate('put', pregame.value.goals_url, { areas });
 }
 function investigateArea(area) { selectedAreaKey.value = area.key; openPanel('area'); }
 async function inspect() {
-    if (busy.value || !props.pregame?.inspector_url) return;
+    if (busy.value || !pregame.value?.inspector_url) return;
     busy.value = true; failure.value = ''; inspectResult.value = null;
     try {
-        const { data } = await axios.get(props.pregame.inspector_url, { ...requestOptions, params: inspector });
+        const { data } = await axios.get(pregame.value.inspector_url, { ...requestOptions, params: inspector });
         if (!disposed) inspectResult.value = data;
     } catch (error) { if (!disposed) failure.value = error.response?.data?.message ?? 'Unable to inspect saved context.'; }
     finally { busy.value = false; }
@@ -400,10 +445,11 @@ const panelTitle = computed(() => ({ create: 'Create Model', actions: panelModel
             </section>
 
             <section v-show="tab === 'pregame'" aria-label="Pregame health">
-                <div v-if="!pregame" role="status" class="rounded-md border border-[#263d52] bg-[#0d1925] p-8 text-xs text-slate-400"><span class="mr-2 inline-block size-3 animate-pulse rounded-full bg-sky-400 motion-reduce:animate-none" />Loading pregame health…</div>
+                <div v-if="!pregame" role="status" class="rounded-md border border-[#263d52] bg-[#0d1925] p-8 text-xs text-slate-400"><template v-if="healthFailure"><span>{{ healthFailure }}</span><button type="button" class="ml-3 rounded border border-sky-500/40 px-3 py-1 text-sky-300" :disabled="healthLoading" @click="loadHealth">Retry health loading</button></template><template v-else><span class="mr-2 inline-block size-3 animate-pulse rounded-full bg-sky-400 motion-reduce:animate-none" />Loading pregame health…</template></div>
                 <template v-else>
                     <section aria-label="Pregame data health" class="mb-3 rounded-md border border-[#2b4358] bg-[#101d29] px-3 py-3">
-                        <div class="flex flex-wrap items-center gap-2"><h3 class="text-[12px] font-bold">Pregame data</h3><p class="text-[10px] text-slate-400">{{ dataHealth.scope ?? 'Model Train and Test' }}</p><span class="ml-auto text-[10px] text-slate-400">Active workers: <strong class="text-sky-300">{{ runningWorkers ?? '—' }}</strong></span></div>
+                        <div class="flex flex-wrap items-center gap-2"><h3 class="text-[12px] font-bold">Pregame data</h3><p class="text-[10px] text-slate-400">{{ dataHealth.scope ?? 'Model Train and Test' }}</p><p v-if="pregame.health_snapshot" class="text-[9px] text-slate-500">Last assessed: {{ time(pregame.health_snapshot.checked_at) }}</p><span class="ml-auto text-[10px] text-slate-400">Active workers: <strong class="text-sky-300">{{ runningWorkers ?? '—' }}</strong></span></div>
+                        <div v-if="pregame.health_snapshot && !pregame.health_snapshot.available" class="mt-3 flex flex-wrap items-center gap-2 text-[11px] text-slate-400" data-health-preparation><span>{{ pregame.health_snapshot.message ?? 'The first health summary is being prepared. Worker activity is available independently.' }}</span><button type="button" :disabled="busy" class="rounded border border-sky-500/40 px-3 py-1 text-sky-300 disabled:opacity-40" @click="mutate('post', pregame.health_snapshot.refresh_url)">{{ pregame.health_snapshot.status === 'failed' ? 'Retry health refresh' : 'Prepare health summary' }}</button></div>
                         <div class="mt-3 grid grid-cols-2 gap-x-4 gap-y-3 sm:grid-cols-3 xl:grid-cols-5">
                             <div><p class="text-[10px] text-slate-400">Complete through</p><strong data-health-through class="mt-1 block text-xs">{{ healthDate(dataHealth.complete_through) }}</strong><p class="mt-1 text-[9px] text-slate-500">No earlier incomplete or unverified game dates</p></div>
                             <div><p class="text-[10px] text-slate-400">Latest context date</p><strong data-health-latest class="mt-1 block text-xs">{{ healthDate(dataHealth.latest_context_date) }}</strong><p class="mt-1 text-[9px] text-slate-500">Both team snapshots saved</p></div>
@@ -425,7 +471,7 @@ const panelTitle = computed(() => ({ create: 'Create Model', actions: panelModel
                             <section data-pregame-health-strip class="grid gap-3 rounded-md border border-[#2b4358] bg-gradient-to-b from-[#132330] to-[#0b1620] px-3 py-3 sm:grid-cols-[1.7fr_1fr_1fr_.75fr_.65fr]">
                                 <div class="flex items-center gap-3">
                                     <div class="flex size-[43px] shrink-0 items-center justify-center rounded-full border-[3px]" :class="pregame.health === 'recorded' ? 'border-emerald-500/70 bg-emerald-500/10 text-emerald-400' : pregame.health === 'attention' ? 'border-red-500/70 bg-red-500/10 text-red-400' : 'border-amber-500/70 bg-amber-500/10 text-amber-400'"><WorkspaceIcon :name="pregame.health === 'recorded' ? 'check' : 'alert'" class="size-7" /></div>
-                                    <div><div class="flex flex-wrap items-center gap-x-2"><p class="text-[10px] font-semibold">Overall Health</p><button type="button" aria-haspopup="dialog" aria-controls="sat-pregame-issues-panel" :aria-expanded="panel === 'repair'" class="rounded text-[9px] text-[#65b5ef] transition-colors duration-150 hover:text-white focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-sky-300 motion-reduce:transition-none" @click="openPanel('repair')">View issues →</button></div><button type="button" aria-label="View pregame health issues" aria-haspopup="dialog" aria-controls="sat-pregame-issues-panel" :aria-expanded="panel === 'repair'" class="mt-1 inline-block rounded-full px-2 py-0.5 text-[10px] font-semibold transition-[filter] duration-150 hover:brightness-125 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-sky-300 motion-reduce:transition-none" :class="tone(pregame.health)" @click="openPanel('repair')">{{ healthLabels[pregame.health] }}</button><p class="mt-1 text-[9px] text-slate-400">{{ pilot ? `${pilot.name} · Test ${pilot.test}` : 'Sep2026 source unavailable' }}</p></div>
+                                    <div><div class="flex flex-wrap items-center gap-x-2"><p class="text-[10px] font-semibold">Overall Health</p><button type="button" aria-haspopup="dialog" aria-controls="sat-pregame-issues-panel" :aria-expanded="panel === 'repair'" class="rounded text-[9px] text-[#65b5ef] transition-colors duration-150 hover:text-white focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-sky-300 motion-reduce:transition-none" @click="openPanel('repair')">View issues →</button></div><button type="button" aria-label="View pregame health issues" aria-haspopup="dialog" aria-controls="sat-pregame-issues-panel" :aria-expanded="panel === 'repair'" class="mt-1 inline-block rounded-full px-2 py-0.5 text-[10px] font-semibold transition-[filter] duration-150 hover:brightness-125 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-sky-300 motion-reduce:transition-none" :class="tone(pregame.health)" @click="openPanel('repair')">{{ healthLabel }}</button><p class="mt-1 text-[9px] text-slate-400">{{ pilot ? `${pilot.name} · Test ${pilot.test}` : 'Sep2026 source unavailable' }}</p></div>
                                 </div>
                                 <div class="flex gap-2 border-[#293b4b] sm:border-l sm:pl-3"><WorkspaceIcon name="calendar" class="mt-0.5 size-4 shrink-0 text-slate-400" /><div><p class="text-[9px] text-slate-400">Statistical Cutoff</p><p class="mt-1 text-[11px] font-semibold">{{ shortDate(pregame.source_cutoff_at) }}</p><p class="mt-1 text-[8px] text-slate-500">Historical source boundary</p></div></div>
                                 <div class="flex gap-2 border-[#293b4b] sm:border-l sm:pl-3"><WorkspaceIcon name="check" class="mt-0.5 size-4 shrink-0 text-emerald-400" /><div><p class="text-[9px] text-slate-400">Test Team Coverage</p><p class="mt-1 text-[11px] font-semibold">{{ number(testCoverage?.covered) }} / {{ number(testCoverage?.games) }}</p><p class="mt-1 text-[8px] text-slate-500">Completed games only</p></div></div>

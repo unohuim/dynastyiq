@@ -39,6 +39,15 @@ order; the artwork and page code must not choose a different one.
 
 ## Silent background updates
 
+The SAT Pregame workspace reads a prepared health summary separately from live
+worker activity. Initial request failures replace the existing loading region
+with an explicit retry control. A first, not-yet-prepared summary is labelled
+Awaiting assessment and may offer an explicit preparation/retry action; do not
+label the configured pilot missing or invent completeness percentages. Once a
+summary exists, keep it mounted through refreshes/failures without banners or
+loading replacements. Show its actual last-assessed timestamp as ordinary health
+metadata. Models-only navigation must not wait for Pregame health preparation.
+
 Automatic feed refreshes, polling, reconnections, retries and revalidation must
 run silently. Never add banners, dropdowns, toasts, spinners, status messages or
 screen-reader announcements merely to report that background work is updating,

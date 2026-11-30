@@ -19,6 +19,28 @@ use Illuminate\Validation\ValidationException;
 /** Pilot-only controls for the shared Pregame workspace; prediction sources stay model-owned. */
 class NhlSatWorkspaceController extends Controller
 {
+    /** Read only the last published summary, including an honest cold-cache state. */
+    public function health(NhlSatPregameWorkspace $workspace): JsonResponse
+    {
+        return response()->json($workspace->payload());
+    }
+
+    /** Read worker and task activity independently of the historical health audit. */
+    public function activity(NhlSatPregameWorkspace $workspace): JsonResponse
+    {
+        return response()->json($workspace->activity());
+    }
+
+    /** Explicitly request a coalesced summary audit without rebuilding context or blocking this response. */
+    public function refreshHealth(NhlSatPregameWorkspace $workspace): JsonResponse
+    {
+        $pilot = $workspace->pilot();
+        abort_if($pilot === null, 409, 'Sep2026 pilot source is unavailable.');
+        $queued = $workspace->queueHealthRefresh($pilot, true);
+
+        return response()->json(['message' => $queued ? 'Pregame health refresh queued.' : 'Pregame health refresh is already queued or running.'], 202);
+    }
+
     /** Replace a specifically confirmed older pilot repair through the existing Stop and repair pathways. */
     public function replace(Request $request, NhlSatPregameWorkspace $workspace, NhlPregameWorkstreams $workstreams): JsonResponse
     {

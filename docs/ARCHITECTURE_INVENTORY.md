@@ -1,5 +1,11 @@
 # Architecture Inventory
 
+SAT Pregame health is a worker-published summary in shared database cache;
+initial and polling reads never audit historical metrics. Bounded audit deliveries
+resume from cache checkpoints, retain previous published evidence on failure,
+and refresh from scheduled/maintenance/explicit admin triggers. Worker telemetry
+is read separately. Authority: `docs/architecture/admin/NhlSatWorkspace.yaml`.
+
 The leagues landing and direct league routes use the Vue/Inertia Leagues workspace
 inside AppLayout, with responsive reference-led navigation and lazy roster/report
 requests. Legacy community/shared roster consumers retain their existing routes.

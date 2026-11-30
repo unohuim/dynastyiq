@@ -139,7 +139,7 @@ it('disables pilot operations when the source is unavailable', () => {
 });
 it('retains visible progress after a quiet poll', async () => {
     mount({ models: [model({ status: 'running' })] }); await vi.advanceTimersByTimeAsync(5000);
-    expect(mocks.reload).toHaveBeenCalledWith(expect.objectContaining({ only: ['models', 'pregame', 'pagination', 'headerSummary'], preserveState: true, preserveScroll: true, showProgress: false }));
+    expect(mocks.reload).toHaveBeenCalledWith(expect.objectContaining({ only: ['models', 'pagination', 'headerSummary'], preserveState: true, preserveScroll: true, showProgress: false }));
     expect(host.querySelector('[data-model-id="1"]')).not.toBeNull();
 });
 it('does not poll hidden browser tabs', async () => {
@@ -831,4 +831,92 @@ it('keeps an opened maintenance disclosure open during quiet health updates', as
     props.pregame = pregame({ data_health: storedHealth({ incomplete_days: 2 }) }); await nextTick();
     expect(button('Maintenance activity').getAttribute('aria-expanded')).toBe('true');
     expect(host.querySelector('[data-health-days]').textContent).toBe('2');
+});
+
+it('does not fetch health or telemetry while only the model registry is open', () => {
+    mount({ pregame: null }); expect(mocks.get).not.toHaveBeenCalled();
+});
+it('loads the saved summary and live activity through independent requests', async () => {
+    mocks.get.mockImplementation(url => Promise.resolve({ data: url.endsWith('/activity') ? { source_id: 1, worker_activity: activity([]) } : pregame() }));
+    window.history.replaceState({}, '', `${base}?tab=pregame`); mount({ pregame: null }); await settle();
+    expect(mocks.get).toHaveBeenCalledWith(`${base}/pregame/health`, expect.objectContaining({ timeout: 15000 }));
+    expect(mocks.get).toHaveBeenCalledWith(`${base}/pregame/activity`, expect.objectContaining({ timeout: 15000 }));
+    expect(host.textContent).not.toContain('Loading pregame health…');
+});
+it('offers a retry when the initial summary request fails', async () => {
+    mocks.get.mockRejectedValue(new Error('Network unavailable'));
+    window.history.replaceState({}, '', `${base}?tab=pregame`); mount({ pregame: null }); await settle();
+    expect(host.textContent).toContain('Unable to load pregame health. Try again.');
+    expect(button('Retry health loading')).toBeDefined();
+});
+it('recovers from an initial load failure through a bounded summary read', async () => {
+    mocks.get.mockRejectedValue(new Error('Unavailable'));
+    window.history.replaceState({}, '', `${base}?tab=pregame`); mount({ pregame: null }); await settle();
+    mocks.get.mockResolvedValue({ data: pregame() }); await click('Retry health loading');
+    expect(host.textContent).not.toContain('Unable to load pregame health. Try again.');
+    expect(host.querySelector('[data-pregame-health-strip]')).not.toBeNull();
+    expect(mocks.post).not.toHaveBeenCalled();
+});
+it('describes a cold health cache without leaving an endless loading indicator', () => {
+    mount({ pregame: pregame({ health: 'unavailable', health_snapshot: { available: false, status: 'pending', refresh_url: `${base}/pregame/health/refresh` }, data_health: {} }) });
+    expect(host.textContent).toContain('The first health summary is being prepared.');
+    expect(host.textContent).not.toContain('Loading pregame health…');
+    expect(button('Prepare health summary')).toBeDefined();
+});
+it('queues a health audit only after the explicit preparation action', async () => {
+    mount({ pregame: pregame({ health_snapshot: { available: false, status: 'pending', refresh_url: `${base}/pregame/health/refresh` } }) });
+    expect(mocks.post).not.toHaveBeenCalled(); await click('Prepare health summary');
+    expect(mocks.post).toHaveBeenCalledWith(`${base}/pregame/health/refresh`, {}, expect.any(Object));
+});
+it('offers a worker retry for a failed first summary audit', () => {
+    mount({ pregame: pregame({ health_snapshot: { available: false, status: 'failed', message: 'The health summary refresh failed.', refresh_url: `${base}/pregame/health/refresh` } }) });
+    expect(button('Retry health refresh')).toBeDefined(); expect(host.textContent).toContain('The health summary refresh failed.');
+});
+it('keeps an available summary mounted while a replacement audit runs', async () => {
+    mount({ pregame: pregame({ health_snapshot: { available: true, status: 'available' } }) });
+    const strip = host.querySelector('[data-pregame-health-strip]');
+    props.pregame = pregame({ health_snapshot: { available: true, status: 'building' } }); await nextTick();
+    expect(host.querySelector('[data-pregame-health-strip]')).toBe(strip);
+    expect(host.querySelector('[data-health-preparation]')).toBeNull();
+});
+it('does not add automatic failure messaging when an older summary remains available', () => {
+    mount({ pregame: pregame({ health_snapshot: { available: true, status: 'failed', message: 'Internal audit retry needed.' } }) });
+    expect(host.textContent).not.toContain('Internal audit retry needed.');
+    expect(host.querySelector('[data-health-preparation]')).toBeNull();
+});
+it('merges live activity only for the matching historical pilot', () => {
+    mount({ pregameActivity: { source_id: 999, run: { id: 999, status: 'running' } } });
+    expect(host.textContent).not.toContain('Current update #999');
+});
+it('updates execution telemetry independently of saved data health', async () => {
+    mount(); const strip = host.querySelector('[data-pregame-health-strip]');
+    props.pregameActivity = { source_id: 1, worker_activity: activity([execution()]) }; await nextTick();
+    expect(host.querySelector('[data-pregame-health-strip]')).toBe(strip);
+    expect(host.querySelectorAll('[data-pregame-execution]').length).toBeGreaterThan(0);
+});
+it('polls only the bounded health and activity endpoints on the Pregame tab', async () => {
+    window.history.replaceState({}, '', `${base}?tab=pregame`);
+    mount({ models: [model({ status: 'running' })] }); await vi.advanceTimersByTimeAsync(5000);
+    expect(mocks.get).toHaveBeenCalledWith(`${base}/pregame/health`, expect.any(Object));
+    expect(mocks.get).toHaveBeenCalledWith(`${base}/pregame/activity`, expect.any(Object));
+    expect(mocks.reload).not.toHaveBeenCalled();
+});
+it('does not discard the saved summary when a partial refresh omits it', async () => {
+    mount(); const strip = host.querySelector('[data-pregame-health-strip]');
+    props.pregame = null; await nextTick(); expect(host.querySelector('[data-pregame-health-strip]')).toBe(strip);
+});
+it('cancels pending initial health reads when the workspace unmounts', () => {
+    mocks.get.mockImplementation(() => new Promise(() => {}));
+    window.history.replaceState({}, '', `${base}?tab=pregame`); mount({ pregame: null });
+    const signal = mocks.get.mock.calls[0][1].signal;
+    app.unmount(); app = null; expect(signal.aborted).toBe(true);
+});
+it('keeps health visible and marks old executions uncertain after a telemetry request fails', async () => {
+    mocks.get.mockRejectedValue(new Error('Telemetry unavailable'));
+    window.history.replaceState({}, '', `${base}?tab=pregame`);
+    mount({ pregame: pregame({ worker_activity: activity([execution()]) }) });
+    const strip = host.querySelector('[data-pregame-health-strip]'); await settle();
+    expect(host.querySelector('[data-pregame-health-strip]')).toBe(strip);
+    expect(host.querySelector('[aria-label="Pregame worker activity"]').textContent).toContain('— workers executing');
+    expect(host.textContent).not.toContain('Telemetry unavailable');
 });

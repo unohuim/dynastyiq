@@ -763,6 +763,7 @@ class NhlPregameContextOrchestrator
                 if ($date === null) {
                     $this->refreshRunCounts($run);
                     $run->update(['status' => NhlPregameContextRun::STATUS_COMPLETED, 'current_game_date' => null]);
+                    app(NhlSatPregameWorkspace::class)->afterMaintenance((int) $run->model_run_id);
 
                     return ['game_ids' => [], 'finalize_date' => null];
                 }
@@ -1022,6 +1023,7 @@ class NhlPregameContextOrchestrator
                         ]);
                     } else {
                         $run->update(['status' => NhlPregameContextRun::STATUS_COMPLETED, 'current_game_date' => null]);
+                        app(NhlSatPregameWorkspace::class)->afterMaintenance((int) $run->model_run_id);
                     }
                 }
                 if ($independent && $unfinished) {

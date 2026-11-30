@@ -631,6 +631,7 @@ class NhlPregameWorkstreams
         }
         $run->update(['status' => $failed ? 'failed' : 'completed', 'current_game_date' => null,
             'last_error' => $failed ? 'A workstream task failed. View issues for the specific task and repair action.' : null]);
+        app(NhlSatPregameWorkspace::class)->afterMaintenance((int) $run->model_run_id);
     }
 
     /** Publish goal status from actual tasks, limits and source generations rather than decorated run bars. */

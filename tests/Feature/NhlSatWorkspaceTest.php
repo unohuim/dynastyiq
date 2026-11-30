@@ -3,6 +3,7 @@
 declare(strict_types=1);
 
 use App\Jobs\PrepareNhlPregameContextRunJob;
+use App\Jobs\RefreshNhlSatPregameHealthJob;
 use App\Models\NhlModelRun;
 use App\Models\NhlPregameContextRun;
 use App\Models\Role;
@@ -25,7 +26,7 @@ beforeEach(function (): void {
     ]);
     Bus::fake();
     Http::preventStrayRequests();
-    config(['cache.default' => 'array', 'cache.stores.redis.driver' => 'array', 'nhl-pregame.workspace_model_name' => 'Sep2026', 'nhl-pregame.league_concurrency' => 4, 'nhl-pregame.context_concurrency' => 2]);
+    config(['cache.default' => 'array', 'cache.stores.redis.driver' => 'array', 'nhl-pregame.health_cache_store' => 'array', 'nhl-pregame.workspace_model_name' => 'Sep2026', 'nhl-pregame.league_concurrency' => 4, 'nhl-pregame.context_concurrency' => 2]);
     Cache::flush();
     $this->mock(\App\Services\PlatformState::class)->shouldReceive('seeded')->andReturn(true);
     $this->mock(NhlSeasonGameEvaluation::class)->shouldReceive('readiness')->andReturn(['ready' => false, 'reasons' => ['Build profiles first.']]);
@@ -42,9 +43,26 @@ beforeEach(function (): void {
     $this->build = fn (array $extra = []) => NhlPregameContextRun::create(['model_run_id' => $this->pilot->id,
         'action' => 'backfill', 'status' => 'running', 'season_ids' => ['20252026'], 'total_games' => 2,
         'options' => ['pipeline_version' => NhlPregameContextOrchestrator::CHECKPOINT_PIPELINE], ...$extra]);
-    $this->read = fn () => $this->actingAs($this->admin)->withHeaders(['X-Inertia' => 'true',
-        'X-Inertia-Partial-Component' => 'Admin/SatModels/Index', 'X-Inertia-Partial-Data' => 'pregame'])
-        ->get('/admin/nhl-sat-models');
+    // Existing evidence assertions prepare a worker snapshot before exercising the HTTP read.
+    $this->publishHealth = function (): void {
+        $workspace = app(NhlSatPregameWorkspace::class);
+        $pilot = $workspace->pilot();
+        if ($pilot === null) {
+            return;
+        }
+        for ($page = 0; $page < 100; $page++) {
+            if ($workspace->advanceHealthRefresh($pilot)) {
+                return;
+            }
+        }
+        throw new RuntimeException('Test health preparation exceeded its bounded fixture population.');
+    };
+    $this->read = function () {
+        ($this->publishHealth)();
+        return $this->actingAs($this->admin)->withHeaders(['X-Inertia' => 'true',
+            'X-Inertia-Partial-Component' => 'Admin/SatModels/Index', 'X-Inertia-Partial-Data' => 'pregame'])
+            ->get('/admin/nhl-sat-models');
+    };
     $this->game = function (): void {
         DB::table('nhl_games')->insert(['nhl_game_id' => 2025020001, 'season_id' => '20252026', 'game_type' => 2,
             'game_date' => '2025-10-10', 'game_dow' => 'Fri', 'game_month' => 'Oct', 'game_state' => 'FINAL',
@@ -104,16 +122,18 @@ beforeEach(function (): void {
 
 afterEach(function (): void {
     Http::assertNothingSent();
+    DB::disableQueryLog();
+    DB::flushQueryLog();
     $this->travelBack();
 });
 
 it('blocks guests from every workspace endpoint', function (string $method, string $url): void {
     $this->json($method, $url, ['league' => 3, 'context' => 2])->assertUnauthorized();
-})->with([['GET', '/admin/nhl-sat-models'], ['PUT', '/admin/nhl-sat-models/pregame/workers'], ['GET', '/admin/nhl-sat-models/pregame/inspect'], ['POST', '/admin/nhl-sat-models/pregame/repair']]);
+})->with([['GET', '/admin/nhl-sat-models'], ['PUT', '/admin/nhl-sat-models/pregame/workers'], ['GET', '/admin/nhl-sat-models/pregame/inspect'], ['POST', '/admin/nhl-sat-models/pregame/repair'], ['GET', '/admin/nhl-sat-models/pregame/health'], ['GET', '/admin/nhl-sat-models/pregame/activity'], ['POST', '/admin/nhl-sat-models/pregame/health/refresh']]);
 
 it('blocks ordinary members from every workspace endpoint', function (string $method, string $url): void {
     $this->actingAs(User::factory()->create())->json($method, $url, ['league' => 3, 'context' => 2])->assertForbidden();
-})->with([['GET', '/admin/nhl-sat-models'], ['PUT', '/admin/nhl-sat-models/pregame/workers'], ['GET', '/admin/nhl-sat-models/pregame/inspect'], ['POST', '/admin/nhl-sat-models/pregame/repair']]);
+})->with([['GET', '/admin/nhl-sat-models'], ['PUT', '/admin/nhl-sat-models/pregame/workers'], ['GET', '/admin/nhl-sat-models/pregame/inspect'], ['POST', '/admin/nhl-sat-models/pregame/repair'], ['GET', '/admin/nhl-sat-models/pregame/health'], ['GET', '/admin/nhl-sat-models/pregame/activity'], ['POST', '/admin/nhl-sat-models/pregame/health/refresh']]);
 
 it('serves the shared Vue shell and structured model actions to super admins', function (): void {
     $this->actingAs($this->admin)->get('/admin/nhl-sat-models')->assertOk()->assertInertia(fn (Assert $page) => $page
@@ -587,18 +607,17 @@ it('identifies Test gaps separately from complete empty Train observations', fun
         ->assertJsonPath('props.pregame.issues.0.title', 'Test · 2025–26 — 1 game missing pregame context');
 });
 
-it('adds scope to existing cached coverage without losing its observed counts', function (): void {
-    Cache::put('sat-pregame-workspace:health-v1:'.$this->pilot->id.':'.NhlPregameContextBuilder::VERSION.':active', [
-        'seasons' => [['season' => '20222023', 'games' => 1312, 'covered' => 1215],
-            ['season' => '20252026', 'games' => 1312, 'covered' => 1312]],
-        'data_health' => [], 'dates' => [], 'teams' => 10000, 'players' => 100000, 'cutoff' => null, 'checked_at' => now()->toIso8601String(),
-    ], 60);
-    ($this->read)()->assertJsonPath('props.pregame.coverage.0.scope', 'Train')
-        ->assertJsonPath('props.pregame.coverage.0.missing', 97)
-        ->assertJsonPath('props.pregame.coverage.1.scope', 'Test')
-        ->assertJsonPath('props.pregame.coverage.1.missing', 0)
-        ->assertJsonPath('props.pregame.coverage.1.covered', 1312)
-        ->assertJsonPath('props.pregame.issues.0.title', 'Train · 2022–23 — 97 games missing pregame context');
+it('serves published scoped observations without recalculating their counts', function (): void {
+    $workspace = app(NhlSatPregameWorkspace::class);
+    $workspace->healthCache()->forever($workspace->healthKey($this->pilot), [
+        'source' => ['id' => $this->pilot->id], 'health' => 'attention',
+        'coverage' => [['season' => '20222023', 'games' => 1312, 'covered' => 1215, 'scope' => 'Train', 'missing' => 97],
+            ['season' => '20252026', 'games' => 1312, 'covered' => 1312, 'scope' => 'Test', 'missing' => 0]],
+        'issues' => [['title' => 'Train · 2022–23 — 97 games missing pregame context']],
+    ]);
+    $this->actingAs($this->admin)->getJson('/admin/nhl-sat-models/pregame/health')
+        ->assertJsonPath('coverage.0.scope', 'Train')->assertJsonPath('coverage.0.missing', 97)
+        ->assertJsonPath('coverage.1.scope', 'Test')->assertJsonPath('coverage.1.covered', 1312);
     Bus::assertNothingDispatched();
 });
 
@@ -691,4 +710,160 @@ it('leaves an empty eligible population percentage unavailable', function (): vo
         ->assertJsonPath('props.pregame.data_health.fully_complete_pct', null)
         ->assertJsonPath('props.pregame.data_health.complete_through', null);
     Bus::assertNothingDispatched();
+});
+
+it('returns a cold health state immediately without dispatching an audit from GET', function (): void {
+    $this->actingAs($this->admin)->getJson('/admin/nhl-sat-models/pregame/health')->assertOk()
+        ->assertJsonPath('source.id', $this->pilot->id)->assertJsonPath('health_snapshot.available', false)
+        ->assertJsonPath('health_snapshot.status', 'pending');
+    Bus::assertNothingDispatched();
+});
+
+it('does not query historical metric tables while reading published health', function (): void {
+    ($this->publishHealth)();
+    DB::enableQueryLog();
+    $this->actingAs($this->admin)->getJson('/admin/nhl-sat-models/pregame/health')->assertOk();
+    $queries = collect(DB::getQueryLog())->pluck('query')->implode(' ');
+    DB::disableQueryLog();
+    expect($queries)->not->toContain('pregame_context_metrics')->not->toContain('nhl_game_summaries');
+    Bus::assertNothingDispatched();
+});
+
+it('keeps a published health summary after the old sixty second cache interval', function (): void {
+    ($this->publishHealth)();
+    $this->travel(2)->minutes();
+    $this->actingAs($this->admin)->getJson('/admin/nhl-sat-models/pregame/health')->assertOk()
+        ->assertJsonPath('health_snapshot.available', true);
+});
+
+it('publishes the original health evidence through the worker before HTTP reads', function (): void {
+    ($this->game)();
+    ($this->publishHealth)();
+    $this->actingAs($this->admin)->getJson('/admin/nhl-sat-models/pregame/health')->assertOk()
+        ->assertJsonPath('data_health.eligible_games', 1)->assertJsonPath('data_health.incomplete_games', 1);
+});
+
+it('retains the saved snapshot when the refresh job fails', function (): void {
+    ($this->publishHealth)();
+    $workspace = app(NhlSatPregameWorkspace::class);
+    $before = $workspace->healthCache()->get($workspace->healthKey($this->pilot));
+    (new RefreshNhlSatPregameHealthJob($this->pilot->id))->failed(new RuntimeException('Audit delivery failed'));
+    expect($workspace->healthCache()->get($workspace->healthKey($this->pilot)))->toBe($before);
+    $this->actingAs($this->admin)->getJson('/admin/nhl-sat-models/pregame/health')
+        ->assertJsonPath('health_snapshot.available', true)->assertJsonPath('health_snapshot.status', 'failed');
+});
+
+it('accepts an explicit super admin health refresh without building context', function (): void {
+    $this->actingAs($this->admin)->postJson('/admin/nhl-sat-models/pregame/health/refresh')->assertAccepted();
+    Bus::assertDispatched(RefreshNhlSatPregameHealthJob::class, fn ($job): bool => $job->modelRunId === $this->pilot->id && $job->queue === 'projections');
+    Bus::assertNotDispatched(PrepareNhlPregameContextRunJob::class);
+});
+
+it('coalesces duplicate explicit health refresh requests', function (): void {
+    $this->actingAs($this->admin)->postJson('/admin/nhl-sat-models/pregame/health/refresh')->assertAccepted();
+    $this->postJson('/admin/nhl-sat-models/pregame/health/refresh')->assertAccepted();
+    Bus::assertDispatchedTimes(RefreshNhlSatPregameHealthJob::class, 1);
+});
+
+it('refuses to refresh health for a missing pilot', function (): void {
+    $this->pilot->delete();
+    $this->actingAs($this->admin)->postJson('/admin/nhl-sat-models/pregame/health/refresh')->assertStatus(409);
+    Bus::assertNothingDispatched();
+});
+
+it('refuses to refresh health when the pilot selector is ambiguous', function (): void {
+    $copy = $this->pilot->replicate(); $copy->run_key = 'second-health-pilot'; $copy->save();
+    $this->actingAs($this->admin)->postJson('/admin/nhl-sat-models/pregame/health/refresh')->assertStatus(409);
+    Bus::assertNothingDispatched();
+});
+
+it('keeps the live activity read independent of a missing summary', function (): void {
+    $run = ($this->build)();
+    $this->actingAs($this->admin)->getJson('/admin/nhl-sat-models/pregame/activity')->assertOk()
+        ->assertJsonPath('source_id', $this->pilot->id)->assertJsonPath('run.id', $run->id)
+        ->assertJsonPath('worker_activity.available', true);
+    Bus::assertNothingDispatched();
+});
+
+it('does not read normalized statistics or source repairs while polling activity', function (): void {
+    ($this->build)(['options' => ['repair_sources' => true, 'source_repairs_complete' => false]]);
+    DB::enableQueryLog();
+    $this->actingAs($this->admin)->getJson('/admin/nhl-sat-models/pregame/activity')->assertOk();
+    $queries = collect(DB::getQueryLog())->pluck('query')->implode(' ');
+    DB::disableQueryLog();
+    expect($queries)->not->toContain('pregame_context_metrics')->not->toContain('nhl_game_import_runs');
+});
+
+it('keeps audit cache identities isolated from a changed Train season definition', function (): void {
+    ($this->publishHealth)();
+    $this->pilot->update(['train_season_ids' => ['20232024']]);
+    $this->actingAs($this->admin)->getJson('/admin/nhl-sat-models/pregame/health')
+        ->assertJsonPath('health_snapshot.available', false);
+});
+
+it('never queues a health audit for the production model', function (): void {
+    expect(app(NhlSatPregameWorkspace::class)->queueHealthRefresh($this->production, true))->toBeFalse();
+    Bus::assertNothingDispatched();
+});
+
+it('does not recalculate a fresh snapshot from the scheduler admission check', function (): void {
+    ($this->publishHealth)();
+    expect(app(NhlSatPregameWorkspace::class)->queueHealthRefresh())->toBeFalse();
+    Bus::assertNothingDispatched();
+});
+
+it('queues an audit after the summary freshness interval without evicting it', function (): void {
+    ($this->publishHealth)();
+    $this->travel(2)->minutes();
+    $workspace = app(NhlSatPregameWorkspace::class);
+    expect($workspace->queueHealthRefresh())->toBeTrue();
+    expect($workspace->healthCache()->get($workspace->healthKey($this->pilot)))->not->toBeNull();
+    Bus::assertDispatched(RefreshNhlSatPregameHealthJob::class);
+});
+
+it('queues a follow-up health audit after pilot maintenance settles', function (): void {
+    app(NhlSatPregameWorkspace::class)->afterMaintenance($this->pilot->id);
+    Bus::assertDispatched(RefreshNhlSatPregameHealthJob::class);
+    expect($this->production->fresh()->status)->toBe('complete');
+});
+
+it('checks only one hundred games per delivery and publishes no partial percentage', function (): void {
+    for ($game = 1; $game <= 101; $game++) {
+        ($this->repairGame)(2022021000 + $game, '20222023', '2022-10-10', false);
+    }
+    $workspace = app(NhlSatPregameWorkspace::class);
+    expect($workspace->advanceHealthRefresh($this->pilot))->toBeFalse();
+    expect($workspace->healthCache()->get($workspace->healthKey($this->pilot)))->toBeNull();
+    expect($workspace->healthCache()->get($workspace->healthKey($this->pilot).':checkpoint')['offset'])->toBe(100);
+    expect($workspace->advanceHealthRefresh($this->pilot))->toBeTrue();
+    expect(data_get($workspace->healthCache()->get($workspace->healthKey($this->pilot)), 'data_health.eligible_games'))->toBe(101);
+});
+
+it('restarts its bounded checkpoint if the historical population changes', function (): void {
+    for ($game = 1; $game <= 101; $game++) {
+        ($this->repairGame)(2022022000 + $game, '20222023', '2022-10-10', false);
+    }
+    $workspace = app(NhlSatPregameWorkspace::class);
+    expect($workspace->advanceHealthRefresh($this->pilot))->toBeFalse();
+    ($this->repairGame)(2022022200, '20222023', '2022-10-10', false);
+    expect($workspace->advanceHealthRefresh($this->pilot))->toBeFalse();
+    expect($workspace->healthCache()->get($workspace->healthKey($this->pilot).':checkpoint')['offset'])->toBe(100);
+});
+
+it('releases the worker delivery when another audit page remains', function (): void {
+    $workspace = Mockery::mock(NhlSatPregameWorkspace::class);
+    $workspace->shouldReceive('advanceHealthRefresh')->once()->withArgs(fn ($model): bool => $model->id === $this->pilot->id)->andReturn(false);
+    $queue = Mockery::mock(\Illuminate\Contracts\Queue\Job::class);
+    $queue->shouldReceive('release')->once()->with(1);
+    $job = new RefreshNhlSatPregameHealthJob($this->pilot->id);
+    $job->setJob($queue); $job->handle($workspace);
+});
+
+it('does not release an entirely published audit delivery', function (): void {
+    $workspace = Mockery::mock(NhlSatPregameWorkspace::class);
+    $workspace->shouldReceive('advanceHealthRefresh')->once()->andReturn(true);
+    $queue = Mockery::mock(\Illuminate\Contracts\Queue\Job::class);
+    $queue->shouldNotReceive('release');
+    $job = new RefreshNhlSatPregameHealthJob($this->pilot->id);
+    $job->setJob($queue); $job->handle($workspace);
 });

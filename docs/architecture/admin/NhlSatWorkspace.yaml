@@ -3,11 +3,13 @@ type: Scoped Administrative Workspace
 location:
   - app/Services/NhlSatPregameWorkspace.php
   - app/Services/NhlSatModelPresentation.php
+  - app/Jobs/RefreshNhlSatPregameHealthJob.php
   - app/Http/Controllers/Admin/NhlSatWorkspaceController.php
   - app/Http/Controllers/Admin/NhlModelRunController.php
   - app/Http/Controllers/Admin/NhlPregameContextController.php
   - resources/js/pages/Admin/SatModels/Index.vue
   - config/nhl-pregame.php
+  - routes/console.php
 purpose: Provide a Vue-owned model registry and shared Pregame health workspace while isolating its first historical pilot from production prediction sources.
 when_to_use:
   - Inspecting SAT models and explicitly requesting existing model workflows.
@@ -31,13 +33,19 @@ rules:
   - View issues contains causes and one scoped primary repair action, selecting existing resume semantics for current paused or retryable work. An explicitly authored, older pilot area repair without the current source audit offers confirmed replacement inside that same drawer. Explain the current run beside disabled normal repair actions. Keep general Test-only updates and full rebuild/standalone stop controls in separate maintenance options.
   - Replacement requires explicit confirmation and the displayed predecessor run ID. Enforce unique historical pilot identity and refuse current-capability or superseded runs. Stop only the exact outdated predecessor using existing commit fences, then queue the corrected missing-context repair; preserve committed snapshots and history. Recheck predecessor identity under shared admission and return an already accepted replacement on duplicate delivery. Reads, polling and source refreshes never initiate replacement.
   - New area controls persist only the pilot's goal allocations. The existing two-pool allocation endpoint remains compatible for legacy processing. Apply changed limits to subsequent claims without cancelling live pages, provisioning physical workers or changing other models. Pause/Stop semantics follow the task coordinator for opted-in runs and the unchanged legacy workflow otherwise.
-  - Use bounded reads, cached historical coverage counts and deferred Pregame props. Poll progress quietly while preserving rendered content; dispose timers and requests on unmount. Reads cannot queue imports, rebuilds or predictions.
+  - HTTP health reads serve only the last published summary and bounded metadata. Cold or expired cache reads must never scan historical snapshots/metrics or dispatch jobs. The Models registry does not load hidden Pregame data. Optional Inertia props remain compatible; initial summary and activity requests use independently retryable bounded JSON reads. Poll quietly while retaining content and dispose requests/timers on unmount.
+  - The scheduler, settled maintenance and an explicit super-admin health-refresh action may request a coalesced summary audit on the existing projections queue. Audit deliveries checkpoint bounded historical-game pages and retain all saved-player, metric-presence, source-owner and comparison-checkpoint requirements. Source population or generation changes invalidate partial checkpoints. Audit only persisted evidence; do not import sources, rebuild context or change prediction data.
+  - Publish a complete health replacement atomically through the configured shared cache store, scoped to the exact pilot, Train/Test selection, context version and source-audit version. Default to the existing database cache so app and worker defaults cannot select different cache backends. Keep prior summaries through refresh/failure and retain their actual assessment timestamp. A cold summary is unassessed, never zero-percent complete or a missing configured pilot. Cache storage requires the same shared database and cache prefix on app and queue servers.
+  - Worker/task telemetry is a separate live read and may be merged only with the matching pilot summary. Avoid historical audits, full source-repair hydration and issue aggregation in this path; detailed evidence remains in the published snapshot. Unavailable live detail counters remain unknown. Snapshot refresh failure cannot turn committed context maintenance into an import failure.
   - The context inspector reads existing pilot metric rows with explicit windows, measures, strengths and samples. Bound response size and label truncation; missing pilot evidence never borrows production values or performs calculations.
   - UI presentation and motion follow UI_DESIGN.md and UI_MOTION.md. Canonical pilot metadata and health vocabulary belong in ENUMS.md; statistical storage remains unchanged and new operational goal/task tables require migrations.
   - View issues must explain each persisted underlying cause once, show affected source games and evidence, state its repair sequence and provide a scoped action. Active runs explain whether to wait, stop with confirmation, resume or replace an older repair with confirmation. Source import progress, post-import verification and context completion remain distinct and visible in the same drawer. Source diagnoses do not hide unrelated operational failures or certify full metric completeness.
   - The Pregame header prioritizes stored data completeness and freshness across the pilot's own Train/Test seasons. Keep latest saved context, consecutive complete-through boundary, incomplete dates, unverified quality and actual executing workers distinct. Current maintenance selection, elapsed time and rebuilt counters belong in a collapsed accessible maintenance disclosure whose state survives quiet refresh. Never certify all metrics from team coverage or run completion, infer included results from a statistical cutoff, or replace missing evidence with zero percent. Reuse cached bounded metadata and indexed presence reads; no raw event recalculation or job dispatch on view.
 public_interface:
   - GET /admin/nhl-sat-models
+  - GET /admin/nhl-sat-models/pregame/health
+  - GET /admin/nhl-sat-models/pregame/activity
+  - POST /admin/nhl-sat-models/pregame/health/refresh
   - PUT /admin/nhl-sat-models/pregame/workers
   - GET /admin/nhl-sat-models/pregame/inspect
   - POST /admin/nhl-sat-models/pregame/repair

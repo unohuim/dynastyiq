@@ -13,6 +13,170 @@ use Illuminate\Support\Facades\DB;
 /** Read model-owned evidence through one shared-workspace pilot without changing prediction ownership. */
 class NhlSatPregameWorkspace
 {
+    /** Shared small snapshots must be readable by both app and queue servers. */
+    public function healthCache(): \Illuminate\Contracts\Cache\Repository
+    {
+        return Cache::store((string) config('nhl-pregame.health_cache_store', 'database'));
+    }
+
+    /** Keep model-defined Train/Test and context-version changes isolated. */
+    public function healthKey(NhlModelRun $pilot): string
+    {
+        return 'sat-pregame-health:v2:'.$pilot->id.':'.sha1(json_encode([
+            $pilot->pregameContextSeasonIds(), $pilot->target_season_id, NhlPregameContextBuilder::VERSION,
+            NhlPregameSourceRepairs::AUDIT_VERSION,
+        ], JSON_THROW_ON_ERROR));
+    }
+
+    /** Queue coalesced audits only from explicit actions, maintenance or the scheduler. */
+    public function queueHealthRefresh(?NhlModelRun $pilot = null, bool $force = false): bool
+    {
+        $pilot ??= $this->pilot();
+        if ($pilot === null || ! self::isPilot($pilot) || $this->pilot()?->id !== $pilot->id) {
+            return false;
+        }
+        $cache = $this->healthCache();
+        $key = $this->healthKey($pilot);
+        $state = $cache->get($key.':state', []);
+        if (in_array($state['status'] ?? null, ['queued', 'building'], true)
+            && ($state['updated_at'] ?? '') > now()->subMinutes(5)->toIso8601String()) {
+            return false;
+        }
+        $saved = $cache->get($key);
+        if (! $force && ($saved['counts_checked_at'] ?? '') > now()->subMinute()->toIso8601String()) {
+            return false;
+        }
+        $cache->forever($key.':state', ['status' => 'queued', 'updated_at' => now()->toIso8601String()]);
+        try {
+            \App\Jobs\RefreshNhlSatPregameHealthJob::dispatch((int) $pilot->id, $key);
+        } catch (\Throwable $error) {
+            $this->healthRefreshFailed($pilot);
+            throw $error;
+        }
+
+        return true;
+    }
+
+    /** Health publication must not turn successfully committed maintenance into a failed import. */
+    public function afterMaintenance(int $modelId): void
+    {
+        try {
+            $model = NhlModelRun::find($modelId);
+            if ($model !== null) {
+                $this->queueHealthRefresh($model, true);
+            }
+        } catch (\Throwable $error) {
+            report($error);
+        }
+    }
+
+    /** One bounded audit page per delivery; publish only an entirely checked replacement. */
+    public function advanceHealthRefresh(NhlModelRun $pilot): bool
+    {
+        if (! self::isPilot($pilot) || $this->pilot()?->id !== $pilot->id) {
+            return true;
+        }
+        $cache = $this->healthCache();
+        $key = $this->healthKey($pilot);
+
+        return (bool) $cache->lock($key.':lock', 240)->get(function () use ($cache, $key, $pilot): bool {
+            $cache->forever($key.':state', ['status' => 'building', 'updated_at' => now()->toIso8601String()]);
+            $page = $this->dataHealthPage($pilot, $cache->get($key.':checkpoint', []));
+            if (! $page['complete']) {
+                $cache->forever($key.':checkpoint', $page['checkpoint']);
+
+                return false;
+            }
+            $payload = $this->buildPayload($pilot, $this->coverage($pilot, $page['health']));
+            $cache->forever($key, $payload);
+            $cache->forget($key.':checkpoint');
+            $cache->forever($key.':state', ['status' => 'available', 'updated_at' => now()->toIso8601String()]);
+
+            return true;
+        });
+    }
+
+    /** Retain both the last published summary and resumable audit progress after failure. */
+    public function healthRefreshFailed(NhlModelRun $pilot): void
+    {
+        if (! self::isPilot($pilot) || $this->pilot()?->id !== $pilot->id) {
+            return;
+        }
+        $this->healthCache()->forever($this->healthKey($pilot).':state', ['status' => 'failed',
+            'updated_at' => now()->toIso8601String(), 'message' => 'The health summary refresh failed. Retry the health refresh.']);
+    }
+
+    /** HTTP reads never audit history or queue work, including on a cold cache. */
+    public function payload(): array
+    {
+        $pilot = $this->pilot();
+        if ($pilot === null) {
+            return ['source' => null, 'worker_activity' => ['available' => false, 'workers' => []], 'health' => 'unavailable',
+                'issues' => [['title' => 'Sep2026 source unavailable', 'detail' => 'Exactly one historical pilot is required.']],
+                'workstreams' => [], 'workers' => [], 'coverage' => [], 'history' => [], 'run' => null];
+        }
+        $key = $this->healthKey($pilot);
+        $cache = $this->healthCache();
+        $saved = $cache->get($key);
+        $state = $cache->get($key.':state', []);
+        $payload = $saved ?? ['source' => ['id' => (int) $pilot->id, 'name' => $pilot->name,
+            'train' => $pilot->train_season_ids, 'test' => $pilot->target_season_id], 'health' => 'unavailable',
+            'data_health' => [], 'issues' => [], 'coverage' => [], 'dates' => [], 'snapshots' => [],
+            'workstreams' => [], 'workers' => [], 'history' => [], 'run' => null];
+        $payload['health_snapshot'] = ['available' => $saved !== null, 'status' => $state['status'] ?? ($saved === null ? 'pending' : 'available'),
+            'checked_at' => $saved['counts_checked_at'] ?? null, 'message' => $state['message'] ?? null,
+            'refresh_url' => route('admin.nhl-sat-models.workspace.health.refresh')];
+
+        return $payload;
+    }
+
+    /** Live task/worker state is independent of cached historical completeness. */
+    public function activity(): array
+    {
+        $pilot = $this->pilot();
+        if ($pilot === null) {
+            return [];
+        }
+        $run = NhlPregameContextRun::latestForModel((int) $pilot->id);
+        $workers = [];
+        if ($run !== null) {
+            $days = NhlPregameContextRunDay::query()->where('run_id', $run->id)
+                ->where(fn ($query) => $query->where('league_state', 'processing')->orWhere('context_state', 'processing'))
+                ->orderBy('game_date')->limit(100)->get(['id', 'game_date', 'league_state', 'context_state',
+                    'league_claim_expires_at', 'context_claim_expires_at', 'league_started_at', 'context_started_at', 'updated_at']);
+            foreach ($days as $day) {
+                foreach (['league', 'context'] as $stage) {
+                    if ($day->{$stage.'_state'} !== 'processing') {
+                        continue;
+                    }
+                    $expires = $day->{$stage.'_claim_expires_at'};
+                    $workers[] = ['key' => $day->id.'-'.$stage, 'stage' => $stage, 'date' => $day->game_date->format('Y-m-d'),
+                        'state' => $expires !== null && $expires->isPast() ? 'expired' : 'claimed',
+                        'started_at' => $day->{$stage.'_started_at'}?->toIso8601String(),
+                        'last_activity' => $day->updated_at?->toIso8601String(), 'expires_at' => $expires?->toIso8601String()];
+                }
+            }
+        }
+        $progress = $this->progress($run, false);
+        $saved = $this->healthCache()->get($this->healthKey($pilot), []);
+        $streams = array_map(function (array $stream) use ($workers, $progress, $run): array {
+            $stage = $stream['stage'];
+            return [...$stream, 'active_claims' => collect($workers)->where('stage', $stage)->count(),
+                'state' => $run?->status ?? 'no_run', 'completed_days' => data_get($progress, 'stages.'.$stage),
+                'total_days' => data_get($progress, 'stages.total')];
+        }, $saved['workstreams'] ?? []);
+        $schedule = \App\Models\ScheduledProcess::query()->where('key', ScheduledProcessManager::pregameContextKey($pilot->id))->first();
+
+        return ['source_id' => (int) $pilot->id, 'run' => $progress, 'workers' => $workers, 'workstreams' => $streams,
+            'limits' => self::limits($pilot), 'goals_url' => route('admin.nhl-sat-models.workspace.goals'),
+            'workers_url' => route('admin.nhl-sat-models.workspace.workers'), 'inspector_url' => route('admin.nhl-sat-models.workspace.inspect'),
+            'automation' => ['enabled' => (bool) $schedule?->enabled,
+                'settings_url' => route('admin.nhl-sat-models.context.auto-sync.show', $pilot),
+                'toggle_url' => route('admin.nhl-sat-models.context.auto-sync.toggle', $pilot)],
+            'workstream_goals' => app(NhlPregameWorkstreams::class)->payload($pilot),
+            'worker_activity' => app(NhlPregameWorkerActivity::class)->snapshot($pilot)];
+    }
+
     /** Match the explicitly approved historical pilot, never the newest or default model. */
     public static function isPilot(NhlModelRun $model): bool
     {
@@ -48,7 +212,7 @@ class NhlSatPregameWorkspace
     }
 
     /** Explicit, small run progress contract shared by Vue actions and polls. */
-    public function progress(?NhlPregameContextRun $run): ?array
+    public function progress(?NhlPregameContextRun $run, bool $details = true): ?array
     {
         if ($run === null) {
             return null;
@@ -57,19 +221,19 @@ class NhlSatPregameWorkspace
         $processed = (int) $run->completed_games + (int) $run->blocked_games + (int) $run->failed_games;
         $excluded = (int) $run->blocked_games;
         if (data_get($run->options, 'repair_sources') && ! data_get($run->options, 'source_repairs_complete')) {
-            $excluded = collect(app(NhlPregameSourceRepairs::class)->rows($run))->where('state', 'failed')->count();
-            $processed = (int) $run->completed_games + (int) $run->failed_games + $excluded;
+            $excluded = $details ? collect(app(NhlPregameSourceRepairs::class)->rows($run))->where('state', 'failed')->count() : null;
+            $processed = $excluded === null ? null : (int) $run->completed_games + (int) $run->failed_games + $excluded;
         }
         $total = (int) $run->total_games;
-        $percent = $total > 0 ? round(min(100, 100 * $processed / $total), 1)
-            : ($run->status === 'completed' ? 100.0 : null);
+        $percent = $processed === null ? null : ($total > 0 ? round(min(100, 100 * $processed / $total), 1)
+            : ($run->status === 'completed' ? 100.0 : null));
 
         return ['id' => (int) $run->id, 'status' => $run->status, 'completed' => (int) $run->completed_games,
             'replaceable_outdated_repair' => NhlPregameWorkstreams::isOutdatedRepair($run),
             'replaces_run_id' => data_get($run->options, 'replaces_run_id'),
             'rebuilt_pct' => $total > 0 ? round(100 * (int) $run->completed_games / $total, 1) : ($run->status === 'completed' ? 100.0 : null),
-            'blocked' => $excluded, 'unfinished' => max(0, $total - $processed),
-            'incomplete_games' => $run->games()->whereJsonLength('readiness->incomplete_player_ids', '>', 0)->count(),
+            'blocked' => $excluded, 'unfinished' => $processed === null ? null : max(0, $total - $processed),
+            'incomplete_games' => $details ? $run->games()->whereJsonLength('readiness->incomplete_player_ids', '>', 0)->count() : null,
             'processed' => $processed, 'progress_pct' => $percent, 'created_at' => $run->created_at?->toIso8601String(),
             'source_blocked_days' => data_get($run->options, 'repair_sources') && ! data_get($run->options, 'source_repairs_complete')
                 ? 0 : (int) data_get($run->options, 'source_blocked_days', 0),
@@ -81,20 +245,10 @@ class NhlSatPregameWorkspace
                 [NhlPregameContextOrchestrator::RESULTS_PIPELINE, NhlPregameContextOrchestrator::CHECKPOINT_PIPELINE], true)];
     }
 
-    /** Read a bounded operational view; expensive historical counts refresh at most once a minute. */
-    public function payload(): array
+    /** Assemble the audited snapshot on a worker, never during an HTTP read. */
+    private function buildPayload(NhlModelRun $pilot, array $facts): array
     {
-        $pilot = $this->pilot();
-        if ($pilot === null) {
-            return ['source' => null, 'worker_activity' => ['available' => false, 'workers' => []], 'health' => 'unavailable', 'issues' => [
-                ['title' => 'Sep2026 source unavailable', 'detail' => 'Exactly one Sep2026 SAT training model with Test 2025–26 is required. Production is never selected automatically.'],
-            ], 'workstreams' => [], 'workers' => [], 'coverage' => [], 'history' => [], 'run' => null];
-        }
         $run = NhlPregameContextRun::latestForModel($pilot->id);
-        $coverageKey = 'sat-pregame-workspace:health-v1:'.$pilot->id.':'.NhlPregameContextBuilder::VERSION
-            .':'.($run?->status === 'completed' ? 'completed-'.$run->id : 'active');
-        $facts = Cache::remember($coverageKey, 60,
-            fn (): array => $this->coverage($pilot));
         // Decorate outside the count cache so existing cached observations gain explicit scope immediately.
         $facts['seasons'] = array_map(function (array $season) use ($pilot): array {
             $id = (string) $season['season'];
@@ -244,7 +398,7 @@ class NhlSatPregameWorkspace
     }
 
     /** Historical coverage counts are observations, never inferred full metric readiness. */
-    private function coverage(NhlModelRun $pilot): array
+    private function coverage(NhlModelRun $pilot, array $health): array
     {
         $seasons = [];
         $contexts = DB::table('nhl_team_game_pregame_contexts')->where('model_run_id', $pilot->id)
@@ -265,24 +419,32 @@ class NhlSatPregameWorkspace
             ->orderBy('game_date')->get()->map(fn ($date): array => ['date' => $date->game_date,
                 'games' => (int) $date->games, 'covered' => (int) ($coveredDates->get($date->game_date)?->covered ?? 0)])->all();
 
-        return ['data_health' => $this->dataHealth($pilot), 'dates' => $dates, 'seasons' => $seasons, 'teams' => (clone $contexts)->count(),
+        return ['data_health' => $health, 'dates' => $dates, 'seasons' => $seasons, 'teams' => (clone $contexts)->count(),
             'players' => DB::table('nhl_player_game_pregame_contexts')->where('model_run_id', $pilot->id)
                 ->where('context_version', NhlPregameContextBuilder::VERSION)->count(),
             'cutoff' => ($cutoff = (clone $contexts)->max('source_cutoff_at')) === null ? null : \Carbon\CarbonImmutable::parse($cutoff, 'UTC')->toIso8601String(), 'checked_at' => now()->toIso8601String()];
     }
 
     /** Summarize saved data independently of the latest maintenance selection or terminal counters. */
-    private function dataHealth(NhlModelRun $pilot): array
+    private function dataHealthPage(NhlModelRun $pilot, array $checkpoint): array
     {
         $games = DB::table('nhl_games')->whereIn('season_id', $pilot->pregameContextSeasonIds())
             ->where('game_type', 2)->whereIn('game_state', ['OFF', 'FINAL'])
             ->orderBy('game_date')->orderBy('nhl_game_id')->get(['nhl_game_id', 'game_date', 'home_team_id', 'away_team_id']);
-        $dates = [];
-        $totals = ['complete' => 0, 'incomplete' => 0, 'unverified' => 0];
-        $latestContext = null;
-        $dirtyFrom = \Illuminate\Support\Facades\Schema::hasTable('nhl_pregame_workstream_goals')
+        $goalsAvailable = \Illuminate\Support\Facades\Schema::hasTable('nhl_pregame_workstream_goals');
+        $generations = $goalsAvailable ? DB::table('nhl_pregame_workstream_goals')->where('model_run_id', $pilot->id)
+            ->orderBy('area')->get(['area', 'generation', 'dirty_from'])->toJson() : '';
+        $population = sha1($games->toJson().$generations.NhlPregameContextRun::latestForModel((int) $pilot->id)?->id);
+        if (($checkpoint['population'] ?? null) !== $population) {
+            $checkpoint = [];
+        }
+        $dates = $checkpoint['dates'] ?? [];
+        $totals = $checkpoint['totals'] ?? ['complete' => 0, 'incomplete' => 0, 'unverified' => 0];
+        $latestContext = $checkpoint['latest_context'] ?? null;
+        $offset = (int) ($checkpoint['offset'] ?? 0);
+        $dirtyFrom = $goalsAvailable
             ? DB::table('nhl_pregame_workstream_goals')->where('model_run_id', $pilot->id)->min('dirty_from') : null;
-        foreach ($games->chunk(250) as $batch) {
+        foreach ($games->slice($offset, 100)->chunk(100) as $batch) {
             $ids = $batch->pluck('nhl_game_id');
             $teams = DB::table('nhl_team_game_pregame_contexts')->where('model_run_id', $pilot->id)
                 ->where('context_version', NhlPregameContextBuilder::VERSION)->whereIn('nhl_game_id', $ids)
@@ -316,7 +478,10 @@ class NhlSatPregameWorkspace
                 ->where('run.model_run_id', $pilot->id)->whereIn('work.nhl_game_id', $ids)
                 ->where(fn ($query) => $query->whereIn('work.run_id', $ownerIds)->orWhereIn('work.id', $latestIds))
                 ->orderBy('work.id')->get(['work.run_id', 'work.nhl_game_id', 'work.state', 'work.readiness',
-                    'work.comparisons_completed_at', 'run.options'])->groupBy('nhl_game_id');
+                    'work.comparisons_completed_at'])->groupBy('nhl_game_id');
+            $runEvidence = DB::table('nhl_pregame_context_runs')->whereIn('id', $ownerIds)->get([
+                'id', 'options->workstream_pipeline as workstream_pipeline', 'options->source_audit_version as source_audit_version',
+            ])->keyBy('id');
             foreach ($batch as $game) {
                 $id = (int) $game->nhl_game_id;
                 $teamRows = $teams->get($id, collect());
@@ -337,15 +502,15 @@ class NhlSatPregameWorkspace
                     foreach ($owners as $owner) {
                         $check = $checks->firstWhere('run_id', $owner);
                         $readiness = json_decode($check?->readiness ?? '{}', true);
-                        $options = json_decode($check?->options ?? '{}', true);
+                        $options = $runEvidence->get($owner);
                         if (! empty($readiness['incomplete_player_ids']) || ! empty($readiness['source_diagnostics'])) {
                             $state = 'incomplete';
                             break;
                         }
                         // Older or partial checkpoints cannot certify metric and comparison completeness.
                         $verified = $verified && $check?->state === 'complete' && $check?->comparisons_completed_at !== null
-                            && (bool) data_get($options, 'workstream_pipeline')
-                            && (int) data_get($options, 'source_audit_version') >= NhlPregameSourceRepairs::AUDIT_VERSION;
+                            && in_array($options?->workstream_pipeline, [true, 1, '1', 'true'], true)
+                            && (int) ($options?->source_audit_version ?? 0) >= NhlPregameSourceRepairs::AUDIT_VERSION;
                     }
                     if ($state !== 'incomplete' && $verified && ($dirtyFrom === null || $game->game_date < $dirtyFrom)) {
                         $state = 'complete';
@@ -356,6 +521,11 @@ class NhlSatPregameWorkspace
                 $dates[$game->game_date][$state]++;
             }
         }
+        $nextOffset = min($games->count(), $offset + 100);
+        if ($nextOffset < $games->count()) {
+            return ['complete' => false, 'checkpoint' => ['population' => $population, 'offset' => $nextOffset, 'dates' => $dates,
+                'totals' => $totals, 'latest_context' => $latestContext]];
+        }
         $through = null;
         foreach ($dates as $date => $counts) {
             if ($counts['incomplete'] > 0 || $counts['unverified'] > 0) {
@@ -363,7 +533,7 @@ class NhlSatPregameWorkspace
             }
             $through = $date;
         }
-        return [
+        return ['complete' => true, 'health' => [
             'scope' => 'Model Train and Test · completed regular-season games',
             'eligible_games' => $games->count(), 'complete_games' => $totals['complete'],
             'incomplete_games' => $totals['incomplete'], 'unverified_games' => $totals['unverified'],
@@ -375,7 +545,7 @@ class NhlSatPregameWorkspace
             'incomplete_days' => collect($dates)->filter(fn (array $counts): bool => $counts['incomplete'] > 0)->count(),
             'unverified_days' => collect($dates)->filter(fn (array $counts): bool => $counts['unverified'] > 0 && $counts['incomplete'] === 0)->count(),
             'total_days' => count($dates), 'checked_at' => now()->toIso8601String(),
-        ];
+        ]];
     }
 
     /** Inspect one existing game and one entity population with bounded, explicit metric rows. */

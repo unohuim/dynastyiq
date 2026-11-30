@@ -1,5 +1,11 @@
 # ENUMS - Canonical Enum Authority
 
+## Pregame health summaries
+
+- `health_snapshot.available` describes a published full audit, independently of maintenance and actual completeness. `status` values are `pending`, `queued`, `building`, `available`, `failed`. A retained available summary can coexist with a queued/building/failed replacement. `checked_at` is the published assessment time; refresh reads never advance it. `message` is a safe initial-preparation failure explanation and `refresh_url` is an explicit super-admin action.
+- `pregameActivity.source_id` binds live `run`, worker, task, automation and allocation metadata to the same historical pilot as the cached summary. It never replaces statistical health. Live-only unavailable detail counts remain null rather than triggering a historical/source-repair scan.
+- Health summary cache identity version `v2` includes model ID, model-defined seasons, context version and source-audit version. Internal checkpoints hold population/source-generation identity, offset and accumulated evidence; they are not public completeness percentages. Partial audits never replace published health.
+
 ## Vue leagues workspace
 
 - Page-local section keys: `overview`, `draft`, `players`, `teams`, `cap`, `standings`, `activity`. The initial section is `teams`; these are navigation keys, not database lifecycle states.
