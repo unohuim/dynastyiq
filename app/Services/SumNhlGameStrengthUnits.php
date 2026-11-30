@@ -28,6 +28,12 @@ class SumNhlGameStrengthUnits
      */
     public function sum(): int
     {
+        return DB::transaction(fn (): int => $this->persist());
+    }
+
+    /** Replace obsolete strength keys atomically with the recomputed game population. */
+    private function persist(): int
+    {
         $gameId = (int) $this->gameId;
         $now = Carbon::now();
         $unitRows = $this->unitRows($gameId, $now);
@@ -41,6 +47,7 @@ class SumNhlGameStrengthUnits
             ['nhl_game_id', 'unit_id', 'strength'],
             array_diff(array_keys($unitRows->first()), ['nhl_game_id', 'unit_id', 'strength', 'created_at'])
         );
+        $this->removeObsolete('nhl_unit_game_strength_summaries', 'unit_id', $gameId, $unitRows);
 
         $playerRows = $this->playerRows($gameId, $now);
 
@@ -50,6 +57,7 @@ class SumNhlGameStrengthUnits
                 ['nhl_game_id', 'player_id', 'strength'],
                 array_diff(array_keys($playerRows->first()), ['nhl_game_id', 'player_id', 'strength', 'created_at'])
             );
+            $this->removeObsolete('nhl_player_game_strength_summaries', 'player_id', $gameId, $playerRows);
         }
 
         return $unitRows->count() + $playerRows->count();
@@ -67,7 +75,7 @@ class SumNhlGameStrengthUnits
         $unblockedShotAttemptPredicate = $normalizer->unblockedShotAttemptSqlPredicate('p');
         $penaltyMinutesExpression = $normalizer->penaltyMinutesSqlExpression('p');
 
-        $shiftAgg = DB::table('nhl_unit_shifts as us')
+        $shiftAgg = DB::query()->fromSub($this->strengthShifts($gameId), 'us')
             ->join('nhl_units as u', 'u.id', '=', 'us.unit_id')
             ->where('us.nhl_game_id', $gameId)
             ->groupBy('us.unit_id', DB::raw($strengthExpression))
@@ -78,14 +86,16 @@ class SumNhlGameStrengthUnits
                 MAX(us.team_abbrev) as team_abbrev,
                 {$strengthExpression} as strength,
                 SUM(us.seconds) as toi,
-                COUNT(*) as shifts
+                COUNT(DISTINCT us.id) as shifts
             SQL, [$gameId]);
 
         $eventAgg = DB::table('event_unit_shifts as eus')
-            ->join('nhl_unit_shifts as us', 'us.id', '=', 'eus.unit_shift_id')
+            ->joinSub($this->strengthShifts($gameId), 'us', 'us.id', '=', 'eus.unit_shift_id')
             ->join('nhl_units as u', 'u.id', '=', 'us.unit_id')
             ->join('play_by_plays as p', 'p.id', '=', 'eus.event_id')->whereNull('p.withdrawn_at')
             ->where('us.nhl_game_id', $gameId)
+            ->whereRaw("(u.unit_type <> 'G' OR (p.seconds_in_game >= us.start_game_seconds AND
+                (p.seconds_in_game < us.end_game_seconds OR (p.seconds_in_game = us.end_game_seconds AND us.end_game_seconds = us.last_second))))")
             ->groupBy('us.unit_id', DB::raw($strengthExpression))
             ->selectRaw(<<<SQL
                 us.unit_id,
@@ -218,12 +228,14 @@ class SumNhlGameStrengthUnits
         $points = [];
         $strength = $this->unitStrengthExpression();
         $events = DB::table('event_unit_shifts as eus')
-            ->join('nhl_unit_shifts as us', 'us.id', '=', 'eus.unit_shift_id')
+            ->joinSub($this->strengthShifts($gameId), 'us', 'us.id', '=', 'eus.unit_shift_id')
             ->join('nhl_units as u', 'u.id', '=', 'us.unit_id')
             ->join('nhl_unit_players as up', 'up.unit_id', '=', 'u.id')
             ->join('players as player', 'player.id', '=', 'up.player_id')
             ->join('play_by_plays as p', 'p.id', '=', 'eus.event_id')->whereNull('p.withdrawn_at')
             ->where('us.nhl_game_id', $gameId)
+            ->whereRaw("(u.unit_type <> 'G' OR (p.seconds_in_game >= us.start_game_seconds AND
+                (p.seconds_in_game < us.end_game_seconds OR (p.seconds_in_game = us.end_game_seconds AND us.end_game_seconds = us.last_second))))")
             ->where('p.nhl_game_id', $gameId)
             ->where('p.type_desc_key', 'goal')
             ->whereNotNull('player.nhl_id')
@@ -293,8 +305,54 @@ class SumNhlGameStrengthUnits
         ];
     }
 
+    /** Remove only superseded strength rows in this game's derived summary tables. */
+    private function removeObsolete(string $table, string $identity, int $gameId, Collection $rows): void
+    {
+        DB::table($table)->where('nhl_game_id', $gameId)
+            ->whereNotIn(DB::raw("CAST({$identity} AS TEXT) || ':' || strength"),
+                $rows->map(fn (array $row): string => $row[$identity].':'.$row['strength'])->all())->delete();
+    }
+
+    /** Split goalie intervals at actual team manpower boundaries, retaining the original unit identity. */
+    private function strengthShifts(int $gameId): \Illuminate\Database\Query\Builder
+    {
+        return DB::query()->fromRaw(<<<'SQL'
+            (WITH game_shifts AS (
+                SELECT s.*, u.unit_type FROM nhl_unit_shifts s
+                JOIN nhl_units u ON u.id = s.unit_id
+                WHERE s.nhl_game_id = ? AND s.seconds > 0
+            ), cuts AS (
+                SELECT id, start_game_seconds AS second FROM game_shifts
+                UNION SELECT id, end_game_seconds FROM game_shifts
+                UNION SELECT g.id, s.start_game_seconds FROM game_shifts g
+                    JOIN game_shifts s ON s.team_id = g.team_id AND s.unit_type IN ('PP','PK')
+                    WHERE g.unit_type = 'G' AND s.start_game_seconds > g.start_game_seconds
+                        AND s.start_game_seconds < g.end_game_seconds
+                UNION SELECT g.id, s.end_game_seconds FROM game_shifts g
+                    JOIN game_shifts s ON s.team_id = g.team_id AND s.unit_type IN ('PP','PK')
+                    WHERE g.unit_type = 'G' AND s.end_game_seconds > g.start_game_seconds
+                        AND s.end_game_seconds < g.end_game_seconds
+            ), spans AS (
+                SELECT id, second, LEAD(second) OVER (PARTITION BY id ORDER BY second) AS next_second FROM cuts
+            ) SELECT g.id, g.unit_id, g.nhl_game_id, g.team_id, g.team_abbrev,
+                spans.second AS start_game_seconds, spans.next_second AS end_game_seconds,
+                spans.next_second - spans.second AS seconds,
+                (SELECT MAX(end_game_seconds) FROM game_shifts) AS last_second,
+                CASE WHEN g.unit_type IN ('PP','PK') THEN g.unit_type
+                    WHEN g.unit_type = 'G' THEN COALESCE((SELECT s.unit_type FROM game_shifts s
+                        WHERE s.team_id = g.team_id AND s.unit_type IN ('PP','PK')
+                        AND s.start_game_seconds <= spans.second AND s.end_game_seconds > spans.second
+                        ORDER BY s.start_game_seconds DESC, s.id DESC LIMIT 1), 'EV')
+                    ELSE 'EV' END AS summary_strength
+                FROM game_shifts g JOIN spans ON spans.id = g.id
+                WHERE spans.next_second > spans.second
+            ) AS strength_shifts
+            SQL, [$gameId])->select('strength_shifts.*');
+    }
+
+    /** Strength is derived from the same interval population for exposure and events. */
     private function unitStrengthExpression(): string
     {
-        return "CASE WHEN u.unit_type IN ('PP','PK') THEN u.unit_type ELSE 'EV' END";
+        return 'us.summary_strength';
     }
 }

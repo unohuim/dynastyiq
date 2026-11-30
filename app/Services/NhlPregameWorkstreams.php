@@ -48,7 +48,7 @@ class NhlPregameWorkstreams
     }
 
     /** Start missing-context maintenance without touching valid games or active legacy runs. */
-    public function repair(NhlModelRun $model, ?int $userId = null, array $gameIds = [], ?int $replacesRunId = null): NhlPregameContextRun
+    public function repair(NhlModelRun $model, ?int $userId = null, array $gameIds = [], ?int $replacesRunId = null, ?int $expectedRunId = null): NhlPregameContextRun
     {
         $this->enrol($model);
         $goals = DB::table(self::GOALS)->where('model_run_id', $model->id)->get();
@@ -56,8 +56,9 @@ class NhlPregameWorkstreams
         $run = app(NhlPregameContextOrchestrator::class)->queueModelRepair($model, $userId, [
             'workstream_pipeline' => true, 'source_dirty_from' => $dirty,
             'repair_sources' => $userId !== null,
-            'source_audit_version' => $userId !== null ? 1 : null,
+            'source_audit_version' => $userId !== null ? NhlPregameSourceRepairs::AUDIT_VERSION : null,
             ...($replacesRunId === null ? [] : ['replaces_run_id' => $replacesRunId]),
+            ...($expectedRunId === null ? [] : ['diagnosis_run_id' => $expectedRunId]),
             ...($gameIds === [] ? [] : ['game_ids' => $gameIds]),
             'goal_generations' => $goals->pluck('generation', 'area')->all(),
         ]);
@@ -74,7 +75,7 @@ class NhlPregameWorkstreams
             && $run->created_by !== null
             && data_get($run->options, 'trigger') === 'manual_repair'
             && (bool) data_get($run->options, 'workstream_pipeline')
-            && (! data_get($run->options, 'repair_sources') || (int) data_get($run->options, 'source_audit_version') < 1);
+            && (! data_get($run->options, 'repair_sources') || (int) data_get($run->options, 'source_audit_version') < NhlPregameSourceRepairs::AUDIT_VERSION);
     }
 
     /** Replace only the explicitly confirmed outdated pilot run, retaining its committed data and history. */

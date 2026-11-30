@@ -128,6 +128,8 @@ rules:
   - Skater plus/minus must be calculated from eligible linked goal events after event-unit links exist.
   - Plus/minus calculations must count even-strength and shorthanded goals, exclude power-play goals, exclude shootout goals, exclude penalty-shot goals, and deduplicate a player once per goal event.
   - Persisted player-game plus/minus must reconcile to official boxscore values when available because exact goal-time shift boundaries can be provider-ambiguous.
+  - EV/PP/PK event strength compares skaters only from provider situation digits two and three. Goalie presence is separate empty-net metadata; six versus five skaters remains EV, and unequal skater counts are special teams only when the smaller side has at most four skaters. Same-clock penalty-shot manpower resolution remains authoritative for penalty-shot attempts.
+  - Goalie strength exposure splits the original goalie unit interval at that team's PP/PK skater-unit boundaries without changing unit identity or inventing time. Linked events and goal participation use those same nonoverlapping fragments; total goalie ice time is conserved and even one-second valid intervals remain included. Recalculated strength summaries atomically remove obsolete strength keys only for the selected game.
   - Strength-aware on-ice summaries are naturally identified by game plus unit or player plus strength.
   - nhl:empty --games may remove NHL game-derived import data, progress, admin run ledgers, and validations, but must not delete canonical players, NHL team reference data, or NHL player external identities.
   - nhl:empty --games must clear game-derived tables with visible per-table progress rather than one long silent transaction.

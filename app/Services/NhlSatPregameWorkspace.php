@@ -128,7 +128,9 @@ class NhlSatPregameWorkspace
                     'expires_at' => $expires?->toIso8601String()];
             }
         }
-        $issues = [];
+        $diagnoses = $run === null ? [] : app(NhlPregameSourceRepairs::class)->diagnoses($run);
+        $issues = array_map(fn (array $diagnosis): array => ['title' => $diagnosis['title'].' · '.$diagnosis['game_count'].' games',
+            'detail' => $diagnosis['detail'], 'source_code' => $diagnosis['code']], $diagnoses);
         if ($run !== null && NhlPregameWorkstreams::isOutdatedRepair($run)) {
             $issues[] = ['title' => 'Outdated repair #'.$run->id,
                 'detail' => 'This older run retains its original repair settings. Replace it to stop unfinished work and start the corrected source repair. Saved snapshots are retained.'];
@@ -136,7 +138,7 @@ class NhlSatPregameWorkspace
         if ($run?->last_error || $run?->status === 'failed') {
             $issues[] = ['title' => 'Latest maintenance needs attention', 'detail' => $run->last_error ?: 'The latest maintenance run failed. Inspect its history before retrying.'];
         }
-        if ((int) $run?->blocked_games > 0) {
+        if ((int) $run?->blocked_games > 0 && $diagnoses === []) {
             $issues[] = ['title' => $run->blocked_games.' excluded games', 'detail' => 'Source readiness excluded these games from the latest maintenance run. Inspect coverage before rebuilding.'];
         }
         if ((int) $run?->failed_games > 0) {
@@ -169,8 +171,17 @@ class NhlSatPregameWorkspace
                 $health = 'incomplete';
             }
             if (in_array($area['state'], ['blocked', 'outdated'], true) || ! empty($area['last_error']) || $area['blockers'] !== []) {
-                $issues[] = ['title' => $area['name'].' needs attention', 'detail' => $area['last_error']
-                    ?? $area['blockers'][0]->last_error ?? 'Source data changed; the goal is waiting for its next maintenance tasks.'];
+                $areaError = $area['last_error'] ?? $area['blockers'][0]->last_error ?? '';
+                $sourceRelated = $diagnoses !== [] && (in_array($areaError, [
+                    'A source or prerequisite task needs repair for this game.',
+                    'All selected games on this date need source data.',
+                ], true) || collect($diagnoses)->flatMap(fn (array $diagnosis) => $diagnosis['games'])
+                    ->contains(fn (array $game): bool => is_string($game['detail']) && $game['detail'] !== ''
+                        && str_contains($areaError, $game['detail'])));
+                if (! $sourceRelated) {
+                    $issues[] = ['title' => $area['name'].' needs attention', 'detail' => $area['last_error']
+                        ?? $area['blockers'][0]->last_error ?? 'Source data changed; the goal is waiting for its next maintenance tasks.'];
+                }
                 $health = 'attention';
             }
         }
@@ -218,6 +229,7 @@ class NhlSatPregameWorkspace
             'workstream_goals' => $goals, 'goals_url' => route('admin.nhl-sat-models.workspace.goals'),
             'incomplete_contexts' => $incomplete->take(50)->all(), 'incomplete_contexts_truncated' => $incomplete->count() > 50,
             'source_repairs' => $run === null ? [] : app(NhlPregameSourceRepairs::class)->rows($run),
+            'diagnoses' => $diagnoses,
             'worker_activity' => app(NhlPregameWorkerActivity::class)->snapshot($pilot), 'coverage' => $facts['seasons'], 'dates' => $facts['dates'] ?? [],
             'snapshots' => ['players' => $facts['players'], 'teams' => $facts['teams']],
             'source_cutoff_at' => $facts['cutoff'], 'counts_checked_at' => $facts['checked_at'],

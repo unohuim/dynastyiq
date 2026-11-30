@@ -37,7 +37,22 @@ class NhlSatWorkspaceController extends Controller
         $pilot = $workspace->pilot();
         abort_if($pilot === null, 409, 'Sep2026 pilot source is unavailable.');
         $input = $request->validate(['area' => ['nullable', Rule::in(array_keys(NhlPregameWorkstreams::AREAS))],
-            'game_id' => ['nullable', 'integer', 'min:1']]);
+            'game_id' => ['nullable', 'integer', 'min:1'],
+            'issue_code' => ['nullable', Rule::in(array_keys(\App\Services\NhlPregameSourceRepairs::definitions()))],
+            'run_id' => ['required_with:issue_code', 'integer', 'min:1']]);
+        if (isset($input['issue_code'])) {
+            abort_if(isset($input['area']) || isset($input['game_id']), 422, 'Choose one repair scope.');
+            $latest = NhlPregameContextRun::latestForModel((int) $pilot->id);
+            abort_unless($latest !== null && (int) $latest->id === (int) $input['run_id'], 409, 'The current run changed. Refresh the diagnoses before repairing.');
+            abort_if(in_array($latest->status, ['queued', 'running', 'pausing', 'paused'], true), 409,
+                'Finish or stop the current run before starting this repair. Replace an outdated repair using its confirmation control.');
+            $diagnosis = collect(app(\App\Services\NhlPregameSourceRepairs::class)->diagnoses($latest))->firstWhere('code', $input['issue_code']);
+            abort_if($diagnosis === null, 409, 'This issue is no longer recorded. Refresh the health check.');
+            $run = app(NhlPregameWorkstreams::class)->repair($pilot, $request->user()?->id, $diagnosis['game_ids'], expectedRunId: (int) $latest->id);
+
+            return response()->json(['message' => 'Targeted source repair queued. Source verification and context rebuilding follow the import.',
+                'progress' => $workspace->progress($run)], 202);
+        }
         if (isset($input['game_id'])) {
             $latest = NhlPregameContextRun::latestForModel((int) $pilot->id);
             $failed = $latest === null ? null : DB::table('nhl_pregame_context_run_games')->where('run_id', $latest->id)

@@ -719,3 +719,69 @@ it('returns to normal in progress status after the accepted replacement becomes 
     expect(button('Repair in progress').disabled).toBe(true);
     expect(host.querySelector('#sat-pregame-issues-panel').textContent).toContain('Run #228 is still queued');
 });
+
+
+const diagnosis = (extra = {}) => ({ code: 'missing_shifts', title: 'Missing player shift intervals',
+    detail: 'A participant has positive official time but no usable shift interval.',
+    repair: 'Import shifts, rebuild exposure and then context.', action: 'repair_sources', run_id: 10,
+    game_count: 1, game_ids: [2022020001], games: [{ game_id: 2022020001, date: '2022-10-10',
+        detail: 'A one-second appearance has no shifts.', affected_records: 1,
+        evidence: [{ player_id: 101, summary_toi_seconds: 1, imported_shift_seconds: 0 }] }], ...extra });
+
+it('shows a grouped diagnosis with its matching repair steps', async () => {
+    mount({ pregame: pregame({ diagnoses: [diagnosis()], issues: [{ title: 'Missing shifts', detail: 'Missing intervals', source_code: 'missing_shifts' }] }) });
+    await click('View issues →');
+    expect(host.querySelector('[data-diagnosis="missing_shifts"]').textContent).toContain('How to fix');
+    expect(host.textContent).toContain('Import shifts, rebuild exposure and then context.');
+});
+it('shows actual player identifiers and conflicting values inside the issue drawer', async () => {
+    mount({ pregame: pregame({ diagnoses: [diagnosis()] }) }); await click('View issues →');
+    expect(host.textContent).toContain('NHL player: 101');
+    expect(host.textContent).toContain('Summary TOI (seconds): 1');
+    expect(host.textContent).toContain('Imported shift seconds: 0');
+});
+it('submits the issue code and expected run instead of trusting browser game identifiers', async () => {
+    mount({ pregame: pregame({ diagnoses: [diagnosis()] }) }); await click('View issues →');
+    await click('Repair 1 affected games');
+    expect(mocks.post).toHaveBeenCalledWith(`${base}/pregame/repair`, { issue_code: 'missing_shifts', run_id: 10 }, expect.any(Object));
+});
+it('withholds a diagnostic repair while the same run is still working', async () => {
+    mount({ pregame: pregame({ diagnoses: [diagnosis()], run: { id: 10, status: 'running' } }) });
+    await click('View issues →'); expect(button('Repair 1 affected games')).toBeUndefined();
+    expect(host.textContent).toContain('another repair can start after it finishes or is stopped');
+    expect(button('Stop run #10 to repair sources')).toBeDefined();
+});
+it('requires the established confirmation before stopping a run from the issue drawer', async () => {
+    mount({ pregame: pregame({ diagnoses: [diagnosis()], run: { id: 10, status: 'running' } }) });
+    await click('View issues →'); await click('Stop run #10 to repair sources');
+    expect(mocks.post).not.toHaveBeenCalled(); expect(button('Confirm stop')).toBeDefined();
+});
+it('shows a source repair failed verification without calling it repaired', async () => {
+    mount({ pregame: pregame({ source_repairs: [{ game_id: 2022020001, date: '2022-10-10', matchup: 'A @ B', state: 'failed',
+        source_verified: false, imported: true, completed_stages: 10, total_stages: 10, error: 'Shift remains absent.' }] }) });
+    await click('View issues →'); expect(host.textContent).toContain('Import finished; source verification still found a problem.');
+    expect(host.textContent).toContain('Shift remains absent.');
+});
+it('shows verified sources separately from pending context', async () => {
+    mount({ pregame: pregame({ source_repairs: [{ game_id: 2022020001, date: '2022-10-10', matchup: 'A @ B', state: 'building_context',
+        source_verified: true, verified_at: '2026-11-26T15:00:00Z', imported: true, completed_stages: 10, total_stages: 10 }] }) });
+    await click('View issues →'); expect(host.textContent).toContain('Sources verified');
+    expect(host.textContent).toContain('Building context');
+});
+it('preserves a diagnostic repair error in the issue drawer', async () => {
+    mocks.post.mockRejectedValue({ response: { data: { message: 'The current run changed.' } } });
+    mount({ pregame: pregame({ diagnoses: [diagnosis()] }) }); await click('View issues →'); await click('Repair 1 affected games');
+    expect(host.textContent).toContain('The current run changed.');
+    expect(host.querySelector('[data-diagnosis="missing_shifts"]')).not.toBeNull();
+});
+it('shows limited evidence sample counts without hiding the affected game total', async () => {
+    const item = diagnosis(); item.games[0].affected_records = 9;
+    mount({ pregame: pregame({ diagnoses: [item] }) }); await click('View issues →');
+    expect(host.textContent).toContain('First 1 of 9 affected records.');
+});
+it('updates diagnoses quietly after a repair is verified', async () => {
+    mount({ pregame: pregame({ diagnoses: [diagnosis()] }) }); await click('View issues →');
+    props.pregame = pregame({ diagnoses: [], issues: [] }); await nextTick();
+    expect(host.querySelector('[data-diagnosis="missing_shifts"]')).toBeNull();
+    expect(host.textContent).toContain('No tracked pregame issues.');
+});

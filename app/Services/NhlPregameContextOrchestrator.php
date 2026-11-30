@@ -95,6 +95,11 @@ class NhlPregameContextOrchestrator
                     abort_unless($latest !== null && (int) $latest->id === (int) $runOptions['replaces_run_id'],
                         409, 'The current run changed. Review it before confirming replacement.');
                 }
+                if (isset($runOptions['diagnosis_run_id'])) {
+                    $latest = NhlPregameContextRun::latestForModel((int) $modelId);
+                    abort_unless($latest !== null && (int) $latest->id === (int) $runOptions['diagnosis_run_id'],
+                        409, 'The current run changed. Refresh the diagnoses before repairing.');
+                }
                 $active = NhlPregameContextRun::query()
                     ->whereIn('status', [
                         NhlPregameContextRun::STATUS_QUEUED,
@@ -451,7 +456,10 @@ class NhlPregameContextOrchestrator
         }
 
         $options = $run->options ?? [];
-        $sourceGaps = app(NhlPregameSourceRepairs::class)->gaps($run);
+        $sourceAudit = app(NhlPregameSourceRepairs::class)->audit($run);
+        $sourceGaps = (int) data_get($run->options, 'source_audit_version') === NhlPregameSourceRepairs::AUDIT_VERSION
+            ? array_map(fn (array $issues): array => array_column($issues, 'detail'), $sourceAudit)
+            : app(NhlPregameSourceRepairs::class)->gaps($run);
         $explicitGames = data_get($options, 'game_ids');
         $today = now('America/Toronto')->toDateString();
         $futureNeeded = $futureReady = [];
@@ -621,7 +629,7 @@ class NhlPregameContextOrchestrator
             }
         }
 
-        DB::transaction(function () use ($run, $games, $options, $blockers): void {
+        DB::transaction(function () use ($run, $games, $options, $blockers, $sourceAudit): void {
             $fresh = NhlPregameContextRun::query()->lock(DB::getDriverName() === 'pgsql' ? 'for no key update' : true)->findOrFail($run->id);
             if ($fresh->status !== NhlPregameContextRun::STATUS_QUEUED) {
                 return;
@@ -635,7 +643,7 @@ class NhlPregameContextOrchestrator
                 'sequence' => $index + 1,
                 'state' => isset($blockers[$game->nhl_game_id]) ? NhlPregameContextRunGame::STATE_BLOCKED : NhlPregameContextRunGame::STATE_PENDING,
                 ...((bool) data_get($options, 'source_preflight', false) ? [
-                    'readiness' => json_encode(['source_blockers' => $blockers[$game->nhl_game_id] ?? []], JSON_THROW_ON_ERROR),
+                    'readiness' => json_encode(['source_blockers' => $blockers[$game->nhl_game_id] ?? [], 'source_diagnostics' => $sourceAudit[$game->nhl_game_id] ?? []], JSON_THROW_ON_ERROR),
                     'last_error' => isset($blockers[$game->nhl_game_id]) ? implode('; ', $blockers[$game->nhl_game_id]) : null,
                 ] : []),
                 'created_at' => $now,

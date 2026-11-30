@@ -43,6 +43,7 @@ beforeEach(function (): void {
         foreach ([101 => [1, false], 102 => [2, false], 103 => [1, true], 104 => [2, true]] as $player => [$team, $goalie]) {
             $identity = Player::withoutEvents(fn () => Player::firstOrCreate(['nhl_id' => $player], ['first_name' => 'Player',
                 'last_name' => (string) $player, 'is_goalie' => $goalie, 'nhl_team_id' => $team]));
+            DB::table('nhl_boxscores')->insert(['nhl_game_id' => $id, 'nhl_player_id' => $player, 'nhl_team_id' => $team, 'toi_seconds' => 900]);
             DB::table('nhl_game_summaries')->insert(['nhl_game_id' => $id, 'nhl_player_id' => $player, 'nhl_team_id' => $team, 'toi' => 900]);
             DB::table('nhl_player_game_strength_summaries')->insert(['nhl_game_id' => $id, 'player_id' => $identity->id,
                 'nhl_player_id' => $player, 'team_id' => $team, 'strength' => 'EV', 'toi' => 900]);
@@ -69,6 +70,17 @@ beforeEach(function (): void {
         return ($this->start)();
     };
     $this->sourceChild = fn () => \App\Models\NhlGameImportRun::whereNotNull('payload->pregame_repair_run_id')->firstOrFail();
+    $this->diagnosed = function (string $code = 'shot_facts'): NhlPregameContextRun {
+        ($this->game)();
+        $run = ($this->start)();
+        $run->update(['status' => 'completed']);
+        DB::table('nhl_pregame_context_run_games')->where('run_id', $run->id)->update(['state' => 'blocked',
+            'last_error' => 'Source evidence is missing.', 'readiness' => json_encode(['source_diagnostics' => [[
+                'code' => $code, 'detail' => 'Source evidence is missing.', 'affected_records' => 1,
+                'evidence' => [['player_id' => 101, 'summary_toi_seconds' => 1, 'imported_shift_seconds' => 0]],
+            ]]])]);
+        return $run->fresh();
+    };
     $this->outdated = function (): NhlPregameContextRun {
         ($this->game)();
         $run = ($this->start)();
@@ -541,8 +553,8 @@ it('reports an empty completed discovery as failed rather than imported', functi
 it('admits context after Full enrichment and both team summaries have committed', function (): void {
     ($this->missingSources)();
     $child = ($this->sourceChild)();
-    foreach ([1, 2] as $team) {
-        DB::table('nhl_game_summaries')->insert(['nhl_game_id' => 2022020001, 'nhl_team_id' => $team, 'nhl_player_id' => 100 + $team, 'toi' => 900]);
+    foreach ([101 => 1, 102 => 2, 103 => 1, 104 => 2] as $player => $team) {
+        DB::table('nhl_game_summaries')->insert(['nhl_game_id' => 2022020001, 'nhl_team_id' => $team, 'nhl_player_id' => $player, 'toi' => 900]);
     }
     $child->update(['status' => 'completed', 'payload' => array_merge($child->payload,
         ['post_process_enrichment_completed_at' => now()->toIso8601String()])]);
@@ -756,7 +768,7 @@ it('replaces the exact outdated run and reads the new repair identity through HT
         ['run_id' => $old->id, 'confirmed' => true])->assertAccepted();
     $new = NhlPregameContextRun::findOrFail($response->json('progress.id'));
     expect($old->fresh()->status)->toBe('stopped')->and($new->id)->not->toBe($old->id)
-        ->and(data_get($new->options, 'source_audit_version'))->toBe(1)
+        ->and(data_get($new->options, 'source_audit_version'))->toBe(\App\Services\NhlPregameSourceRepairs::AUDIT_VERSION)
         ->and(data_get($new->options, 'repair_sources'))->toBeTrue()
         ->and(data_get($new->options, 'replaces_run_id'))->toBe($old->id)
         ->and(DB::table('nhl_team_game_pregame_contexts')->orderBy('id')->get()->toJson())->toBe($before);
@@ -814,4 +826,197 @@ it('checks the expected predecessor again inside shared repair admission', funct
     expect(fn () => $this->service->repair($this->model, $this->admin->id, [], $old->id))
         ->toThrow(\Symfony\Component\HttpKernel\Exception\HttpException::class);
     expect(NhlPregameContextRun::count())->toBe(2);
+});
+
+
+it('persists an actionable source diagnosis through repair preparation and HTTP read', function (): void {
+    ($this->game)();
+    DB::table('nhl_boxscores')->delete();
+    $run = ($this->start)();
+    $readiness = json_decode(DB::table('nhl_pregame_context_run_games')->where('run_id', $run->id)->value('readiness'), true);
+    expect($readiness['source_diagnostics'][0]['code'])->toBe('boxscore_participants');
+    ($this->read)()->assertJsonPath('props.pregame.diagnoses.0.code', 'boxscore_participants')
+        ->assertJsonPath('props.pregame.diagnoses.0.game_count', 1)
+        ->assertJsonPath('props.pregame.diagnoses.0.games.0.evidence.0.boxscore_rows', 0);
+});
+
+it('groups the same underlying source cause across games and areas', function (): void {
+    ($this->game)();
+    ($this->game)(2022020002, '2022-10-11');
+    DB::table('nhl_shot_attempts_facts')->delete();
+    $run = ($this->start)();
+    $groups = app(\App\Services\NhlPregameSourceRepairs::class)->diagnoses($run);
+    expect($groups)->toHaveCount(1)->and($groups[0]['game_ids'])->toBe([2022020001, 2022020002]);
+});
+
+it('detects missing away goalie participation despite existing skater summaries', function (): void {
+    ($this->game)();
+    DB::table('nhl_game_summaries')->where('nhl_player_id', 104)->delete();
+    $run = ($this->start)();
+    $group = collect(app(\App\Services\NhlPregameSourceRepairs::class)->diagnoses($run))->firstWhere('code', 'boxscore_participants');
+    expect($group['games'][0]['evidence'][0]['side'])->toBe('away');
+});
+
+it('does not accept null goalie TOI as an actual completed participant', function (): void {
+    ($this->game)();
+    DB::table('nhl_game_summaries')->where('nhl_player_id', 103)->update(['toi' => null]);
+    $run = ($this->start)();
+    expect(collect(app(\App\Services\NhlPregameSourceRepairs::class)->diagnoses($run))->pluck('code'))->toContain('boxscore_participants');
+});
+
+it('records a one second appearance with absent shifts rather than dropping it', function (): void {
+    ($this->game)();
+    DB::table('nhl_game_summaries')->where('nhl_player_id', 103)->update(['toi' => 1]);
+    DB::table('nhl_player_game_strength_summaries')->where('nhl_player_id', 103)->delete();
+    $run = ($this->start)();
+    $group = collect(app(\App\Services\NhlPregameSourceRepairs::class)->diagnoses($run))->firstWhere('code', 'missing_shifts');
+    expect($group['games'][0]['evidence'][0])->toMatchArray(['player_id' => 103, 'summary_toi_seconds' => 1, 'imported_shift_seconds' => 0]);
+});
+
+it('records manpower evidence for a falsely classified empty net attempt', function (): void {
+    ($this->game)();
+    DB::table('play_by_plays')->update(['situation_code' => '1550']);
+    DB::table('nhl_shot_attempts_facts')->update(['strength' => 'PK', 'strength_bucket' => 'pk']);
+    $run = ($this->start)();
+    $group = collect(app(\App\Services\NhlPregameSourceRepairs::class)->diagnoses($run))->firstWhere('code', 'shot_strength');
+    expect($group['games'][0]['evidence'][0])->toMatchArray(['stored_strength' => 'PK', 'manpower_strength' => 'EV', 'situation_code' => '1550']);
+});
+
+it('distinguishes goalie exposure from incorrect event manpower', function (): void {
+    ($this->game)();
+    DB::table('play_by_plays')->update(['situation_code' => '1541']);
+    DB::table('nhl_shot_attempts_facts')->update(['shooter_player_id' => 103, 'strength' => 'PK', 'strength_bucket' => 'pk']);
+    $run = ($this->start)();
+    expect(collect(app(\App\Services\NhlPregameSourceRepairs::class)->diagnoses($run))->pluck('code'))->toContain('goalie_strength');
+});
+
+it('exposes a bounded evidence sample with its full affected record count', function (): void {
+    ($this->game)();
+    DB::table('nhl_shot_attempts_facts')->update(['strength' => 'PK', 'strength_bucket' => 'pk']);
+    for ($index = 0; $index < 8; $index++) {
+        $play = DB::table('play_by_plays')->insertGetId(['nhl_game_id' => 2022020001, 'period' => 1, 'seconds_in_game' => 130 + $index, 'type_desc_key' => 'shot-on-goal']);
+        DB::table('nhl_shot_attempts_facts')->insert(['play_by_play_id' => $play, 'nhl_game_id' => 2022020001,
+            'team_id' => 1, 'shooter_player_id' => 101, 'attempt_result' => 'shot', 'is_shot_attempt' => true,
+            'strength' => 'PK', 'strength_bucket' => 'pk', 'period_type' => 'REG']);
+    }
+    $run = ($this->start)();
+    $group = collect(app(\App\Services\NhlPregameSourceRepairs::class)->diagnoses($run))->firstWhere('code', 'strength_mismatch');
+    expect($group['games'][0]['evidence'])->toHaveCount(5)->and($group['games'][0]['affected_records'])->toBe(9);
+});
+
+it('requires authentication for a diagnosis repair', function (): void {
+    $this->postJson('/admin/nhl-sat-models/pregame/repair', ['issue_code' => 'shot_facts', 'run_id' => 1])->assertUnauthorized();
+});
+
+it('requires super admin permission for a diagnosis repair', function (): void {
+    $member = User::factory()->create(['email' => 'diagnostic-member@example.test']);
+    $this->actingAs($member)->postJson('/admin/nhl-sat-models/pregame/repair', ['issue_code' => 'shot_facts', 'run_id' => 1])->assertForbidden();
+});
+
+it('queues only the selected diagnosed source games and exposes their new run', function (): void {
+    $old = ($this->diagnosed)();
+    ($this->game)(2022020002, '2022-10-11');
+    $response = $this->actingAs($this->admin)->postJson('/admin/nhl-sat-models/pregame/repair', ['issue_code' => 'shot_facts', 'run_id' => $old->id])->assertAccepted();
+    $new = NhlPregameContextRun::findOrFail($response->json('progress.id'));
+    expect(data_get($new->options, 'game_ids'))->toBe([2022020001]);
+    ($this->read)()->assertJsonPath('props.pregame.run.id', $new->id);
+    Bus::assertDispatched(\App\Jobs\PrepareNhlPregameContextRunJob::class, fn ($job): bool => $job->runId === $new->id);
+});
+
+it('rejects a diagnosis repair with no expected run', function (): void {
+    $this->actingAs($this->admin)->postJson('/admin/nhl-sat-models/pregame/repair', ['issue_code' => 'shot_facts'])->assertUnprocessable();
+});
+
+it('rejects an unknown diagnosis code', function (): void {
+    $this->actingAs($this->admin)->postJson('/admin/nhl-sat-models/pregame/repair', ['issue_code' => 'invented', 'run_id' => 1])->assertUnprocessable();
+});
+
+it('rejects mixed diagnostic and arbitrary game scopes', function (): void {
+    $old = ($this->diagnosed)();
+    $this->actingAs($this->admin)->postJson('/admin/nhl-sat-models/pregame/repair', ['issue_code' => 'shot_facts', 'run_id' => $old->id, 'game_id' => 2022020002])->assertUnprocessable();
+});
+
+it('rejects a stale diagnostic repair after a newer run is created', function (): void {
+    $old = ($this->diagnosed)();
+    $this->service->repair($this->model, $this->admin->id);
+    $this->actingAs($this->admin)->postJson('/admin/nhl-sat-models/pregame/repair', ['issue_code' => 'shot_facts', 'run_id' => $old->id])->assertStatus(409);
+});
+
+it('does not start a second source repair over active maintenance', function (): void {
+    $old = ($this->diagnosed)();
+    $old->update(['status' => 'running']);
+    $this->actingAs($this->admin)->postJson('/admin/nhl-sat-models/pregame/repair', ['issue_code' => 'shot_facts', 'run_id' => $old->id])->assertStatus(409);
+    expect(NhlPregameContextRun::count())->toBe(1);
+});
+
+it('rejects a diagnosis that has already disappeared', function (): void {
+    $old = ($this->diagnosed)();
+    $this->actingAs($this->admin)->postJson('/admin/nhl-sat-models/pregame/repair', ['issue_code' => 'missing_shifts', 'run_id' => $old->id])->assertStatus(409);
+});
+
+it('requires reassessment instead of inventing evidence for older blocked rows', function (): void {
+    $old = ($this->diagnosed)();
+    DB::table('nhl_pregame_context_run_games')->where('run_id', $old->id)->update(['readiness' => '{}']);
+    $group = app(\App\Services\NhlPregameSourceRepairs::class)->diagnoses($old)[0];
+    expect($group['code'])->toBe('source_assessment')->and($group['games'][0]['evidence'])->toBe([]);
+});
+
+it('marks the preceding source audit version as requiring explicit replacement', function (): void {
+    ($this->game)();
+    $old = ($this->start)();
+    $old->update(['options' => [...$old->options, 'source_audit_version' => 1]]);
+    expect(NhlPregameWorkstreams::isOutdatedRepair($old->fresh()))->toBeTrue();
+});
+
+it('retains an unresolved diagnosis after Full reports completion', function (): void {
+    ($this->game)();
+    DB::table('nhl_shot_attempts_facts')->delete();
+    $run = ($this->start)();
+    $child = ($this->sourceChild)();
+    $child->update(['status' => 'completed', 'payload' => [...$child->payload, 'post_process_enrichment_completed_at' => now()->toIso8601String()]]);
+    $this->service->coordinate($this->model->id);
+    ($this->read)()->assertJsonPath('props.pregame.source_repairs.0.source_verified', false)
+        ->assertJsonPath('props.pregame.diagnoses.0.code', 'shot_facts');
+});
+
+it('resolves source diagnoses only after the repaired facts pass verification', function (): void {
+    ($this->game)();
+    $fact = DB::table('nhl_shot_attempts_facts')->first();
+    DB::table('nhl_shot_attempts_facts')->delete();
+    $run = ($this->start)();
+    DB::table('nhl_shot_attempts_facts')->insert((array) $fact);
+    $child = ($this->sourceChild)();
+    $child->update(['status' => 'completed', 'payload' => [...$child->payload, 'post_process_enrichment_completed_at' => now()->toIso8601String()]]);
+    $this->service->coordinate($this->model->id);
+    ($this->read)()->assertJsonPath('props.pregame.source_repairs.0.source_verified', true)
+        ->assertJsonCount(0, 'props.pregame.diagnoses');
+});
+
+
+it('rechecks the diagnostic predecessor under shared repair admission', function (): void {
+    $old = ($this->diagnosed)();
+    $new = $this->service->repair($this->model, $this->admin->id);
+    $new->update(['status' => 'completed']);
+    expect(fn () => app(NhlPregameContextOrchestrator::class)->queueModelRepair($this->model, $this->admin->id,
+        ['diagnosis_run_id' => $old->id]))->toThrow(\Symfony\Component\HttpKernel\Exception\HttpException::class);
+    expect(NhlPregameContextRun::count())->toBe(2);
+});
+
+it('finds incorrect shot strength even when the player has unrelated exposure at that strength', function (): void {
+    ($this->game)();
+    DB::table('play_by_plays')->update(['situation_code' => '1550']);
+    DB::table('nhl_shot_attempts_facts')->update(['strength' => 'PK', 'strength_bucket' => 'pk']);
+    DB::table('nhl_player_game_strength_summaries')->where('nhl_player_id', 101)->update(['strength' => 'PK']);
+    $run = ($this->start)();
+    $group = collect(app(\App\Services\NhlPregameSourceRepairs::class)->diagnoses($run))->firstWhere('code', 'shot_strength');
+    expect($group['games'][0]['evidence'][0]['matching_exposure_seconds'])->toBe(900);
+});
+
+
+it('does not demand ordinary shift exposure for a penalty shot attempt', function (): void {
+    ($this->game)();
+    DB::table('play_by_plays')->update(['situation_code' => '1010', 'metadata' => json_encode(['is_penalty_shot_attempt' => true])]);
+    DB::table('nhl_shot_attempts_facts')->update(['strength' => 'PP', 'strength_bucket' => 'pp']);
+    $run = ($this->start)();
+    expect(app(\App\Services\NhlPregameSourceRepairs::class)->diagnoses($run))->toBe([]);
 });

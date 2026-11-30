@@ -12,8 +12,143 @@ use Illuminate\Support\Facades\DB;
 /** Bridge pilot source gaps into independently owned canonical Full imports. */
 class NhlPregameSourceRepairs
 {
-    /** Find actual model-season source games needing import, independently of dependent context windows. */
+    public const AUDIT_VERSION = 2;
+
+    /** Preserve the source-gap contract while retaining structured evidence for the workspace. */
     public function gaps(NhlPregameContextRun $run): array
+    {
+        if ((int) data_get($run->options, 'source_audit_version') === 1) {
+            return $this->legacyGaps($run);
+        }
+        return array_map(fn (array $issues): array => array_column($issues, 'detail'), $this->audit($run));
+    }
+
+    /** Audit actual source games in bounded batches; dashboard reads use the persisted findings. */
+    public function audit(NhlPregameContextRun $run): array
+    {
+        if (! data_get($run->options, 'workstream_pipeline') || ! data_get($run->options, 'repair_sources')
+            || (int) data_get($run->options, 'source_audit_version') !== self::AUDIT_VERSION) {
+            return [];
+        }
+        $pilot = app(NhlSatPregameWorkspace::class)->pilot();
+        if ($pilot === null || (int) $pilot->id !== (int) $run->model_run_id) {
+            return [];
+        }
+        $games = DB::table('nhl_games')->whereIn('season_id', $run->season_ids)->where('game_type', 2)
+            ->whereIn('game_state', ['OFF', 'FINAL'])
+            ->when(data_get($run->options, 'game_ids') !== null, fn ($query) => $query->whereIn('nhl_game_id', data_get($run->options, 'game_ids')))
+            ->when($run->start_date !== null, fn ($query) => $query->whereDate('game_date', '>=', $run->start_date))
+            ->when($run->end_date !== null, fn ($query) => $query->whereDate('game_date', '<=', $run->end_date))
+            ->orderBy('nhl_game_id')->get(['nhl_game_id', 'home_team_id', 'away_team_id']);
+        $issues = [];
+        $add = static function (int $id, string $code, string $detail, array $evidence = []) use (&$issues): void {
+            $issues[$id] ??= [];
+            foreach ($issues[$id] as &$issue) {
+                if ($issue['code'] === $code) {
+                    $issue['affected_records']++;
+                    if (count($issue['evidence']) < 5) {
+                        $issue['evidence'][] = $evidence;
+                    }
+                    return;
+                }
+            }
+            $issues[$id][] = ['code' => $code, 'detail' => $detail, 'affected_records' => 1, 'evidence' => [$evidence]];
+        };
+        foreach ($games->chunk(250) as $batch) {
+            $ids = $batch->pluck('nhl_game_id');
+            $boxscores = DB::table('nhl_boxscores as box')->leftJoin('players as player', 'player.nhl_id', '=', 'box.nhl_player_id')
+                ->whereIn('box.nhl_game_id', $ids)->get(['box.nhl_game_id', 'box.nhl_team_id', 'box.nhl_player_id', 'box.toi_seconds', 'player.is_goalie', 'player.pos_type'])->groupBy('nhl_game_id');
+            $summaries = DB::table('nhl_game_summaries')->whereIn('nhl_game_id', $ids)
+                ->get(['nhl_game_id', 'nhl_team_id', 'nhl_player_id', 'toi'])->groupBy('nhl_game_id');
+            foreach ($batch as $game) {
+                foreach (['home', 'away'] as $side) {
+                    $teamId = (int) $game->{$side.'_team_id'};
+                    $box = $boxscores->get($game->nhl_game_id, collect())->where('nhl_team_id', $teamId);
+                    $goalies = $box->filter(fn ($row): bool => ($row->is_goalie || $row->pos_type === 'G') && $row->toi_seconds > 0);
+                    $known = $summaries->get($game->nhl_game_id, collect())->where('nhl_team_id', $teamId);
+                    if ($box->isEmpty() || $goalies->isEmpty() || $goalies->contains(fn ($goalie): bool => ! $known->contains(
+                        fn ($summary): bool => (int) $summary->nhl_player_id === (int) $goalie->nhl_player_id && $summary->toi > 0))) {
+                        $add((int) $game->nhl_game_id, 'boxscore_participants', 'Official boxscore or active goalie participation is missing for the '.$side.' team.',
+                            ['team_id' => $teamId, 'side' => $side, 'boxscore_rows' => $box->count(), 'active_goalie_ids' => $goalies->pluck('nhl_player_id')->all(),
+                                'positive_toi_summary_ids' => $known->where('toi', '>', 0)->pluck('nhl_player_id')->all()]);
+                    }
+                }
+            }
+            $withoutFacts = DB::table('nhl_games as game')->whereIn('game.nhl_game_id', $ids)
+                ->whereNotExists(fn ($facts) => $facts->selectRaw('1')->from('nhl_shot_attempts_facts as fact')
+                    ->whereColumn('fact.nhl_game_id', 'game.nhl_game_id')->where('fact.is_shot_attempt', true)
+                    ->where(fn ($period) => $period->whereNull('fact.period_type')->orWhere('fact.period_type', '!=', 'SO')))
+                ->pluck('game.nhl_game_id');
+            foreach ($withoutFacts as $id) {
+                $add((int) $id, 'shot_facts', 'Missing shot-attempt facts for this historical game.', ['shot_attempt_facts' => 0]);
+            }
+            $shiftSecondsByPlayer = DB::table('nhl_shifts')->whereIn('nhl_game_id', $ids)
+                ->groupBy('nhl_game_id', 'nhl_player_id')->selectRaw('nhl_game_id, nhl_player_id, SUM(shift_end_seconds - shift_start_seconds) AS seconds')
+                ->get()->keyBy(fn ($row): string => $row->nhl_game_id.':'.$row->nhl_player_id);
+            $exposureByPlayer = DB::table('nhl_player_game_strength_summaries')->whereIn('nhl_game_id', $ids)
+                ->get(['nhl_game_id', 'nhl_player_id', 'strength', 'toi'])
+                ->keyBy(fn ($row): string => $row->nhl_game_id.':'.$row->nhl_player_id.':'.$row->strength);
+            $exposureByAppearance = $exposureByPlayer->groupBy(fn ($row): string => $row->nhl_game_id.':'.$row->nhl_player_id);
+            $withoutExposure = DB::table('nhl_game_summaries as summary')->leftJoin('players as player', 'player.nhl_id', '=', 'summary.nhl_player_id')->whereIn('summary.nhl_game_id', $ids)->where('summary.toi', '>', 0)
+                ->whereNotExists(fn ($exposure) => $exposure->selectRaw('1')->from('nhl_player_game_strength_summaries as strength')
+                    ->whereColumn('strength.nhl_game_id', 'summary.nhl_game_id')->whereColumn('strength.nhl_player_id', 'summary.nhl_player_id')->where('strength.toi', '>', 0))
+                ->get(['summary.nhl_game_id', 'summary.nhl_player_id', 'summary.toi', 'player.full_name']);
+            foreach ($withoutExposure as $row) {
+                $shiftSeconds = (int) ($shiftSecondsByPlayer->get($row->nhl_game_id.':'.$row->nhl_player_id)?->seconds ?? 0);
+                $add((int) $row->nhl_game_id, $shiftSeconds > 0 ? 'strength_exposure' : 'missing_shifts',
+                    $shiftSeconds > 0 ? 'Player shifts exist but strength/on-ice exposure is missing.' : 'A positive-TOI participant has no usable imported shift interval.',
+                    ['player_id' => (int) $row->nhl_player_id, 'player_name' => $row->full_name, 'summary_toi_seconds' => (int) $row->toi, 'imported_shift_seconds' => $shiftSeconds]);
+            }
+            $badStrength = DB::table('nhl_shot_attempts_facts as fact')->join('play_by_plays as play', 'play.id', '=', 'fact.play_by_play_id')
+                ->leftJoin('players as player', 'player.nhl_id', '=', 'fact.shooter_player_id')->whereIn('fact.nhl_game_id', $ids)
+                ->whereNull('play.withdrawn_at')->where('fact.is_shot_attempt', true)
+                ->where(fn ($period) => $period->whereNull('fact.period_type')->orWhere('fact.period_type', '!=', 'SO'))
+                ->whereExists(fn ($summary) => $summary->selectRaw('1')->from('nhl_game_summaries as summary')
+                    ->whereColumn('summary.nhl_game_id', 'fact.nhl_game_id')->whereColumn('summary.nhl_player_id', 'fact.shooter_player_id')->where('summary.toi', '>', 0))
+                ->where(fn ($mismatch) => $mismatch->whereNotExists(fn ($exposure) => $exposure->selectRaw('1')->from('nhl_player_game_strength_summaries as strength')
+                    ->whereColumn('strength.nhl_game_id', 'fact.nhl_game_id')->whereColumn('strength.nhl_player_id', 'fact.shooter_player_id')
+                    ->whereRaw("strength.strength = CASE WHEN UPPER(fact.strength) IN ('EV', 'PP', 'PK') THEN UPPER(fact.strength) ELSE UPPER(fact.strength_bucket) END")
+                    ->where('strength.toi', '>', 0))
+                    ->orWhereRaw("LENGTH(play.situation_code) = 4
+                        AND SUBSTR(play.situation_code, 2, 1) BETWEEN '3' AND '6'
+                        AND SUBSTR(play.situation_code, 3, 1) BETWEEN '3' AND '6'
+                        AND UPPER(fact.strength) <> CASE
+                            WHEN SUBSTR(play.situation_code, 2, 1) = SUBSTR(play.situation_code, 3, 1)
+                                OR (SUBSTR(play.situation_code, 2, 1) > '4' AND SUBSTR(play.situation_code, 3, 1) > '4') THEN 'EV'
+                            WHEN (fact.team_id = (SELECT home_team_id FROM nhl_games WHERE nhl_game_id = fact.nhl_game_id)
+                                AND SUBSTR(play.situation_code, 3, 1) > SUBSTR(play.situation_code, 2, 1))
+                                OR (fact.team_id = (SELECT away_team_id FROM nhl_games WHERE nhl_game_id = fact.nhl_game_id)
+                                AND SUBSTR(play.situation_code, 2, 1) > SUBSTR(play.situation_code, 3, 1)) THEN 'PP'
+                            ELSE 'PK' END"))
+                ->get(['fact.nhl_game_id', 'fact.shooter_player_id', 'fact.strength', 'fact.team_id', 'play.id as event_id', 'play.situation_code', 'play.metadata', 'player.is_goalie', 'player.pos_type', 'player.full_name']);
+            foreach ($badStrength as $row) {
+                $game = $batch->firstWhere('nhl_game_id', $row->nhl_game_id);
+                $expected = app(ImportNHLPlayByPlay::class)->determineStrength($row->situation_code, (int) $row->team_id, (int) $game->home_team_id, (int) $game->away_team_id);
+                $penaltyShot = app(NhlPbpEventNormalizer::class)->isPenaltyShotAttempt($row);
+                if ($penaltyShot) {
+                    // Penalty shots deliberately have no normal event-unit participation.
+                    continue;
+                }
+                $exposure = (int) ($exposureByPlayer->get($row->nhl_game_id.':'.$row->shooter_player_id.':'.strtoupper((string) $row->strength))?->toi ?? 0);
+                if ($exposure > 0 && $expected === strtoupper((string) $row->strength)) {
+                    continue;
+                }
+                $code = preg_match('/^[01][3-6][3-6][01]$/', (string) $row->situation_code) && $expected !== strtoupper((string) $row->strength) ? 'shot_strength'
+                    : (($row->is_goalie || $row->pos_type === 'G') ? 'goalie_strength' : 'strength_mismatch');
+                $add((int) $row->nhl_game_id, $code, match ($code) {
+                    'shot_strength' => 'Stored shot strength disagrees with skater-only manpower.',
+                    'goalie_strength' => 'A goalie attempt has no matching goalie exposure at that strength.',
+                    default => 'Shot strength lacks matching player exposure; source timing needs verification.',
+                }, ['player_id' => (int) $row->shooter_player_id, 'player_name' => $row->full_name, 'event_id' => (int) $row->event_id, 'situation_code' => $row->situation_code,
+                    'stored_strength' => $row->strength, 'manpower_strength' => $expected, 'matching_exposure_seconds' => $exposure,
+                    'available_strength_seconds' => $exposureByAppearance->get($row->nhl_game_id.':'.$row->shooter_player_id, collect())->pluck('toi', 'strength')->all()]);
+            }
+        }
+        return $issues;
+    }
+
+    /** Retain version-one validation for already-admitted repairs without silently upgrading their scope. */
+    private function legacyGaps(NhlPregameContextRun $run): array
     {
         if (! data_get($run->options, 'workstream_pipeline') || ! data_get($run->options, 'repair_sources')
             || (int) data_get($run->options, 'source_audit_version') !== 1) {
@@ -61,6 +196,67 @@ class NhlPregameSourceRepairs
             }
         }
         return $gaps;
+    }
+
+    /** Stable diagnoses and the exact canonical repair sequence visible to an administrator. */
+    public static function definitions(): array
+    {
+        return [
+            'boxscore_participants' => ['title' => 'Missing official participants',
+                'detail' => 'One or both teams lack a usable boxscore or a matching active goalie summary.',
+                'repair' => 'Import the official boxscore and play-by-play, then rebuild shot facts, on-ice exposure and dependent pregame context.'],
+            'shot_facts' => ['title' => 'Missing shot facts', 'detail' => 'Shot attempts have not been materialized for these source games.',
+                'repair' => 'Import the source game and rebuild shot facts and on-ice summaries before rebuilding dependent context.'],
+            'shot_strength' => ['title' => 'Incorrect shot strength', 'detail' => 'Stored EV/PP/PK strength disagrees with the skater counts in the event.',
+                'repair' => 'Reimport play-by-play using skater-only strength, then rebuild shot facts, on-ice summaries and dependent context.'],
+            'goalie_strength' => ['title' => 'Missing goalie strength exposure', 'detail' => 'A goalie attempt is assigned to a strength with no corresponding goalie ice time.',
+                'repair' => 'Rebuild goalie exposure across team PP/PK boundaries, then rebuild dependent context. Full import also refreshes the supporting event and shift sources.'],
+            'strength_exposure' => ['title' => 'Missing player on-ice exposure', 'detail' => 'The player has imported shift time but no positive strength summary.',
+                'repair' => 'Rebuild units, event links and on-ice strength summaries from the game sources, then rebuild dependent context.'],
+            'missing_shifts' => ['title' => 'Missing player shift intervals', 'detail' => 'A participant has positive official time but no usable shift interval, including very short appearances.',
+                'repair' => 'Import the game and its shift sources, then rebuild on-ice summaries and dependent context. If the provider still omits the interval, this stays blocked with the recorded evidence.'],
+            'strength_mismatch' => ['title' => 'Shot and exposure disagree', 'detail' => 'A shot cannot be matched to player exposure at its stored strength. The precise source timing cause is unconfirmed.',
+                'repair' => 'Refresh the game sources and rebuild facts and on-ice summaries. Verify the mismatch afterwards; an unresolved provider disagreement stays visible.'],
+            'source_assessment' => ['title' => 'Source assessment required', 'detail' => 'The previous run recorded a source error without the newer diagnostic evidence.',
+                'repair' => 'Assess the actual source games with the current audit and repair its findings. Older active runs must be explicitly replaced first.'],
+        ];
+    }
+
+    /** Group persisted findings once per cause, keeping reads cheap and each affected game discoverable. */
+    public function diagnoses(NhlPregameContextRun $run): array
+    {
+        $groups = [];
+        foreach (DB::table('nhl_pregame_context_run_games as work')->join('nhl_games as game', 'game.nhl_game_id', '=', 'work.nhl_game_id')->where('work.run_id', $run->id)
+            ->where(fn ($query) => $query->where('work.state', 'blocked')->orWhereJsonLength('work.readiness->source_diagnostics', '>', 0))
+            ->orderBy('work.game_date')->orderBy('work.nhl_game_id')->get(['work.nhl_game_id', 'work.game_date', 'work.readiness', 'work.last_error',
+                'game.home_team_id', 'game.away_team_id', 'game.home_team_abbrev', 'game.away_team_abbrev']) as $row) {
+            $readiness = json_decode($row->readiness ?? '{}', true);
+            $findings = $readiness['source_diagnostics'] ?? [];
+            if ($findings === []) {
+                $findings = [['code' => 'source_assessment', 'detail' => $row->last_error,
+                    'affected_records' => 1, 'evidence' => []]];
+            }
+            foreach ($findings as $finding) {
+                $code = array_key_exists($finding['code'], self::definitions()) ? $finding['code'] : 'source_assessment';
+                $groups[$code] ??= ['code' => $code, ...self::definitions()[$code], 'game_ids' => [], 'games' => []];
+                if (in_array((int) $row->nhl_game_id, $groups[$code]['game_ids'], true)) {
+                    continue;
+                }
+                $groups[$code]['game_ids'][] = (int) $row->nhl_game_id;
+                $groups[$code]['games'][] = ['game_id' => (int) $row->nhl_game_id, 'date' => $row->game_date,
+                    'matchup' => ($row->away_team_abbrev ?: $row->away_team_id).' @ '.($row->home_team_abbrev ?: $row->home_team_id),
+                    'detail' => $finding['detail'], 'evidence' => $finding['evidence'],
+                    'affected_records' => $finding['affected_records'],
+                    'import_run_id' => data_get($readiness, 'source_repair.import_run_id'),
+                    'verified_at' => data_get($readiness, 'source_repair.verified_at')];
+            }
+        }
+        return array_values(array_map(function (array $group) use ($run): array {
+            $group['game_count'] = count($group['game_ids']);
+            $group['action'] = 'repair_sources';
+            $group['run_id'] = (int) $run->id;
+            return $group;
+        }, $groups));
     }
 
     /** Persist one linked discovery per excluded game; replay never creates a second child. */
@@ -122,8 +318,11 @@ class NhlPregameSourceRepairs
         if (collect($rows)->contains(fn ($row) => in_array($row['state'], ['queued', 'discovering', 'importing', 'paused'], true))) {
             return false;
         }
-        $remainingGaps = collect($rows)->contains('imported', true) ? $this->gaps($run) : [];
-        DB::transaction(function () use ($run, $rows, $remainingGaps): void {
+        $audit = collect($rows)->contains('imported', true) ? $this->audit($run) : [];
+        $currentAudit = (int) data_get($run->options, 'source_audit_version') === self::AUDIT_VERSION;
+        $remainingGaps = $currentAudit ? array_map(fn (array $issues): array => array_column($issues, 'detail'), $audit)
+            : (collect($rows)->contains('imported', true) ? $this->gaps($run) : []);
+        DB::transaction(function () use ($run, $rows, $remainingGaps, $audit, $currentAudit): void {
             $owner = NhlPregameContextRun::whereKey($run->id)->lockForUpdate()->firstOrFail();
             if ($owner->status !== 'running') {
                 return;
@@ -142,6 +341,10 @@ class NhlPregameSourceRepairs
                     $row['error'] = implode(' ', $remainingGaps[$row['game_id']]);
                     $readiness['source_repair']['error'] = $row['error'];
                 }
+                $readiness['source_repair']['original_diagnostics'] ??= $readiness['source_diagnostics'] ?? [];
+                $readiness['source_diagnostics'] = $audit[$row['game_id']] ?? [];
+                $readiness['source_repair']['verified_at'] = $currentAudit ? now()->toIso8601String() : null;
+                $readiness['source_repair']['verified'] = $currentAudit ? $row['imported'] : null;
                 $readiness['source_blockers'] = $row['imported'] ? [] : [$row['error']];
                 DB::table('nhl_pregame_context_run_games')->where('id', $work->id)->update([
                     'state' => $row['imported'] ? 'pending' : 'blocked', 'last_error' => $row['error'],
@@ -227,6 +430,8 @@ class NhlPregameSourceRepairs
                 'import_run_id' => $child?->id, 'state' => $state, 'imported' => $imported, 'error' => $error,
                 'completed_stages' => (int) ($progress->get($child?->id)?->finished ?? 0),
                 'total_stages' => (int) ($progress->get($child?->id)?->qty ?? 0),
+                'source_verified' => data_get($readiness, 'source_repair.verified'),
+                'verified_at' => data_get($readiness, 'source_repair.verified_at'),
                 'current_stage' => $progress->get($child?->id)?->current_stage
                     ?? (data_get($child?->payload, 'post_process_enrichment_started_at') && ! $imported ? 'enrichment' : null)];
         }

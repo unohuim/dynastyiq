@@ -25,14 +25,20 @@ class ImportNHLPlayByPlay
             return 'EV';
         }
 
-        if (strlen($situationCode) !== 4) {
+        if (! preg_match('/^[01][3-6][3-6][01]$/', $situationCode)
+            || ! in_array($eventOwnerTeamId, [$homeTeamId, $awayTeamId], true)) {
             return 'EV';
         }
 
         $isHomeTeam = $eventOwnerTeamId === $homeTeamId;
 
-        $awayPlayers = (int)$situationCode[0] + (int)$situationCode[1];
-        $homePlayers = (int)$situationCode[2] + (int)$situationCode[3];
+        // Provider digits are away goalie, away skaters, home skaters, home goalie.
+        // Match unit construction: pulling a goalie does not create a power play.
+        $awayPlayers = (int) $situationCode[1];
+        $homePlayers = (int) $situationCode[2];
+        if (min($awayPlayers, $homePlayers) > 4) {
+            return 'EV';
+        }
 
         $teamPlayers = $isHomeTeam ? $homePlayers : $awayPlayers;
         $oppPlayers = $isHomeTeam ? $awayPlayers : $homePlayers;

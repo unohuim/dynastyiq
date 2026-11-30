@@ -2194,3 +2194,96 @@ it('writes goalie decisions only when their stored values change', function (): 
         ->and(DB::table('nhl_game_summaries')->where('nhl_player_id', 31)->value('goalie_decision'))->toBe('L');
     expect($service->refreshGoalieDecisions(2026020001))->toBe(0);
 });
+
+
+it('classifies five skaters each as EV regardless of which goalie is pulled', function (): void {
+    $importer = app(\App\Services\ImportNHLPlayByPlay::class);
+    foreach (['1550', '0551', '0550', '1551'] as $code) {
+        expect($importer->determineStrength($code, 1, 1, 2))->toBe('EV')
+            ->and($importer->determineStrength($code, 2, 1, 2))->toBe('EV');
+    }
+});
+
+it('classifies six versus five empty net skaters as EV', function (): void {
+    $importer = app(\App\Services\ImportNHLPlayByPlay::class);
+    expect($importer->determineStrength('0651', 2, 1, 2))->toBe('EV')
+        ->and($importer->determineStrength('1560', 1, 1, 2))->toBe('EV');
+});
+
+it('classifies actual five versus four special teams inversely for each team', function (): void {
+    $importer = app(\App\Services\ImportNHLPlayByPlay::class);
+    expect($importer->determineStrength('1541', 1, 1, 2))->toBe('PK')
+        ->and($importer->determineStrength('1541', 2, 1, 2))->toBe('PP')
+        ->and($importer->determineStrength('1451', 1, 1, 2))->toBe('PP');
+});
+
+it('retains power play manpower when the advantaged team pulls its goalie', function (): void {
+    $importer = app(\App\Services\ImportNHLPlayByPlay::class);
+    expect($importer->determineStrength('0641', 2, 1, 2))->toBe('PP')
+        ->and($importer->determineStrength('1460', 1, 1, 2))->toBe('PP');
+});
+
+it('rejects malformed manpower and unrelated owner identities conservatively', function (): void {
+    $importer = app(\App\Services\ImportNHLPlayByPlay::class);
+    foreach ([null, '', 'abcd', '154', '15410', '9999'] as $code) {
+        expect($importer->determineStrength($code, 1, 1, 2))->toBe('EV');
+    }
+    expect($importer->determineStrength('1451', 3, 1, 2))->toBe('EV');
+});
+
+it('splits one continuous goalie unit across EV PP and PK without changing total ice time', function (): void {
+    ($this->insertGame)();
+    $goalie = ($this->makePlayer)(301, 'Test Goalie');
+    $goalie->update(['is_goalie' => true, 'pos_type' => 'G', 'position' => 'G']);
+    ($this->makePlayer)(302, 'Test Forward');
+    $g = app(ResolveNhlUnit::class)->resolve('G', [301], 'TOR');
+    $pp = app(ResolveNhlUnit::class)->resolve('PP', [302], 'TOR');
+    $pk = app(ResolveNhlUnit::class)->resolve('PK', [302], 'TOR');
+    ($this->insertUnitShift)($g->id, 'G', 0, 180);
+    ($this->insertUnitShift)($pp->id, 'PP', 30, 60);
+    ($this->insertUnitShift)($pk->id, 'PK', 90, 150);
+    (new SumNhlGameStrengthUnits(2026020001))->sum();
+    $rows = DB::table('nhl_player_game_strength_summaries')->where('nhl_player_id', 301)->pluck('toi', 'strength');
+    expect((int) $rows['EV'])->toBe(90)->and((int) $rows['PP'])->toBe(30)->and((int) $rows['PK'])->toBe(60)
+        ->and($rows->sum())->toBe(180);
+});
+
+it('assigns goalie linked shots and goals to the same exposure intervals', function (): void {
+    ($this->insertGame)();
+    ($this->makePlayer)(301, 'Test Goalie')->update(['is_goalie' => true, 'pos_type' => 'G', 'position' => 'G']);
+    ($this->makePlayer)(302);
+    $g = app(ResolveNhlUnit::class)->resolve('G', [301], 'TOR');
+    $pk = app(ResolveNhlUnit::class)->resolve('PK', [302], 'TOR');
+    $shift = ($this->insertUnitShift)($g->id, 'G', 0, 180);
+    ($this->insertUnitShift)($pk->id, 'PK', 30, 90);
+    foreach ([['shot-on-goal', 10], ['shot-on-goal', 30], ['goal', 60], ['shot-on-goal', 90]] as [$type, $time]) {
+        $event = ($this->insertEvent)($type, $time, ['event_owner_team_id' => 2, 'shot_type' => 'wrist']);
+        DB::table('event_unit_shifts')->insert(['event_id' => $event, 'unit_shift_id' => $shift]);
+    }
+    (new SumNhlGameStrengthUnits(2026020001))->sum();
+    $this->assertDatabaseHas('nhl_player_game_strength_summaries', ['nhl_player_id' => 301, 'strength' => 'PK', 'toi' => 60, 'sa' => 2, 'ga' => 1]);
+    $this->assertDatabaseHas('nhl_player_game_strength_summaries', ['nhl_player_id' => 301, 'strength' => 'EV', 'toi' => 120, 'sa' => 2, 'ga' => 0]);
+});
+
+it('preserves a one second goalie interval', function (): void {
+    ($this->insertGame)();
+    ($this->makePlayer)(301, 'Brief Goalie')->update(['is_goalie' => true, 'pos_type' => 'G', 'position' => 'G']);
+    $g = app(ResolveNhlUnit::class)->resolve('G', [301], 'TOR');
+    ($this->insertUnitShift)($g->id, 'G', 100, 101);
+    (new SumNhlGameStrengthUnits(2026020001))->sum();
+    $this->assertDatabaseHas('nhl_player_game_strength_summaries', ['nhl_player_id' => 301, 'strength' => 'EV', 'toi' => 1]);
+});
+
+it('removes superseded strength keys only for the recalculated game', function (): void {
+    ($this->insertGame)();
+    ($this->makePlayer)(301);
+    $unit = app(ResolveNhlUnit::class)->resolve('F', [301], 'TOR');
+    ($this->insertUnitShift)($unit->id, 'F');
+    $service = new SumNhlGameStrengthUnits(2026020001);
+    $service->sum();
+    DB::table('nhl_units')->where('id', $unit->id)->update(['unit_type' => 'PP']);
+    $service->sum();
+    $this->assertDatabaseMissing('nhl_unit_game_strength_summaries', ['nhl_game_id' => 2026020001, 'unit_id' => $unit->id, 'strength' => 'EV']);
+    $this->assertDatabaseMissing('nhl_player_game_strength_summaries', ['nhl_game_id' => 2026020001, 'nhl_player_id' => 301, 'strength' => 'EV']);
+    $this->assertDatabaseHas('nhl_player_game_strength_summaries', ['nhl_game_id' => 2026020001, 'nhl_player_id' => 301, 'strength' => 'PP', 'toi' => 60]);
+});

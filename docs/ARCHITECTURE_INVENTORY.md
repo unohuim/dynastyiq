@@ -4687,3 +4687,10 @@ additional two-minute lock grace and thirty-second margin, then retain queue ide
 model-metadata generation fence prevents an abandoned worker from committing.
 Shared long-job reservation settings remain unchanged. Authority:
 `docs/architecture/stats/NhlModelRuns.yaml`.
+
+Pregame source diagnosis and repair remains part of the existing pilot workstream
+coordinator (`stats/NhlPregameWorkstreamGoals.yaml`) and SAT workspace
+(`admin/NhlSatWorkspace.yaml`). The maintenance audit stores source evidence,
+the drawer groups causes and scopes repairs, and source verification remains
+separate from Full import and context completion. Canonical strength semantics
+are defined in `imports/NhlGameDataImportServices.yaml`.
