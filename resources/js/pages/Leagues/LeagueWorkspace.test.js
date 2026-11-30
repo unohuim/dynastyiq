@@ -68,6 +68,38 @@ it('filters teams locally', async () => {
     mount(); await fill('Search teams', 'Calgary');
     expect(host.querySelectorAll('tbody tr')).toHaveLength(1); expect(mocks.fetch).not.toHaveBeenCalled();
 });
+it('uses linked owner avatars ahead of a provider team logo in team rows', () => {
+    mount({ teams: [{ id: 'one', name: 'Calgary Gunners', logo_url: '/team.png', owner_avatar_urls: ['/discord-owner.png'], owner_avatar_url: '/fallback.png', players: [] }] });
+    const row = host.querySelector('tbody tr');
+    expect(row.querySelector('img').getAttribute('src')).toBe('/discord-owner.png');
+    expect(row.querySelector('img[src="/team.png"]')).toBeNull();
+    expect(row.querySelector('img[src="/fallback.png"]')).toBeNull();
+});
+it('shows up to three linked owners in their supplied order', () => {
+    mount({ teams: [{ id: 'one', name: 'Calgary Gunners', owner_avatar_urls: ['/a.png', '/b.png', '/c.png', '/d.png'], players: [] }] });
+    expect([...host.querySelectorAll('tbody tr img')].map(image => image.getAttribute('src'))).toEqual(['/a.png', '/b.png', '/c.png']);
+});
+it('uses the singular owner avatar when the owner list is empty', () => {
+    mount({ teams: [{ id: 'one', name: 'Calgary Gunners', owner_avatar_urls: [], owner_avatar_url: '/owner.png', players: [] }] });
+    expect(host.querySelector('tbody tr img').getAttribute('src')).toBe('/owner.png');
+});
+it('renders the server-supplied default avatar without inventing a new image policy', () => {
+    mount({ teams: [{ id: 'one', name: 'Calgary Gunners', owner_avatar_urls: [], owner_avatar_url: '/configured-default-avatar.png', players: [] }] });
+    expect(host.querySelector('tbody tr img').getAttribute('src')).toBe('/configured-default-avatar.png');
+});
+it('uses the legacy team placeholder only when no owner avatar is supplied', () => {
+    mount({ teams: [{ id: 'one', name: 'Calgary Gunners', logo_url: '/provider-logo.png', owner_avatar_urls: [], owner_avatar_url: null, players: [] }] });
+    const row = host.querySelector('tbody tr');
+    expect(row.querySelector('img')).toBeNull();
+    expect(row.textContent).toContain('TM');
+});
+it('updates team avatars in place when refreshed metadata arrives', async () => {
+    mount({ teams: [{ id: 'one', name: 'Calgary Gunners', owner_avatar_urls: ['/old.png'], players: [] }] });
+    current.teams = [{ id: 'one', name: 'Calgary Gunners', owner_avatar_urls: ['/new.png'], players: [] }];
+    await settle();
+    expect(host.querySelector('tbody tr img').getAttribute('src')).toBe('/new.png');
+    expect(host.querySelectorAll('tbody tr')).toHaveLength(1);
+});
 it('keeps an unavailable record or points value unknown rather than zero', () => {
     mount(); const rows = host.querySelectorAll('tbody tr');
     expect(rows[0].textContent).toContain('—'); expect(rows[0].textContent).not.toContain('0–0');

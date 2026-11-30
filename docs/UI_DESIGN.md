@@ -17,6 +17,12 @@ activity must display honest unavailable states, never screenshot sample values.
 Draft lists scroll inside the available viewport. Explicit operations use scoped
 feedback; automatic data refresh retains existing content without layout shifts.
 
+Team rows preserve the owner-avatar selection contract in
+`docs/architecture/ui/LeaguesHubLayout.yaml`, including overlapping co-owner
+images. League navigation logos have their own identity order; applying that
+logo order to team rows is not permitted. Reference artwork does not override
+the established avatar-selection behavior.
+
 ## Silent background updates
 
 Automatic feed refreshes, polling, reconnections, retries and revalidation must

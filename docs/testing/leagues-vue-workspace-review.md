@@ -77,7 +77,7 @@ Unchanged roster, report, salary, projection, scoring and watchlist endpoints ke
 | File | Authored `it(...)` cases |
 | --- | ---: |
 | `tests/Feature/LeaguesAccessTest.php` | 62 |
-| `resources/js/pages/Leagues/LeagueWorkspace.test.js` | 37 |
+| `resources/js/pages/Leagues/LeagueWorkspace.test.js` | 43 |
 
 No tests, CI, lint, builds, migrations or operational commands were run. Source review and `git diff --check` are the checks performed. No migration is required.
 
@@ -88,3 +88,33 @@ php artisan test tests/Feature/LeaguesAccessTest.php
 npm run test -- --run resources/js/pages/Leagues/LeagueWorkspace.test.js
 npm run build
 ```
+
+## Avatar restoration follow-up
+
+Files: `LeagueWorkspace.vue`, `LeagueWorkspace.test.js`,
+`docs/architecture/ui/LeaguesHubLayout.yaml`, `docs/UI_DESIGN.md`, and this report.
+The Teams view now calls the existing owner-avatar helper, with no new resolver,
+server mutation, import, or navigation-logo policy.
+
+| Canonical coverage category | Follow-up coverage |
+| --- | --- |
+| A — request validation | N/A: no endpoint/request changes |
+| B — normalization/defaulting | COVERED: singular/default avatar and legacy placeholder cases |
+| C — persistence/database | N/A: no stored-data changes |
+| D — API response | N/A: existing payload unchanged |
+| E — HTTP reads | N/A: existing backend selection unchanged |
+| F — events/queues | N/A: no asynchronous work added |
+| G — frontend state/DOM | COVERED: owner precedence, up to three images, fallback, placeholder and metadata refresh tests |
+
+Requirements: (1) SATISFIED — existing helper reused; (2) SATISFIED — co-owner
+order and maximum preserved; (3) SATISFIED — supplied fallback/default precedes
+placeholder; (4) SATISFIED — navigation logo behavior unchanged;
+(5) SATISFIED — selection contract documented. These describe authored code and
+coverage, not runtime verification.
+
+Endpoint × verb auth/scope matrix: unchanged; no new endpoint behavior in this
+follow-up. The matrix above remains applicable. Frontend checklist: deterministic
+mocked-network suite, fixed clock, DOM assertions, and in-place metadata update
+assertion retained. Six avatar cases added; component file now has 43 cases.
+Tests/build/browser checks remain unrun under the execution policy. Source review
+and whitespace diff checking are the performed checks. No migration required.
