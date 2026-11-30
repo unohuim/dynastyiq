@@ -220,7 +220,12 @@ export function createLeagueState(props, { nextTick, loadStats, notify, logosCha
         const saved = this.readLeagueUiState();
         this.capView = this.validCapView(saved.capView);
         this.capShowLimitRows = Boolean(saved.capShowLimitRows);
-        this.capShowSummaryRows = Boolean(saved.capShowSummaryRows);
+        this.capShowSummaryRows = Number(saved.capSummaryRowsVersion || 0) >= 2
+          ? Boolean(saved.capShowSummaryRows)
+          : false;
+        if (Number(saved.capSummaryRowsVersion || 0) < 2) {
+          this.writeLeagueUiState({ capShowSummaryRows: false, capSummaryRowsVersion: 2 });
+        }
       },
       leagueUiStateKey(){
         return `diq:league-ui:${String(props.activeLeague?.id ?? "")}`;

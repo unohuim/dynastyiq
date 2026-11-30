@@ -19,7 +19,8 @@ const teamSearchOpen = ref(false);
 const teamSearchField = ref(null);
 function toggleTeamSearch() { teamSearchOpen.value = !teamSearchOpen.value; if (teamSearchOpen.value) nextTick(() => teamSearchField.value?.focus()); }
 const teamSort = ref('');
-const direction = ref(1);
+const teamUserSort = ref(false);
+const direction = ref(-1);
 const stats = reactive({ teams: null, players: null });
 const loading = reactive({ teams: false, players: false });
 const failure = reactive({ teams: '', players: '' });
@@ -55,11 +56,11 @@ const teamRows = computed(() => {
     const rows = source.filter(team => team.name.toLowerCase().includes(teamQuery.value.toLowerCase().trim()));
     return rows.sort((a, b) => {
         if (!teamSort.value) return a.sourceIndex - b.sourceIndex;
-        const av = teamSort.value === 'name' ? a.name : teamValue(a, teamSort.value);
-        const bv = teamSort.value === 'name' ? b.name : teamValue(b, teamSort.value);
-        if (av == null && bv == null) return a.name.localeCompare(b.name);
-        if (av == null) return 1; if (bv == null) return -1;
-        return (typeof av === 'number' && typeof bv === 'number' ? av - bv : String(av).localeCompare(String(bv), undefined, { numeric: true })) * direction.value;
+        const av = teamSort.value === 'name' ? a.name : teamSort.value === '__rank_sum' ? teamValue(a, teamSort.value) : teamRawValue(a, teamSort.value);
+        const bv = teamSort.value === 'name' ? b.name : teamSort.value === '__rank_sum' ? teamValue(b, teamSort.value) : teamRawValue(b, teamSort.value);
+        if (av < bv) return -direction.value;
+        if (av > bv) return direction.value;
+        return 0;
     });
 });
 const averageCap = computed(() => { const values = teamRows.value.map(row => row.cap).filter(value => value != null && Number.isFinite(Number(value))); return values.length ? values.reduce((sum, value) => sum + Number(value), 0) / values.length : null; });
@@ -85,15 +86,23 @@ watch(syncEvent, event => {
 const statsVersions = { teams: 0, players: 0 };
 const requests = { headers: { 'X-DIQ-Leagues-Workspace': '1', Accept: 'application/json', 'X-CSRF-TOKEN': page.props.shell?.csrf ?? '' }, signal: controller.signal };
 function show(value) { return value == null || value === '' ? '—' : typeof value === 'number' ? value.toLocaleString('en-US', { maximumFractionDigits: 2 }) : value; }
-function sort(key) { direction.value = teamSort.value === key ? -direction.value : key === 'name' ? 1 : -1; teamSort.value = key; }
+function sort(key) {
+    direction.value = teamSort.value === key && teamUserSort.value ? -direction.value : key === '__rank_sum' ? 1 : -1;
+    teamSort.value = key;
+    teamUserSort.value = true;
+}
 function teamValue(team, key) {
     const normalized = String(key).toLowerCase();
-    if (showRanks.value && normalized === '__rank_sum') {
+    if (normalized === '__rank_sum') {
         const ranks = teamBaseHeadings.value.filter(heading => isRankableStatKey(heading.key) && String(heading.key).toLowerCase() !== 'gp')
             .map(heading => teamRanks.value.get(String(heading.key).toLowerCase())?.get(team.sourceIndex)).filter(value => value != null);
         return ranks.length ? ranks.reduce((sum, rank) => sum + rank, 0) : null;
     }
     if (showRanks.value && isRankableStatKey(key)) return teamRanks.value.get(normalized)?.get(team.sourceIndex) ?? null;
+    return teamRawValue(team, key);
+}
+function teamRawValue(team, key) {
+    const normalized = String(key).toLowerCase();
     if (showAverages.value && team.result?.__team_average) return team.result.__team_average[key] ?? team.result.__team_average[normalized] ?? metric(team.result, key);
     return metric(team.result, key);
 }
@@ -105,7 +114,10 @@ function teamDisplay(team, key) {
     const formatted = formatStatValue(key, value);
     return showAverages.value ? formatDesktopAverage(formatted) : formatDesktopNumber(formatted);
 }
-function toggleRanks() { showRanks.value = !showRanks.value; if (showRanks.value) { teamSort.value = '__rank_sum'; direction.value = 1; } else if (teamSort.value === '__rank_sum') teamSort.value = ''; }
+function toggleRanks() {
+    showRanks.value = !showRanks.value;
+    if (showRanks.value && teamSort.value !== '__rank_sum') { teamSort.value = '__rank_sum'; direction.value = 1; teamUserSort.value = true; }
+}
 function reloadTeams() { return loadStats('teams', true); }
 async function loadStats(resource, force = false, quiet = false) {
     if ((!force && loading[resource]) || !props.payload.leagueStatsPayloadUrl || !state.canShowLeagueStats || stats[resource] && !force) return;
@@ -125,7 +137,15 @@ async function loadStats(resource, force = false, quiet = false) {
         if (!disposed && version === statsVersions[resource]) {
             stats[resource] = data;
             if (resource === 'teams') {
-                if (!teamFilters.season && data.meta?.season) teamFilters.season = String(data.meta.season);
+                if (!teamUserSort.value) {
+                    teamSort.value = data.settings?.sortKey ?? data.settings?.defaultSort ?? teamSort.value;
+                    direction.value = (data.settings?.sortDirection ?? data.settings?.defaultSortDirection ?? (direction.value === 1 ? 'asc' : 'desc')) === 'asc' ? 1 : -1;
+                }
+                if (data.meta?.season != null) teamFilters.season = String(data.meta.season);
+                if (data.meta?.game_type != null) teamFilters.gameType = String(data.meta.game_type);
+                teamFilters.starters = Boolean(data.settings?.teamAggregateStartersOnly ?? data.meta?.teamAggregateStartersOnly ?? teamFilters.starters);
+                if (data.meta?.canSlice === false) slice.value = 'total';
+                if (data.meta?.supportsDateRange === false) teamFilters.period = 'season';
                 if (data.selectedPerspective) report.value = data.selectedPerspective;
             }
         }

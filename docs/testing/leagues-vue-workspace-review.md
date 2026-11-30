@@ -77,7 +77,7 @@ Unchanged roster, report, salary, projection, scoring and watchlist endpoints ke
 | File | Authored `it(...)` cases |
 | --- | ---: |
 | `tests/Feature/LeaguesAccessTest.php` | 62 |
-| `resources/js/pages/Leagues/LeagueWorkspace.test.js` | 65 |
+| `resources/js/pages/Leagues/LeagueWorkspace.test.js` | 79 |
 
 No tests, CI, lint, builds, migrations or operational commands were run. Source review and `git diff --check` are the checks performed. No migration is required.
 
@@ -174,3 +174,43 @@ The modified component suite has 65 `it(...)` cases; the untouched PHP suite
 retains 62. No tests, builds, lint, browser or operational commands were run.
 Only source review and whitespace diff checking were performed. Existing human
 verification commands above still apply. No migration required.
+
+## UI-only behavioral parity follow-up
+
+Files: `resources/js/pages/Leagues/LeagueWorkspace.vue`,
+`resources/js/pages/Leagues/league-state.js`,
+`resources/js/pages/Leagues/LeagueWorkspace.test.js`,
+`docs/architecture/ui/LeaguesHubLayout.yaml`, `docs/UI_DESIGN.md`, and this report.
+
+Compared the former StatsPageShell payload application and team table sorting
+against the Vue adapter. Restored configured report sort defaults, preservation
+of explicit sorting, the first header-click rule, stable ties, underlying-value
+category sorting while ranks display, and retaining performance-Sum ordering
+when rank labels are hidden. Restored report-applied control defaults and the
+existing cap-summary preference version migration. No provider sync, scoring
+formula, server endpoint, data-source, schema or production-data changes.
+
+| Coverage category | Authored evidence |
+| --- | --- |
+| A — validation | N/A: endpoint behavior unchanged |
+| B — normalization/defaulting | COVERED: sortKey/defaultSort and direction precedence; report-applied controls; disabled slice; cap preference version |
+| C — persistence | COVERED: existing local cap preference migration asserted; no database changes |
+| D — API contract | N/A: existing response unchanged |
+| E — HTTP read | N/A: existing authorized read path unchanged |
+| F — async side effects | N/A: no jobs/events/provider calls added |
+| G — frontend state/DOM | COVERED: refreshed report defaults, explicit sort preservation, category/rank toggles and stable ties |
+
+Requirements: (1) SATISFIED — report-configured default ordering;
+(2) SATISFIED — explicit user sorting survives refresh;
+(3) SATISFIED — existing performance-rank toggle/sort behavior;
+(4) SATISFIED — applied metadata reflected in controls;
+(5) SATISFIED — versioned cap preference preserved;
+(6) SATISFIED — no new standings import or scoring algorithm.
+
+Endpoint × verb authorization/scope: no changed endpoints; prior matrix remains
+applicable. Frontend checklist: 14 added deterministic cases cover the listed
+state transitions and DOM order, using the existing fixed-time/mock-fetch setup.
+The modified component file has 79 cases; other test files are untouched.
+Tests/build/browser checks remain unrun. Source comparison and whitespace diff
+checks are the performed checks. This is not an assertion that every legacy UI
+flow has been exercised. No migration required.

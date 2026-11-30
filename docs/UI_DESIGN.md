@@ -31,6 +31,12 @@ expose the same report-defined categories; horizontal table scrolling preserves
 access on mobile. Keep the existing report, season, game-type and range controls,
 rate slices, Ranks, Averages and Starters controls in the new visual style.
 
+This migration is UI/UX-only: existing report defaults and explicit user sorting,
+performance-rank behavior, filters, calculations and saved preferences are the
+behavioral authority. Do not replace them with newly inferred standings rules or
+new provider imports. A points report determines its own scoring key and default
+order; the artwork and page code must not choose a different one.
+
 ## Silent background updates
 
 Automatic feed refreshes, polling, reconnections, retries and revalidation must

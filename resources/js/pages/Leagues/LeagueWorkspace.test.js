@@ -351,3 +351,71 @@ it('keeps source totals intact when reusing the legacy rate helper', () => {
     const result = locallySlicedStatsRows(rows, [{ key: 'pts' }], 'pgp', true);
     expect(result[0].pts).toBe(2); expect(rows[0].pts).toBe(20); expect(rows[0].stats.pts).toBe(20);
 });
+
+
+it('honors the report default sort key and ascending direction', async () => {
+    await mountReport(teamReport({ settings: { defaultSort: 'pts', defaultSortDirection: 'asc' } }));
+    expect(tableCells()[0][1]).toContain('Calgary'); expect(tableCells()[0][6]).toBe('12');
+});
+it('uses the former descending default when no sort direction is supplied', async () => {
+    await mountReport(teamReport({ data: [...teamReport().data].reverse(), settings: { defaultSort: 'pts' } }));
+    expect(tableCells()[0][1]).toContain('Arizona'); expect(tableCells()[0][6]).toBe('20');
+});
+it('prefers report sortKey over defaultSort', async () => {
+    await mountReport(teamReport({ settings: { sortKey: 'a', defaultSort: 'pts', sortDirection: 'asc' } }));
+    expect(tableCells()[0][1]).toContain('Calgary');
+});
+it('prefers report sortDirection over defaultSortDirection', async () => {
+    await mountReport(teamReport({ settings: { defaultSort: 'pts', sortDirection: 'asc', defaultSortDirection: 'desc' } }));
+    expect(tableCells()[0][6]).toBe('12');
+});
+it('adopts the next report default until a user explicitly sorts', async () => {
+    await mountReport(teamReport({ settings: { defaultSort: 'pts', defaultSortDirection: 'desc' } }));
+    mocks.fetch.mockResolvedValue({ ok: true, json: async () => teamReport({ settings: { defaultSort: 'pts', defaultSortDirection: 'asc' } }) });
+    await change('Team report', 'advanced'); expect(tableCells()[0][6]).toBe('12');
+});
+it('preserves an explicit user sort when a refreshed report has different defaults', async () => {
+    await mountReport(); await click('PTS');
+    mocks.fetch.mockResolvedValue({ ok: true, json: async () => teamReport({ settings: { defaultSort: 'pts', defaultSortDirection: 'asc' } }) });
+    await change('Team report', 'advanced'); expect(tableCells()[0][6]).toBe('20');
+});
+it('treats the first click on an inherited sort as an explicit descending selection', async () => {
+    await mountReport(teamReport({ settings: { defaultSort: 'pts', defaultSortDirection: 'desc' } }));
+    await click('PTS ↓'); expect(tableCells()[0][6]).toBe('20');
+    await click('PTS ↓'); expect(tableCells()[0][6]).toBe('12');
+});
+it('keeps performance ordering after hiding Ranks as the former table did', async () => {
+    await mountReport(teamReport({ headings: [{ key: 'name', label: 'Team' }, { key: 'g', label: 'G' }, { key: 'a', label: 'A' }], data: [...teamReport().data].reverse() }));
+    await click('Ranks'); expect(tableCells()[0][1]).toContain('Arizona');
+    await click('Ranks'); expect(tableCells()[0][1]).toContain('Arizona'); expect(tableHeadings()).not.toContain('Sum');
+});
+it('sorts categories by their underlying performance while displaying ranks', async () => {
+    await mountReport(); await click('Ranks'); await click('PTS');
+    expect(tableCells()[0][1]).toContain('Arizona');
+    expect(tableCells()[0][tableHeadings().indexOf('PTS')]).toBe('1');
+});
+it('preserves source order for tied performance values', async () => {
+    await mountReport(); await click('G');
+    expect(tableCells()[0][1]).toContain('Arizona'); expect(tableCells()[1][1]).toContain('Calgary');
+});
+it('reflects the report applied season game type and starters state in the controls', async () => {
+    await mountReport(teamReport({ settings: { teamAggregateStartersOnly: true }, meta: { season: '20252026', game_type: '3', availableSeasons: ['20252026'], availableGameTypes: ['2', '3'] } }));
+    expect(host.querySelector('[aria-label="Team season"]').value).toBe('20252026');
+    expect(host.querySelector('[aria-label="Team game type"]').value).toBe('3');
+    expect(button('Starters').getAttribute('aria-pressed')).toBe('true');
+});
+it('returns to totals when the report disables rate slicing', async () => {
+    await mountReport(); await change('Team statistics rate', 'pgp');
+    mocks.fetch.mockResolvedValue({ ok: true, json: async () => teamReport({ meta: { canSlice: false } }) });
+    await change('Team report', 'advanced');
+    expect(tableCells()[0][6]).toBe('20'); expect(host.querySelector('[aria-label="Team statistics rate"]')).toBeNull();
+});
+it('preserves the former versioned cap summary preference migration', () => {
+    localStorage.setItem('diq:league-ui:1', JSON.stringify({ capShowSummaryRows: true }));
+    const model = state(); model.init(); expect(model.capShowSummaryRows).toBe(false);
+    expect(JSON.parse(localStorage.getItem('diq:league-ui:1')).capSummaryRowsVersion).toBe(2);
+});
+it('honors an existing current-version cap summary preference', () => {
+    localStorage.setItem('diq:league-ui:1', JSON.stringify({ capShowSummaryRows: true, capSummaryRowsVersion: 2 }));
+    const model = state(); model.init(); expect(model.capShowSummaryRows).toBe(true);
+});
