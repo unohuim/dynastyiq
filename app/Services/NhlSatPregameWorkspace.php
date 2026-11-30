@@ -91,7 +91,7 @@ class NhlSatPregameWorkspace
             ], 'workstreams' => [], 'workers' => [], 'coverage' => [], 'history' => [], 'run' => null];
         }
         $run = NhlPregameContextRun::latestForModel($pilot->id);
-        $coverageKey = 'sat-pregame-workspace:'.$pilot->id.':'.NhlPregameContextBuilder::VERSION
+        $coverageKey = 'sat-pregame-workspace:health-v1:'.$pilot->id.':'.NhlPregameContextBuilder::VERSION
             .':'.($run?->status === 'completed' ? 'completed-'.$run->id : 'active');
         $facts = Cache::remember($coverageKey, 60,
             fn (): array => $this->coverage($pilot));
@@ -223,6 +223,7 @@ class NhlSatPregameWorkspace
         return ['automation' => ['enabled' => (bool) $schedule?->enabled,
                 'settings_url' => route('admin.nhl-sat-models.context.auto-sync.show', $pilot),
                 'toggle_url' => route('admin.nhl-sat-models.context.auto-sync.toggle', $pilot)],
+            'data_health' => $facts['data_health'],
             'source' => ['id' => (int) $pilot->id, 'name' => $pilot->name, 'train' => $pilot->train_season_ids,
                 'test' => $pilot->target_season_id], 'health' => $health, 'issues' => $issues,
             'workstreams' => $streams, 'workers' => $workers,
@@ -264,10 +265,117 @@ class NhlSatPregameWorkspace
             ->orderBy('game_date')->get()->map(fn ($date): array => ['date' => $date->game_date,
                 'games' => (int) $date->games, 'covered' => (int) ($coveredDates->get($date->game_date)?->covered ?? 0)])->all();
 
-        return ['dates' => $dates, 'seasons' => $seasons, 'teams' => (clone $contexts)->count(),
+        return ['data_health' => $this->dataHealth($pilot), 'dates' => $dates, 'seasons' => $seasons, 'teams' => (clone $contexts)->count(),
             'players' => DB::table('nhl_player_game_pregame_contexts')->where('model_run_id', $pilot->id)
                 ->where('context_version', NhlPregameContextBuilder::VERSION)->count(),
             'cutoff' => ($cutoff = (clone $contexts)->max('source_cutoff_at')) === null ? null : \Carbon\CarbonImmutable::parse($cutoff, 'UTC')->toIso8601String(), 'checked_at' => now()->toIso8601String()];
+    }
+
+    /** Summarize saved data independently of the latest maintenance selection or terminal counters. */
+    private function dataHealth(NhlModelRun $pilot): array
+    {
+        $games = DB::table('nhl_games')->whereIn('season_id', $pilot->pregameContextSeasonIds())
+            ->where('game_type', 2)->whereIn('game_state', ['OFF', 'FINAL'])
+            ->orderBy('game_date')->orderBy('nhl_game_id')->get(['nhl_game_id', 'game_date', 'home_team_id', 'away_team_id']);
+        $dates = [];
+        $totals = ['complete' => 0, 'incomplete' => 0, 'unverified' => 0];
+        $latestContext = null;
+        $dirtyFrom = \Illuminate\Support\Facades\Schema::hasTable('nhl_pregame_workstream_goals')
+            ? DB::table('nhl_pregame_workstream_goals')->where('model_run_id', $pilot->id)->min('dirty_from') : null;
+        foreach ($games->chunk(250) as $batch) {
+            $ids = $batch->pluck('nhl_game_id');
+            $teams = DB::table('nhl_team_game_pregame_contexts')->where('model_run_id', $pilot->id)
+                ->where('context_version', NhlPregameContextBuilder::VERSION)->whereIn('nhl_game_id', $ids)
+                ->get(['nhl_game_id', 'nhl_team_id', 'run_id'])->groupBy('nhl_game_id');
+            $playerRuns = DB::table('nhl_player_game_pregame_contexts')->where('model_run_id', $pilot->id)
+                ->where('context_version', NhlPregameContextBuilder::VERSION)->whereIn('nhl_game_id', $ids)
+                ->select('nhl_game_id', 'run_id')->distinct()->get()->groupBy('nhl_game_id');
+            $missingPlayers = DB::table('nhl_game_summaries as summary')->whereIn('summary.nhl_game_id', $ids)->where('summary.toi', '>', 0)
+                ->whereNotExists(fn ($context) => $context->selectRaw('1')->from('nhl_player_game_pregame_contexts as context')
+                    ->where('context.model_run_id', $pilot->id)->where('context.context_version', NhlPregameContextBuilder::VERSION)
+                    ->whereColumn('context.nhl_game_id', 'summary.nhl_game_id')->whereColumn('context.nhl_player_id', 'summary.nhl_player_id')
+                    ->whereColumn('context.nhl_team_id', 'summary.nhl_team_id'))
+                ->distinct()->pluck('summary.nhl_game_id')->flip();
+            $summaryTeams = DB::table('nhl_game_summaries')->whereIn('nhl_game_id', $ids)->where('toi', '>', 0)
+                ->select('nhl_game_id', 'nhl_team_id')->distinct()->get()->groupBy('nhl_game_id');
+            $missingMetrics = collect();
+            foreach (['team' => 'team_context_id', 'player' => 'player_context_id'] as $entity => $foreign) {
+                $missingMetrics = $missingMetrics->merge(DB::table('nhl_'.$entity.'_game_pregame_contexts as context')
+                    ->where('context.model_run_id', $pilot->id)->where('context.context_version', NhlPregameContextBuilder::VERSION)
+                    ->whereIn('context.nhl_game_id', $ids)
+                    ->whereNotExists(fn ($metric) => $metric->selectRaw('1')->from('nhl_'.$entity.'_game_pregame_context_metrics as metric')
+                        ->whereColumn('metric.'.$foreign, 'context.id'))->distinct()->pluck('context.nhl_game_id'));
+            }
+            $missingMetrics = $missingMetrics->flip();
+            $ownerIds = $teams->flatten(1)->pluck('run_id')->merge($playerRuns->flatten(1)->pluck('run_id'))->filter()->unique();
+            $latestIds = DB::table('nhl_pregame_context_run_games as candidate')
+                ->join('nhl_pregame_context_runs as source_run', 'source_run.id', '=', 'candidate.run_id')
+                ->where('source_run.model_run_id', $pilot->id)->whereIn('candidate.nhl_game_id', $ids)
+                ->selectRaw('MAX(candidate.id)')->groupBy('candidate.nhl_game_id');
+            $work = DB::table('nhl_pregame_context_run_games as work')->join('nhl_pregame_context_runs as run', 'run.id', '=', 'work.run_id')
+                ->where('run.model_run_id', $pilot->id)->whereIn('work.nhl_game_id', $ids)
+                ->where(fn ($query) => $query->whereIn('work.run_id', $ownerIds)->orWhereIn('work.id', $latestIds))
+                ->orderBy('work.id')->get(['work.run_id', 'work.nhl_game_id', 'work.state', 'work.readiness',
+                    'work.comparisons_completed_at', 'run.options'])->groupBy('nhl_game_id');
+            foreach ($batch as $game) {
+                $id = (int) $game->nhl_game_id;
+                $teamRows = $teams->get($id, collect());
+                $hasTeams = $teamRows->contains('nhl_team_id', $game->home_team_id) && $teamRows->contains('nhl_team_id', $game->away_team_id);
+                if ($hasTeams) {
+                    $latestContext = max($latestContext ?? '', $game->game_date);
+                }
+                $owners = $teamRows->pluck('run_id')->merge($playerRuns->get($id, collect())->pluck('run_id'))->unique();
+                $checks = $work->get($id, collect());
+                $latest = $checks->last();
+                $state = 'unverified';
+                if (! $hasTeams || $missingPlayers->has($id) || $missingMetrics->has($id) || $latest?->state === 'blocked'
+                    || ! $summaryTeams->get($id, collect())->contains('nhl_team_id', $game->home_team_id)
+                    || ! $summaryTeams->get($id, collect())->contains('nhl_team_id', $game->away_team_id)) {
+                    $state = 'incomplete';
+                } elseif ($playerRuns->get($id, collect())->isNotEmpty()) {
+                    $verified = true;
+                    foreach ($owners as $owner) {
+                        $check = $checks->firstWhere('run_id', $owner);
+                        $readiness = json_decode($check?->readiness ?? '{}', true);
+                        $options = json_decode($check?->options ?? '{}', true);
+                        if (! empty($readiness['incomplete_player_ids']) || ! empty($readiness['source_diagnostics'])) {
+                            $state = 'incomplete';
+                            break;
+                        }
+                        // Older or partial checkpoints cannot certify metric and comparison completeness.
+                        $verified = $verified && $check?->state === 'complete' && $check?->comparisons_completed_at !== null
+                            && (bool) data_get($options, 'workstream_pipeline')
+                            && (int) data_get($options, 'source_audit_version') >= NhlPregameSourceRepairs::AUDIT_VERSION;
+                    }
+                    if ($state !== 'incomplete' && $verified && ($dirtyFrom === null || $game->game_date < $dirtyFrom)) {
+                        $state = 'complete';
+                    }
+                }
+                $totals[$state]++;
+                $dates[$game->game_date] ??= ['complete' => 0, 'incomplete' => 0, 'unverified' => 0];
+                $dates[$game->game_date][$state]++;
+            }
+        }
+        $through = null;
+        foreach ($dates as $date => $counts) {
+            if ($counts['incomplete'] > 0 || $counts['unverified'] > 0) {
+                break;
+            }
+            $through = $date;
+        }
+        return [
+            'scope' => 'Model Train and Test · completed regular-season games',
+            'eligible_games' => $games->count(), 'complete_games' => $totals['complete'],
+            'incomplete_games' => $totals['incomplete'], 'unverified_games' => $totals['unverified'],
+            'fully_complete_pct' => $games->isEmpty() || $totals['unverified'] > 0 ? null : round(100 * $totals['complete'] / $games->count(), 1),
+            'confirmed_complete_pct' => $games->isEmpty() ? null : round(100 * $totals['complete'] / $games->count(), 1),
+            'complete_through' => $through, 'latest_context_date' => $latestContext,
+            'latest_results_included' => null,
+            'results_evidence' => 'Saved snapshots do not record an explicit results-through date; the statistical cutoff alone cannot verify it.',
+            'incomplete_days' => collect($dates)->filter(fn (array $counts): bool => $counts['incomplete'] > 0)->count(),
+            'unverified_days' => collect($dates)->filter(fn (array $counts): bool => $counts['unverified'] > 0 && $counts['incomplete'] === 0)->count(),
+            'total_days' => count($dates), 'checked_at' => now()->toIso8601String(),
+        ];
     }
 
     /** Inspect one existing game and one entity population with bounded, explicit metric rows. */

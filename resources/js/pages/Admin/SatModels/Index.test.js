@@ -785,3 +785,50 @@ it('updates diagnoses quietly after a repair is verified', async () => {
     expect(host.querySelector('[data-diagnosis="missing_shifts"]')).toBeNull();
     expect(host.textContent).toContain('No tracked pregame issues.');
 });
+
+
+const storedHealth = (extra = {}) => ({ scope: 'Model Train and Test · completed regular-season games',
+    complete_through: '2025-10-10', latest_context_date: '2025-10-12', latest_results_included: null,
+    fully_complete_pct: 95, confirmed_complete_pct: 95, complete_games: 95, eligible_games: 100,
+    incomplete_days: 3, unverified_days: 0, ...extra });
+
+it('leads with saved data completeness rather than the active run percentage', () => {
+    mount({ pregame: pregame({ data_health: storedHealth(), run: { id: 253, status: 'running', rebuilt_pct: 8, total: 5248, completed: 420 } }) });
+    const header = host.querySelector('[aria-label="Pregame data health"]');
+    expect(header.textContent).toContain('95%'); expect(header.textContent).not.toContain('8% rebuilt');
+    expect(header.querySelector('[data-health-days]').textContent).toBe('3');
+});
+it('keeps maintenance counts inside a collapsed accessible disclosure initially', async () => {
+    mount({ pregame: pregame({ data_health: storedHealth() }) });
+    const control = button('Maintenance activity');
+    expect(control.getAttribute('aria-expanded')).toBe('false');
+    expect(host.querySelector('#pregame-maintenance-activity').getAttribute('aria-hidden')).toBe('true');
+});
+it('opens and closes maintenance activity without sending a request', async () => {
+    mount(); await click('Maintenance activity');
+    expect(host.querySelector('#pregame-maintenance-activity').className).toContain('grid-rows-[1fr]');
+    await click('Maintenance activity');
+    expect(host.querySelector('#pregame-maintenance-activity').className).toContain('grid-rows-[0fr]');
+    expect(mocks.post).not.toHaveBeenCalled();
+});
+it('displays latest context separately from the consecutive completeness boundary', () => {
+    mount({ pregame: pregame({ data_health: storedHealth() }) });
+    expect(host.querySelector('[data-health-through]').textContent).toContain('10');
+    expect(host.querySelector('[data-health-latest]').textContent).toContain('12');
+});
+it('labels missing results evidence without displaying the snapshot cutoff as its date', () => {
+    mount({ pregame: pregame({ data_health: storedHealth() }) });
+    expect(host.querySelector('[data-health-results]').textContent).toBe('Not verified');
+});
+it('shows unverified days and a confirmed percentage without certifying every game', () => {
+    mount({ pregame: pregame({ data_health: storedHealth({ fully_complete_pct: null, confirmed_complete_pct: 60, unverified_days: 7 }) }) });
+    const header = host.querySelector('[aria-label="Pregame data health"]');
+    expect(header.textContent).toContain('Not fully verified'); expect(header.textContent).toContain('60% confirmed');
+    expect(header.textContent).toContain('7 additional days need verification');
+});
+it('keeps an opened maintenance disclosure open during quiet health updates', async () => {
+    mount({ pregame: pregame({ data_health: storedHealth() }) }); await click('Maintenance activity');
+    props.pregame = pregame({ data_health: storedHealth({ incomplete_days: 2 }) }); await nextTick();
+    expect(button('Maintenance activity').getAttribute('aria-expanded')).toBe('true');
+    expect(host.querySelector('[data-health-days]').textContent).toBe('2');
+});
