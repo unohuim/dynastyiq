@@ -4,6 +4,7 @@ declare(strict_types=1);
 
 return [
     'workspace_model_name' => 'Sep2026',
+    'workspace_supplemental_model_name' => 'sat_v2',
     'health_cache_store' => 'database',
     'context_concurrency' => (int) env('NHL_PREGAME_CONTEXT_CONCURRENCY', 2),
     'league_concurrency' => (int) env('NHL_PREGAME_LEAGUE_CONCURRENCY', 4),

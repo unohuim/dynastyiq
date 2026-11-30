@@ -118,6 +118,57 @@ beforeEach(function (): void {
             'snapshot_completed_at' => now(), 'readiness' => json_encode($readiness)]);
     };
 
+    $this->supplementGame = function (int $gameId = 2022020001, ?string $cutoff = null): NhlPregameContextRun {
+        $run = NhlPregameContextRun::create(['model_run_id' => $this->production->id, 'action' => 'backfill', 'status' => 'completed',
+            'season_ids' => ['20262027'], 'options' => ['workstream_pipeline' => true, 'source_audit_version' => 2]]);
+        $parentIds = [];
+        foreach (DB::table('nhl_team_game_pregame_contexts')->where('model_run_id', $this->pilot->id)->where('nhl_game_id', $gameId)->get() as $row) {
+            $copy = (array) $row;
+            unset($copy['id']);
+            $copy['model_run_id'] = $this->production->id;
+            $copy['run_id'] = $run->id;
+            if ($cutoff !== null) {
+                $copy['source_cutoff_at'] = $cutoff;
+            }
+            $newId = DB::table('nhl_team_game_pregame_contexts')->insertGetId($copy);
+            $parentIds[$row->id] = $newId;
+            foreach (DB::table('nhl_team_game_pregame_context_metrics')->where('team_context_id', $row->id)->get() as $metric) {
+                $values = (array) $metric;
+                unset($values['id']);
+                $values['team_context_id'] = $newId;
+                DB::table('nhl_team_game_pregame_context_metrics')->insert($values);
+            }
+        }
+        foreach (DB::table('nhl_player_game_pregame_contexts')->where('model_run_id', $this->pilot->id)->where('nhl_game_id', $gameId)->get() as $row) {
+            $copy = (array) $row;
+            unset($copy['id']);
+            $copy['model_run_id'] = $this->production->id;
+            $copy['run_id'] = $run->id;
+            $copy['team_context_id'] = $parentIds[$row->team_context_id];
+            if ($cutoff !== null) {
+                $copy['source_cutoff_at'] = $cutoff;
+            }
+            $newId = DB::table('nhl_player_game_pregame_contexts')->insertGetId($copy);
+            foreach (DB::table('nhl_player_game_pregame_context_metrics')->where('player_context_id', $row->id)->get() as $metric) {
+                $values = (array) $metric;
+                unset($values['id']);
+                $values['player_context_id'] = $newId;
+                DB::table('nhl_player_game_pregame_context_metrics')->insert($values);
+            }
+        }
+        $game = DB::table('nhl_games')->where('nhl_game_id', $gameId)->first();
+        DB::table('nhl_pregame_context_run_games')->insert(['run_id' => $run->id, 'nhl_game_id' => $gameId, 'game_date' => $game->game_date,
+            'sequence' => $gameId, 'state' => 'complete', 'comparisons_completed_at' => now(), 'snapshot_completed_at' => now(), 'readiness' => '{}']);
+
+        return $run;
+    };
+    $this->sharedGame = function (int $gameId = 2022020001, string $date = '2022-10-10'): NhlPregameContextRun {
+        $base = ($this->build)(['status' => 'completed', 'options' => ['workstream_pipeline' => true, 'source_audit_version' => 2]]);
+        ($this->healthGame)($base, $gameId, $date);
+
+        return $base;
+    };
+
 });
 
 afterEach(function (): void {
@@ -156,9 +207,9 @@ it('refuses an ambiguous historical pilot instead of guessing', function (): voi
     expect(app(NhlSatPregameWorkspace::class)->pilot())->toBeNull();
 });
 
-it('does not accept a production-season model merely named Sep2026', function (): void {
+it('keeps the configured base source when its Train or Test role changes', function (): void {
     $this->pilot->update(['target_season_id' => null]);
-    expect(app(NhlSatPregameWorkspace::class)->pilot())->toBeNull();
+    expect(app(NhlSatPregameWorkspace::class)->pilot()?->id)->toBe($this->pilot->id);
 });
 
 it('normalizes spacing and case in the explicitly configured pilot name', function (): void {
@@ -351,7 +402,7 @@ it('shows a completed empty selection as processed without claiming updated game
 it('does not turn failed processed work into a successful run', function (): void {
     ($this->build)(['status' => 'failed', 'total_games' => 2, 'completed_games' => 1, 'failed_games' => 1]);
     ($this->read)()->assertOk()->assertJsonPath('props.pregame.run.progress_pct', 100)
-        ->assertJsonPath('props.pregame.run.status', 'failed')->assertJsonPath('props.pregame.health', 'attention');
+        ->assertJsonPath('props.pregame.run.status', 'failed')->assertJsonPath('props.pregame.health', 'incomplete');
 });
 
 it('exposes actual queue observations independently of durable claimed dates', function (): void {
@@ -593,39 +644,39 @@ it('identifies missing Train context by role season and count after a repair act
     app(NhlPregameContextOrchestrator::class)->prepare($run);
     $this->assertDatabaseHas('nhl_pregame_context_run_games', ['run_id' => $run->id,
         'nhl_game_id' => 2022020001, 'state' => 'pending']);
-    ($this->read)()->assertJsonPath('props.pregame.coverage.0.scope', 'Train')
+    ($this->read)()->assertJsonPath('props.pregame.coverage.0.scope', 'Season')
         ->assertJsonPath('props.pregame.coverage.0.season_label', '2022–23')
         ->assertJsonPath('props.pregame.coverage.0.missing', 1)
-        ->assertJsonPath('props.pregame.issues.0.title', 'Train · 2022–23 — 1 game missing pregame context');
+        ->assertJsonPath('props.pregame.issues.0.title', 'Season · 2022–23 — 1 game missing pregame context');
 });
 
 it('identifies Test gaps separately from complete empty Train observations', function (): void {
     ($this->game)();
-    ($this->read)()->assertJsonPath('props.pregame.coverage.3.scope', 'Test')
+    ($this->read)()->assertJsonPath('props.pregame.coverage.3.scope', 'Season')
         ->assertJsonPath('props.pregame.coverage.3.season_label', '2025–26')
         ->assertJsonPath('props.pregame.coverage.3.missing', 1)
-        ->assertJsonPath('props.pregame.issues.0.title', 'Test · 2025–26 — 1 game missing pregame context');
+        ->assertJsonPath('props.pregame.issues.0.title', 'Season · 2025–26 — 1 game missing pregame context');
 });
 
 it('serves published scoped observations without recalculating their counts', function (): void {
     $workspace = app(NhlSatPregameWorkspace::class);
     $workspace->healthCache()->forever($workspace->healthKey($this->pilot), [
         'source' => ['id' => $this->pilot->id], 'health' => 'attention',
-        'coverage' => [['season' => '20222023', 'games' => 1312, 'covered' => 1215, 'scope' => 'Train', 'missing' => 97],
-            ['season' => '20252026', 'games' => 1312, 'covered' => 1312, 'scope' => 'Test', 'missing' => 0]],
-        'issues' => [['title' => 'Train · 2022–23 — 97 games missing pregame context']],
+        'coverage' => [['season' => '20222023', 'games' => 1312, 'covered' => 1215, 'scope' => 'Season', 'missing' => 97],
+            ['season' => '20252026', 'games' => 1312, 'covered' => 1312, 'scope' => 'Season', 'missing' => 0]],
+        'issues' => [['title' => 'Season · 2022–23 — 97 games missing pregame context']],
     ]);
     $this->actingAs($this->admin)->getJson('/admin/nhl-sat-models/pregame/health')
-        ->assertJsonPath('coverage.0.scope', 'Train')->assertJsonPath('coverage.0.missing', 97)
-        ->assertJsonPath('coverage.1.scope', 'Test')->assertJsonPath('coverage.1.covered', 1312);
+        ->assertJsonPath('coverage.0.scope', 'Season')->assertJsonPath('coverage.0.missing', 97)
+        ->assertJsonPath('coverage.1.scope', 'Season')->assertJsonPath('coverage.1.covered', 1312);
     Bus::assertNothingDispatched();
 });
 
 it('labels overlapping Train and Test membership without duplicating coverage rows', function (): void {
     $this->pilot->update(['train_season_ids' => ['20252026']]);
     ($this->game)();
-    ($this->read)()->assertJsonCount(1, 'props.pregame.coverage')
-        ->assertJsonPath('props.pregame.coverage.0.scope', 'Train + Test')
+    ($this->read)()->assertJsonCount(2, 'props.pregame.coverage')
+        ->assertJsonPath('props.pregame.coverage.0.scope', 'Season')
         ->assertJsonPath('props.pregame.coverage.0.missing', 1);
 });
 
@@ -866,4 +917,165 @@ it('does not release an entirely published audit delivery', function (): void {
     $queue->shouldNotReceive('release');
     $job = new RefreshNhlSatPregameHealthJob($this->pilot->id);
     $job->setJob($queue); $job->handle($workspace);
+});
+
+it('counts matching source snapshots once while retaining base precedence', function (): void {
+    ($this->sharedGame)();
+    ($this->supplementGame)();
+    ($this->read)()->assertJsonPath('props.pregame.snapshots.teams', 2)
+        ->assertJsonPath('props.pregame.snapshots.players', 2)
+        ->assertJsonPath('props.pregame.data_health.complete_games', 1)
+        ->assertJsonPath('props.pregame.inventory.sources.0.role', 'base')
+        ->assertJsonPath('props.pregame.inventory.sources.1.team_snapshots', 0);
+    $facts = app(NhlSatPregameWorkspace::class)->inspect(2022020001, 'player');
+    expect($facts['contexts'])->toHaveCount(4);
+    expect($facts['metrics'])->toHaveCount(2);
+    expect($facts['metrics']->pluck('source_model_id')->unique()->all())->toBe([$this->pilot->id]);
+});
+
+it('includes supplemental prediction season facts in shared coverage and freshness', function (): void {
+    ($this->sharedGame)(2026020001, '2026-10-10');
+    DB::table('nhl_games')->where('nhl_game_id', 2026020001)->update(['season_id' => '20262027']);
+    ($this->supplementGame)(2026020001);
+    DB::table('nhl_player_game_pregame_contexts')->where('model_run_id', $this->pilot->id)->delete();
+    DB::table('nhl_team_game_pregame_contexts')->where('model_run_id', $this->pilot->id)->delete();
+    $response = ($this->read)()->assertJsonPath('props.pregame.data_health.complete_games', 1)
+        ->assertJsonPath('props.pregame.data_health.latest_context_date', '2026-10-10');
+    expect(collect($response->json('props.pregame.coverage'))->firstWhere('season', '20262027'))
+        ->toMatchArray(['games' => 1, 'covered' => 1, 'scope' => 'Season', 'maintenance_model_id' => $this->production->id]);
+});
+
+it('uses donor context for a missing same cutoff player without reparenting it', function (): void {
+    ($this->sharedGame)();
+    ($this->supplementGame)();
+    $donor = DB::table('nhl_player_game_pregame_contexts')->where('model_run_id', $this->production->id)->where('nhl_player_id', 101)->first();
+    DB::table('nhl_player_game_pregame_contexts')->where('model_run_id', $this->pilot->id)->where('nhl_player_id', 101)->delete();
+    ($this->read)()->assertJsonPath('props.pregame.data_health.complete_games', 1);
+    $metric = app(NhlSatPregameWorkspace::class)->inspect(2022020001, 'player')['metrics']->firstWhere('nhl_player_id', 101);
+    expect((int) $metric->player_context_id)->toBe($donor->id);
+    expect(DB::table('nhl_player_game_pregame_contexts')->find($donor->id))->toEqual($donor);
+});
+
+it('never patches a player gap with a different cutoff', function (): void {
+    ($this->sharedGame)();
+    ($this->supplementGame)(cutoff: '2022-10-10 22:00:00');
+    DB::table('nhl_player_game_pregame_contexts')->where('model_run_id', $this->pilot->id)->where('nhl_player_id', 101)->delete();
+    ($this->read)()->assertJsonPath('props.pregame.data_health.complete_games', 0)
+        ->assertJsonPath('props.pregame.data_health.reasons.player_context.games', 1);
+});
+
+it('selects metric values by null availability and base priority', function (?int $baseValue, int $expected, bool $fromBase): void {
+    ($this->sharedGame)();
+    ($this->supplementGame)();
+    $baseIds = DB::table('nhl_player_game_pregame_contexts')->where('model_run_id', $this->pilot->id)->pluck('id');
+    DB::table('nhl_player_game_pregame_context_metrics')->whereIn('player_context_id', $baseIds)->update(['value' => $baseValue]);
+    DB::table('nhl_player_game_pregame_context_metrics')->whereNotIn('player_context_id', $baseIds)->update(['value' => 9]);
+    $facts = app(NhlSatPregameWorkspace::class)->inspect(2022020001, 'player')['metrics'];
+    expect($facts)->toHaveCount(2);
+    foreach ($facts as $metric) {
+        expect((float) $metric->value)->toBe((float) $expected);
+        expect((int) $metric->source_model_id)->toBe($fromBase ? $this->pilot->id : $this->production->id);
+    }
+})->with([[4, 4, true], [0, 0, true], [null, 9, false]]);
+
+it('adds missing metric keys from the donor without replacing base metrics', function (): void {
+    ($this->sharedGame)();
+    ($this->supplementGame)();
+    $donor = DB::table('nhl_player_game_pregame_contexts')->where('model_run_id', $this->production->id)->first();
+    DB::table('nhl_player_game_pregame_context_metrics')->insert(['player_context_id' => $donor->id,
+        'metric_key' => 'goals', 'window_key' => 'last_10', 'strength' => 'EV', 'measure_key' => 'per_game', 'value' => 0.5]);
+    $metrics = app(NhlSatPregameWorkspace::class)->inspect(2022020001, 'player')['metrics'];
+    expect($metrics)->toHaveCount(3);
+    expect((int) $metrics->firstWhere('metric_key', 'goals')->source_model_id)->toBe($this->production->id);
+});
+
+it('retains different historical season definitions and deduplicates equal definitions', function (bool $same): void {
+    if ($same) {
+        $this->production->update(['train_season_ids' => $this->pilot->train_season_ids]);
+    }
+    ($this->sharedGame)();
+    ($this->supplementGame)();
+    DB::table('nhl_player_game_pregame_context_metrics')->update(['window_key' => 'train']);
+    $metrics = app(NhlSatPregameWorkspace::class)->inspect(2022020001, 'player')['metrics'];
+    expect($metrics)->toHaveCount($same ? 2 : 4);
+    expect($metrics->pluck('window_definition_key')->unique())->toHaveCount($same ? 1 : 2);
+    expect($metrics->every(fn ($row): bool => is_array($row->window_season_ids)))->toBeTrue();
+})->with([true, false]);
+
+it('preserves both snapshots when cutoffs differ in the inspector', function (): void {
+    ($this->sharedGame)();
+    ($this->supplementGame)(cutoff: '2022-10-10 22:00:00');
+    $metrics = app(NhlSatPregameWorkspace::class)->inspect(2022020001, 'team')['metrics'];
+    expect($metrics)->toHaveCount(4);
+    expect($metrics->pluck('source_cutoff_at')->unique())->toHaveCount(2);
+});
+
+it('does not certify field level metric supplementation as fully verified', function (): void {
+    ($this->sharedGame)();
+    ($this->supplementGame)();
+    $ids = DB::table('nhl_player_game_pregame_contexts')->where('model_run_id', $this->pilot->id)->pluck('id');
+    DB::table('nhl_player_game_pregame_context_metrics')->whereIn('player_context_id', $ids)->delete();
+    ($this->read)()->assertJsonPath('props.pregame.data_health.unverified_games', 1)
+        ->assertJsonPath('props.pregame.data_health.complete_games', 0);
+});
+
+it('reports unavailable or ambiguous supplemental sources without selecting another model', function (bool $ambiguous): void {
+    ($this->sharedGame)();
+    if ($ambiguous) {
+        $copy = $this->production->replicate();
+        $copy->run_key = 'second-supplement';
+        $copy->save();
+    } else {
+        $this->production->delete();
+    }
+    ($this->read)()->assertJsonPath('props.pregame.inventory.sources.1.available', false)
+        ->assertJsonPath('props.pregame.data_health.complete_games', 1);
+})->with([true, false]);
+
+it('keeps donor owner checkpoint failures visible in shared health', function (): void {
+    ($this->sharedGame)();
+    $donor = ($this->supplementGame)();
+    DB::table('nhl_player_game_pregame_contexts')->where('model_run_id', $this->pilot->id)->where('nhl_player_id', 101)->delete();
+    DB::table('nhl_pregame_context_run_games')->where('run_id', $donor->id)->update(['comparisons_completed_at' => null]);
+    ($this->read)()->assertJsonPath('props.pregame.data_health.unverified_games', 1)
+        ->assertJsonPath('props.pregame.data_health.reasons.verification.samples.0.game_id', 2022020001);
+});
+
+it('does not modify any source snapshots metrics or models during shared reads', function (): void {
+    ($this->sharedGame)();
+    ($this->supplementGame)();
+    $tables = ['nhl_model_runs', 'nhl_team_game_pregame_contexts', 'nhl_player_game_pregame_contexts',
+        'nhl_team_game_pregame_context_metrics', 'nhl_player_game_pregame_context_metrics'];
+    $before = collect($tables)->mapWithKeys(fn ($table): array => [$table => DB::table($table)->orderBy('id')->get()->toJson()]);
+    ($this->read)();
+    app(NhlSatPregameWorkspace::class)->inspect(2022020001, 'player');
+    foreach ($tables as $table) {
+        expect(DB::table($table)->orderBy('id')->get()->toJson())->toBe($before[$table]);
+    }
+});
+
+it('invalidates the combined health identity when supplemental historical definitions change', function (): void {
+    $workspace = app(NhlSatPregameWorkspace::class);
+    $key = $workspace->healthKey($this->pilot);
+    $this->production->update(['train_season_ids' => ['20242025']]);
+    expect($workspace->healthKey($this->pilot))->not->toBe($key);
+});
+
+it('queues only the primary shared audit after supplemental maintenance', function (): void {
+    app(NhlSatPregameWorkspace::class)->afterMaintenance($this->production->id);
+    Bus::assertDispatched(RefreshNhlSatPregameHealthJob::class, fn ($job): bool => $job->modelRunId === $this->pilot->id);
+    Bus::assertNotDispatched(PrepareNhlPregameContextRunJob::class);
+});
+
+it('includes stored completed facts beyond source configured seasons', function (): void {
+    ($this->sharedGame)(2021020001, '2021-10-10');
+    DB::table('nhl_games')->where('nhl_game_id', 2021020001)->update(['season_id' => '20212022']);
+    ($this->read)()->assertJsonPath('props.pregame.data_health.eligible_games', 1);
+});
+
+it('counts upcoming snapshots without adding them to completed game completeness', function (): void {
+    ($this->sharedGame)();
+    DB::table('nhl_games')->update(['game_state' => 'FUT']);
+    ($this->read)()->assertJsonPath('props.pregame.snapshots.teams', 2)
+        ->assertJsonPath('props.pregame.data_health.eligible_games', 0);
 });

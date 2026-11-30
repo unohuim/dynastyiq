@@ -769,7 +769,7 @@ season and show matched win percentages, unmatched counts and corrected/spoiled
 games. Preserve table content, scrolling and expanded detail during progress reads.
 
 
-## SAT Models HQ and Pregame pilot
+## SAT Models HQ and shared Pregame
 
 The `/admin/nhl-sat-models` landing page is Vue/Inertia-owned and uses the existing
 shared desktop header, scoreboard and mobile navigation. PG-D04 in the supplied
@@ -797,7 +797,7 @@ refresh switch left of the model action menu and automation gear right of it. Li
 to unmigrated reports using ordinary navigation. Those reports retain their existing
 layouts until separately migrated.
 
-Pregame initially identifies Sep2026 as its historical pilot. The compact health
+Pregame presents one shared facts view with Sep2026 as the base and additional matching sat_v2 records. Source cards show provenance, contributed snapshot counts and observed source workers; no stored context is moved. Train/Test roles do not partition health. The compact health
 strip and workstream/active-worker list sit beside the control/attention/automation
 rail. Queue claims/history, allocation and coverage occupy a three-panel footer. Show at
 most three attention items in the overview; View all opens the full scoped list.
@@ -806,8 +806,7 @@ keyboard-accessible dialog triggers for that same complete list and repair
 panel. Opening it is read-only and remains available when the pilot source is
 missing; processing controls keep their separate eligibility checks. Show an
 explicit empty state when no tracked issues exist.
-The primary Repair missing context action covers this historical pilot's Train
-and Test gaps. View issues shows only recorded causes, source blockers and one
+The primary Sep2026 repair action covers that source’s existing historical gaps. View issues shows only recorded causes, source blockers and one
 repair action. Resume paused or retryable maintenance through that same action;
 disable it while work is already running or no actionable issue is recorded.
 Keep Test-only updates, retries and confirmed full rebuild/stop controls in separate
@@ -826,12 +825,25 @@ after an error so a safely stopped predecessor does not remain falsely Running.
 A disabled normal repair action explains which existing run is active and why a
 new repair waits; its status label must not imply another request was started.
 Name each coverage gap directly beside Overall Health and in issue titles, using
-Train/Test membership, season and missing-game count. Show fully covered Test
-seasons separately so they are not mistaken for the cause. All-season coverage
+season and missing-game count. Show covered seasons alongside gaps, across both sources.
+Use Sep2026 captions on its controls and offer supplemental maintenance through that source’s existing actions in place. All-season coverage
 remains available outside View issues. Repair captions
-use the affected scopes and total observed missing games, with a generic caption
+use the affected source and total observed missing games, with a source-specific caption
 when there are no observed team gaps. Retain the existing repair process and its
 broader player/metric completeness checks.
+Shared Pregame health keeps data findings separate from source maintenance history.
+The header totals all source seasons and shows complete-through, latest saved
+completed-game context, explicit results-through evidence and incomplete/unverified
+dates independently. An unknown complete-through boundary must not claim earlier
+dates have no gaps. Missing source results-through markers remain unknown.
+View issues explains each shared-data reason with counts and bounded actual-game
+samples, Inspect facts and source-specific maintenance actions. Inspect facts
+retains source/cutoff and explicit historical season definitions. A supplemental
+season's issue must not enable a misleading Sep2026 repair action. Source actions
+reuse existing model controls without navigating away or modifying prediction
+selection. Shared worker totals deduplicate observed processes across sources;
+source allocations and claims remain labelled Sep2026.
+
 Use real date coverage cells and a claim-capacity ring. An unmeasured freshness
 strip stays muted/unavailable rather than inventing current freshness. Actual
 states, snapshots and claims replace illustrative data without claiming complete

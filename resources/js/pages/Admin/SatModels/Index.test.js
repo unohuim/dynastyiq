@@ -60,8 +60,8 @@ it('shows initial loading without declaring the pilot missing', () => {
     expect(host.textContent).not.toContain('Source unavailable');
 });
 it('identifies historical pilot data instead of production readiness', () => {
-    mount(); expect(host.textContent).toContain('Sep2026 · Test 20252026');
-    expect(host.textContent).toContain('Production context remains independent.');
+    mount(); expect(host.textContent).toContain('Shared Pregame facts · all source seasons');
+    expect(host.textContent).toContain('Source records retain their original ownership; prediction pathways are unchanged.');
 });
 it('does not label complete team snapshots as full player readiness', () => {
     mount(); expect(host.textContent).toContain('Counts do not certify every player or metric.');
@@ -94,7 +94,7 @@ it('submits a confirmed action as JSON with the workspace contract header', asyn
 });
 it('preserves failed submissions and reports the scoped error', async () => {
     mocks.post.mockRejectedValue({ response: { data: { message: 'Build already active.' } } });
-    mount(); await click('Repair missing context'); expect(button('Repair missing context').disabled).toBe(false);
+    mount(); await click('Repair Sep2026 source'); expect(button('Repair Sep2026 source').disabled).toBe(false);
     expect(mocks.notify).toHaveBeenCalledWith(expect.objectContaining({ type: 'error', message: 'Build already active.' }));
 });
 it('filters models without requesting another page', async () => {
@@ -135,7 +135,7 @@ it('uses the pilot even when it is absent from the current model page', async ()
     expect(mocks.get).toHaveBeenCalledWith(`${base}/1/context/auto-sync`, expect.any(Object));
 });
 it('disables pilot operations when the source is unavailable', () => {
-    mount({ pregame: pregame({ source: null, health: 'unavailable' }) }); expect(button('Repair missing context').disabled).toBe(true);
+    mount({ pregame: pregame({ source: null, health: 'unavailable' }) }); expect(button('Repair Sep2026 source').disabled).toBe(true);
 });
 it('retains visible progress after a quiet poll', async () => {
     mount({ models: [model({ status: 'running' })] }); await vi.advanceTimersByTimeAsync(5000);
@@ -199,7 +199,7 @@ it('opens all recorded issues from the Overall Health badge', async () => {
     host.querySelector('[aria-label="View pregame health issues"]').click(); await nextTick();
     const panel = host.querySelector('#sat-pregame-issues-panel');
     expect(panel.textContent).toContain('Saved cause 4');
-    expect(panel.textContent).not.toContain('Update Test / prediction season only');
+    expect(panel.textContent).not.toContain('Update Sep2026’s latest maintained season');
     expect(panel.querySelectorAll('button')).toHaveLength(2);
 });
 
@@ -226,8 +226,8 @@ it('allows issue inspection when the pilot is unavailable while repair remains d
         issues: [{ title: 'Sep2026 source unavailable', detail: 'No unambiguous historical pilot exists.' }] }) });
     await click('View issues →');
     expect(host.querySelector('#sat-pregame-issues-panel').textContent).toContain('No unambiguous historical pilot exists.');
-    expect(button('Repair missing context').disabled).toBe(true);
-    expect(button('Full Train + Test rebuild')).toBeUndefined();
+    expect(button('Repair Sep2026 source').disabled).toBe(true);
+    expect(button('Rebuild Sep2026 source history')).toBeUndefined();
     expect(mocks.post).not.toHaveBeenCalled();
 });
 
@@ -331,15 +331,15 @@ it('continues quiet fast polling while execution telemetry reports ongoing work'
 });
 
 it('uses the historical gap repair endpoint from the primary repair button', async () => {
-    mount(); await click('Repair missing context');
+    mount(); await click('Repair Sep2026 source');
     expect(mocks.post).toHaveBeenCalledWith(`${base}/pregame/repair`, {}, expect.any(Object));
     expect(mocks.post).not.toHaveBeenCalledWith(`${base}/1/context/update`, expect.anything(), expect.anything());
 });
 
 it('offers Train and Test repair separately from the Test-only update', async () => {
     mount(); await click('Maintenance options');
-    expect(button('Full Train + Test rebuild')).toBeDefined();
-    await click('Update Test / prediction season only');
+    expect(button('Rebuild Sep2026 source history')).toBeDefined();
+    await click('Update Sep2026’s latest maintained season');
     expect(mocks.post).toHaveBeenCalledWith(`${base}/1/context/update`, {}, expect.any(Object));
 });
 
@@ -370,7 +370,7 @@ it('labels bounded source blocker lists instead of suggesting all rows are displ
 
 it('disables historical gap repair while the pilot has active maintenance', async () => {
     mount({ pregame: pregame({ run: { id: 10, status: 'running' } }) });
-    expect(button('Repair missing context').disabled).toBe(true);
+    expect(button('Repair Sep2026 source').disabled).toBe(true);
     await click('View issues →');
     expect(button('Repair in progress').disabled).toBe(true);
 });
@@ -381,14 +381,14 @@ it('names the missing Train season beside health and confirms Test coverage', ()
         { season: '20252026', scope: 'Test', games: 1312, covered: 1312 },
     ] }) });
     const diagnosis = host.querySelector('[data-coverage-diagnosis]');
-    expect(diagnosis.textContent).toContain('Train · 2022–23 — 97 games missing pregame context');
-    expect(diagnosis.textContent).toContain('Test · 2025–26 — all 1,312 games covered');
-    expect(button('Repair 97 missing Train games')).toBeDefined();
+    expect(diagnosis.textContent).toContain('Season · 2022–23 — 97 games missing pregame context');
+    expect(diagnosis.textContent).toContain('Season · 2025–26 — all 1,312 games covered');
+    expect(button('Repair 97 missing Sep2026 games')).toBeDefined();
 });
 
 it('names a Test-only gap in the repair action', () => {
     mount({ pregame: pregame({ coverage: [{ season: '20252026', scope: 'Test', games: 100, covered: 90 }] }) });
-    expect(button('Repair 10 missing Test games')).toBeDefined();
+    expect(button('Repair 10 missing Sep2026 games')).toBeDefined();
 });
 
 it('names both scopes when Train and Test have missing games', async () => {
@@ -396,31 +396,31 @@ it('names both scopes when Train and Test have missing games', async () => {
         { season: '20222023', scope: 'Train', games: 100, covered: 95 },
         { season: '20252026', scope: 'Test', games: 100, covered: 90 },
     ] }) });
-    await click('Repair 15 missing Train + Test games');
+    await click('Repair 15 missing Sep2026 games');
     expect(mocks.post).toHaveBeenCalledWith(`${base}/pregame/repair`, {}, expect.any(Object));
 });
 
 it('keeps covered seasons out of the issues drawer while showing the affected cause', async () => {
-    mount({ pregame: pregame({ issues: [{ title: 'Train · 2022–23 — 97 games missing pregame context', detail: 'Missing source summaries.' }], coverage: [
+    mount({ pregame: pregame({ issues: [{ title: 'Season · 2022–23 — 97 games missing pregame context', detail: 'Missing source summaries.' }], coverage: [
         { season: '20222023', scope: 'Train', games: 1312, covered: 1215 },
         { season: '20232024', scope: 'Train', games: 1312, covered: 1312 },
         { season: '20252026', scope: 'Test', games: 1312, covered: 1312 },
     ] }) });
     await click('View issues →');
     const coverage = host.querySelector('#sat-pregame-issues-panel');
-    expect(coverage.textContent).not.toContain('Train · 2023–24 — all 1,312 games covered');
-    expect(coverage.textContent).toContain('Train · 2022–23 — 97 games missing pregame context');
-    expect(coverage.textContent).not.toContain('Test · 2025–26 — all 1,312 games covered');
+    expect(coverage.textContent).not.toContain('Season · 2023–24 — all 1,312 games covered');
+    expect(coverage.textContent).toContain('Season · 2022–23 — 97 games missing pregame context');
+    expect(coverage.textContent).not.toContain('Season · 2025–26 — all 1,312 games covered');
     expect(mocks.post).not.toHaveBeenCalled();
 });
 
 it('updates gap labels quietly when refreshed coverage closes the Train gap', async () => {
     mount({ pregame: pregame({ coverage: [{ season: '20222023', scope: 'Train', games: 100, covered: 90 }] }) });
     const health = host.querySelector('[data-pregame-health-strip]');
-    expect(button('Repair 10 missing Train games')).toBeDefined();
+    expect(button('Repair 10 missing Sep2026 games')).toBeDefined();
     props.pregame = pregame({ coverage: [{ season: '20222023', scope: 'Train', games: 100, covered: 100 }] });
     await nextTick();
-    expect(button('Repair missing context')).toBeDefined();
+    expect(button('Repair Sep2026 source')).toBeDefined();
     expect(host.querySelector('[data-pregame-health-strip]')).toBe(health);
     expect(host.textContent).not.toContain('10 games missing pregame context');
     expect(mocks.post).not.toHaveBeenCalled();
@@ -428,7 +428,7 @@ it('updates gap labels quietly when refreshed coverage closes the Train gap', as
 
 it('counts an overlapping Train and Test season once in the repair label', () => {
     mount({ pregame: pregame({ coverage: [{ season: '20252026', scope: 'Train + Test', games: 100, covered: 99 }] }) });
-    expect(button('Repair 1 missing Train + Test game')).toBeDefined();
+    expect(button('Repair 1 missing Sep2026 game')).toBeDefined();
 });
 
 it('shows completed maintenance as idle pools without active progress bars', () => {
@@ -508,9 +508,9 @@ it('presents one repair action and no maintenance menu inside View issues', asyn
     const panel = host.querySelector('#sat-pregame-issues-panel');
     const actions = [...panel.querySelectorAll('button')].filter(node => node.getAttribute('aria-label') !== 'Close panel');
     expect(actions).toHaveLength(1);
-    expect(actions[0].textContent).toContain('Repair missing context');
-    expect(panel.textContent).not.toContain('Full Train + Test rebuild');
-    expect(panel.textContent).not.toContain('Update Test / prediction season only');
+    expect(actions[0].textContent).toContain('Repair Sep2026 source');
+    expect(panel.textContent).not.toContain('Rebuild Sep2026 source history');
+    expect(panel.textContent).not.toContain('Update Sep2026’s latest maintained season');
     actions[0].click(); await settle();
     expect(mocks.post).toHaveBeenCalledWith(`${base}/pregame/repair`, {}, expect.any(Object));
 });
@@ -523,7 +523,7 @@ it('uses the single issue action to resume retryable unfinished repair', async (
 });
 
 it('preserves full-rebuild confirmation in the separate maintenance panel', async () => {
-    mount(); await click('Maintenance options'); await click('Full Train + Test rebuild');
+    mount(); await click('Maintenance options'); await click('Rebuild Sep2026 source history');
     expect(mocks.post).not.toHaveBeenCalled();
     await click('Confirm full rebuild');
     expect(mocks.post).toHaveBeenCalledWith(`${base}/1/context/build`, {}, expect.any(Object));
@@ -594,7 +594,7 @@ it('explains waiting dependencies instead of reporting an idle incomplete area',
 it('disables new repair controls with an explicit migration message before schema deployment', () => {
     mount({ pregame: pregame({ workstream_goals: { available: false, areas: [] } }) });
     expect(host.textContent).toContain('Migration required to enable independent area goals');
-    expect(button('Repair missing context').disabled).toBe(true);
+    expect(button('Repair Sep2026 source').disabled).toBe(true);
 });
 
 it('keeps original legacy maintenance visible while new area admission waits', () => {
@@ -787,7 +787,7 @@ it('updates diagnoses quietly after a repair is verified', async () => {
 });
 
 
-const storedHealth = (extra = {}) => ({ scope: 'Model Train and Test · completed regular-season games',
+const storedHealth = (extra = {}) => ({ scope: 'Shared Pregame facts · completed regular-season games',
     complete_through: '2025-10-10', latest_context_date: '2025-10-12', latest_results_included: null,
     fully_complete_pct: 95, confirmed_complete_pct: 95, complete_games: 95, eligible_games: 100,
     incomplete_days: 3, unverified_days: 0, ...extra });
@@ -919,4 +919,68 @@ it('keeps health visible and marks old executions uncertain after a telemetry re
     expect(host.querySelector('[data-pregame-health-strip]')).toBe(strip);
     expect(host.querySelector('[aria-label="Pregame worker activity"]').textContent).toContain('— workers executing');
     expect(host.textContent).not.toContain('Telemetry unavailable');
+});
+
+const sharedInventory = () => ({ label: 'Shared Pregame facts', primary_source_id: 1, read_only_union: true, sources: [
+    { id: 1, name: 'Sep2026', role: 'base', available: true, team_snapshots: 40, player_snapshots: 500 },
+    { id: 2, name: 'sat_v2', role: 'supplement', available: true, team_snapshots: 12, player_snapshots: 150 },
+] });
+it('shows the base and supplemental snapshot contributions', () => {
+    mount({ pregame: pregame({ inventory: sharedInventory() }) });
+    const sources = host.querySelector('[aria-label="Pregame fact sources"]');
+    expect(sources.textContent).toContain('Base facts');
+    expect(sources.textContent).toContain('Additional matching facts');
+    expect(sources.textContent).toContain('12 team snapshots · 150 player snapshots');
+});
+it('adds all source seasons in the team snapshot coverage summary', () => {
+    mount({ pregame: pregame({ coverage: [{ season: '20252026', games: 20, covered: 18 }, { season: '20262027', games: 10, covered: 9 }] }) });
+    expect(host.querySelector('[data-pregame-health-strip]').textContent).toContain('27 / 30');
+});
+it('keeps unavailable supplemental source evidence explicit', () => {
+    const inventory = sharedInventory(); inventory.sources[1].available = false;
+    mount({ pregame: pregame({ inventory }) });
+    expect(host.querySelector('[aria-label="Pregame fact sources"]').textContent).toContain('Source missing or ambiguous');
+});
+it('never claims an unknown complete through boundary has no earlier gaps', () => {
+    mount({ pregame: pregame({ data_health: { complete_through: null } }) });
+    expect(host.textContent).toContain('No uninterrupted fully verified date range yet.');
+    expect(host.textContent).not.toContain('No earlier incomplete or unverified game dates');
+});
+it('opens supplemental maintenance inside the existing workspace', async () => {
+    mount({ models: [model(), model({ id: 2, name: 'sat_v2', actions: [{ label: 'Donor action', group: 'Analysis', enabled: true }] })], pregame: pregame({ inventory: sharedInventory() }) });
+    host.querySelectorAll('[aria-label="Pregame fact sources"] button')[1].click(); await nextTick();
+    expect(button('Donor action')).toBeDefined();
+    expect(mocks.post).not.toHaveBeenCalled();
+    expect(mocks.navigate).not.toHaveBeenCalled();
+});
+it('does not offer the base repair as a solution for donor only gaps', async () => {
+    mount({ pregame: pregame({ coverage: [{ season: '20262027', games: 10, covered: 9, maintenance_model_id: 2 }],
+        issues: [{ title: 'Season gap', maintenance_model_id: 2 }] }) });
+    await click('View issues →');
+    expect(button('Repair Sep2026 source').disabled).toBe(true);
+});
+it('explains shared data failures with their actual source game samples', async () => {
+    mount({ pregame: pregame({ data_health: { reasons: { player_context: { games: 3, samples: [{ game_id: 2026020001, date: '2026-10-10', source_model_ids: [1] }] } } } }) });
+    await click('View issues →');
+    expect(host.querySelector('[aria-label="Shared data findings"]').textContent).toContain('Missing player context or participants · 3 games');
+    expect(host.textContent).toContain('2026-10-10 · 2026020001');
+    expect(button('Manage Sep2026')).toBeDefined();
+});
+it('passes the sampled source game into the fact inspector', async () => {
+    mount({ pregame: pregame({ data_health: { reasons: { metric_presence: { games: 1, samples: [{ game_id: 2026020001, date: '2026-10-10', source_model_ids: [1] }] } } } }) });
+    await click('View issues →'); await click('Inspect facts');
+    expect(host.querySelector('[aria-label="NHL game ID"]').value).toBe('2026020001');
+    expect(mocks.get).toHaveBeenCalledWith(`${base}/pregame/inspect`, expect.objectContaining({ params: { game_id: 2026020001, entity: 'player' } }));
+});
+it('shows supplemental worker activity separately from base allocations', () => {
+    mount({ pregame: pregame({ inventory: sharedInventory(), inventory_activity: [
+        { source_id: 1, available: true, workers: [] }, { source_id: 2, available: true, workers: [{ state: 'running', server: 'queue', pid: 25 }] },
+    ] }) });
+    expect(host.querySelector('[aria-label="Pregame fact sources"]').textContent).toContain('1 workers executing');
+    expect(host.querySelector('[aria-label="Pregame data health"]').textContent).toContain('Active workers: 1');
+    expect(host.textContent).toContain('Sep2026 workstreams & active workers');
+});
+it('does not display zero shared workers when a source observation is unavailable', () => {
+    mount({ pregame: pregame({ inventory: sharedInventory(), inventory_activity: [{ source_id: 1, available: true, workers: [] }, { source_id: 2, available: false, workers: [] }] }) });
+    expect(host.querySelector('[aria-label="Pregame data health"]').textContent).toContain('Active workers: —');
 });

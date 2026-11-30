@@ -1,5 +1,11 @@
 # Architecture Inventory
 
+Shared Pregame now reads Sep2026 base facts plus explicitly named sat_v2
+supplemental facts by entity/game/cutoff. Health spans source seasons rather than
+Train/Test roles; inspection retains original parent/source IDs and historical
+season definitions. Source maintenance and production prediction consumers remain
+unchanged. Authority: `admin/NhlSatWorkspace.yaml`.
+
 SAT Pregame health is a worker-published summary in shared database cache;
 initial and polling reads never audit historical metrics. Bounded audit deliveries
 resume from cache checkpoints, retain previous published evidence on failure,
@@ -26,7 +32,7 @@ The historical pilot's explicit missing-context repair covers Train and Test gap
 with source preflight and bounded per-game blocker reporting. Normal incremental
 updates remain Test/prediction-only; complete games outside selection remain
 untouched. Source-blocked dates skip calculations without hiding health gaps.
-Coverage warnings identify Train/Test season membership and missing counts;
+Coverage warnings identify factual seasons, maintenance source and missing counts;
 repair labels summarize these gaps while keeping complete Test coverage distinct.
 Authority: `docs/architecture/stats/NhlPregameContextEvidence.yaml`.
 
