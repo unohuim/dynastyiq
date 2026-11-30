@@ -65,6 +65,8 @@ class NhlSatPregameWorkspace
             : ($run->status === 'completed' ? 100.0 : null);
 
         return ['id' => (int) $run->id, 'status' => $run->status, 'completed' => (int) $run->completed_games,
+            'replaceable_outdated_repair' => NhlPregameWorkstreams::isOutdatedRepair($run),
+            'replaces_run_id' => data_get($run->options, 'replaces_run_id'),
             'rebuilt_pct' => $total > 0 ? round(100 * (int) $run->completed_games / $total, 1) : ($run->status === 'completed' ? 100.0 : null),
             'blocked' => $excluded, 'unfinished' => max(0, $total - $processed),
             'incomplete_games' => $run->games()->whereJsonLength('readiness->incomplete_player_ids', '>', 0)->count(),
@@ -127,6 +129,10 @@ class NhlSatPregameWorkspace
             }
         }
         $issues = [];
+        if ($run !== null && NhlPregameWorkstreams::isOutdatedRepair($run)) {
+            $issues[] = ['title' => 'Outdated repair #'.$run->id,
+                'detail' => 'This older run retains its original repair settings. Replace it to stop unfinished work and start the corrected source repair. Saved snapshots are retained.'];
+        }
         if ($run?->last_error || $run?->status === 'failed') {
             $issues[] = ['title' => 'Latest maintenance needs attention', 'detail' => $run->last_error ?: 'The latest maintenance run failed. Inspect its history before retrying.'];
         }
@@ -219,6 +225,7 @@ class NhlSatPregameWorkspace
             'limits' => self::limits($pilot), 'history' => $history->all(),
             'blocked_games' => $blocked->take(100)->values()->all(), 'blocked_games_truncated' => $blocked->count() > 100,
             'repair_url' => route('admin.nhl-sat-models.workspace.repair'),
+            'replace_url' => route('admin.nhl-sat-models.workspace.replace'),
             'inspector_url' => route('admin.nhl-sat-models.workspace.inspect'),
             'workers_url' => route('admin.nhl-sat-models.workspace.workers')];
     }

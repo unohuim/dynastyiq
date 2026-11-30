@@ -19,6 +19,18 @@ use Illuminate\Validation\ValidationException;
 /** Pilot-only controls for the shared Pregame workspace; prediction sources stay model-owned. */
 class NhlSatWorkspaceController extends Controller
 {
+    /** Replace a specifically confirmed older pilot repair through the existing Stop and repair pathways. */
+    public function replace(Request $request, NhlSatPregameWorkspace $workspace, NhlPregameWorkstreams $workstreams): JsonResponse
+    {
+        $input = $request->validate(['run_id' => ['required', 'integer', 'min:1'], 'confirmed' => ['required', 'accepted']]);
+        $pilot = $workspace->pilot();
+        abort_if($pilot === null, 409, 'Sep2026 pilot source is unavailable.');
+        $run = $workstreams->replaceOutdated($pilot, (int) $input['run_id'], (int) $request->user()->id);
+
+        return response()->json(['message' => 'Replacement repair queued. Committed context is retained.',
+            'progress' => $workspace->progress($run)], 202);
+    }
+
     /** Queue only missing Train/Test context for the uniquely selected historical pilot. */
     public function repair(Request $request, NhlSatPregameWorkspace $workspace, NhlPregameContextOrchestrator $orchestrator): JsonResponse
     {

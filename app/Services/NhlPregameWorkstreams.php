@@ -48,7 +48,7 @@ class NhlPregameWorkstreams
     }
 
     /** Start missing-context maintenance without touching valid games or active legacy runs. */
-    public function repair(NhlModelRun $model, ?int $userId = null, array $gameIds = []): NhlPregameContextRun
+    public function repair(NhlModelRun $model, ?int $userId = null, array $gameIds = [], ?int $replacesRunId = null): NhlPregameContextRun
     {
         $this->enrol($model);
         $goals = DB::table(self::GOALS)->where('model_run_id', $model->id)->get();
@@ -57,6 +57,7 @@ class NhlPregameWorkstreams
             'workstream_pipeline' => true, 'source_dirty_from' => $dirty,
             'repair_sources' => $userId !== null,
             'source_audit_version' => $userId !== null ? 1 : null,
+            ...($replacesRunId === null ? [] : ['replaces_run_id' => $replacesRunId]),
             ...($gameIds === [] ? [] : ['game_ids' => $gameIds]),
             'goal_generations' => $goals->pluck('generation', 'area')->all(),
         ]);
@@ -64,6 +65,41 @@ class NhlPregameWorkstreams
             'status' => 'queued', 'last_error' => null, 'updated_at' => now()]);
 
         return $run;
+    }
+
+    /** Identify older pilot area repairs which cannot adopt the corrected source audit by resuming. */
+    public static function isOutdatedRepair(NhlPregameContextRun $run): bool
+    {
+        return in_array($run->status, ['queued', 'running', 'pausing', 'paused', 'failed'], true)
+            && $run->created_by !== null
+            && data_get($run->options, 'trigger') === 'manual_repair'
+            && (bool) data_get($run->options, 'workstream_pipeline')
+            && (! data_get($run->options, 'repair_sources') || (int) data_get($run->options, 'source_audit_version') < 1);
+    }
+
+    /** Replace only the explicitly confirmed outdated pilot run, retaining its committed data and history. */
+    public function replaceOutdated(NhlModelRun $model, int $expectedRunId, int $userId): NhlPregameContextRun
+    {
+        abort_unless($this->available(), 409, 'Run the Pregame workstream migrations before replacing a repair.');
+        $pilot = app(NhlSatPregameWorkspace::class)->pilot();
+        abort_unless($pilot !== null && (int) $pilot->id === (int) $model->id, 409, 'Sep2026 pilot source is unavailable.');
+        $lock = Cache::lock('pregame-replace-outdated:'.$model->id, 120);
+        abort_unless($lock->get(), 409, 'A replacement is already being requested. Refresh the current run status.');
+        try {
+            $run = NhlPregameContextRun::latestForModel((int) $model->id);
+            if ($run !== null && (int) data_get($run->options, 'replaces_run_id') === $expectedRunId) {
+                return $run;
+            }
+            abort_unless($run !== null && (int) $run->id === $expectedRunId, 409, 'The current run changed. Review it before confirming replacement.');
+            abort_unless(self::isOutdatedRepair($run), 409, 'This run does not require replacement. Refresh its status before continuing.');
+            if (in_array($run->status, ['queued', 'running', 'pausing', 'paused'], true)) {
+                // Commit Stop before child cleanup; never hold a parent transaction across the replacement.
+                $this->requestStop($run);
+            }
+            return $this->repair($model, $userId, [], $expectedRunId);
+        } finally {
+            $lock->release();
+        }
     }
 
     /** Live limits change future admissions; claimed work finishes its bounded page. */

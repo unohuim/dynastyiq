@@ -76,6 +76,7 @@ function contextLabel(metric) {
 }
 function orderMetric(key) { metricDescending.value = metricSort.value === key ? !metricDescending.value : false; metricSort.value = key; }
 const confirmation = ref(null);
+const replacementRunId = ref(null);
 const createForm = reactive({ name: '', model_version: 'sat_v2', train_season_ids: [], test_season_id: '', projection_season_id: '', notes: '' });
 const settings = reactive({ frequency_hours: 24, start_time: '06:00', include_update_pregame: true });
 const limits = reactive({ league: 4, context: 2 });
@@ -179,10 +180,17 @@ const elapsed = (start, end = null) => {
 };
 const stagePercent = stage => run.value?.stages?.total > 0 ? Math.min(100, 100 * Number(run.value.stages[stage] ?? 0) / run.value.stages.total) : null;
 const canUpdate = computed(() => pilot.value && props.pregame?.workstream_goals?.available !== false && !['queued', 'running', 'pausing', 'paused'].includes(run.value?.status));
-const issueAction = computed(() => ['paused', 'pausing'].includes(run.value?.status) || run.value?.retryable ? 'resume' : 'repair');
-const issueActionLabel = computed(() => issueAction.value === 'resume' ? 'Continue repair' : runActive.value ? 'Repair in progress' : repairLabel.value);
+const issueAction = computed(() => run.value?.replaceable_outdated_repair ? 'replace'
+    : ['paused', 'pausing'].includes(run.value?.status) || run.value?.retryable ? 'resume' : 'repair');
+const issueActionLabel = computed(() => issueAction.value === 'replace'
+    ? confirmation.value === 'replace' ? 'Confirm replacement' : 'Replace outdated repair'
+    : issueAction.value === 'resume' ? 'Continue repair' : runActive.value ? 'Repair in progress' : repairLabel.value);
 const canRepairIssue = computed(() => pilot.value && (props.pregame?.issues?.length ?? 0) > 0
-    && (issueAction.value === 'resume' || canUpdate.value));
+    && (issueAction.value === 'replace' && managedGoals.value || issueAction.value === 'resume' || canUpdate.value));
+watch(() => [run.value?.id, run.value?.replaceable_outdated_repair], () => {
+    if (confirmation.value === 'replace') confirmation.value = null;
+    replacementRunId.value = null;
+});
 const heroCards = computed(() => [
     { label: 'Total Models', icon: 'models', value: props.headerSummary.total ?? props.models.length },
     { label: 'Research', icon: 'research', value: props.headerSummary.research, help: 'Models with a Test season in the current registry filter' },
@@ -278,6 +286,16 @@ function modelAction(action) {
 }
 function pilotAction(action) {
     if (!pilot.value) return;
+    if (action === 'replace') {
+        if (confirmation.value !== 'replace' || replacementRunId.value !== run.value?.id) {
+            confirmation.value = 'replace'; replacementRunId.value = run.value?.id;
+            return;
+        }
+        mutate('post', props.pregame.replace_url, { run_id: replacementRunId.value, confirmed: true }, () => {
+            confirmation.value = null; replacementRunId.value = null;
+        }).then(() => { if (failure.value) refresh(); });
+        return;
+    }
     if (['build', 'stop'].includes(action) && confirmation.value !== action) { openPanel('maintenance'); confirmation.value = action; return; }
     confirmation.value = null;
     mutate('post', action === 'repair' ? (props.pregame.repair_url ?? `${base}/pregame/repair`) : `${base}/${pilot.value.id}/context/${action}`);
@@ -470,7 +488,17 @@ const panelTitle = computed(() => ({ create: 'Create Model', actions: panelModel
                         <template v-else><p class="text-xs leading-relaxed text-slate-400">Existing maintenance uses league/context date limits. This does not add Horizon workers.</p><label v-for="key in ['league','context']" :key="key" class="block text-sm">{{ label(key) }} claims<input v-model.number="limits[key]" type="number" min="1" max="25" required class="mt-2 w-full rounded-lg border-slate-700 bg-[#10151b] text-sm" /></label></template><button type="submit" :disabled="busy || !pilot" class="rounded-lg bg-sky-600 px-4 py-2 text-sm disabled:opacity-40">Save allocation</button>
                     </form>
                     <section v-if="panel === 'area' && selectedArea" class="space-y-4 text-sm"><p class="text-slate-300">{{ selectedArea.goal }}</p><p class="text-xs text-slate-400">{{ label(selectedArea.state) }} &middot; {{ selectedArea.completed }} completed &middot; {{ selectedArea.remaining }} remaining &middot; {{ selectedArea.workers.length }} executing / {{ selectedArea.worker_limit }} assigned</p><p v-if="selectedArea.last_error" class="text-xs text-amber-200">{{ selectedArea.last_error }}</p><p v-if="!selectedArea.enrolled" class="text-xs text-amber-200">This area has not been assessed yet. Repair checks existing context before scheduling gaps.</p><p v-if="selectedArea.state === 'waiting'" class="text-xs text-amber-200">{{ selectedArea.key === 'rankings' ? 'Requires completed metrics and league references. Check the other area allocations.' : 'Requires same-game team context. Check the Teams allocation.' }}</p><article v-for="blocker in selectedArea.blockers" :key="blocker.id" class="rounded border border-amber-500/30 p-3 text-xs"><p class="font-semibold">{{ blocker.game_date ?? '' }} Task #{{ blocker.id }}<span v-if="blocker.nhl_game_id"> &middot; Game {{ blocker.nhl_game_id }}</span></p><p class="mt-1 text-slate-400">{{ blocker.last_error }}</p></article><p v-if="selectedArea.blockers_truncated" class="text-[10px] text-slate-500">Showing the first 50 blockers.</p><p v-if="selectedArea.state === 'complete'" class="text-xs text-emerald-300">Goal satisfied. No work is currently required.</p><button type="button" :disabled="busy || !pilot || ['paused','pausing'].includes(run?.status) || (!canUpdate && !selectedArea.blockers.length)" class="w-full rounded bg-sky-600 p-3 text-sm disabled:opacity-40" @click="mutate('post', pregame.repair_url, { area: selectedArea.key })">Assess and repair {{ selectedArea.name }}</button></section>
-                    <section v-if="panel === 'repair'" class="space-y-4 text-sm"><p v-if="!pregame?.issues?.length" class="text-xs text-slate-400">No tracked pregame issues.</p><article v-for="issue in pregame?.issues ?? []" :key="issue.title" class="rounded border border-amber-500/20 p-3"><h3 class="text-xs font-semibold text-amber-200">{{ issue.title }}</h3><p class="mt-1 text-[11px] leading-relaxed text-slate-400">{{ issue.detail }}</p></article><section v-if="pregame?.blocked_games?.length" aria-label="Source blockers" class="space-y-2"><h3 class="text-xs font-semibold text-amber-200">Blocked games · latest run</h3><div class="max-h-64 overflow-y-auto"><article v-for="game in pregame.blocked_games" :key="game.nhl_game_id" class="border-b border-slate-700 py-2 text-[11px]"><p class="font-semibold text-slate-200">{{ game.game_date }} · {{ game.nhl_game_id }}</p><p class="mt-1 text-slate-400">{{ game.last_error ?? 'Source readiness unavailable; inspect this game before retrying.' }}</p></article></div><p v-if="pregame.blocked_games_truncated" class="text-[10px] text-slate-500">Showing the first 100 blocked games.</p></section><p class="text-xs leading-relaxed text-slate-400">Repair fills missing context. Games missing source data remain listed with their cause until those sources are imported.</p><button type="button" :disabled="busy || !canRepairIssue" class="block w-full rounded-lg bg-sky-600 p-3 text-sm disabled:opacity-40" @click="pilotAction(issueAction)">{{ busy ? 'Submitting…' : issueActionLabel }}</button></section>
+                    <section v-if="panel === 'repair'" class="space-y-4 text-sm">
+                        <p v-if="!pregame?.issues?.length" class="text-xs text-slate-400">No tracked pregame issues.</p>
+                        <p v-if="runActive && issueAction !== 'replace'" class="rounded border border-sky-500/20 p-3 text-xs text-sky-200">Run #{{ run.id }} is still {{ run.status }}. This is the existing run shown above; another repair can start after it finishes or is stopped.</p>
+                        <p v-if="issueAction === 'replace'" class="rounded border border-amber-500/30 p-3 text-xs text-amber-200">Run #{{ run.id }} uses older repair settings. Replace it here to stop unfinished work and start the corrected repair. Saved snapshots will be retained.</p>
+                        <article v-for="issue in pregame?.issues ?? []" :key="issue.title" class="rounded border border-amber-500/20 p-3"><h3 class="text-xs font-semibold text-amber-200">{{ issue.title }}</h3><p class="mt-1 text-[11px] leading-relaxed text-slate-400">{{ issue.detail }}</p></article>
+                        <section v-if="pregame?.blocked_games?.length" aria-label="Source blockers" class="space-y-2"><h3 class="text-xs font-semibold text-amber-200">Blocked games · latest run</h3><div class="max-h-64 overflow-y-auto"><article v-for="game in pregame.blocked_games" :key="game.nhl_game_id" class="border-b border-slate-700 py-2 text-[11px]"><p class="font-semibold text-slate-200">{{ game.game_date }} · {{ game.nhl_game_id }}</p><p class="mt-1 text-slate-400">{{ game.last_error ?? 'Source readiness unavailable; inspect this game before retrying.' }}</p></article></div><p v-if="pregame.blocked_games_truncated" class="text-[10px] text-slate-500">Showing the first 100 blocked games.</p></section>
+                        <p class="text-xs leading-relaxed text-slate-400">Repair fills missing context. Games missing source data remain listed with their cause until those sources are imported.</p>
+                        <p v-if="confirmation === 'replace'" role="status" class="rounded-lg border border-amber-500/40 bg-amber-500/10 p-3 text-xs text-amber-100">Stop run #{{ replacementRunId }} and start a new targeted repair? Committed context and run history will be retained. The new run will identify and import missing source games.</p>
+                        <button type="button" :disabled="busy || !canRepairIssue" class="block w-full rounded-lg bg-sky-600 p-3 text-sm disabled:opacity-40" @click="pilotAction(issueAction)">{{ busy ? 'Submitting…' : issueActionLabel }}</button>
+                        <button v-if="confirmation === 'replace'" type="button" :disabled="busy" class="block w-full rounded border border-slate-700 p-2 text-xs text-slate-300 disabled:opacity-40" @click="confirmation = null; replacementRunId = null">Cancel replacement</button>
+                    </section>
                     <section v-if="panel === 'maintenance'" class="space-y-4 text-sm"><p class="text-xs text-slate-400">General maintenance for Sep2026. View issues provides the scoped repair action.</p><p v-if="confirmation" class="rounded border border-amber-500/30 p-3 text-xs text-amber-200">{{ confirmation === 'stop' ? 'Stop unfinished work while preserving committed context?' : 'Recalculate all Sep2026 Train and Test context?' }}</p><button type="button" :disabled="busy || !canUpdate" class="block w-full rounded border border-slate-700 p-3 text-sm disabled:opacity-40" @click="pilotAction('update')">Update Test / prediction season only</button><button type="button" :disabled="busy || !run?.retryable" class="block w-full rounded border border-slate-700 p-3 text-sm disabled:opacity-40" @click="pilotAction('resume')">Retry unfinished</button><button v-if="confirmation === 'stop'" type="button" :disabled="busy" class="block w-full rounded border border-red-600/50 p-3 text-red-300 disabled:opacity-40" @click="pilotAction('stop')">Confirm stop</button><button v-else type="button" :disabled="busy || !canUpdate" class="block w-full rounded border border-amber-600/40 p-3 text-amber-200 disabled:opacity-40" @click="pilotAction('build')">{{ confirmation === 'build' ? 'Confirm full rebuild' : 'Full Train + Test rebuild' }}</button></section>
                     <section v-if="panel === 'definitions'" class="space-y-5"><article v-for="[name,description] in definitions" :key="name"><h3 class="text-sm font-medium">{{ name }}</h3><p class="mt-2 text-xs leading-relaxed text-slate-400">{{ description }}</p></article></section>
                     <section v-if="panel === 'history'" class="space-y-3"><p v-if="!pregame?.history?.length" class="text-sm text-slate-400">No Sep2026 maintenance runs yet.</p><article v-for="item in pregame?.history ?? []" :key="item.id" class="rounded-lg border border-slate-700 p-3 text-xs"><div class="flex justify-between"><strong>Run #{{ item.id }}</strong><span :class="tone(item.status)" class="rounded-full px-2">{{ label(item.status) }}</span></div><p class="mt-2 text-slate-400">{{ item.completed }} / {{ item.total }} games · {{ item.excluded }} excluded · {{ item.failed }} failed</p><p class="mt-1 text-[10px] text-slate-500">{{ time(item.updated_at) }}</p><p v-if="item.error" class="mt-2 text-red-300">{{ item.error }}</p></article></section>

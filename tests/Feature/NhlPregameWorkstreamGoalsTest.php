@@ -69,6 +69,14 @@ beforeEach(function (): void {
         return ($this->start)();
     };
     $this->sourceChild = fn () => \App\Models\NhlGameImportRun::whereNotNull('payload->pregame_repair_run_id')->firstOrFail();
+    $this->outdated = function (): NhlPregameContextRun {
+        ($this->game)();
+        $run = ($this->start)();
+        $options = $run->options;
+        unset($options['repair_sources'], $options['source_audit_version']);
+        $run->update(['options' => $options]);
+        return $run->fresh();
+    };
 });
 
 afterEach(function (): void {
@@ -721,4 +729,89 @@ it('does not audit production model sources through the historical pilot bridge'
     $run = $this->service->repair($this->model, $this->admin->id);
     $this->model->update(['name' => 'Production']);
     expect(app(\App\Services\NhlPregameSourceRepairs::class)->gaps($run))->toBe([]);
+});
+
+it('blocks guests from replacing a pilot repair', function (): void {
+    $this->postJson('/admin/nhl-sat-models/pregame/replace', ['run_id' => 227, 'confirmed' => true])->assertUnauthorized();
+});
+
+it('blocks ordinary members from replacing a pilot repair', function (): void {
+    $user = User::factory()->create(['email' => 'replace-member@example.test']);
+    $this->actingAs($user)->postJson('/admin/nhl-sat-models/pregame/replace', ['run_id' => 227, 'confirmed' => true])->assertForbidden();
+});
+
+it('requires explicit replacement confirmation before stopping the old run', function (): void {
+    $old = ($this->outdated)();
+    $this->actingAs($this->admin)->postJson('/admin/nhl-sat-models/pregame/replace', ['run_id' => $old->id, 'confirmed' => false])->assertUnprocessable();
+    expect($old->fresh()->status)->toBe('running')->and(NhlPregameContextRun::count())->toBe(1);
+});
+
+it('replaces the exact outdated run and reads the new repair identity through HTTP while preserving snapshots', function (): void {
+    $old = ($this->outdated)();
+    app(NhlPregameContextBuilder::class)->buildAreaPage($old, 2022020001, 'teams');
+    $before = DB::table('nhl_team_game_pregame_contexts')->orderBy('id')->get()->toJson();
+    ($this->read)()->assertJsonPath('props.pregame.run.replaceable_outdated_repair', true)
+        ->assertJsonPath('props.pregame.issues.0.title', 'Outdated repair #'.$old->id);
+    $response = $this->actingAs($this->admin)->postJson('/admin/nhl-sat-models/pregame/replace',
+        ['run_id' => $old->id, 'confirmed' => true])->assertAccepted();
+    $new = NhlPregameContextRun::findOrFail($response->json('progress.id'));
+    expect($old->fresh()->status)->toBe('stopped')->and($new->id)->not->toBe($old->id)
+        ->and(data_get($new->options, 'source_audit_version'))->toBe(1)
+        ->and(data_get($new->options, 'repair_sources'))->toBeTrue()
+        ->and(data_get($new->options, 'replaces_run_id'))->toBe($old->id)
+        ->and(DB::table('nhl_team_game_pregame_contexts')->orderBy('id')->get()->toJson())->toBe($before);
+    ($this->read)()->assertJsonPath('props.pregame.run.id', $new->id)
+        ->assertJsonPath('props.pregame.run.replaces_run_id', $old->id)
+        ->assertJsonPath('props.pregame.run.replaceable_outdated_repair', false);
+    Bus::assertDispatched(\App\Jobs\PrepareNhlPregameContextRunJob::class,
+        fn ($job): bool => $job->runId === $new->id);
+});
+
+it('reuses a previously accepted replacement instead of creating a duplicate repair', function (): void {
+    $old = ($this->outdated)();
+    $body = ['run_id' => $old->id, 'confirmed' => true];
+    $first = $this->actingAs($this->admin)->postJson('/admin/nhl-sat-models/pregame/replace', $body)->assertAccepted();
+    $this->postJson('/admin/nhl-sat-models/pregame/replace', $body)->assertAccepted()
+        ->assertJsonPath('progress.id', $first->json('progress.id'));
+    expect(NhlPregameContextRun::count())->toBe(2);
+});
+
+it('rejects an outdated confirmation after a different run became current', function (): void {
+    $old = ($this->outdated)();
+    $old->update(['status' => 'completed']);
+    $new = $this->service->repair($this->model, $this->admin->id);
+    $this->actingAs($this->admin)->postJson('/admin/nhl-sat-models/pregame/replace', ['run_id' => $old->id, 'confirmed' => true])->assertStatus(409);
+    expect($new->fresh()->status)->toBe('queued')->and(NhlPregameContextRun::count())->toBe(2);
+});
+
+it('refuses to replace an up to date repair', function (): void {
+    ($this->game)();
+    $run = ($this->start)();
+    $this->actingAs($this->admin)->postJson('/admin/nhl-sat-models/pregame/replace', ['run_id' => $run->id, 'confirmed' => true])->assertStatus(409);
+    expect($run->fresh()->status)->toBe('running')->and(NhlPregameContextRun::count())->toBe(1);
+});
+
+it('cannot stop another models run through the pilot replacement endpoint', function (): void {
+    $old = ($this->outdated)();
+    $other = NhlModelRun::create(['run_key' => 'other-production', 'name' => 'Production', 'model_family' => 'sat',
+        'workflow_stage' => 'training', 'model_version' => 'sat_v2', 'status' => 'complete',
+        'train_season_ids' => ['20242025'], 'target_season_id' => '20262027']);
+    $otherRun = NhlPregameContextRun::create(['model_run_id' => $other->id, 'action' => 'backfill', 'status' => 'running', 'season_ids' => ['20262027']]);
+    $this->actingAs($this->admin)->postJson('/admin/nhl-sat-models/pregame/replace', ['run_id' => $otherRun->id, 'confirmed' => true])->assertStatus(409);
+    expect($old->fresh()->status)->toBe('running')->and($otherRun->fresh()->status)->toBe('running');
+});
+
+it('does not classify current autonomous maintenance as an outdated manual repair', function (): void {
+    $run = $this->service->repair($this->model);
+    expect(\App\Services\NhlPregameWorkstreams::isOutdatedRepair($run))->toBeFalse();
+});
+
+it('checks the expected predecessor again inside shared repair admission', function (): void {
+    $old = ($this->outdated)();
+    $old->update(['status' => 'completed']);
+    $new = $this->service->repair($this->model, $this->admin->id);
+    $new->update(['status' => 'completed']);
+    expect(fn () => $this->service->repair($this->model, $this->admin->id, [], $old->id))
+        ->toThrow(\Symfony\Component\HttpKernel\Exception\HttpException::class);
+    expect(NhlPregameContextRun::count())->toBe(2);
 });

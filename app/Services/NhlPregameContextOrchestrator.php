@@ -90,6 +90,11 @@ class NhlPregameContextOrchestrator
 
         try {
             return DB::transaction(function () use ($seasons, $modelId, $createdBy, $runOptions, $rejectActive): ?NhlPregameContextRun {
+                if (isset($runOptions['replaces_run_id'])) {
+                    $latest = NhlPregameContextRun::latestForModel((int) $modelId);
+                    abort_unless($latest !== null && (int) $latest->id === (int) $runOptions['replaces_run_id'],
+                        409, 'The current run changed. Review it before confirming replacement.');
+                }
                 $active = NhlPregameContextRun::query()
                     ->whereIn('status', [
                         NhlPregameContextRun::STATUS_QUEUED,

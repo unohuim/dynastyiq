@@ -655,3 +655,67 @@ it('opens the player inspector for a game with incomplete recent windows', async
         params: expect.objectContaining({ game_id: 2022020038, entity: 'player' }),
     }));
 });
+
+const outdatedRepair = () => pregame({ replace_url: `${base}/pregame/replace`, workstream_goals: goalFixture(),
+    issues: [{ title: 'Outdated repair #227', detail: 'Older settings require replacement.' }],
+    run: { id: 227, status: 'running', total: 5149, completed: 33, processed: 4431,
+        progress_pct: 86.1, replaceable_outdated_repair: true } });
+
+it('offers replacement inside View issues and requires confirmation before sending a request', async () => {
+    mount({ pregame: outdatedRepair() });
+    await click('View issues →'); await click('Replace outdated repair');
+    expect(mocks.post).not.toHaveBeenCalled();
+    expect(host.querySelector('#sat-pregame-issues-panel').textContent).toContain('Stop run #227');
+    expect(host.textContent).toContain('Committed context and run history will be retained');
+    await click('Confirm replacement');
+    expect(mocks.post).toHaveBeenCalledWith(`${base}/pregame/replace`, { run_id: 227, confirmed: true }, expect.any(Object));
+    expect(mocks.post).toHaveBeenCalledTimes(1);
+});
+
+it('cancels replacement confirmation without stopping or replacing any run', async () => {
+    mount({ pregame: outdatedRepair() });
+    await click('View issues →'); await click('Replace outdated repair'); await click('Cancel replacement');
+    expect(mocks.post).not.toHaveBeenCalled();
+    expect(button('Replace outdated repair')).toBeDefined();
+    expect(button('Confirm replacement')).toBeUndefined();
+});
+
+it('invalidates confirmation when quiet refresh changes the current run', async () => {
+    mount({ pregame: outdatedRepair() });
+    await click('View issues →'); await click('Replace outdated repair');
+    props.pregame.run = { ...props.pregame.run, id: 228 }; await nextTick();
+    expect(button('Confirm replacement')).toBeUndefined();
+    await click('Replace outdated repair');
+    expect(host.textContent).toContain('Stop run #228');
+    expect(mocks.post).not.toHaveBeenCalled();
+});
+
+it('explains the disabled normal repair button while a current repair is active', async () => {
+    mount({ pregame: pregame({ issues: [{ title: 'Sources missing', detail: 'Working.' }],
+        run: { id: 228, status: 'running', replaceable_outdated_repair: false } }) });
+    await click('View issues →');
+    expect(button('Repair in progress').disabled).toBe(true);
+    expect(host.querySelector('#sat-pregame-issues-panel').textContent).toContain('Run #228 is still running');
+    expect(button('Replace outdated repair')).toBeUndefined();
+    expect(mocks.post).not.toHaveBeenCalled();
+});
+
+it('retains the issues drawer and refreshes status when replacement is rejected', async () => {
+    mocks.post.mockRejectedValueOnce({ response: { data: { message: 'The current run changed.' } } });
+    mount({ pregame: outdatedRepair() });
+    await click('View issues →'); await click('Replace outdated repair'); await click('Confirm replacement');
+    expect(host.querySelector('#sat-pregame-issues-panel')).not.toBeNull();
+    expect(host.textContent).toContain('The current run changed.');
+    expect(mocks.reload).toHaveBeenCalled();
+    expect(mocks.navigate).not.toHaveBeenCalled();
+});
+
+it('returns to normal in progress status after the accepted replacement becomes current', async () => {
+    mount({ pregame: outdatedRepair() });
+    await click('View issues →'); await click('Replace outdated repair'); await click('Confirm replacement');
+    props.pregame.run = { id: 228, status: 'queued', replaces_run_id: 227, replaceable_outdated_repair: false };
+    await nextTick();
+    expect(button('Confirm replacement')).toBeUndefined();
+    expect(button('Repair in progress').disabled).toBe(true);
+    expect(host.querySelector('#sat-pregame-issues-panel').textContent).toContain('Run #228 is still queued');
+});

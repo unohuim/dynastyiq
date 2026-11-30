@@ -772,6 +772,15 @@ games with dates, NHL game IDs and specific missing-source reasons in a bounded
 scroll region; label truncation. Explain terminally skipped dates rather than
 presenting them as calculated league or context data. Health continues to show
 missing coverage even when processing is complete.
+For an obsolete authored pilot repair, the one primary action inside View issues
+is Replace outdated repair. The first press reveals confirmation naming the exact
+run and explaining that saved context/history remain; Confirm replacement submits
+one request. Cancel replacement leaves jobs untouched. Quiet refresh invalidates
+confirmation when the current run or its replacement eligibility changes. Keep
+the drawer open through acknowledgement/errors and refresh authoritative status
+after an error so a safely stopped predecessor does not remain falsely Running.
+A disabled normal repair action explains which existing run is active and why a
+new repair waits; its status label must not imply another request was started.
 Name each coverage gap directly beside Overall Health and in issue titles, using
 Train/Test membership, season and missing-game count. Show fully covered Test
 seasons separately so they are not mistaken for the cause. All-season coverage

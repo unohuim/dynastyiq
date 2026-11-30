@@ -34,6 +34,14 @@ runs retain their workflow and production models remain independent. Two empty
 operational tables require migrations before area controls can be used.
 Authority: `docs/architecture/stats/NhlPregameWorkstreamGoals.yaml`.
 
+View issues can replace an obsolete authored pilot repair through one confirmed
+action. It targets the displayed run, preserves saved snapshots/history, commits
+Stop before admission and rechecks the predecessor under shared admission. Accepted
+duplicates reuse the replacement; stale/current-capability requests are rejected.
+The UI explains disabled active-repair actions and invalidates stale confirmation.
+Authorities: `docs/architecture/admin/NhlSatWorkspace.yaml` and
+`docs/architecture/stats/NhlPregameWorkstreamGoals.yaml`.
+
 Explicit pilot source repair links each affected game to a targeted automatic Full
 discovery/import, then admits bounded context tasks after the historical sources
 settle. Pregame investigation retains per-game stages, errors and retry controls;
