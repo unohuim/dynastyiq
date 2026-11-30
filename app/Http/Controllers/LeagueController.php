@@ -82,7 +82,8 @@ final class LeagueController extends Controller
         ['key' => 'shosv', 'label' => 'Shootout Saves'],
     ];
 
-    public function index(Request $request): View|RedirectResponse
+    /** Render the authorized leagues workspace using the shared Vue application shell. */
+    public function index(Request $request): \Inertia\Response|RedirectResponse
     {
         $user = $request->user();
         $leagueAccess = app(FantasyLeagueAccess::class);
@@ -117,7 +118,7 @@ final class LeagueController extends Controller
             ])
             ->get();
 
-        $activeLeagueId = $request->integer('active') ?? ($leagues->first()->id ?? null);
+        $activeLeagueId = $request->integer('active') ?: ($leagues->first()->id ?? null);
         $activeLeague = $activeLeagueId
             ? $leagues->firstWhere('id', $activeLeagueId)
             : $leagues->first();
@@ -134,7 +135,7 @@ final class LeagueController extends Controller
             ? $this->resolvedLeagueSettings($activeLeague, $user)
             : $this->emptyLeagueSettings();
 
-        return view('leagues', [
+        return $this->leaguePage([
             'leagues' => $leagues,
             'leagueOptions' => $leagueOptions,
             'activeLeagueId' => $activeLeague?->id,
@@ -178,6 +179,29 @@ final class LeagueController extends Controller
             'canShowLeagueStats' => $activeLeague ? $this->canShowLeagueStats($activeLeague) : false,
             'canManageLeague' => $activeLeague ? $this->canManageLeague($activeLeague, $user) : false,
         ]);
+    }
+
+    /** Serialize only display-safe league fields into the shared Vue shell. */
+    private function leaguePage(array $props): \Inertia\Response
+    {
+        $leagueRow = static fn ($league): array => [
+            'id' => (int) $league->id,
+            'name' => (string) $league->name,
+            'platform' => (string) $league->platform,
+            'logo_url' => ($league->getAttributes()['user_team_logo_url'] ?? null) ?: $league->logo_url,
+            'visible' => (bool) ($league->pivot?->is_visible ?? true),
+            'href' => route('leagues.show', $league->id),
+            'visibility_url' => route('leagues.visibility.update', $league->id),
+            'synced_at' => $league->synced_at?->toIso8601String(),
+        ];
+        $props['leagues'] = collect($props['leagues'])->map($leagueRow)->values()->all();
+        $props['leagueOptions'] = collect($props['leagueOptions'])->map($leagueRow)->values()->all();
+        $props['activeLeague'] = $props['activeLeague'] === null ? null
+            : (collect($props['leagueOptions'])->firstWhere('id', (int) $props['activeLeague']->id) ?? $leagueRow($props['activeLeague']));
+        $props['currentUserId'] = auth()->id();
+        $props['orderUrl'] = route('leagues.order.update');
+
+        return \Inertia\Inertia::render('Leagues/Index', $props);
     }
 
     public function panel(Request $request, string $leagueId): View|RedirectResponse
@@ -887,7 +911,9 @@ final class LeagueController extends Controller
 
             return response()->json([
                 'message' => 'Draft already exists for this league.',
-                'html' => $this->draftPanelHtml($league, $user),
+                ...($request->header('X-DIQ-Leagues-Workspace') === '1'
+                ? ['drafting' => $this->draftingPayload($league, $user)]
+                : ['html' => $this->draftPanelHtml($league, $user)]),
             ]);
         }
 
@@ -943,7 +969,9 @@ final class LeagueController extends Controller
             'message' => $validated['mode'] === 'fantrax'
                 ? 'Fantrax draft connected.'
                 : 'Manual draft created.',
-            'html' => $this->draftPanelHtml($league, $user),
+            ...($request->header('X-DIQ-Leagues-Workspace') === '1'
+                    ? ['drafting' => $this->draftingPayload($league, $user)]
+                    : ['html' => $this->draftPanelHtml($league, $user)]),
         ]);
     }
 
@@ -977,7 +1005,9 @@ final class LeagueController extends Controller
 
         return response()->json([
             'message' => 'Draft settings saved.',
-            'html' => $this->draftPanelHtml($league, $user),
+            ...($request->header('X-DIQ-Leagues-Workspace') === '1'
+                    ? ['drafting' => $this->draftingPayload($league, $user)]
+                    : ['html' => $this->draftPanelHtml($league, $user)]),
         ]);
     }
 
@@ -1372,7 +1402,8 @@ final class LeagueController extends Controller
         ]);
     }
 
-    public function show(Request $request, string $leagueId): View|RedirectResponse
+    /** Open one active user-accessible league without exposing provider credentials or raw settings. */
+    public function show(Request $request, string $leagueId): \Inertia\Response|RedirectResponse
     {
         $user = $request->user();
         $leagueAccess = app(FantasyLeagueAccess::class);
@@ -1413,9 +1444,10 @@ final class LeagueController extends Controller
             ->first();
         abort_if($activeLeague === null, 404);
         $leagueSettings = $this->resolvedLeagueSettings($activeLeague, $user);
+        $leagueStatsControls = $this->leagueStatsPerspectiveControls($user, $activeLeague);
         $activeLeagueScope = $this->viewerFantraxScope($activeLeague, $user);
 
-        return view('leagues', [
+        return $this->leaguePage([
             'leagues' => $leagues,
             'leagueOptions' => $leagueOptions,
             'activeLeagueId' => $activeLeague->id,
@@ -1432,6 +1464,9 @@ final class LeagueController extends Controller
             'capSettingsUpdateUrl' => route('leagues.cap-settings.update', $activeLeague->id),
             'capProjectionsUpdateUrl' => route('leagues.cap-projections.update', $activeLeague->id),
             'leagueStatsPayloadUrl' => route('leagues.stats.payload', $activeLeague->id),
+            'leagueStatsPerspectives' => $leagueStatsControls['perspectives'],
+            'selectedLeagueStatsPerspective' => $leagueStatsControls['selected'],
+            'leagueShape' => $this->leagueShapePayload($activeLeague),
             'playersPayloadUrl' => route('leagues.players.payload', $activeLeague->id),
             'playersFreeAgentsPayloadUrl' => route('leagues.players.free-agents.payload', $activeLeague->id),
             'teamLogoSyncUrl' => route('leagues.team-logos.sync', $activeLeague->id),
@@ -2097,7 +2132,7 @@ final class LeagueController extends Controller
         $authId = auth()->id();
 
         return $league->teams()
-            ->select('id', 'platform_team_id', 'name', 'extras')
+            ->select('id', 'platform_team_id', 'name', 'logo_url', 'extras')
             ->with([
                 'users' => static function ($q): void {
                     $q->wherePivot('is_active', true)
@@ -2122,6 +2157,11 @@ final class LeagueController extends Controller
                 return [
                     'id' => (string) $team->platform_team_id,
                     'name' => (string) $team->name,
+                    'logo_url' => $team->logo_url,
+                    'record' => is_string(data_get($team->extras, 'standings.record'))
+                        ? data_get($team->extras, 'standings.record') : null,
+                    'standing_points' => is_numeric(data_get($team->extras, 'standings.points'))
+                        ? (float) data_get($team->extras, 'standings.points') : null,
                     'owner_avatar_url' => $ownerAvatar,
                     'owner_avatar_urls' => $ownerAvatars,
                     'owned_by_me' => $authId ? in_array((int) $authId, $ownerIds, true) : false,

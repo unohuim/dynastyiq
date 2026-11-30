@@ -1,0 +1,90 @@
+# Leagues Vue workspace review
+
+## Files changed or created
+
+- `app/Http/Controllers/LeagueController.php`
+- `resources/js/pages/Leagues/Index.vue`
+- `resources/js/pages/Leagues/LeagueWorkspace.vue`
+- `resources/js/pages/Leagues/LeagueList.vue`
+- `resources/js/pages/Leagues/LeagueIcon.vue`
+- `resources/js/pages/Leagues/LeagueDraft.vue`
+- `resources/js/pages/Leagues/LeagueCap.vue`
+- `resources/js/pages/Leagues/league-state.js`
+- `resources/js/layouts/AppLayout.vue`
+- `resources/js/layouts/shell-realtime.js`
+- `tests/Feature/LeaguesAccessTest.php`
+- `resources/js/pages/Leagues/LeagueWorkspace.test.js`
+- `docs/designs/leagues-mobile-reference.png`
+- `docs/designs/leagues-desktop-reference.png`
+- `docs/architecture/ui/LeaguesHubLayout.yaml`
+- `docs/architecture/ui/InertiaAppShell.yaml`
+- `docs/UI_DESIGN.md`
+- `docs/ENUMS.md`
+- `docs/ARCHITECTURE_INVENTORY.md`
+- `docs/testing/leagues-vue-workspace-review.md`
+
+## Coverage matrix
+
+Coverage below means authored assertions, not executed results.
+
+| Area | Status | Evidence |
+| --- | --- | --- |
+| A — entry/read contract | COVERED | `defaults the Vue leagues landing page to the first visible authorized league`; `leagues page renders when yahoo connection and active league assignment exist` |
+| B — persistence and read after action | COVERED | `persists Vue visibility changes and reads the updated Vue navigation payload`; `persists Vue league ordering and reads the reordered navigation payload`; structured draft creation/settings tests |
+| C — authentication and authority | COVERED | Guest, ordinary member, manager and foreign-league cases below; existing order/visibility endpoint matrices retained |
+| D — failure behavior | COVERED | `restores visibility when the server rejects the change`; `shows a recoverable report failure while preserving team metadata`; `presents a preparing report as retryable instead of treating it as empty statistics` |
+| E — state and data contracts | COVERED | `keeps provider credentials and raw league settings out of Vue league identities`; `retains existing player-specific custom salary calculations`; cap limits body assertion |
+| F — component lifecycle | COVERED | `aborts page requests when the selected league workspace is destroyed`; `clears transient sync feedback and timers after completion`; `preserves the old report until a replacement report succeeds` |
+| G — deterministic isolation | COVERED | Vue uses mocked fetch, fixed time, fake timers and disposed mounts; PHP uses database fixtures, controlled draft time and existing integration fakes |
+
+## Requirements
+
+1. SATISFIED — `/leagues` and direct league navigation return the Vue page through AppLayout.
+2. SATISFIED — desktop sidebar/cards/table and mobile compact Teams/drawer follow the two approved references; app navigation is reused.
+3. SATISFIED — Teams is default; Draft, Players, Cap, Overview, Standings and Activity remain reachable.
+4. SATISFIED — existing provider access, owner/manager checks, order and visibility routes remain authoritative.
+5. SATISFIED — financial formulas remain in the migrated page-local adapter; unavailable dashboard evidence is not fabricated.
+6. SATISFIED — draft writes can return structured canonical data without mounting Blade fragments; legacy response behavior is retained.
+7. SATISFIED — request versions/cancellation and existing shell sync subscription keep mounted state scoped.
+
+## Endpoint × verb authorization/scope
+
+Names refer to `LeaguesAccessTest.php`. These endpoints have user/provider membership scope, not a newly introduced organization parameter.
+
+| Endpoint / verb | Guest | Unqualified/member | Permitted | Foreign scope |
+| --- | --- | --- | --- | --- |
+| `/leagues` GET | `blocks a guest from the migrated leagues landing page` | `direct leagues access redirects when fantrax is not ready` | `defaults the Vue leagues landing page to the first visible authorized league` | Collection restricted by existing active assignment query |
+| `/leagues/{league}` GET | `blocks a guest from a direct migrated league page` | `cannot open another users league through the migrated show route` | `keeps active hidden league direct access distinct from list visibility in Vue` | `cannot open another users league through the migrated show route` |
+| `/leagues/{league}/drafts` POST | `requires authentication for Vue draft creation` | `does not grant draft manager authority to an ordinary connected team owner` | `returns structured draft data to the Vue workspace and persists its canonical draft` | `blocks Vue draft creation outside the current users league assignments` |
+| `/leagues/{league}/drafts/{draft}/settings` PUT | `requires authentication for Vue draft settings` | `blocks Vue draft settings for an ordinary connected team owner` | `updates Vue draft settings and returns the same canonical draft identity` | `rejects another leagues draft even when the requester manages the route league` |
+| `/leagues/order` PUT | `league order endpoint requires authentication` | `league order endpoint rejects users without a ready provider` | `persists Vue league ordering and reads the reordered navigation payload` | `league order endpoint rejects leagues outside the current user assignments` |
+| `/leagues/{league}/visibility` PUT | `league visibility endpoint requires authentication` | `league visibility endpoint rejects users without a ready provider` | `persists Vue visibility changes and reads the updated Vue navigation payload` | `league visibility endpoint rejects leagues outside the current user assignments` |
+
+Unchanged roster, report, salary, projection, scoring and watchlist endpoints keep their existing controllers and authorization. This change does not grant authority through client controls or the representation header.
+
+## Frontend contract checklist
+
+- Authored: default section, section switching, searchable league drawer, initials/logo precedence, selected league and provider identity.
+- Authored: local team filtering, honest missing metrics, deferred reports/rosters, preparation/error/retry states.
+- Authored: visibility rollback, saved order, manager-only controls, reactive salary drafts and limits request body.
+- Authored: structured draft setup, canonical draft content and permission controls.
+- Authored: mounted request cancellation, sync feedback timer cleanup and preservation of existing reports during refresh.
+- No external network in the component suite; fake time is restored after each case.
+- Browser sizing, focus-trap behavior, visual/pixel comparison, real-time server delivery and production behavior have **not been executed or validated**. Dialog components are stubbed in unit tests; these require human browser review.
+
+## Test counts and execution
+
+| File | Authored `it(...)` cases |
+| --- | ---: |
+| `tests/Feature/LeaguesAccessTest.php` | 62 |
+| `resources/js/pages/Leagues/LeagueWorkspace.test.js` | 37 |
+
+No tests, CI, lint, builds, migrations or operational commands were run. Source review and `git diff --check` are the checks performed. No migration is required.
+
+Human verification commands:
+
+```sh
+php artisan test tests/Feature/LeaguesAccessTest.php
+npm run test -- --run resources/js/pages/Leagues/LeagueWorkspace.test.js
+npm run build
+```

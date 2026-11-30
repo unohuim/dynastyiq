@@ -1,0 +1,172 @@
+<script setup>
+import { computed, inject, nextTick, onBeforeUnmount, onMounted, reactive, ref, watch } from 'vue';
+import { Head, router, usePage } from '@inertiajs/vue3';
+import { DialogRoot, DialogPortal, DialogOverlay, DialogContent, DialogTitle, DialogDescription } from 'reka-ui';
+import LeagueList from './LeagueList.vue';
+import LeagueIcon from './LeagueIcon.vue';
+import LeagueCap from './LeagueCap.vue';
+import LeagueDraft from './LeagueDraft.vue';
+import { createLeagueState } from './league-state';
+import { formatStatValue, statValueForKey } from '../../components/StatsPage/stats-utils';
+const props = defineProps({ payload: { type: Object, required: true } });
+const page = usePage();
+const notify = inject('notify', () => {});
+const controller = new AbortController();
+const panel = ref(null);
+const teamQuery = ref('');
+const teamSearchOpen = ref(false);
+const teamSearchField = ref(null);
+function toggleTeamSearch() { teamSearchOpen.value = !teamSearchOpen.value; if (teamSearchOpen.value) nextTick(() => teamSearchField.value?.focus()); }
+const teamSort = ref('name');
+const direction = ref(1);
+const stats = reactive({ teams: null, players: null });
+const loading = reactive({ teams: false, players: false });
+const failure = reactive({ teams: '', players: '' });
+const report = ref(props.payload.selectedLeagueStatsPerspective ?? '');
+const slice = ref('total');
+const state = reactive(createLeagueState(props.payload, { nextTick, loadStats, notify,
+    csrf: page.props.shell?.csrf, signal: controller.signal,
+    logosChanged: () => router.reload({ only: ['teams', 'leagues', 'activeLeague'], preserveScroll: true }),
+}));
+state.init();
+const leagues = computed(() => props.payload.leagues ?? []);
+const active = computed(() => props.payload.activeLeague);
+const tabs = ['overview', 'draft', 'players', 'teams', 'cap', 'standings', 'activity'];
+const realTeams = computed(() => state.teams.filter(team => !String(team.id).startsWith('__')));
+const selectedTeam = ref(realTeams.value.find(team => team.owned_by_me)?.id ?? realTeams.value[0]?.id ?? null);
+const initials = name => name?.split(/\s+/).filter(Boolean).slice(0, 2).map(word => word[0]).join('').toUpperCase();
+const metric = (row, key) => row == null ? null : statValueForKey(row, key);
+const teamRows = computed(() => {
+    const rows = realTeams.value.filter(team => team.name.toLowerCase().includes(teamQuery.value.toLowerCase().trim())).map(team => {
+        const result = (stats.teams?.data ?? []).find(row => String(row.fantasy_team_id ?? row.platform_team_id ?? row.__platform_team_id ?? row.id) === String(team.id) || row.name === team.name || row.team === team.name);
+        return { ...team, result, cap: metric(result, 'cap_hit') ?? metric(result, 'aav') };
+    });
+    return rows.sort((a, b) => {
+        const av = teamSort.value === 'name' ? a.name : teamSort.value === 'standing_points' ? a.standing_points : metric(a.result, teamSort.value);
+        const bv = teamSort.value === 'name' ? b.name : teamSort.value === 'standing_points' ? b.standing_points : metric(b.result, teamSort.value);
+        if (av == null && bv == null) return a.name.localeCompare(b.name);
+        if (av == null) return 1; if (bv == null) return -1;
+        return (typeof av === 'number' && typeof bv === 'number' ? av - bv : String(av).localeCompare(String(bv), undefined, { numeric: true })) * direction.value;
+    });
+});
+const averageCap = computed(() => { const values = teamRows.value.map(row => row.cap).filter(value => value != null && Number.isFinite(Number(value))); return values.length ? values.reduce((sum, value) => sum + Number(value), 0) / values.length : null; });
+const topOffense = computed(() => [...teamRows.value].filter(team => metric(team.result, 'g') != null).sort((a, b) => metric(b.result, 'g') - metric(a.result, 'g')).slice(0, 3));
+const playerRows = computed(() => (stats.players?.data ?? []).filter(row => (state.i === -1 || state.i === -2 ? state.i === -1 || !row.fantasy_team_id : String(row.fantasy_team_id) === String(state.current?.id)) && JSON.stringify([row.name, row.player_name, row.player, row.team]).toLowerCase().includes(state.playerSearch.toLowerCase())));
+const rosterPlayers = computed(() => (state.i === -1 ? state.combinedPlayers() : state.i === -2 ? state.freeAgents : state.current?.players ?? []).filter(player => !player.league_roster_placeholder && `${player.name} ${player.position}`.toLowerCase().includes(state.playerSearch.toLowerCase())));
+const headings = computed(() => (stats.players?.headings ?? []).filter(heading => !['__owner', '__avatar'].includes(heading.key)));
+const panelTitle = computed(() => ({ leagues: 'My Leagues', manage: 'Manage leagues', settings: 'League settings' }[panel.value] ?? 'League'));
+const leagueOptions = ref((props.payload.leagueOptions ?? []).map(league => ({ ...league })));
+const busy = ref(false);
+let disposed = false;
+watch(() => props.payload.teams, rows => {
+    state.teams = state.teams.map(team => ({ ...team, ...(rows ?? []).find(row => String(row.id) === String(team.id)), players: team.players ?? [] }));
+});
+const syncEvent = inject('leagueSyncStatus', ref(null));
+watch(syncEvent, event => {
+    if (event?.status === 'completed' && Number(event.platform_league_id) === active.value?.id) {
+        router.reload({ only: ['teams', 'drafting', 'leagues', 'activeLeague'], preserveScroll: true });
+        state.playersPayloadLoaded = false;
+        for (const resource of ['teams', 'players']) if (stats[resource]) loadStats(resource, true, true);
+    }
+});
+const statsVersions = { teams: 0, players: 0 };
+const requests = { headers: { 'X-DIQ-Leagues-Workspace': '1', Accept: 'application/json', 'X-CSRF-TOKEN': page.props.shell?.csrf ?? '' }, signal: controller.signal };
+function show(value) { return value == null || value === '' ? '—' : typeof value === 'number' ? value.toLocaleString('en-US', { maximumFractionDigits: 2 }) : value; }
+function sort(key) { direction.value = teamSort.value === key ? -direction.value : key === 'name' ? 1 : -1; teamSort.value = key; }
+async function loadStats(resource, force = false, quiet = false) {
+    if ((!force && loading[resource]) || !props.payload.leagueStatsPayloadUrl || !state.canShowLeagueStats || stats[resource] && !force) return;
+    const version = ++statsVersions[resource];
+    if (!quiet) { loading[resource] = true; failure[resource] = ''; }
+    try {
+        const params = new URLSearchParams({ resource, slice: slice.value });
+        if (report.value) params.set('perspective', String(report.value));
+        const response = await fetch(`${props.payload.leagueStatsPayloadUrl}?${params}`, requests);
+        const data = await response.json(); if (response.status === 202) throw new Error(data.message ?? 'League statistics are being prepared. Try again shortly.'); if (!response.ok) throw new Error(data.message ?? 'Statistics could not be loaded.');
+        if (!disposed && version === statsVersions[resource]) stats[resource] = data;
+    } catch (error) { if (!disposed && !quiet && version === statsVersions[resource]) failure[resource] = error.message; }
+    finally { if (!disposed && version === statsVersions[resource]) loading[resource] = false; }
+}
+async function selectTab(tab) {
+    state.activeLeagueTab = tab;
+    if (['teams', 'standings', 'overview'].includes(tab)) await loadStats('teams');
+    if (tab === 'players') {
+        if (state.canShowLeagueStats) await loadStats('players');
+        else await state.loadPlayersPayload();
+    }
+    if (tab === 'cap') { await state.loadPlayersPayload(false, false); state.ensureCapTeamSelection(); }
+}
+async function toggleRule(key) {
+    const previous = state[key]; state[key] = !previous;
+    await state.saveCapRuleLimits(); if (state.capSettingsError) state[key] = previous;
+}
+function selectRoster(team) { selectedTeam.value = team.id; state.i = state.teams.findIndex(item => String(item.id) === String(team.id)); selectTab('players'); }
+async function mutate(url, method, data) {
+    if (busy.value) return false;
+    busy.value = true;
+    try {
+        const response = await fetch(url, { ...requests, method, headers: { ...requests.headers, 'Content-Type': 'application/json' }, body: JSON.stringify(data) });
+        const payload = await response.json(); if (!response.ok) throw new Error(payload.message ?? 'Unable to save.');
+        notify({ type: 'success', message: payload.message ?? 'Saved.' }); return true;
+    } catch (error) { if (!disposed) notify({ type: 'error', message: error.message }); return false; }
+    finally { busy.value = false; }
+}
+async function visibility(league) {
+    const old = league.visible; league.visible = !old;
+    if (await mutate(league.visibility_url, 'PUT', { is_visible: league.visible })) router.reload({ only: ['leagues', 'leagueOptions'], preserveScroll: true });
+    else league.visible = old;
+}
+async function move(index, delta) {
+    const next = [...leagueOptions.value]; const target = index + delta;
+    if (target < 0 || target >= next.length) return;
+    [next[index], next[target]] = [next[target], next[index]];
+    if (await mutate(props.payload.orderUrl, 'PUT', { league_ids: next.map(league => league.id) })) { leagueOptions.value = next; router.reload({ only: ['leagues'], preserveScroll: true }); }
+}
+onMounted(() => loadStats('teams'));
+onBeforeUnmount(() => { disposed = true; controller.abort(); });
+</script>
+
+<template>
+    <Head :title="active?.name ?? 'My Leagues'" />
+    <main class="relative h-full min-h-0 overflow-hidden bg-[#020f19] text-[#f1f6fa]" data-leagues-workspace>
+        <div aria-hidden="true" class="pointer-events-none absolute -right-32 bottom-0 h-96 w-[600px] -rotate-[35deg] bg-[linear-gradient(0deg,transparent_15%,#0049be18_30%,#005ce077_40%,#006effcc_41%,#00295c66_43%,transparent_60%)]" />
+        <div class="relative mx-auto grid h-full min-h-0 max-w-[1800px] gap-5 lg:grid-cols-[270px_minmax(0,1fr)] lg:px-4 lg:pt-5 xl:gap-6 xl:grid-cols-[300px_minmax(0,1fr)]">
+            <aside aria-label="League navigation" class="hidden max-h-[calc(100dvh-190px)] overflow-hidden rounded-2xl border border-[#28485f] bg-gradient-to-b from-[#0d2232] to-[#04121f] shadow-[inset_0_1px_0_#ffffff0d] lg:flex lg:flex-col"><LeagueList :leagues="leagues" :selected="active?.id" @manage="panel = 'manage'" /></aside>
+            <div class="flex min-h-0 min-w-0 flex-col overflow-hidden">
+                <header class="shrink-0 border-b border-[#24405a] px-4 pb-0 pt-4 lg:px-0 lg:pt-0">
+                    <div class="flex items-center gap-3 pb-5 lg:gap-4"><span aria-hidden="true" class="grid size-10 shrink-0 place-items-center rounded-xl border border-[#2a455b] bg-[#182c3e] text-3xl lg:size-12"><LeagueIcon name="league" class="size-8"/></span><h1 class="min-w-0 text-lg font-bold leading-tight tracking-tight lg:text-3xl">{{ active?.name ?? 'My Leagues' }}</h1><button type="button" aria-label="Choose league" class="ml-auto grid size-9 shrink-0 place-items-center rounded-lg border border-[#2f536b] bg-gradient-to-b from-[#173143] to-[#071724] text-xl shadow-[0_0_10px_#008cff22] focus-visible:ring-2 focus-visible:ring-sky-300 lg:ml-2" @click="panel = 'leagues'">☰</button><button v-if="active && payload.canEditLeagueSettings" type="button" aria-label="League settings" class="grid size-8 shrink-0 place-items-center rounded-lg text-slate-300 hover:bg-white/5 focus-visible:ring-2 focus-visible:ring-sky-300" @click="panel = 'settings'">⚙</button></div>
+                    <nav v-if="active" aria-label="League sections" class="flex gap-5 overflow-x-auto text-[11px] sm:gap-7 sm:text-sm lg:gap-8"><button v-for="tab in tabs" :key="tab" type="button" :aria-current="state.activeLeagueTab === tab ? 'page' : undefined" class="relative shrink-0 border-b-2 px-0.5 pb-3 font-medium capitalize transition-colors duration-150 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-sky-300 motion-reduce:transition-none" :class="state.activeLeagueTab === tab ? 'border-sky-400 text-white after:absolute after:inset-x-0 after:-bottom-px after:h-px after:bg-sky-200 after:shadow-[0_0_12px_4px_#007cff]' : 'border-transparent text-slate-300 hover:text-white'" @click="selectTab(tab)">{{ tab }}</button></nav>
+                </header>
+                <div class="min-h-0 flex-1 overscroll-contain pb-5" :class="state.activeLeagueTab === 'draft' ? 'flex flex-col overflow-hidden' : 'overflow-y-auto'">
+                <p v-if="!active" class="m-4 rounded-xl border border-[#294354] p-6 text-sm text-slate-400">No visible league selected. <button type="button" class="text-sky-300" @click="panel = 'manage'">Manage connected leagues</button></p>
+                <template v-else>
+                    <div v-if="['teams', 'standings', 'overview'].includes(state.activeLeagueTab)" class="grid gap-4 pt-4 xl:grid-cols-[minmax(0,1fr)_270px]">
+                        <div class="min-w-0 space-y-4">
+                            <div class="hidden grid-cols-5 gap-3 lg:grid">
+                                <div v-for="item in [[realTeams.length, 'Teams', 'teams'], [averageCap == null ? '—' : state.capMoney(averageCap), 'Avg Cap', 'coins'], ['—', 'vs Last Season', 'trend'], ['—', 'Parity Rating', 'trophy'], [state.leagueShapeDivisionLabel() || '—', 'Divisions', 'shield']]" :key="item[1]" class="flex items-center gap-2 rounded-xl border border-[#28445a] bg-gradient-to-b from-[#102536] to-[#071723] px-3 py-4"><LeagueIcon :name="item[2]" class="size-6 shrink-0 text-sky-300"/><div class="min-w-0"><strong class="block truncate text-sm">{{ item[0] }}</strong><p class="mt-1 truncate text-[9px] text-slate-400">{{ item[1] }}</p></div></div>
+                            </div>
+                            <section class="overflow-hidden border-y border-[#243f53] bg-[#04131f]/80 lg:rounded-2xl lg:border" aria-label="Teams and standings">
+                                <div class="relative flex items-center gap-2 px-4 py-4 lg:px-5"><div class="min-w-0 flex-1"><h2 class="flex items-center gap-2 text-xl font-bold lg:text-2xl"><LeagueIcon name="teams" class="size-6 text-slate-200 lg:hidden"/><span class="lg:hidden">Teams</span><span class="hidden lg:inline">Teams &amp; Standings</span></h2><p class="mt-1 hidden text-xs text-slate-400 lg:block">Performance, cap, and roster efficiency across your league.</p></div><div class="hidden shrink-0 rounded-full bg-[#142e43] p-1 lg:flex"><button type="button" class="rounded-full px-4 py-2 text-xs" :class="state.activeLeagueTab !== 'standings' ? 'bg-gradient-to-b from-sky-400 to-blue-600 shadow-[0_0_12px_#008cff88]' : 'text-slate-300'" @click="selectTab('teams')">Teams</button><button type="button" class="rounded-full px-4 py-2 text-xs" :class="state.activeLeagueTab === 'standings' ? 'bg-gradient-to-b from-sky-400 to-blue-600 shadow-[0_0_12px_#008cff88]' : 'text-slate-300'" @click="selectTab('standings')">Standings</button></div><label class="bg-[#04131f]" :class="teamSearchOpen ? 'absolute inset-y-2 left-4 right-24 flex items-center lg:static' : 'hidden'"><span class="sr-only">Search teams</span><input ref="teamSearchField" v-model="teamQuery" type="search" placeholder="Search teams" class="w-full rounded-full border-[#2c495c] bg-[#102636] px-3 py-2 text-[10px] text-white focus:border-sky-400 focus:ring-sky-400 sm:w-36"/></label><button type="button" aria-label="Search team list" class="grid size-8 shrink-0 place-items-center rounded-full border border-[#2b475c] bg-[#102637] text-slate-200" @click="toggleTeamSearch"><LeagueIcon name="search" class="size-4"/></button><button type="button" aria-label="Sort teams by points" class="grid size-8 shrink-0 place-items-center rounded-full border border-[#2b475c] bg-[#102637] text-slate-200" @click="sort('standing_points')"><LeagueIcon name="filters" class="size-4"/></button></div>
+                                <div class="min-h-6 px-4 text-[10px] text-slate-400"><span v-if="loading.teams" role="status" class="animate-pulse motion-reduce:animate-none">Loading league statistics…</span><span v-else-if="failure.teams" class="text-amber-200">{{ failure.teams }} <button type="button" class="text-sky-300" @click="loadStats('teams', true)">Retry</button></span><span v-else-if="!state.canShowLeagueStats">Align scoring categories in league settings to enable statistics.</span></div>
+                                <table class="w-full table-fixed text-left text-[11px] lg:text-xs"><thead class="border-y border-[#1c3446] text-[10px] uppercase text-slate-300"><tr><th class="w-8 py-3 pl-3 lg:w-10">#</th><th class="py-3"><button type="button" @click="sort('name')">Team {{ teamSort === 'name' ? direction === 1 ? '↑' : '↓' : '' }}</button></th><th v-if="state.activeLeagueTab !== 'standings'" class="hidden w-20 text-right lg:table-cell">Cap</th><th v-for="key in (state.activeLeagueTab === 'standings' ? [] : ['gp','a','g','sog'])" :key="key" class="hidden w-14 text-right lg:table-cell"><button type="button" @click="sort(key)">{{ key }} {{ teamSort === key ? direction === 1 ? '↑' : '↓' : '' }}</button></th><th class="w-20 text-right" :class="state.activeLeagueTab === 'standings' ? '' : 'lg:hidden'">Record</th><th class="w-12 pr-3 text-right" :class="state.activeLeagueTab === 'standings' ? '' : 'lg:hidden'">Pts</th></tr></thead><tbody><tr v-for="(team, index) in teamRows" :key="team.id" class="border-b border-[#193244]" :class="String(selectedTeam) === String(team.id) ? 'bg-gradient-to-r from-[#0746c0] via-[#06427a] to-[#071e30] shadow-[inset_3px_0_0_#00d7ff,inset_0_1px_0_#008cff,inset_0_-1px_0_#008cff]' : 'hover:bg-[#112b3d]'">
+                                    <td class="py-3 pl-3 text-slate-400">{{ index + 1 }}</td><td class="py-3"><button type="button" class="flex max-w-full items-center gap-2 text-left focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-sky-300 lg:gap-3" @click="selectRoster(team)"><img v-if="team.logo_url" :src="team.logo_url" alt="" class="size-7 shrink-0 rounded-full object-contain lg:size-8" loading="lazy"/><span v-else class="grid size-7 shrink-0 place-items-center rounded-full bg-slate-100 text-[9px] font-bold text-slate-800 lg:size-8">{{ initials(team.name) }}</span><span class="truncate font-medium">{{ team.name }}</span></button></td><td v-if="state.activeLeagueTab !== 'standings'" class="hidden py-3 text-right lg:table-cell">{{ team.cap == null ? '—' : state.capMoney(team.cap) }}</td><td v-for="key in (state.activeLeagueTab === 'standings' ? [] : ['gp','a','g','sog'])" :key="key" class="hidden py-3 text-right lg:table-cell">{{ show(metric(team.result, key)) }}</td><td class="py-3 text-right" :class="state.activeLeagueTab === 'standings' ? '' : 'lg:hidden'">{{ team.record ?? '—' }}</td><td class="py-3 pr-3 text-right font-bold" :class="state.activeLeagueTab === 'standings' ? '' : 'lg:hidden'">{{ show(team.standing_points) }}</td>
+                                </tr></tbody></table><p v-if="!teamRows.length" class="p-8 text-center text-xs text-slate-400">No teams match your search.</p><button type="button" class="px-5 py-4 text-xs font-semibold text-sky-400" @click="selectTab(state.activeLeagueTab === 'standings' ? 'teams' : 'standings')">{{ state.activeLeagueTab === 'standings' ? 'View Teams' : 'View Full Standings' }} ↗</button>
+                            </section>
+                        </div>
+                        <aside class="hidden space-y-4 xl:block" aria-label="League highlights"><section class="rounded-2xl border border-[#29485d] bg-gradient-to-br from-[#142c3f] to-[#04131e] p-4"><h2 class="flex items-center gap-2 font-semibold"><LeagueIcon name="trend" class="size-5 text-sky-300"/>League Snapshot</h2><dl class="mt-5 grid grid-cols-3 gap-3 text-center"><div><dd class="text-lg font-bold">{{ realTeams.length }}</dd><dt class="mt-1 text-[10px] text-slate-400">Teams</dt></div><div><dd class="text-lg font-bold">{{ averageCap == null ? '—' : state.capMoney(averageCap) }}</dd><dt class="mt-1 text-[10px] text-slate-400">Avg Cap</dt></div><div><dd class="text-lg font-bold">—</dd><dt class="mt-1 text-[10px] text-slate-400">vs Last Season</dt></div></dl></section><section class="rounded-2xl border border-[#29485d] bg-[#091b29] p-4"><h2 class="flex items-center gap-2 font-semibold"><LeagueIcon name="trophy" class="size-5 text-sky-300"/>Top Offense</h2><div v-for="team in topOffense" :key="team.id" class="mt-4 flex justify-between gap-2 text-xs"><span class="truncate">{{ team.name }}</span><strong>{{ show(metric(team.result, 'g')) }}</strong></div><p v-if="!topOffense.length" class="mt-4 text-xs text-slate-400">Statistics not available yet.</p></section><section class="rounded-2xl border border-[#29485d] bg-[#091b29] p-4"><h2 class="flex items-center gap-2 font-semibold"><LeagueIcon name="activity" class="size-5 text-sky-300"/>Recent Activity</h2><p class="mt-4 text-xs leading-relaxed text-slate-400">{{ active.synced_at ? `League synced ${new Date(active.synced_at).toLocaleDateString()}` : 'No stored activity available.' }}</p></section></aside>
+                    </div>
+                    <section v-if="state.activeLeagueTab === 'players'" class="m-4 rounded-xl border border-[#29485d] bg-[#071a27] p-4 lg:mx-0"><div class="mb-4 flex flex-wrap gap-2"><select v-model="state.i" aria-label="Roster team" class="max-w-48 rounded-lg border-[#29485d] bg-[#102636] text-xs"><option :value="-1">All Players</option><option :value="-2">Free Agents</option><option v-for="(team, index) in state.teams" :key="team.id" :value="index">{{ team.name }}</option></select><input v-model="state.playerSearch" aria-label="Search players" placeholder="Search players…" class="min-w-0 flex-1 rounded-lg border-[#29485d] bg-[#102636] text-xs"/><select v-if="state.leagueStatsPerspectives?.length" v-model="report" aria-label="League report" class="rounded-lg border-[#29485d] bg-[#102636] text-xs" @change="loadStats('players', true)"><option v-for="item in state.leagueStatsPerspectives" :key="item.slug" :value="item.slug">{{ item.name }}</option></select><select v-model="slice" aria-label="Statistics rate" class="rounded-lg border-[#29485d] bg-[#102636] text-xs" @change="loadStats('players', true)"><option value="total">Totals</option><option value="pgp">Per game</option><option value="p60">Per 60</option></select></div><p v-if="loading.players || state.playersPayloadLoading" role="status" class="py-8 text-center text-sm text-slate-400">Loading players…</p><p v-if="failure.players || state.playersPayloadError" class="py-4 text-xs text-amber-200">{{ failure.players || state.playersPayloadError }} <button type="button" class="text-sky-300" @click="state.canShowLeagueStats ? loadStats('players', true) : state.loadPlayersPayload(true)">Retry</button></p><div v-if="stats.players" class="overflow-x-auto"><table class="w-full whitespace-nowrap text-xs"><thead><tr><th v-for="heading in headings" :key="heading.key" class="px-3 py-3 text-left text-slate-400">{{ heading.label ?? heading.name ?? heading.key }}</th></tr></thead><tbody><tr v-for="(row, index) in playerRows" :key="row.id ?? index" class="border-t border-[#21394c]"><td v-for="heading in headings" :key="heading.key" class="px-3 py-3">{{ formatStatValue(heading.key, metric(row, heading.key)) }}</td></tr></tbody></table></div><ul v-else class="divide-y divide-[#243f53]"><li v-for="player in rosterPlayers" :key="player.id" class="flex items-center gap-3 py-3 text-xs"><img v-if="player.avatar_url" :src="player.avatar_url" alt="" class="size-9 rounded-full object-cover" loading="lazy"/><strong>{{ player.name }}</strong><span class="text-slate-400">{{ player.position }} · {{ player.team_abbrev }}</span></li></ul></section>
+                    <LeagueCap v-if="state.activeLeagueTab === 'cap'" :state="state" />
+                    <LeagueDraft v-if="state.activeLeagueTab === 'draft'" :drafting="payload.drafting" :league-id="active.id" :league-platform="active.platform" :owned-team-id="String(realTeams.find(team => team.owned_by_me)?.id ?? '')" :can-manage="payload.canManageLeague" :players-url="payload.playersPayloadUrl" :free-agents-url="payload.playersFreeAgentsPayloadUrl" :requests="requests" />
+                    <section v-if="state.activeLeagueTab === 'activity'" class="m-4 rounded-xl border border-[#29485d] p-6 text-sm text-slate-400 lg:mx-0"><h2 class="mb-3 font-semibold text-white">Recent Activity</h2>{{ active.synced_at ? `Last league sync: ${new Date(active.synced_at).toLocaleString()}` : 'No stored league activity is available.' }}</section>
+                </template>
+                </div>
+            </div>
+        </div>
+        <DialogRoot :open="panel !== null" @update:open="value => { if (!value && !busy) panel = null; }"><DialogPortal><Transition enter-active-class="transition-opacity duration-200 motion-reduce:transition-none" leave-active-class="transition-opacity duration-150 motion-reduce:transition-none" enter-from-class="opacity-0" leave-to-class="opacity-0"><DialogOverlay v-if="panel" class="fixed inset-0 z-50 bg-black/70" /></Transition><Transition enter-active-class="transition-transform duration-500 ease-out motion-reduce:transition-none" leave-active-class="transition-transform duration-300 ease-in motion-reduce:transition-none" enter-from-class="translate-x-full" leave-to-class="translate-x-full"><DialogContent v-if="panel" class="fixed bottom-0 right-0 top-[max(1rem,env(safe-area-inset-top))] z-[60] flex w-[92%] max-w-lg flex-col overflow-hidden rounded-tl-[28px] border border-[#31536a] bg-gradient-to-br from-[#102b3f] via-[#061723] to-[#020e18] text-white shadow-[-12px_0_60px_#0009] focus:outline-none" @escape-key-down="event => { if (busy) event.preventDefault(); }"><div class="mx-auto mt-3 h-1 w-12 rounded-full bg-slate-500 lg:hidden"/><header class="flex items-center justify-between px-5 pb-2 pt-6"><div><DialogTitle class="text-xl font-bold">{{ panelTitle }}</DialogTitle><DialogDescription class="mt-1 text-xs text-slate-400">{{ panel === 'leagues' ? `${leagues.length} connected leagues` : active?.name ?? 'Your connected fantasy leagues' }}</DialogDescription></div><button type="button" aria-label="Close league drawer" :disabled="busy" class="rounded p-2 text-2xl text-slate-300 focus-visible:ring-2 focus-visible:ring-sky-300" @click="panel = null">×</button></header><div class="min-h-0 flex-1 overflow-y-auto overscroll-contain pb-8">
+            <LeagueList v-if="panel === 'leagues'" :leagues="leagues" :selected="active?.id" @select="panel = null" @manage="panel = 'manage'" />
+            <div v-if="panel === 'manage'" class="space-y-3 p-5"><p class="text-xs leading-relaxed text-slate-400">Choose which connected leagues appear and set their order. Connect another provider using your account menu.</p><article v-for="(league, index) in leagueOptions" :key="league.id" class="flex items-center gap-2 border-b border-[#294658] py-3"><span class="min-w-0 flex-1 truncate text-xs">{{ league.name }}</span><button type="button" :aria-label="`Move ${league.name} up`" :disabled="busy || index === 0" class="p-1 text-sky-300 disabled:opacity-30" @click="move(index, -1)">↑</button><button type="button" :aria-label="`Move ${league.name} down`" :disabled="busy || index === leagueOptions.length - 1" class="p-1 text-sky-300 disabled:opacity-30" @click="move(index, 1)">↓</button><button type="button" role="switch" :aria-label="`Show ${league.name}`" :aria-checked="league.visible" :disabled="busy" class="rounded-full px-3 py-1 text-[10px]" :class="league.visible ? 'bg-sky-600' : 'bg-slate-700'" @click="visibility(league)">{{ league.visible ? 'Shown' : 'Hidden' }}</button></article></div>
+            <div v-if="panel === 'settings'" class="space-y-6 p-5"><section><h3 class="font-semibold">Scoring alignment</h3><p class="mt-2 text-xs text-slate-400">Match your provider categories to DynastyIQ statistics.</p><label v-for="category in state.scoringAlignmentCategories" :key="category.id ?? category.provider_key" class="mt-4 block text-xs"><span>{{ category.label ?? category.name }}</span><select :value="state.manualMappings[category.id] ?? ''" class="mt-1 w-full rounded-lg border-[#31536a] bg-[#142b3d] text-xs" @change="$event.target.value ? state.selectScoringMappingOption(category, state.scoringMappingOptions.find(option => option.key === $event.target.value)) : state.clearScoringMappingOverride(category)"><option value="">Automatic</option><option v-for="option in state.scoringMappingOptions" :key="option.key" :value="option.key">{{ option.label }}</option></select></label><button type="button" :disabled="state.savingScoringAlignment" class="mt-4 rounded-lg bg-sky-600 px-4 py-2 text-xs disabled:opacity-40" @click="state.saveScoringMappings()">Save alignment</button><p class="mt-2 text-xs text-amber-200">{{ state.scoringAlignmentError || state.scoringAlignmentMessage }}</p></section><section><h3 class="font-semibold">Salary cap</h3><label class="mt-3 flex items-center justify-between text-xs">Custom fantasy salaries<button type="button" role="switch" aria-label="Custom fantasy salaries" :aria-checked="state.customCap" :disabled="state.savingCapSettings" class="rounded-full px-3 py-1" :class="state.customCap ? 'bg-sky-600' : 'bg-slate-700'" @click="state.toggleCustomCap()">{{ state.customCap ? 'On' : 'Off' }}</button></label><label class="mt-3 block text-xs">Salary cap<input v-model="state.salaryCapInput" class="mt-1 w-full rounded-lg border-[#31536a] bg-[#142b3d] text-xs"/></label><button type="button" :disabled="state.savingCapSettings" class="mt-3 rounded-lg bg-sky-600 px-4 py-2 text-xs disabled:opacity-40" @click="state.saveSalaryCap()">Save cap</button><p class="mt-2 text-xs text-amber-200">{{ state.capSettingsError || state.capSettingsMessage }}</p></section><section><h3 class="font-semibold">Buyout and retention rules</h3><label class="mt-3 block text-xs">Maximum buyouts<input v-model="state.maxActiveBuyoutsInput" type="number" min="0" max="99" class="mt-1 w-full rounded-lg border-[#31536a] bg-[#142b3d] text-xs"/></label><label class="mt-3 block text-xs">Maximum retentions<input v-model="state.maxActiveRetentionsInput" type="number" min="0" max="99" class="mt-1 w-full rounded-lg border-[#31536a] bg-[#142b3d] text-xs"/></label><button type="button" :disabled="state.savingCapSettings" class="mt-3 rounded-lg bg-sky-600 px-4 py-2 text-xs disabled:opacity-40" @click="state.saveCapRuleLimits()">Save adjustment rules</button><label v-for="[key, label] in [['buyoutExtraPayoutYear', 'Extra buyout payout year'], ['retentionExtraPayoutYear', 'Extra retention payout year']]" :key="key" class="mt-3 flex items-center justify-between gap-3 text-xs">{{ label }}<button type="button" role="switch" :aria-label="label" :aria-checked="state[key]" :disabled="state.savingCapSettings" class="rounded-full px-3 py-1" :class="state[key] ? 'bg-sky-600' : 'bg-slate-700'" @click="toggleRule(key)">{{ state[key] ? 'On' : 'Off' }}</button></label></section>
+            <section v-if="state.fantraxContractCodes.length"><h3 class="font-semibold">Contract codes</h3><div v-for="code in state.fantraxContractCodes" :key="code.prefix" class="mt-3 space-y-2 rounded-lg border border-[#29485d] p-3 text-xs"><strong>{{ code.prefix }}</strong><label class="block">Label<input :value="state.contractCodeLabelValue(code.prefix)" class="mt-1 w-full rounded-lg border-[#31536a] bg-[#142b3d] text-xs" @input="state.setContractCodeDefinition(code.prefix, 'label', $event.target.value)"/></label><label class="block">Type<input :value="state.contractCodeTypeValue(code.prefix)" class="mt-1 w-full rounded-lg border-[#31536a] bg-[#142b3d] text-xs" @input="state.setContractCodeDefinition(code.prefix, 'type', $event.target.value)"/></label><label class="flex items-center gap-2"><input type="checkbox" :checked="state.contractCodeSuffixValue(code.prefix)" :disabled="state.savingCapSettings" @change="state.setContractCodeDefinition(code.prefix, 'suffix_years_remaining', $event.target.checked); state.saveContractCodeDefinitions()"/>Suffix indicates years remaining</label></div><button type="button" :disabled="state.savingCapSettings" class="mt-3 rounded-lg bg-sky-600 px-4 py-2 text-xs disabled:opacity-40" @click="state.saveContractCodeDefinitions()">Save contract codes</button></section><section v-if="payload.canManageLeague && payload.teamLogoSyncUrl"><h3 class="font-semibold">Team logos</h3><button type="button" :disabled="state.teamLogosSyncing" class="mt-3 rounded-lg border border-[#31536a] px-4 py-2 text-xs" @click="state.syncTeamLogos()">{{ state.teamLogosSyncing ? 'Syncing…' : 'Sync team logos' }}</button></section></div>
+        </div></DialogContent></Transition></DialogPortal></DialogRoot>
+    </main>
+</template>

@@ -22,10 +22,16 @@ use Illuminate\Support\Carbon;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\Http;
 use Illuminate\Support\Facades\Queue;
+use Inertia\Testing\AssertableInertia as Assert;
 
 uses(RefreshDatabase::class);
 
+afterEach(function (): void {
+    Carbon::setTestNow();
+});
+
 beforeEach(function (): void {
+    $this->withoutVite();
     $this->createConnectedUser = function (): User {
         $user = User::factory()->create();
 
@@ -177,8 +183,7 @@ it('leagues page renders when fantrax secret and active league assignment exist'
     $this->actingAs($user)
         ->get(route('leagues.index'))
         ->assertOk()
-        ->assertSee('League One')
-        ->assertSee('Fantrax');
+        ->assertInertia(fn (Assert $page) => $page->component('Leagues/Index')->where('activeLeague.name', 'League One')->where('activeLeague.platform', 'fantrax'));
 });
 
 it('leagues page renders when yahoo connection and active league assignment exist', function (): void {
@@ -209,8 +214,7 @@ it('leagues page renders when yahoo connection and active league assignment exis
     $this->actingAs($user)
         ->get(route('leagues.index'))
         ->assertOk()
-        ->assertSee('Yahoo League One')
-        ->assertSee('Yahoo');
+        ->assertInertia(fn (Assert $page) => $page->component('Leagues/Index')->where('activeLeague.name', 'Yahoo League One')->where('activeLeague.platform', 'yahoo'));
 });
 
 it('top level league refresh queues fantrax leagues for super admins', function (): void {
@@ -499,7 +503,7 @@ it('league settings are gated by league-scoped commissioner role', function (): 
     $this->actingAs($user)
         ->get(route('leagues.show', $league->id))
         ->assertOk()
-        ->assertSee('aria-label="League settings"', false);
+        ->assertInertia(fn (Assert $page) => $page->component('Leagues/Index')->where('canEditLeagueSettings', true));
 
     LeagueUserRole::create([
         'league_id' => $internalLeague->id,
@@ -510,7 +514,7 @@ it('league settings are gated by league-scoped commissioner role', function (): 
     $this->actingAs($user)
         ->get(route('leagues.show', $league->id))
         ->assertOk()
-        ->assertSee('aria-label="League settings"', false);
+        ->assertInertia(fn (Assert $page) => $page->component('Leagues/Index')->where('canEditLeagueSettings', true));
 });
 
 it('community league commissioners can create private roster share links', function (): void {
@@ -834,8 +838,7 @@ it('leagues page left list excludes user hidden leagues', function (): void {
     $response = $this->actingAs($user)->get(route('leagues.index'));
 
     $response->assertOk()
-        ->assertSee('data-panel-url="' . route('leagues.panel', $visibleLeague->id) . '"', false)
-        ->assertDontSee('data-panel-url="' . route('leagues.panel', $hiddenLeague->id) . '"', false);
+        ->assertInertia(fn (Assert $page) => $page->component('Leagues/Index')->has('leagues', 1)->where('leagues.0.id', $visibleLeague->id));
 });
 
 it('leagues page left list excludes hidden leagues for super admins', function (): void {
@@ -860,8 +863,7 @@ it('leagues page left list excludes hidden leagues for super admins', function (
     $response = $this->actingAs($user)->get(route('leagues.index'));
 
     $response->assertOk()
-        ->assertSee('data-panel-url="' . route('leagues.panel', $visibleLeague->id) . '"', false)
-        ->assertDontSee('data-panel-url="' . route('leagues.panel', $hiddenLeague->id) . '"', false);
+        ->assertInertia(fn (Assert $page) => $page->component('Leagues/Index')->has('leagues', 1)->where('leagues.0.id', $visibleLeague->id));
 });
 
 it('leagues options drawer includes user hidden leagues', function (): void {
@@ -872,9 +874,8 @@ it('leagues options drawer includes user hidden leagues', function (): void {
     $this->actingAs($user)
         ->get(route('leagues.index'))
         ->assertOk()
-        ->assertSee('Hidden League')
-        ->assertSee('data-league-visibility-url="' . route('leagues.visibility.update', $hiddenLeague->id) . '"', false)
-        ->assertSee('value="0"', false);
+        ->assertInertia(fn (Assert $page) => $page->component('Leagues/Index')->has('leagueOptions', 2)
+            ->where('leagueOptions', fn ($rows) => collect($rows)->contains(fn ($row) => $row['id'] === $hiddenLeague->id && $row['visible'] === false)));
 });
 
 it('leagues page renders provider league logos when available', function (): void {
@@ -888,8 +889,7 @@ it('leagues page renders provider league logos when available', function (): voi
     $this->actingAs($user)
         ->get(route('leagues.index'))
         ->assertOk()
-        ->assertSee('src="https://img.fantrax.test/leagues/logo.png"', false)
-        ->assertSee('data-panel-url="' . route('leagues.panel', $league->id) . '"', false);
+        ->assertInertia(fn (Assert $page) => $page->where('leagues.0.logo_url', 'https://img.fantrax.test/leagues/logo.png')->where('leagues.0.href', route('leagues.show', $league->id)));
 });
 
 it('leagues page prefers the current user team logo over the provider league logo', function (): void {
@@ -904,8 +904,7 @@ it('leagues page prefers the current user team logo over the provider league log
     $this->actingAs($user)
         ->get(route('leagues.index'))
         ->assertOk()
-        ->assertSee('src="https://fantraximg.com/logos/yyu/tmLogo_yyu4dyusmora3ff8_128.webp"', false)
-        ->assertDontSee('src="https://img.fantrax.test/leagues/logo.png"', false);
+        ->assertInertia(fn (Assert $page) => $page->where('leagues.0.logo_url', 'https://fantraximg.com/logos/yyu/tmLogo_yyu4dyusmora3ff8_128.webp'));
 });
 
 it('leagues page keeps initials fallback when no provider league logo exists', function (): void {
@@ -915,7 +914,7 @@ it('leagues page keeps initials fallback when no provider league logo exists', f
     $this->actingAs($user)
         ->get(route('leagues.index'))
         ->assertOk()
-        ->assertSee('IN');
+        ->assertInertia(fn (Assert $page) => $page->where('leagues.0.name', 'Initials League')->where('leagues.0.logo_url', null));
 });
 
 it('fantrax league sync stores provider league and team logo urls', function (): void {
@@ -1095,11 +1094,7 @@ it('leagues page uses the current user saved league order', function (): void {
     $this->actingAs($user)
         ->get(route('leagues.index'))
         ->assertOk()
-        ->assertSeeInOrder([
-            'data-panel-url="' . route('leagues.panel', $firstLeague->id) . '"',
-            'data-panel-url="' . route('leagues.panel', $secondLeague->id) . '"',
-            'data-panel-url="' . route('leagues.panel', $thirdLeague->id) . '"',
-        ], false);
+        ->assertInertia(fn (Assert $page) => $page->where('leagues.0.id', $firstLeague->id)->where('leagues.1.id', $secondLeague->id)->where('leagues.2.id', $thirdLeague->id));
 });
 
 it('visible league access orders by user sort order before name fallback', function (): void {
@@ -1299,4 +1294,131 @@ it('non super admins cannot refresh leagues through the refresh endpoint', funct
     $this->actingAs($user)
         ->postJson(route('leagues.resync'))
         ->assertForbidden();
+});
+
+
+it('defaults the Vue leagues landing page to the first visible authorized league', function (): void {
+    $user = ($this->createConnectedUser)();
+    $league = ($this->createPlatformLeagueAssignment)($user, 'Vue League');
+    $this->actingAs($user)->get(route('leagues.index'))->assertInertia(fn (Assert $page) => $page
+        ->component('Leagues/Index')->where('activeLeagueId', $league->id)->has('shell')->missing('activeLeague.settings'));
+});
+
+it('keeps provider credentials and raw league settings out of Vue league identities', function (): void {
+    $user = ($this->createConnectedUser)();
+    $league = ($this->createPlatformLeagueAssignment)($user, 'Safe League');
+    $league->update(['settings' => ['provider_token' => 'never-expose-me']]);
+    $this->actingAs($user)->get(route('leagues.index'))->assertOk()->assertDontSee('never-expose-me')
+        ->assertInertia(fn (Assert $page) => $page->missing('activeLeague.settings')->missing('leagues.0.settings')->missing('leagueOptions.0.pivot'));
+});
+
+it('blocks a guest from the migrated leagues landing page', function (): void {
+    $this->get(route('leagues.index'))->assertRedirect();
+});
+it('blocks a guest from a direct migrated league page', function (): void {
+    $this->get('/leagues/1')->assertRedirect(route('login'));
+});
+
+it('cannot open another users league through the migrated show route', function (): void {
+    $user = ($this->createConnectedUser)();
+    ($this->createPlatformLeagueAssignment)($user, 'My League');
+    $other = ($this->createConnectedUser)();
+    $league = ($this->createPlatformLeagueAssignment)($other, 'Other League');
+    $this->actingAs($user)->get(route('leagues.show', $league->id))->assertNotFound();
+});
+
+it('keeps active hidden league direct access distinct from list visibility in Vue', function (): void {
+    $user = ($this->createConnectedUser)();
+    ($this->createPlatformLeagueAssignment)($user, 'Visible League');
+    $league = ($this->createPlatformLeagueAssignment)($user, 'Hidden League', isVisible: false);
+    $this->actingAs($user)->get(route('leagues.show', $league->id))->assertInertia(fn (Assert $page) => $page
+        ->component('Leagues/Index')->where('activeLeague.id', $league->id)->has('leagues', 1)->has('leagueOptions', 2));
+});
+
+it('persists Vue visibility changes and reads the updated Vue navigation payload', function (): void {
+    $user = ($this->createConnectedUser)();
+    ($this->createPlatformLeagueAssignment)($user, 'Visible League');
+    $hidden = ($this->createPlatformLeagueAssignment)($user, 'Hide Me');
+    $this->actingAs($user)->putJson(route('leagues.visibility.update', $hidden->id), ['is_visible' => false])->assertOk();
+    $this->assertDatabaseHas('league_user_teams', ['user_id' => $user->id, 'platform_league_id' => $hidden->id, 'is_visible' => false, 'is_active' => true]);
+    $this->get(route('leagues.index'))->assertInertia(fn (Assert $page) => $page->has('leagues', 1)->has('leagueOptions', 2));
+});
+
+it('persists Vue league ordering and reads the reordered navigation payload', function (): void {
+    $user = ($this->createConnectedUser)();
+    $one = ($this->createPlatformLeagueAssignment)($user, 'First');
+    $two = ($this->createPlatformLeagueAssignment)($user, 'Second');
+    $this->actingAs($user)->putJson(route('leagues.order.update'), ['league_ids' => [$two->id, $one->id]])->assertOk();
+    $this->assertDatabaseHas('league_user_teams', ['user_id' => $user->id, 'platform_league_id' => $two->id, 'sort_order' => 1]);
+    $this->get(route('leagues.index'))->assertInertia(fn (Assert $page) => $page->where('leagues.0.id', $two->id));
+});
+
+it('returns structured draft data to the Vue workspace and persists its canonical draft', function (): void {
+    Carbon::setTestNow('2026-11-30 12:00:00 UTC');
+    [$user, $organization, $internal, $league, $team] = ($this->createRosterShareFixture)();
+    IntegrationSecret::create(['user_id' => $user->id, 'provider' => 'fantrax', 'secret' => 'test-token', 'status' => 'connected']);
+    $user->platformLeagues()->attach($league->id, ['team_id' => $team->id, 'is_active' => true]);
+    $response = $this->actingAs($user)->withHeader('X-DIQ-Leagues-Workspace', '1')
+        ->postJson(route('leagues.drafts.store', $league->id), ['mode' => 'manual', 'pick_clock_seconds' => 60]);
+    $response->assertOk()->assertJsonPath('drafting.has_canonical_draft', true)->assertJsonMissingPath('html');
+    $this->assertDatabaseHas('drafts', ['platform_league_id' => $league->id, 'pick_clock_seconds' => 60]);
+    $this->get(route('leagues.show', $league->id))->assertInertia(fn (Assert $page) => $page->where('drafting.has_canonical_draft', true));
+    Carbon::setTestNow();
+});
+
+
+it('requires authentication for Vue draft creation', function (): void {
+    $this->withHeader('X-DIQ-Leagues-Workspace', '1')->postJson('/leagues/1/drafts', ['mode' => 'manual'])->assertUnauthorized();
+});
+
+it('requires authentication for Vue draft settings', function (): void {
+    $this->withHeader('X-DIQ-Leagues-Workspace', '1')->putJson('/leagues/1/drafts/1/settings', ['pick_clock_seconds' => 60])->assertUnauthorized();
+});
+
+it('does not grant draft manager authority to an ordinary connected team owner', function (): void {
+    $user = ($this->createConnectedUser)();
+    $league = ($this->createPlatformLeagueAssignment)($user, 'Member League');
+    $this->actingAs($user)->withHeader('X-DIQ-Leagues-Workspace', '1')
+        ->postJson(route('leagues.drafts.store', $league->id), ['mode' => 'manual'])->assertForbidden();
+});
+
+it('updates Vue draft settings and returns the same canonical draft identity', function (): void {
+    Carbon::setTestNow('2026-11-30 12:00:00 UTC');
+    [$user, , , $league, $team] = ($this->createRosterShareFixture)();
+    IntegrationSecret::create(['user_id' => $user->id, 'provider' => 'fantrax', 'secret' => 'test-token', 'status' => 'connected']);
+    $user->platformLeagues()->attach($league->id, ['team_id' => $team->id, 'is_active' => true]);
+    $created = $this->actingAs($user)->withHeader('X-DIQ-Leagues-Workspace', '1')
+        ->postJson(route('leagues.drafts.store', $league->id), ['mode' => 'manual', 'pick_clock_seconds' => 60])->assertOk();
+    $draftId = $created->json('drafting.draft_id');
+    $this->putJson(route('leagues.drafts.settings.update', [$league->id, $draftId]), ['pick_clock_seconds' => 120, 'auto_pick_enabled' => false])
+        ->assertOk()->assertJsonPath('drafting.draft_id', $draftId)->assertJsonPath('drafting.pick_clock_seconds', 120)->assertJsonMissingPath('html');
+    $this->assertDatabaseHas('drafts', ['id' => $draftId, 'pick_clock_seconds' => 120]);
+    $this->get(route('leagues.show', $league->id))->assertInertia(fn (Assert $page) => $page->where('drafting.pick_clock_seconds', 120));
+    Carbon::setTestNow();
+});
+
+it('blocks Vue draft creation outside the current users league assignments', function (): void {
+    $user = ($this->createConnectedUser)();
+    $other = ($this->createConnectedUser)();
+    $league = ($this->createPlatformLeagueAssignment)($other, 'Unassigned Draft League');
+    $this->actingAs($user)->withHeader('X-DIQ-Leagues-Workspace', '1')
+        ->postJson(route('leagues.drafts.store', $league->id), ['mode' => 'manual'])->assertNotFound();
+});
+
+it('blocks Vue draft settings for an ordinary connected team owner', function (): void {
+    $user = ($this->createConnectedUser)();
+    $league = ($this->createPlatformLeagueAssignment)($user, 'Member Draft League');
+    $draft = \App\Models\Draft::create(['platform_league_id' => $league->id, 'source_type' => 'hybrid', 'platform' => 'fantrax', 'external_draft_id' => 'member-draft', 'name' => 'Member Draft', 'status' => 'scheduled']);
+    $this->actingAs($user)->withHeader('X-DIQ-Leagues-Workspace', '1')
+        ->putJson(route('leagues.drafts.settings.update', [$league->id, $draft->id]), ['pick_clock_seconds' => 120])->assertForbidden();
+});
+
+it('rejects another leagues draft even when the requester manages the route league', function (): void {
+    [$user, , , $league, $team] = ($this->createRosterShareFixture)();
+    IntegrationSecret::create(['user_id' => $user->id, 'provider' => 'fantrax', 'secret' => 'test-token', 'status' => 'connected']);
+    $user->platformLeagues()->attach($league->id, ['team_id' => $team->id, 'is_active' => true]);
+    $other = PlatformLeague::create(['platform' => 'fantrax', 'platform_league_id' => 'foreign-vue-league', 'name' => 'Other League', 'sport' => 'hockey']);
+    $draft = \App\Models\Draft::create(['platform_league_id' => $other->id, 'source_type' => 'hybrid', 'platform' => 'fantrax', 'external_draft_id' => 'foreign-draft', 'name' => 'Foreign Draft', 'status' => 'scheduled']);
+    $this->actingAs($user)->withHeader('X-DIQ-Leagues-Workspace', '1')
+        ->putJson(route('leagues.drafts.settings.update', [$league->id, $draft->id]), ['pick_clock_seconds' => 120])->assertNotFound();
 });

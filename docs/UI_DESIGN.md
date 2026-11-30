@@ -2,6 +2,21 @@
 
 This document defines the **authoritative UI design rules** for this repository.
 
+## Leagues workspace
+
+The approved `/leagues` and direct league workspace use
+`docs/designs/leagues-mobile-reference.png` for mobile and
+`docs/designs/leagues-desktop-reference.png` for desktop. Use their dark navy
+surfaces, blue selection glow, compact team rows, dashboard hierarchy and diagonal
+accent. Reuse the actual shared app scoreboard and top/bottom navigation.
+Desktop retains a searchable league sidebar, summary cards and Teams & Standings;
+mobile uses the compact Teams view and a searchable My Leagues drawer. Teams opens
+by default. Keep permissions, league management, drafting, rosters and cap controls
+available within the Vue workspace. Missing provider records, growth, parity and
+activity must display honest unavailable states, never screenshot sample values.
+Draft lists scroll inside the available viewport. Explicit operations use scoped
+feedback; automatic data refresh retains existing content without layout shifts.
+
 ## Silent background updates
 
 Automatic feed refreshes, polling, reconnections, retries and revalidation must

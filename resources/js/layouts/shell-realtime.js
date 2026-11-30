@@ -2,7 +2,7 @@ import Echo from 'laravel-echo';
 import Pusher from 'pusher-js';
 
 /** Keep connection state component-owned without relying on global clients. */
-export function connectShellRealtime({ userId, organizationId, csrf, refresh, notify, gameUpdate = () => {}, connectionState = () => {} }) {
+export function connectShellRealtime({ userId, organizationId, csrf, refresh, notify, gameUpdate = () => {}, connectionState = () => {}, leagueSync = () => {} }) {
     const key = import.meta.env.VITE_REVERB_APP_KEY;
     if (!key) { connectionState(false); return () => {}; }
     const client = new Pusher(key, {
@@ -24,6 +24,7 @@ export function connectShellRealtime({ userId, organizationId, csrf, refresh, no
         .subscribed(() => connectionState(true))
         .error(() => connectionState(false));
     if (userId) echo.private(`user.${userId}`)
+        .listen('.league.sync.status', leagueSync)
         .listen('.discord.connected', refresh)
         .listen('.fantrax.draft.pick', event => {
             window.dispatchEvent(new CustomEvent('fantrax:draft-pick', { detail: event }));

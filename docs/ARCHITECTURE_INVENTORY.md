@@ -1,5 +1,11 @@
 # Architecture Inventory
 
+The leagues landing and direct league routes use the Vue/Inertia Leagues workspace
+inside AppLayout, with responsive reference-led navigation and lazy roster/report
+requests. Legacy community/shared roster consumers retain their existing routes.
+Authority: `docs/architecture/ui/LeaguesHubLayout.yaml` and
+`docs/architecture/ui/InertiaAppShell.yaml`.
+
 The SAT model landing page is Vue/Inertia-owned under the shared application shell.
 Its peer Pregame view monitors the Sep2026 historical pilot through existing
 model-owned records. Scoped area task allocation, health, coverage,

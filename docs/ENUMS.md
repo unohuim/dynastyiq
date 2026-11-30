@@ -1,5 +1,10 @@
 # ENUMS - Canonical Enum Authority
 
+## Vue leagues workspace
+
+- Page-local section keys: `overview`, `draft`, `players`, `teams`, `cap`, `standings`, `activity`. The initial section is `teams`; these are navigation keys, not database lifecycle states.
+- Internal request header `X-DIQ-Leagues-Workspace: 1` selects structured `drafting` responses from existing draft creation/settings endpoints. Callers without this header retain legacy `html`. Authorization and canonical draft identities are unchanged.
+
 ## Pregame workstream goals and tasks
 
 - Workspace progress `replaceable_outdated_repair` is true only for an authored manual area repair in queued/running/pausing/paused/failed state whose source-repair/audit capability is obsolete. Current autonomous maintenance is not obsolete merely because source imports are disabled. This is an action eligibility flag, not a run lifecycle status.
