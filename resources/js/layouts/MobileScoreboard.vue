@@ -23,7 +23,6 @@ const error = ref('');
 const scroller = ref(null);
 const days = computed(() => scoreboardDays(start.value, end.value, games.value));
 const dateLabel = computed(() => slateNavigationLabel(selectedDate.value, clock.value));
-const viewGamesUrl = computed(() => `${props.gamesUrl}?date=${encodeURIComponent(selectedDate.value)}`);
 let disposed = false;
 let manuallyBrowsing = false;
 let request;
@@ -282,7 +281,6 @@ onBeforeUnmount(() => {
                 </label>
                 <button type="button" aria-label="Next scoreboard date" class="flex min-h-9 w-7 shrink-0 items-center justify-center text-xl text-[#C9D5E0] transition-colors duration-150 hover:text-white motion-reduce:transition-none" @click="chooseDate(shiftSlateDate(selectedDate, 1))">›</button>
             </div>
-            <a :href="viewGamesUrl" class="flex min-h-9 items-center gap-1 rounded px-2 text-xs font-semibold text-[#C9D5E0] transition-colors duration-150 hover:text-white focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-sky-400 motion-reduce:transition-none md:order-last md:w-28 md:shrink-0 md:justify-center md:rounded-none md:border-l md:border-[#1F2B37]">Games <span aria-hidden="true" class="text-xl font-normal">›</span></a>
         </div>
             <div ref="scroller" role="region" aria-label="Games by date, scroll horizontally" tabindex="0" :aria-busy="loading" class="relative flex min-h-[82px] w-full min-w-0 overflow-x-auto overscroll-x-contain [overflow-anchor:none] [scrollbar-width:none] [&::-webkit-scrollbar]:hidden md:w-0 md:flex-1" @scroll.passive="onScroll" @touchstart.passive="manuallyBrowsing = true" @wheel.passive="manuallyBrowsing = true" @keydown="manuallyBrowsing = true">
                 <section v-for="day in days" :key="day.date" :data-slate-date="day.date" :aria-label="day.labels.full" class="flex shrink-0">

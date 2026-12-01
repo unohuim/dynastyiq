@@ -225,21 +225,21 @@ describe('Mobile scoreboard lifecycle', () => {
         expect(fetch).toHaveBeenCalledTimes(1);
         expect(document.querySelector('[aria-label="NHL scoreboard"]').classList.contains('md:hidden')).toBe(false);
         expect(document.querySelector('a[href="/games/1"]')).not.toBeNull();
+        expect(document.querySelector('[aria-label="Scoreboard date navigation"] a')).toBeNull();
     });
-    it('places the selected-date Games link above the separate full-width game strip', async () => {
+    it('keeps date navigation above the separate full-width game strip without a Games link', async () => {
         mount(); await settle();
         const controls = document.querySelector('[aria-label="Scoreboard date navigation"]');
         const strip = document.querySelector('[aria-label="Games by date, scroll horizontally"]');
         expect(controls.nextElementSibling).toBe(strip);
         expect(strip.classList.contains('w-full')).toBe(true);
-        expect(controls.querySelector('a').getAttribute('href')).toBe('/games?date=2026-10-21');
-        expect(controls.querySelector('a').textContent).toBe('Games ›');
+        expect(controls.querySelector('a')).toBeNull();
         expect(controls.querySelector('label span').textContent).toBe('Yesterday Oct 21');
         document.querySelector('[aria-label="Next scoreboard date"]').click(); await settle();
-        expect(controls.querySelector('a').getAttribute('href')).toBe('/games?date=2026-10-22');
+        expect(controls.querySelector('a')).toBeNull();
         expect(controls.querySelector('label span').textContent).toBe('Today Oct 22');
     });
-    it('updates the date and Games link when scrolling into future and past days', async () => {
+    it('updates the date controls when scrolling into future and past days', async () => {
         mount(); await settle();
         const strip = document.querySelector('[aria-label="Games by date, scroll horizontally"]');
         const sections = [...strip.querySelectorAll('[data-slate-date]')];
@@ -254,7 +254,7 @@ describe('Mobile scoreboard lifecycle', () => {
             strip.dispatchEvent(new Event('scroll'));
             await vi.advanceTimersByTimeAsync(20); await settle();
             expect(document.querySelector('input[type="date"]').value).toBe(date);
-            expect(document.querySelector('[aria-label="Scoreboard date navigation"] a').getAttribute('href')).toBe(`/games?date=${date}`);
+            expect(document.querySelector('[aria-label="Scoreboard date navigation"] a')).toBeNull();
         }
     });
     it('switches the default date at eleven while the layout stays mounted', async () => {
