@@ -373,6 +373,12 @@ Route::middleware(GlobalFreshInstallGuard::class)->group(function () {
                     ->name('admin.yahoo.players.import');
 
                 // NHL game import orchestration
+                Route::prefix('nhl-game-imports/sources')->name('admin.nhl-game-imports.sources.')
+                    ->controller(\App\Http\Controllers\Admin\NhlSourceHealthController::class)->group(function () {
+                        Route::get('/', 'index')->name('index');
+                        Route::post('/assess', 'assess')->name('assess');
+                        Route::post('/repair', 'repair')->name('repair');
+                    });
                 Route::get('/scheduled-processes/nhl-game-discovery', [\App\Http\Controllers\Admin\ScheduledProcessController::class, 'show'])
                     ->name('admin.scheduled-processes.discovery.show');
                 Route::put('/scheduled-processes/nhl-game-discovery', [\App\Http\Controllers\Admin\ScheduledProcessController::class, 'update'])

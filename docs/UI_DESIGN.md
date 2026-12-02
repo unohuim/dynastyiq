@@ -1,5 +1,21 @@
 # UI_DESIGN.md - Canonical UI Direction & Constraints
 
+Game Imports includes peer Imports and Sources sections inside its existing Vue
+admin shell. Sources is model-independent Tier 1 ingestion health. Keep existing
+import controls in place. The compact graphite source table shows saved coverage
+percentage and numerator/denominator, missing/partial games and dates, separate
+quality pass/fail/unchecked counts, latest game and last-record update. Explain
+that the population is completed stored games, not proof of schedule discovery.
+The season and game-type selectors define the visible scope. Assessment progress
+is distinct from data coverage; retain published figures and their actual date
+while a replacement runs. Failed/stalled checks offer resume; restarting a failed
+checkpoint requires explicit confirmation and retains published data. Bounded
+paginated findings show exact game/source causes, provider availability separately,
+and source-specific confirmed reimport actions. Explain date-wide schedule refresh
+scope before confirmation. Reference gaps identify their real maintenance path.
+Quiet polling retains content, selection and scroll without feed notifications;
+initial/user-action failures use existing inline feedback and shared toast design.
+
 This document defines the **authoritative UI design rules** for this repository.
 
 ## Leagues workspace

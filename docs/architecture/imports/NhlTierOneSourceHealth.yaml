@@ -1,0 +1,44 @@
+name: NHL Tier One Source Health
+type: Model Independent Source Assessment And Recovery
+location:
+  - app/Services/NhlTierOneHealth.php
+  - app/Jobs/AssessNhlTierOneSourcesJob.php
+  - app/Jobs/RepairNhlTierOneSourceJob.php
+  - app/Http/Controllers/Admin/NhlSourceHealthController.php
+  - resources/js/pages/Admin/SourceHealth.vue
+purpose: Make completeness, quality and source-specific recovery of ingested NHL evidence inspectable independently of SAT models and derived processing.
+when_to_use:
+  - Assessing imported game sources and the player or venue references those records require.
+  - Explicitly repairing one displayed imported source through its existing domain service.
+when_not_to_use:
+  - Certifying shot facts, shift units, on-ice summaries, pregame context or prediction accuracy.
+  - Treating provider availability checks or completed import attempts as proof of stored source correctness.
+rules:
+  - Existing provider status and pipeline progress abstractions describe availability and attempts, not a model-independent assessment of saved sources. Reuse them as evidence without overwriting their meaning; the minimal additional surface is a prepared source assessment plus explicitly confirmed recovery.
+  - Retain global super-admin and lifecycle middleware. GET serves prepared evidence and bounded metadata only; it never contacts providers, audits event history, dispatches jobs or repairs records.
+  - Scope assessment to one consecutive NHL season and allowed game type. Freeze completed stored game identities at admission. The denominator cannot prove coverage of undiscovered NHL games; display that limitation. Upcoming and live game ingestion remains under its existing pathways.
+  - Assess imported game schedule/results, official boxscores, active play-by-play, player shifts, referenced canonical player identities and date-effective home arena references. These source groups do not certify all external feeds used elsewhere in the application.
+  - Separate stored completeness from consistency and verification. Required-source absence, structural gaps, invalid arithmetic and absent verification evidence have distinct meanings under ENUMS.md. Keep zero official totals legitimate and never replace unknown proof with a pass. Never require a rigid twelve-forward/six-defense actual roster.
+  - PBP checks use active event identity, canonical shootout/SOG semantics and the accepted provider-snapshot reconciliation checkpoint. Pending corrections, removal candidates and recorded errors stay visible. Missing accepted-snapshot proof is unchecked rather than proof of absent events. Reconcile snapshot event identities when that manifest exists; withdrawn events are excluded.
+  - Boxscore checks reconcile both teams, active goalies, official skater totals and goalie save arithmetic. Shift checks use valid intervals and expected positive-TOI participants. Identity checks use canonical NHL identifiers without changing players or historical team membership. Arena checks honor effective date and valid coordinates. Old provider failures remain separate from usable saved records.
+  - Assess at most ten games per delivery on games-processing, with a bounded season selection and resumable checkpoint in shared database cache. Stable published scope keys retain the previous assessment through replacement or failure. Publish only a fully assessed replacement; expose progress separately. Unknown dates or counts never become zero automatically.
+  - Coalesce fresh active admissions. Stale or failed work may explicitly resume its committed cursor. A confirmed fresh assessment may replace only an abandoned or failed checkpoint, preserving the published summary. Matching immutable identities and scope locks prevent late deliveries from replacing another assessment. Assessment failure remains terminal until explicit admission resumes it.
+  - Show paginated game findings, exact source, evidence, per-game check time, last full assessment, record-update times and distinct missing/partial dates. Aggregate counts retain the full selected population. Poll quietly, retaining old content and filters on background failure, and cancel late browser requests.
+  - Repair admission requires explicit confirmation and matching published assessment, game and source findings. Only schedule/results, PBP, boxscore and shifts have importer actions. Unhealthy reference data links to its actual maintenance workflow rather than pretending a game reimport can repair canonical identities or arena coordinates.
+  - Coalesce per-game repairs and check existing active canonical stages. Repair deliveries use the same shared game-import exclusion key as canonical and live jobs and recheck game eligibility and active stage ownership before importing. Do not relocate, cancel or rewrite existing import work.
+  - Repairs invoke the selected existing domain importer, not a new Full orchestration or rebuilt downstream pipeline. Preserve all existing importer reconciliation and side effects, including accepted PBP correction processing and its existing shot-fact work; Tier One assessment itself never reads or rates those derived outputs. Schedule repair explicitly refreshes date-wide schedule metadata and must disclose that scope.
+  - Recheck committed source evidence after repair and update the prepared game finding and aggregate counts atomically with any already-scanned checkpoint row. Keep the last full-assessment time distinct from that individual recheck. Failure retains published evidence and an actionable status; a completed import does not automatically clear remaining quality findings.
+  - Reuse the shared database cache without new statistical tables, model associations, dependencies, provider-status vocabulary changes or worker provisioning. Queue routing, cache lifecycle states and response keys belong in ENUMS.md; presentation belongs in UI_DESIGN.md.
+public_interface:
+  - GET /admin/nhl-game-imports/sources
+  - POST /admin/nhl-game-imports/sources/assess
+  - POST /admin/nhl-game-imports/sources/repair
+  - NhlTierOneHealth.begin
+  - NhlTierOneHealth.advance
+  - NhlTierOneHealth.payload
+  - NhlTierOneHealth.repair
+example_usage: |
+  A super admin opens Game Imports, selects Sources and assesses one season.
+  PBP may be present but unchecked because older imports lack a snapshot manifest.
+  Confirming a specific PBP reimport uses the existing importer and rechecks that
+  game without starting a Full season run or altering SAT model definitions.

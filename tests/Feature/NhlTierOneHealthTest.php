@@ -1,0 +1,441 @@
+<?php
+
+declare(strict_types=1);
+
+use App\Jobs\AssessNhlTierOneSourcesJob;
+use App\Jobs\RepairNhlTierOneSourceJob;
+use App\Models\Player;
+use App\Models\Role;
+use App\Models\User;
+use App\Services\ImportNhlBoxscore;
+use App\Services\NhlTierOneHealth;
+use Illuminate\Contracts\Cache\Repository;
+use Illuminate\Support\Facades\Bus;
+use Illuminate\Support\Facades\Cache;
+use Illuminate\Support\Facades\DB;
+use Illuminate\Support\Facades\Http;
+
+beforeEach(function (): void {
+    $this->travelTo(\Carbon\CarbonImmutable::parse('2026-12-02T12:00:00Z'));
+    Http::preventStrayRequests();
+    Bus::fake();
+    $uuidSequence = 0;
+    \Illuminate\Support\Str::createUuidsUsing(function () use (&$uuidSequence) {
+        return \Ramsey\Uuid\Uuid::fromString(sprintf('11111111-1111-4111-8111-%012d', ++$uuidSequence));
+    });
+    $this->mock(\App\Services\PlatformState::class)->shouldReceive('seeded')->andReturn(true);
+    config(['cache.default' => 'array']);
+    Cache::store('array')->flush();
+    $this->health = new class extends NhlTierOneHealth
+    {
+        public function cache(): Repository
+        {
+            return Cache::store('array');
+        }
+    };
+    $this->app->instance(NhlTierOneHealth::class, $this->health);
+    $this->admin = User::factory()->create();
+    $role = Role::firstOrCreate(['slug' => 'super-admin'], ['name' => 'Super Admin', 'level' => 99]);
+    $this->admin->roles()->attach($role->id, ['organization_id' => null]);
+    $this->base = '/admin/nhl-game-imports/sources';
+    $this->scope = ['season' => '20262027', 'game_type' => 2];
+    $this->game = function (int $id = 2026020001, string $date = '2026-12-01'): void {
+        DB::table('nhl_games')->insert(['nhl_game_id' => $id, 'season_id' => '20262027', 'game_type' => 2,
+            'game_date' => $date, 'game_dow' => 'Tue', 'game_month' => 'Dec', 'start_time_utc' => $date.' 23:00:00',
+            'game_state' => 'FINAL', 'home_team_id' => 1, 'away_team_id' => 2, 'home_team_abbrev' => 'BOS', 'away_team_abbrev' => 'TOR',
+            'home_team_score' => 0, 'away_team_score' => 0, 'home_team_sog' => 0, 'away_team_sog' => 0,
+            'created_at' => now(), 'updated_at' => now()]);
+    };
+    $this->ready = function (): void {
+        ($this->game)();
+        foreach ([101 => [1, 'C'], 102 => [1, 'G'], 201 => [2, 'C'], 202 => [2, 'G']] as $id => [$team, $position]) {
+            Player::withoutEvents(fn () => Player::create(['nhl_id' => $id, 'first_name' => 'Test', 'last_name' => 'Player'.$id,
+                'nhl_team_id' => $team, 'is_goalie' => $position === 'G']));
+            DB::table('nhl_boxscores')->insert(['nhl_game_id' => 2026020001, 'nhl_team_id' => $team,
+                'nhl_player_id' => $id, 'position' => $position, 'toi_seconds' => 10, 'updated_at' => now()]);
+            DB::table('nhl_shifts')->insert(['nhl_game_id' => 2026020001, 'nhl_player_id' => $id,
+                'shift_number' => 1, 'period' => 1, 'start_time' => '00:00', 'end_time' => '00:10',
+                'shift_start_seconds' => 0, 'shift_end_seconds' => 10, 'team_abbrev' => 'T'.$team,
+                'team_name' => 'Team', 'first_name' => 'Test', 'last_name' => 'Player', 'updated_at' => now()]);
+        }
+        DB::table('play_by_plays')->insert(['nhl_game_id' => 2026020001, 'nhl_event_id' => '1',
+            'period' => 3, 'period_type' => 'REG', 'type_desc_key' => 'game-end', 'updated_at' => now()]);
+        DB::table('nhl_pbp_processing_states')->insert(['nhl_game_id' => 2026020001,
+            'pending_version' => 1, 'processed_version' => 1, 'pending_payload' => json_encode(['plays' => [['eventId' => 1]],
+                'rosterSpots' => [['playerId' => 101, 'teamId' => 1], ['playerId' => 102, 'teamId' => 1],
+                    ['playerId' => 201, 'teamId' => 2], ['playerId' => 202, 'teamId' => 2]]])]);
+        DB::table('nhl_arena_locations')->insert(['nhl_team_id' => 1, 'venue_name' => 'Arena',
+            'latitude' => 45, 'longitude' => -75, 'effective_from' => '2022-01-01', 'updated_at' => now()]);
+    };
+    $this->assess = function (): array {
+        $response = $this->actingAs($this->admin)->postJson($this->base.'/assess', $this->scope)->assertAccepted();
+        $id = $response->json('assessment.id');
+        for ($page = 0; $page < 10; $page++) {
+            if ($this->health->advance('20262027', 2, $id)) {
+                return $this->health->payload('20262027', 2, null, 'all', 1);
+            }
+        }
+        throw new RuntimeException('Fixture assessment exceeded its bounded population.');
+    };
+    $this->get = fn (array $extra = []) => $this->actingAs($this->admin)->getJson($this->base.'?'.http_build_query([...$this->scope, ...$extra]));
+    $this->finding = function (string $source = 'boxscore'): array {
+        ($this->ready)();
+        DB::table('nhl_boxscores')->where('nhl_team_id', 2)->delete();
+        $assessment = ($this->assess)();
+
+        return [...$this->scope, 'assessment_id' => $assessment['assessment_id'], 'game_id' => 2026020001,
+            'source' => $source, 'confirmed' => true];
+    };
+});
+
+afterEach(function (): void {
+    Http::assertNothingSent();
+    DB::disableQueryLog();
+    DB::flushQueryLog();
+    \Illuminate\Support\Str::createUuidsNormally();
+    $this->travelBack();
+});
+
+it('blocks guests from each source health endpoint', function (string $method, string $suffix): void {
+    $this->json($method, $this->base.$suffix, $this->scope)->assertUnauthorized();
+})->with([['GET', ''], ['POST', '/assess'], ['POST', '/repair']]);
+
+it('blocks ordinary members from each source health endpoint', function (string $method, string $suffix): void {
+    $this->actingAs(User::factory()->create())->json($method, $this->base.$suffix, $this->scope)->assertForbidden();
+})->with([['GET', ''], ['POST', '/assess'], ['POST', '/repair']]);
+
+it('serves cold health without scanning sources or starting work', function (): void {
+    DB::enableQueryLog();
+    ($this->get)()->assertOk()->assertJsonPath('summary', null)->assertJsonPath('assessment_id', null);
+    expect(collect(DB::getQueryLog())->pluck('query')->implode(' '))->not->toContain('play_by_plays', 'nhl_boxscores', 'nhl_shifts');
+    Bus::assertNothingDispatched();
+});
+
+it('rejects invalid or nonconsecutive season and game type scope', function (array $scope): void {
+    $this->actingAs($this->admin)->postJson($this->base.'/assess', $scope)->assertUnprocessable();
+    Bus::assertNothingDispatched();
+})->with([[['season' => '20262028', 'game_type' => 2]], [['season' => 'all', 'game_type' => 2]],
+    [['season' => '20262027', 'game_type' => 9]], [['season' => '20262027']]]);
+
+it('publishes all six source categories through action checkpoint and HTTP read', function (): void {
+    ($this->ready)();
+    $published = ($this->assess)();
+    expect(Cache::get($this->health->key('20262027', 2).':state')['status'])->toBe('completed');
+    ($this->get)(['filter' => 'all'])->assertJsonPath('summary.total', 1)
+        ->assertJsonPath('summary.complete_games', 1)->assertJsonPath('summary.sources.pbp.pass', 1)
+        ->assertJsonPath('summary.sources.boxscore.complete', 1)->assertJsonPath('summary.sources.arenas.pass', 1)
+        ->assertJsonPath('assessment_id', $published['assessment_id']);
+    Bus::assertDispatched(AssessNhlTierOneSourcesJob::class);
+});
+
+it('coalesces duplicate active assessment requests', function (): void {
+    ($this->game)();
+    $first = $this->actingAs($this->admin)->postJson($this->base.'/assess', $this->scope)->assertAccepted();
+    $this->actingAs($this->admin)->postJson($this->base.'/assess', $this->scope)->assertJsonPath('assessment.id', $first->json('assessment.id'));
+    Bus::assertDispatchedTimes(AssessNhlTierOneSourcesJob::class, 1);
+});
+
+it('keeps an old published summary visible during a new assessment', function (): void {
+    ($this->ready)();
+    $prior = ($this->assess)();
+    $this->actingAs($this->admin)->postJson($this->base.'/assess', $this->scope)->assertAccepted();
+    ($this->get)()->assertJsonPath('assessment_id', $prior['assessment_id'])->assertJsonPath('summary.total', 1)
+        ->assertJsonPath('assessment.status', 'queued');
+});
+
+it('bounds each assessment delivery to ten games and publishes only on completion', function (): void {
+    for ($index = 1; $index <= 11; $index++) {
+        ($this->game)(2026020000 + $index);
+    }
+    $state = $this->health->begin('20262027', 2);
+    expect($this->health->advance('20262027', 2, $state['id']))->toBeFalse();
+    ($this->get)()->assertJsonPath('summary', null)->assertJsonPath('assessment.processed', 10);
+    expect($this->health->advance('20262027', 2, $state['id']))->toBeTrue();
+    ($this->get)()->assertJsonPath('summary.total', 11);
+});
+
+it('resumes a failed assessment from its committed cursor', function (): void {
+    for ($index = 1; $index <= 11; $index++) {
+        ($this->game)(2026020000 + $index);
+    }
+    $state = $this->health->begin('20262027', 2);
+    $this->health->advance('20262027', 2, $state['id']);
+    $this->health->failed('20262027', 2, $state['id']);
+    expect($this->health->begin('20262027', 2)['processed'])->toBe(10);
+    $this->health->advance('20262027', 2, $state['id']);
+    ($this->get)()->assertJsonPath('summary.total', 11)->assertJsonPath('assessment.status', 'completed');
+});
+
+it('labels an abandoned assessment as stalled rather than actively progressing', function (): void {
+    $this->health->begin('20262027', 2);
+    $this->travel(6)->minutes();
+    ($this->get)()->assertJsonPath('assessment.stalled', true);
+});
+
+it('requires explicit restart to replace a failed selection and retains published figures', function (): void {
+    ($this->ready)();
+    $prior = ($this->assess)();
+    $pending = $this->health->begin('20262027', 2);
+    $this->health->failed('20262027', 2, $pending['id']);
+    $response = $this->actingAs($this->admin)->postJson($this->base.'/assess', [...$this->scope, 'restart' => true])->assertAccepted();
+    expect($response->json('assessment.id'))->not->toBe($pending['id']);
+    ($this->get)()->assertJsonPath('assessment_id', $prior['assessment_id']);
+});
+
+it('refuses restart while an assessment is freshly active', function (): void {
+    $this->health->begin('20262027', 2);
+    $this->actingAs($this->admin)->postJson($this->base.'/assess', [...$this->scope, 'restart' => true])->assertConflict();
+    Bus::assertDispatchedTimes(AssessNhlTierOneSourcesJob::class, 1);
+});
+
+it('does not continue failed assessment deliveries until explicitly resumed', function (): void {
+    ($this->game)();
+    $state = $this->health->begin('20262027', 2);
+    $this->health->failed('20262027', 2, $state['id']);
+    expect($this->health->advance('20262027', 2, $state['id']))->toBeTrue();
+    ($this->get)()->assertJsonPath('summary', null)->assertJsonPath('assessment.status', 'failed');
+});
+
+it('ignores late deliveries from a replaced assessment identity', function (): void {
+    ($this->ready)();
+    ($this->assess)();
+    $latest = $this->health->begin('20262027', 2);
+    expect($this->health->advance('20262027', 2, 'old-id'))->toBeTrue();
+    ($this->get)()->assertJsonPath('assessment.id', $latest['id'])->assertJsonPath('assessment.processed', 0);
+});
+
+it('assesses only completed games in the selected season and game type', function (): void {
+    ($this->game)();
+    ($this->game)(2026020002);
+    ($this->game)(2026020003);
+    DB::table('nhl_games')->where('nhl_game_id', 2026020002)->update(['game_state' => 'LIVE']);
+    DB::table('nhl_games')->where('nhl_game_id', 2026020003)->update(['game_type' => 3]);
+    ($this->assess)();
+    ($this->get)()->assertJsonPath('summary.total', 1);
+});
+
+it('does not manufacture percentages for an empty selection', function (): void {
+    ($this->assess)();
+    ($this->get)()->assertJsonPath('summary.total', 0)->assertJsonPath('summary.sources.pbp.coverage_pct', null);
+});
+
+it('classifies absent source records as missing with unchecked quality', function (): void {
+    ($this->game)();
+    ($this->assess)();
+    ($this->get)()->assertJsonPath('summary.sources.pbp.missing', 1)->assertJsonPath('summary.sources.pbp.unchecked', 1)
+        ->assertJsonPath('summary.sources.boxscore.missing', 1)->assertJsonPath('summary.sources.shifts.missing', 1);
+});
+
+it('keeps saved PBP coverage distinct from unavailable snapshot verification', function (): void {
+    ($this->ready)();
+    DB::table('nhl_pbp_processing_states')->delete();
+    ($this->assess)();
+    ($this->get)()->assertJsonPath('summary.sources.pbp.complete', 1)->assertJsonPath('summary.sources.pbp.unchecked', 1);
+});
+
+it('keeps boxscore verification unchecked when an accepted participant manifest is unavailable', function (): void {
+    ($this->ready)();
+    DB::table('nhl_pbp_processing_states')->update(['pending_payload' => json_encode(['plays' => [['eventId' => 1]]])]);
+    ($this->assess)();
+    ($this->get)()->assertJsonPath('summary.sources.boxscore.complete', 1)->assertJsonPath('summary.sources.boxscore.unchecked', 1);
+});
+
+it('detects a missing zero-stat participant through the accepted roster manifest', function (): void {
+    ($this->ready)();
+    DB::table('nhl_boxscores')->where('nhl_player_id', 101)->delete();
+    ($this->assess)();
+    ($this->get)()->assertJsonPath('summary.sources.boxscore.partial', 1)->assertJsonPath('summary.sources.boxscore.fail', 1);
+});
+
+it('flags unresolved PBP revisions independently from source presence', function (): void {
+    ($this->ready)();
+    DB::table('nhl_pbp_processing_states')->update(['pending_version' => 2]);
+    ($this->assess)();
+    ($this->get)()->assertJsonPath('summary.sources.pbp.complete', 1)->assertJsonPath('summary.sources.pbp.fail', 1);
+});
+
+it('detects missing events against the accepted snapshot manifest', function (): void {
+    ($this->ready)();
+    DB::table('nhl_pbp_processing_states')->update(['pending_payload' => json_encode(['plays' => [['eventId' => 1], ['eventId' => 2]]])]);
+    ($this->assess)();
+    ($this->get)()->assertJsonPath('summary.sources.pbp.partial', 1)->assertJsonPath('summary.sources.pbp.fail', 1);
+});
+
+it('handles the shootout scoreboard credit without inventing a skater goal', function (): void {
+    ($this->ready)();
+    DB::table('nhl_games')->update(['home_team_score' => 1, 'period_type' => 'SO']);
+    ($this->assess)();
+    ($this->get)(['filter' => 'all'])->assertJsonPath('summary.sources.pbp.pass', 1)->assertJsonPath('summary.sources.boxscore.pass', 1);
+});
+
+it('excludes withdrawn events from active source reconciliation', function (): void {
+    ($this->ready)();
+    DB::table('play_by_plays')->insert(['nhl_game_id' => 2026020001, 'nhl_event_id' => '2', 'period' => 1,
+        'type_desc_key' => 'goal', 'withdrawn_at' => now()]);
+    ($this->assess)();
+    ($this->get)(['filter' => 'all'])->assertJsonPath('games.0.sources.pbp.records', 1)->assertJsonPath('summary.sources.pbp.pass', 1);
+});
+
+it('detects incomplete official participants without requiring a rigid twelve-six roster', function (): void {
+    $request = ($this->finding)();
+    ($this->get)()->assertJsonPath('summary.sources.boxscore.partial', 1);
+    expect($request['game_id'])->toBe(2026020001);
+});
+
+it('detects invalid goalie save arithmetic while retaining record coverage', function (): void {
+    ($this->ready)();
+    DB::table('nhl_boxscores')->where('nhl_player_id', 102)->update(['saves' => 1]);
+    ($this->assess)();
+    ($this->get)()->assertJsonPath('summary.sources.boxscore.complete', 1)->assertJsonPath('summary.sources.boxscore.fail', 1);
+});
+
+it('identifies players with official time but no usable shift interval', function (): void {
+    ($this->ready)();
+    DB::table('nhl_shifts')->where('nhl_player_id', 101)->delete();
+    ($this->assess)();
+    ($this->get)()->assertJsonPath('summary.sources.shifts.partial', 1)->assertJsonPath('summary.sources.shifts.fail', 1);
+});
+
+it('rejects nonpositive imported shift intervals', function (): void {
+    ($this->ready)();
+    DB::table('nhl_shifts')->where('nhl_player_id', 101)->update(['shift_end_seconds' => 0]);
+    ($this->assess)();
+    ($this->get)()->assertJsonPath('summary.sources.shifts.partial', 1);
+});
+
+it('reports unresolved canonical player identities without changing their team or identity', function (): void {
+    ($this->ready)();
+    DB::table('nhl_boxscores')->where('nhl_player_id', 101)->update(['nhl_player_id' => 999]);
+    ($this->assess)();
+    ($this->get)()->assertJsonPath('summary.sources.players.partial', 1);
+    expect(Player::where('nhl_id', 999)->exists())->toBeFalse();
+});
+
+it('uses historical arena effective dates rather than the latest arena unconditionally', function (): void {
+    ($this->ready)();
+    DB::table('nhl_arena_locations')->update(['effective_from' => '2027-01-01']);
+    ($this->assess)();
+    ($this->get)()->assertJsonPath('summary.sources.arenas.missing', 1);
+});
+
+it('reports missing schedule metadata as partial coverage', function (): void {
+    ($this->ready)();
+    DB::table('nhl_games')->update(['start_time_utc' => null]);
+    ($this->assess)();
+    ($this->get)()->assertJsonPath('summary.sources.schedule.partial', 1);
+});
+
+it('keeps a past provider outage separate from usable saved source records', function (): void {
+    ($this->ready)();
+    DB::table('nhl_game_source_statuses')->insert(['nhl_game_id' => 2026020001, 'source' => 'shifts', 'status' => 'unavailable',
+        'url' => 'https://example.test/shifts', 'reason' => 'request_failed', 'checked_at' => now()->subDay()]);
+    ($this->assess)();
+    ($this->get)(['filter' => 'all'])->assertJsonPath('summary.sources.shifts.pass', 1)
+        ->assertJsonPath('games.0.sources.shifts.provider.status', 'unavailable');
+});
+
+it('counts missing dates distinctly rather than summing games', function (): void {
+    ($this->game)();
+    ($this->game)(2026020002);
+    ($this->assess)();
+    ($this->get)()->assertJsonPath('summary.sources.pbp.missing', 2)->assertJsonPath('summary.sources.pbp.missing_days', 1);
+});
+
+it('filters findings by the selected source and issue class', function (): void {
+    ($this->ready)();
+    DB::table('nhl_shifts')->delete();
+    ($this->assess)();
+    ($this->get)(['source' => 'shifts', 'filter' => 'missing'])->assertJsonCount(1, 'games')->assertJsonCount(1, 'games.0.sources');
+    ($this->get)(['source' => 'pbp', 'filter' => 'quality'])->assertJsonCount(0, 'games');
+});
+
+it('paginates findings without truncating total source counts', function (): void {
+    for ($index = 1; $index <= 21; $index++) {
+        ($this->game)(2026020000 + $index);
+    }
+    ($this->assess)();
+    ($this->get)(['page' => 2])->assertJsonCount(1, 'games')->assertJsonPath('total', 21)->assertJsonPath('summary.total', 21);
+});
+
+it('queues an explicitly confirmed source repair and exposes its stored status via HTTP', function (): void {
+    $input = ($this->finding)();
+    $response = $this->actingAs($this->admin)->postJson($this->base.'/repair', $input)->assertAccepted();
+    expect(Cache::get('nhl-tier-one-repair:2026020001')['source'])->toBe('boxscore');
+    ($this->get)()->assertJsonPath('games.0.repair.id', $response->json('repair.id'))->assertJsonPath('games.0.repair.status', 'queued');
+    Bus::assertDispatched(RepairNhlTierOneSourceJob::class, fn ($job): bool => $job->gameId === 2026020001 && $job->source === 'boxscore');
+});
+
+it('requires explicit source repair confirmation', function (): void {
+    $input = ($this->finding)();
+    $this->actingAs($this->admin)->postJson($this->base.'/repair', [...$input, 'confirmed' => false])->assertUnprocessable();
+    Bus::assertNotDispatched(RepairNhlTierOneSourceJob::class);
+});
+
+it('rejects stale assessment identities and unrelated games', function (array $changes, int $status): void {
+    $input = ($this->finding)();
+    $this->actingAs($this->admin)->postJson($this->base.'/repair', [...$input, ...$changes])->assertStatus($status);
+    Bus::assertNotDispatched(RepairNhlTierOneSourceJob::class);
+})->with([[['assessment_id' => '00000000-0000-4000-8000-000000000001'], 409], [['game_id' => 2026029999], 422], [['source' => 'players'], 422]]);
+
+it('coalesces repeated repairs for the same game', function (): void {
+    $input = ($this->finding)();
+    $first = $this->actingAs($this->admin)->postJson($this->base.'/repair', $input)->assertAccepted();
+    $this->actingAs($this->admin)->postJson($this->base.'/repair', $input)->assertJsonPath('repair.id', $first->json('repair.id'));
+    Bus::assertDispatchedTimes(RepairNhlTierOneSourceJob::class, 1);
+});
+
+it('prevents source repair admission during an active canonical import stage', function (): void {
+    $input = ($this->finding)();
+    DB::table('nhl_import_progress')->insert(['season_id' => '20262027', 'game_date' => '2026-12-01',
+        'game_id' => '2026020001', 'game_type' => 2, 'import_type' => 'boxscore', 'status' => 'running']);
+    $this->actingAs($this->admin)->postJson($this->base.'/repair', $input)->assertConflict();
+    Bus::assertNotDispatched(RepairNhlTierOneSourceJob::class);
+});
+
+it('marks quality provisional while canonical source writes are active', function (): void {
+    ($this->ready)();
+    DB::table('nhl_import_progress')->insert(['season_id' => '20262027', 'game_date' => '2026-12-01',
+        'game_id' => '2026020001', 'game_type' => 2, 'import_type' => 'boxscore', 'status' => 'running']);
+    ($this->assess)();
+    ($this->get)(['filter' => 'all'])->assertJsonPath('games.0.importing', true)
+        ->assertJsonPath('summary.sources.boxscore.unchecked', 1);
+});
+
+it('rechecks a repaired source without scheduling a Full run or touching other sources', function (): void {
+    $input = ($this->finding)();
+    $response = $this->actingAs($this->admin)->postJson($this->base.'/repair', $input)->assertAccepted();
+    $this->mock(ImportNhlBoxscore::class)->shouldReceive('import')->once()->with(2026020001)->andReturnUsing(function (): int {
+        foreach ([201 => 'C', 202 => 'G'] as $id => $position) {
+            DB::table('nhl_boxscores')->insert(['nhl_game_id' => 2026020001, 'nhl_team_id' => 2,
+                'nhl_player_id' => $id, 'position' => $position, 'toi_seconds' => 10]);
+        }
+
+        return 2;
+    });
+    $this->health->performRepair('20262027', 2, 2026020001, 'boxscore', $response->json('repair.id'));
+    ($this->get)(['filter' => 'all'])->assertJsonPath('summary.sources.boxscore.pass', 1)
+        ->assertJsonPath('games.0.repair.status', 'completed');
+    Bus::assertNotDispatched(\App\Jobs\NhlDiscoveryJob::class);
+});
+
+it('preserves assessed data when a repair fails', function (): void {
+    $input = ($this->finding)();
+    $response = $this->actingAs($this->admin)->postJson($this->base.'/repair', $input)->assertAccepted();
+    $this->health->repairFailed(2026020001, $response->json('repair.id'));
+    ($this->get)()->assertJsonPath('summary.sources.boxscore.partial', 1)->assertJsonPath('games.0.repair.status', 'failed');
+});
+
+it('retains ingestion queue routing and shared game exclusion for repairs', function (): void {
+    $scan = new AssessNhlTierOneSourcesJob('20262027', 2, 'assessment');
+    $repair = new RepairNhlTierOneSourceJob('20262027', 2, 2026020001, 'boxscore', 'repair');
+    expect($scan->queue)->toBe('games-processing')->and($repair->queue)->toBe('games-processing');
+    expect($repair->middleware()[0]->key)->toBe('nhl-game-import:2026020001');
+});
+
+it('never reads shot facts on-ice summaries or pregame data to assess Tier 1', function (): void {
+    ($this->ready)();
+    DB::enableQueryLog();
+    ($this->assess)();
+    expect(collect(DB::getQueryLog())->pluck('query')->implode(' '))
+        ->not->toContain('shot_attempts_facts', 'strength_summaries', 'pregame_context', 'unit_shifts');
+});

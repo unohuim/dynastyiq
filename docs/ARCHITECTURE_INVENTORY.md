@@ -1,5 +1,13 @@
 # Architecture Inventory
 
+Game Imports now has a Vue Sources section for model-independent Tier 1 health.
+It assesses stored game schedule/results, PBP, boxscores, shifts, player identities
+and effective arena references in bounded background pages. Stable prepared
+summaries separate source coverage, quality failures and unchecked proof, retain
+previous figures and expose scoped confirmed recovery. Existing importer behavior
+is preserved; no derived-fact, pregame or prediction readiness is certified.
+Authority: `imports/NhlTierOneSourceHealth.yaml`.
+
 Pregame health reports four independent layers: imported sources, recorded historical
 inputs, calculated values, and stored snapshot/metric rows. Stored rows supply the
 headline percentage; unknown participant/reference proof remains explicit. Bounded

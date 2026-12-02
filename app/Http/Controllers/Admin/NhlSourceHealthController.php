@@ -1,0 +1,59 @@
+<?php
+
+declare(strict_types=1);
+
+namespace App\Http\Controllers\Admin;
+
+use App\Http\Controllers\Controller;
+use App\Services\NhlTierOneHealth;
+use Illuminate\Http\JsonResponse;
+use Illuminate\Http\Request;
+use Illuminate\Validation\Rule;
+
+/** Super-admin Tier 1 inspection and explicitly confirmed source repair. */
+class NhlSourceHealthController extends Controller
+{
+    /** Serve published evidence only, without auditing sources in the HTTP request. */
+    public function index(Request $request, NhlTierOneHealth $health): JsonResponse
+    {
+        $input = $request->validate([...$this->scopeRules(),
+            'source' => ['nullable', Rule::in(NhlTierOneHealth::SOURCES)],
+            'filter' => ['sometimes', Rule::in(['all', 'issues', 'missing', 'partial', 'quality', 'unchecked'])],
+            'page' => ['sometimes', 'integer', 'min:1']]);
+
+        return response()->json($health->payload($input['season'], (int) $input['game_type'],
+            $input['source'] ?? null, $input['filter'] ?? 'issues', (int) ($input['page'] ?? 1)));
+    }
+
+    /** Start or resume the selected assessment; this does not import any source. */
+    public function assess(Request $request, NhlTierOneHealth $health): JsonResponse
+    {
+        $input = $request->validate([...$this->scopeRules(), 'restart' => ['sometimes', 'boolean']]);
+
+        return response()->json(['message' => 'Source assessment queued. Existing figures remain visible.',
+            'assessment' => $health->begin($input['season'], (int) $input['game_type'], (bool) ($input['restart'] ?? false))], 202);
+    }
+
+    /** Require both explicit confirmation and matching published game/source evidence. */
+    public function repair(Request $request, NhlTierOneHealth $health): JsonResponse
+    {
+        $input = $request->validate([...$this->scopeRules(), 'assessment_id' => ['required', 'uuid'],
+            'game_id' => ['required', 'integer', 'min:1'], 'source' => ['required', Rule::in(NhlTierOneHealth::REPAIRABLE)],
+            'confirmed' => ['required', 'accepted']]);
+
+        return response()->json(['message' => 'Source repair queued. Its result will be rechecked here.',
+            'repair' => $health->repair($input['season'], (int) $input['game_type'], $input['assessment_id'],
+                (int) $input['game_id'], $input['source'])], 202);
+    }
+
+    /** A season and game type define a bounded, model-independent inventory. */
+    private function scopeRules(): array
+    {
+        return ['season' => ['bail', 'required', 'string', 'regex:/^20\d{2}20\d{2}$/', function (string $attribute, string $value, \Closure $fail): void {
+            if ((int) substr($value, 4) !== (int) substr($value, 0, 4) + 1) {
+                $fail('Choose a consecutive NHL season, such as 20262027.');
+            }
+        }],
+            'game_type' => ['required', 'integer', Rule::in([1, 2, 3])]];
+    }
+}

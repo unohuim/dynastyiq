@@ -1,10 +1,11 @@
 <script>
 import adminHub from '../../admin/admin-hub';
 import GamePredictions from './GamePredictions.vue';
+import SourceHealth from './SourceHealth.vue';
 
 export default {
     name: 'AdminDashboard',
-    components: { GamePredictions },
+    components: { GamePredictions, SourceHealth },
     props: {
         imports: { type: Array, default: () => [] },
         users: { type: Array, default: () => [] },
@@ -15,14 +16,14 @@ export default {
         urls: { type: Object, required: true },
     },
     data() {
-        return adminHub({
+        return { gameImportSection: 'imports', ...adminHub({
             imports: this.imports,
             users: this.users,
             activity: this.activity,
             hasPlayers: this.hasPlayers,
             hasFantrax: this.hasFantraxPlayers,
             ...this.urls,
-        });
+        }) };
     },
     computed: {
         schedulePreparation() {
@@ -664,6 +665,9 @@ export default {
             <GamePredictions v-if="activeTab === 'game-predictions'" :url="urls.gamePredictionsUrl" :today="predictionDate" />
 
             <div v-show="activeTab === 'game-imports'" >
+                <nav aria-label="Game import sections" class="mb-3 flex gap-4 border-b border-gray-300 text-sm"><button type="button" class="border-b-2 px-1 py-2 transition-colors duration-150 focus-visible:ring-2 focus-visible:ring-indigo-500 motion-reduce:transition-none" :class="gameImportSection === 'imports' ? 'border-indigo-600 text-indigo-700' : 'border-transparent text-gray-600'" :aria-current="gameImportSection === 'imports' ? 'page' : undefined" @click="gameImportSection = 'imports'">Imports</button><button type="button" class="border-b-2 px-1 py-2 transition-colors duration-150 focus-visible:ring-2 focus-visible:ring-indigo-500 motion-reduce:transition-none" :class="gameImportSection === 'sources' ? 'border-indigo-600 text-indigo-700' : 'border-transparent text-gray-600'" :aria-current="gameImportSection === 'sources' ? 'page' : undefined" @click="gameImportSection = 'sources'">Sources</button></nav>
+                <SourceHealth v-if="activeTab === 'game-imports' && gameImportSection === 'sources'" />
+                <div v-show="gameImportSection === 'imports'">
                 <section v-if="schedulePreparation" aria-label="Prepare NHL Schedule" class="mb-4 border-y border-gray-200 bg-white px-4 py-4">
                     <div class="flex flex-wrap items-center justify-between gap-3">
                         <div><h3 class="text-sm font-semibold text-gray-900">Prepare NHL Schedule</h3><p class="mt-1 text-xs text-gray-600">Build weekly views and remaining-season Off Nights totals. Last run: {{ formatLastRun(schedulePreparation.key) }}</p></div>
@@ -1401,6 +1405,7 @@ export default {
                     </div>
                 </div>
 
+                </div>
                 <div v-if="gameImports.drawerOpen" class="fixed inset-0 z-50 overflow-hidden" role="dialog" aria-modal="true" aria-labelledby="game-import-drawer-title">
                     <div class="absolute inset-0 bg-gray-900/50" @click="closeGameImportDrawer()"></div>
                     <div class="absolute inset-y-0 right-0 flex w-full max-w-lg bg-white shadow-xl">
