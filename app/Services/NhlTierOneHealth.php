@@ -119,12 +119,13 @@ class NhlTierOneHealth
     }
 
     /** Serve prepared values and bounded details; GET never initiates assessment or imports. */
-    public function payload(string $season, int $type, ?string $source, string $filter, int $page): array
+    public function payload(string $season, int $type, ?string $source, string $filter, int $page, ?array $gameIds = null): array
     {
         $key = $this->key($season, $type);
         $saved = $this->cache()->get($key);
         $state = $this->publicState($this->cache()->get($key.':state', []));
-        $rows = collect($saved['rows'] ?? [])->filter(function ($game) use ($source, $filter): bool {
+        $scopeRows = $gameIds === null ? ($saved['rows'] ?? []) : array_intersect_key($saved['rows'] ?? [], array_flip($gameIds));
+        $rows = collect($scopeRows)->filter(function ($game) use ($source, $filter): bool {
             $sources = $source === null ? $game['sources'] : [$source => $game['sources'][$source]];
 
             return collect($sources)->contains(fn ($row): bool => match ($filter) {
@@ -151,9 +152,43 @@ class NhlTierOneHealth
 
         return ['assessment_id' => $saved['id'] ?? null, 'checked_at' => $saved['checked_at'] ?? null,
             'scope' => 'Completed stored games; undiscovered games require schedule verification.',
-            'summary' => $saved['summary'] ?? null, 'assessment' => $state, 'games' => $games,
+            'summary' => $saved === null ? null : ($gameIds === null ? $saved['summary'] : $this->summarize($scopeRows)),
+            'inventory_total' => $gameIds === null ? null : count($gameIds), 'assessed_games' => count($scopeRows),
+            'assessment' => $state, 'games' => $games,
             'page' => $page, 'last_page' => max(1, (int) ceil($rows->count() / 20)), 'total' => $rows->count(),
             'seasons' => DB::table('nhl_games')->distinct()->orderByDesc('season_id')->pluck('season_id')->all()];
+    }
+
+    /** Combine prepared game evidence for one explicit inventory, never averaging season percentages. */
+    public function inventorySummary(?array $inventory): array
+    {
+        $rows = [];
+        $seasons = [];
+        $unassessed = 0;
+        $total = $inventory === null ? null : array_sum(array_map('count', $inventory));
+        foreach ($inventory ?? [] as $season => $ids) {
+            $saved = $this->cache()->get($this->key((string) $season, 2));
+            $selected = array_intersect_key($saved['rows'] ?? [], array_flip($ids));
+            $selected = array_filter($selected, fn ($game): bool => count(array_intersect(self::SOURCES, array_keys($game['sources'] ?? []))) === count(self::SOURCES));
+            $rows += $selected;
+            $unassessed += count($ids) - count($selected);
+            $seasons[] = ['season' => (string) $season, 'total' => count($ids), 'assessed' => count($selected),
+                'checked_at' => $saved['checked_at'] ?? null, 'sources' => $this->summarize($selected)['sources']];
+        }
+        $summary = $this->summarize($rows);
+        foreach ($summary['sources'] as &$source) {
+            $source['assessed'] = count($rows);
+            $source['unassessed'] = $inventory === null ? null : $unassessed;
+            $source['total'] = $total;
+            $source['coverage_pct'] = $total === null || $total === 0 || $rows === [] ? null : floor(1000 * $source['complete'] / $total) / 10;
+        }
+        unset($source);
+        $times = collect($seasons)->pluck('checked_at')->filter();
+
+        return ['total' => $total, 'assessed' => count($rows), 'unassessed' => $inventory === null ? null : $unassessed,
+            'complete_games' => $summary['complete_games'],
+            'coverage_pct' => $total === null || $total === 0 || $rows === [] ? null : floor(1000 * $summary['complete_games'] / $total) / 10,
+            'checked_at' => $times->min(), 'latest_assessed_at' => $times->max(), 'sources' => $summary['sources'], 'seasons' => $seasons];
     }
 
     /** Validate a displayed finding before admitting a source-only, per-game repair. */

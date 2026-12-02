@@ -132,8 +132,48 @@ class NhlSatPregameWorkspace
         $payload['health_snapshot'] = ['available' => $saved !== null, 'status' => $state['status'] ?? ($saved === null ? 'pending' : 'available'),
             'checked_at' => $saved['counts_checked_at'] ?? null, 'message' => $state['message'] ?? null,
             'refresh_url' => route('admin.nhl-sat-models.workspace.health.refresh')];
+        try {
+            $inventory = $this->tierOneInventory($pilot, $saved);
+            $payload['tier_one'] = app(NhlTierOneHealth::class)->inventorySummary($inventory);
+            if ($inventory === null) {
+                $payload['tier_one']['message'] = 'Prepare or refresh the health summary to establish its shared game scope. This does not rebuild Pregame context.';
+            }
+        } catch (\Throwable $error) {
+            report($error);
+            $payload['tier_one'] = ['available' => false, 'message' => 'Tier 1 health is temporarily unavailable. Shared Pregame figures remain available.'];
+        }
+        unset($payload['tier_one_inventory']);
 
         return $payload;
+    }
+
+    /** Resolve exact completed game identities from the prepared scope; legacy reads use indexed metadata only. */
+    public function tierOneInventory(?NhlModelRun $pilot = null, ?array $saved = null): ?array
+    {
+        $pilot ??= $this->pilot();
+        if ($pilot === null) {
+            return null;
+        }
+        $saved ??= $this->healthCache()->get($this->healthKey($pilot));
+        if ($saved === null) {
+            return null;
+        }
+        if (array_key_exists('tier_one_inventory', $saved)) {
+            $inventory = $saved['tier_one_inventory'];
+            $expected = data_get($saved, 'data_health.completeness.eligible_games', collect($saved['coverage'] ?? [])->sum('games'));
+
+            return array_sum(array_map('count', $inventory)) === $expected ? $inventory : null;
+        }
+        // Older published summaries have counts but no ID manifest. Do not invalidate them.
+        $games = $this->inventoryGames($pilot)->get(['nhl_game_id', 'season_id']);
+        $groups = $games->groupBy('season_id');
+        $counts = collect($saved['coverage'] ?? []);
+        if ($counts->sum('games') !== $games->count() || $counts->contains(fn ($season): bool =>
+            (int) $season['games'] !== $groups->get($season['season'], collect())->count())) {
+            return null;
+        }
+
+        return $groups->map(fn ($group): array => $group->pluck('nhl_game_id')->unique()->values()->all())->all();
     }
 
     /** Live task/worker state is independent of cached historical completeness. */
@@ -465,7 +505,7 @@ class NhlSatPregameWorkspace
         return ['automation' => ['enabled' => (bool) $schedule?->enabled,
                 'settings_url' => route('admin.nhl-sat-models.context.auto-sync.show', $pilot),
                 'toggle_url' => route('admin.nhl-sat-models.context.auto-sync.toggle', $pilot)],
-            'data_health' => $facts['data_health'], 'inventory' => $facts['inventory'],
+            'data_health' => $facts['data_health'], 'inventory' => $facts['inventory'], 'tier_one_inventory' => $facts['tier_one_inventory'],
             'source' => ['id' => (int) $pilot->id, 'name' => $pilot->name, 'train' => $pilot->train_season_ids,
                 'test' => $pilot->target_season_id], 'health' => $health, 'issues' => $issues,
             'workstreams' => $streams, 'workers' => $workers,
@@ -551,6 +591,8 @@ class NhlSatPregameWorkspace
                 'role' => 'supplement', 'available' => false, 'team_snapshots' => null, 'player_snapshots' => null];
         }
         return ['data_health' => $health, 'dates' => $dates, 'seasons' => $seasons,
+            'tier_one_inventory' => (clone $games)->get(['nhl_game_id', 'season_id'])->groupBy('season_id')
+                ->map(fn ($group): array => $group->pluck('nhl_game_id')->unique()->values()->all())->all(),
             'teams' => (clone $contexts)->count(), 'players' => $this->contexts('player', $pilot)->count(),
             'inventory' => ['label' => 'Shared Pregame facts', 'sources' => $sourceRows, 'primary_source_id' => (int) $pilot->id,
                 'latest_saved_date' => (clone $contexts)->max('context.game_date'), 'read_only_union' => true],

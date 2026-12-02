@@ -17,21 +17,35 @@ class NhlSourceHealthController extends Controller
     public function index(Request $request, NhlTierOneHealth $health): JsonResponse
     {
         $input = $request->validate([...$this->scopeRules(),
+            'workspace' => ['sometimes', 'boolean'],
             'source' => ['nullable', Rule::in(NhlTierOneHealth::SOURCES)],
             'filter' => ['sometimes', Rule::in(['all', 'issues', 'missing', 'partial', 'quality', 'unchecked'])],
             'page' => ['sometimes', 'integer', 'min:1']]);
 
         return response()->json($health->payload($input['season'], (int) $input['game_type'],
-            $input['source'] ?? null, $input['filter'] ?? 'issues', (int) ($input['page'] ?? 1)));
+            $input['source'] ?? null, $input['filter'] ?? 'issues', (int) ($input['page'] ?? 1),
+            $request->boolean('workspace') ? $this->workspaceIds($input['season'], (int) $input['game_type']) : null));
     }
 
     /** Start or resume the selected assessment; this does not import any source. */
     public function assess(Request $request, NhlTierOneHealth $health): JsonResponse
     {
-        $input = $request->validate([...$this->scopeRules(), 'restart' => ['sometimes', 'boolean']]);
+        $input = $request->validate([...$this->scopeRules(), 'restart' => ['sometimes', 'boolean'], 'workspace' => ['sometimes', 'boolean']]);
+        if ($request->boolean('workspace')) {
+            $this->workspaceIds($input['season'], (int) $input['game_type']);
+        }
 
         return response()->json(['message' => 'Source assessment queued. Existing figures remain visible.',
             'assessment' => $health->begin($input['season'], (int) $input['game_type'], (bool) ($input['restart'] ?? false))], 202);
+    }
+
+    /** Workspace inspection stays inside the displayed shared regular-season inventory. */
+    private function workspaceIds(string $season, int $type): array
+    {
+        $inventory = app(\App\Services\NhlSatPregameWorkspace::class)->tierOneInventory();
+        abort_unless($type === 2 && isset($inventory[$season]), 409, 'The shared game scope is unavailable or changed. Refresh Pregame health before inspecting Tier 1.');
+
+        return $inventory[$season];
     }
 
     /** Require both explicit confirmation and matching published game/source evidence. */

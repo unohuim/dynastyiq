@@ -86,6 +86,25 @@ beforeEach(function (): void {
         return [...$this->scope, 'assessment_id' => $assessment['assessment_id'], 'game_id' => 2026020001,
             'source' => $source, 'confirmed' => true];
     };
+    $this->sourceRow = fn (int $id, string $coverage = 'complete', string $quality = 'pass'): array => [
+        'game_id' => $id, 'date' => '2026-12-01', 'home' => 'BOS', 'away' => 'TOR', 'checked_at' => now()->toIso8601String(),
+        'sources' => array_fill_keys(NhlTierOneHealth::SOURCES, ['coverage' => $coverage, 'quality' => $quality,
+            'records' => 1, 'issues' => [], 'unchecked' => [], 'updated_at' => now()->toDateTimeString()]),
+    ];
+    $this->sourceSnapshot = function (string $season, array $rows): void {
+        $this->health->cache()->forever($this->health->key($season, 2), [
+            'id' => '00000000-0000-4000-8000-000000000001', 'checked_at' => now()->toIso8601String(),
+            'rows' => $rows, 'summary' => ['total' => count($rows)],
+        ]);
+    };
+    $this->workspaceScope = function (array $inventory): void {
+        config(['nhl-pregame.health_cache_store' => 'array', 'nhl-pregame.workspace_model_name' => 'Sep2026']);
+        $pilot = \App\Models\NhlModelRun::create(['run_key' => 'tier-one-pilot', 'name' => 'Sep2026', 'model_family' => 'sat',
+            'workflow_stage' => 'training', 'model_version' => 'sat_v1', 'status' => 'complete', 'train_season_ids' => ['20252026'], 'target_season_id' => '20262027']);
+        $workspace = app(\App\Services\NhlSatPregameWorkspace::class);
+        $workspace->healthCache()->forever($workspace->healthKey($pilot), ['source' => ['id' => $pilot->id, 'name' => 'Sep2026'],
+            'tier_one_inventory' => $inventory, 'data_health' => ['completeness' => ['eligible_games' => array_sum(array_map('count', $inventory))]]]);
+    };
 });
 
 afterEach(function (): void {
@@ -438,4 +457,83 @@ it('never reads shot facts on-ice summaries or pregame data to assess Tier 1', f
     ($this->assess)();
     expect(collect(DB::getQueryLog())->pluck('query')->implode(' '))
         ->not->toContain('shot_attempts_facts', 'strength_summaries', 'pregame_context', 'unit_shifts');
+});
+
+it('combines game counts across seasons rather than averaging their percentages', function (): void {
+    ($this->sourceSnapshot)('20252026', [1 => ($this->sourceRow)(1), 2 => ($this->sourceRow)(2),
+        3 => ($this->sourceRow)(3), 4 => ($this->sourceRow)(4, 'missing', 'unchecked')]);
+    ($this->sourceSnapshot)('20262027', [5 => ($this->sourceRow)(5, 'missing', 'unchecked')]);
+    $summary = $this->health->inventorySummary(['20252026' => [1, 2, 3, 4], '20262027' => [5]]);
+    expect($summary['coverage_pct'])->toBe(60.0)->and($summary['sources']['pbp']['complete'])->toBe(3)
+        ->and($summary['sources']['pbp']['total'])->toBe(5);
+});
+
+it('excludes prepared games outside the explicit shared game population', function (): void {
+    ($this->sourceSnapshot)('20262027', [1 => ($this->sourceRow)(1), 2 => ($this->sourceRow)(2, 'missing', 'unchecked')]);
+    $summary = $this->health->inventorySummary(['20262027' => [1]]);
+    expect($summary['sources']['pbp']['missing'])->toBe(0)->and($summary['coverage_pct'])->toBe(100.0);
+});
+
+it('counts unpublished scope games as unassessed without labelling them missing', function (): void {
+    ($this->sourceSnapshot)('20262027', [1 => ($this->sourceRow)(1)]);
+    $summary = $this->health->inventorySummary(['20262027' => [1, 2], '20252026' => [3]]);
+    expect($summary['unassessed'])->toBe(2)->and($summary['coverage_pct'])->toBe(33.3)
+        ->and($summary['sources']['pbp']['missing'])->toBe(0)->and($summary['sources']['pbp']['unassessed'])->toBe(2);
+});
+
+it('keeps an unavailable scope distinct from an empty assessed source population', function (): void {
+    expect($this->health->inventorySummary(null)['total'])->toBeNull()
+        ->and($this->health->inventorySummary([])['total'])->toBe(0)
+        ->and($this->health->inventorySummary([])['coverage_pct'])->toBeNull();
+});
+
+it('serves filtered workspace game findings and counts through the existing source endpoint', function (): void {
+    ($this->workspaceScope)(['20262027' => [1]]);
+    ($this->sourceSnapshot)('20262027', [1 => ($this->sourceRow)(1), 2 => ($this->sourceRow)(2)]);
+    ($this->get)(['workspace' => true, 'filter' => 'all', 'source' => 'pbp'])
+        ->assertOk()->assertJsonPath('inventory_total', 1)->assertJsonPath('assessed_games', 1)
+        ->assertJsonPath('summary.total', 1)->assertJsonCount(1, 'games')->assertJsonPath('games.0.game_id', 1);
+    Bus::assertNothingDispatched();
+});
+
+it('rejects workspace seasons and game types outside the published scope', function (array $scope): void {
+    ($this->workspaceScope)(['20262027' => [1]]);
+    ($this->get)(['workspace' => true, ...$scope])->assertConflict();
+    Bus::assertNothingDispatched();
+})->with([[['season' => '20252026']], [['game_type' => 3]]]);
+
+it('rejects workspace assessment admission outside the displayed season scope', function (): void {
+    ($this->workspaceScope)(['20262027' => [1]]);
+    $this->actingAs($this->admin)->postJson($this->base.'/assess', ['season' => '20252026', 'game_type' => 2, 'workspace' => true])->assertConflict();
+    Bus::assertNothingDispatched();
+});
+
+it('admits reusable season assessment while filtering its published workspace findings', function (): void {
+    ($this->game)();
+    ($this->game)(2026020002);
+    ($this->workspaceScope)(['20262027' => [2026020001]]);
+    $response = $this->actingAs($this->admin)->postJson($this->base.'/assess', [...$this->scope, 'workspace' => true])->assertAccepted()
+        ->assertJsonPath('assessment.total', 2);
+    $this->health->advance('20262027', 2, $response->json('assessment.id'));
+    ($this->get)(['workspace' => true, 'filter' => 'all'])->assertJsonPath('inventory_total', 1)
+        ->assertJsonPath('summary.total', 1)->assertJsonCount(1, 'games');
+    Bus::assertDispatched(AssessNhlTierOneSourcesJob::class);
+});
+
+it('preserves the shared header when adding prepared Tier 1 evidence through HTTP', function (): void {
+    ($this->workspaceScope)(['20262027' => [1, 2]]);
+    ($this->sourceSnapshot)('20262027', [1 => ($this->sourceRow)(1)]);
+    $this->actingAs($this->admin)->getJson('/admin/nhl-sat-models/pregame/health')->assertOk()
+        ->assertJsonPath('data_health.completeness.eligible_games', 2)->assertJsonPath('tier_one.total', 2)
+        ->assertJsonPath('tier_one.unassessed', 1)->assertJsonPath('tier_one.sources.pbp.coverage_pct', 50);
+});
+
+it('refuses to match a changed manifest population to the older headline count', function (): void {
+    ($this->workspaceScope)(['20262027' => [1]]);
+    $workspace = app(\App\Services\NhlSatPregameWorkspace::class);
+    $pilot = $workspace->pilot();
+    $saved = $workspace->healthCache()->get($workspace->healthKey($pilot));
+    $saved['data_health']['completeness']['eligible_games'] = 2;
+    $workspace->healthCache()->forever($workspace->healthKey($pilot), $saved);
+    expect($workspace->tierOneInventory())->toBeNull();
 });

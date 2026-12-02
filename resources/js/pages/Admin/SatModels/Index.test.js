@@ -5,6 +5,8 @@ import Workspace from './Index.vue';
 
 const mocks = vi.hoisted(() => ({ post: vi.fn(), put: vi.fn(), patch: vi.fn(), get: vi.fn(), reload: vi.fn(), navigate: vi.fn(), notify: vi.fn() }));
 vi.mock('axios', () => ({ default: { post: mocks.post, put: mocks.put, patch: mocks.patch, get: mocks.get } }));
+vi.mock('../SourceHealth.vue', () => ({ default: { props: ['initialSource', 'initialSeason', 'scopeSeasons', 'workspace'],
+    emits: ['changed'], template: '<section data-tier-one-detail :data-source="initialSource" :data-season="initialSeason" :data-workspace="workspace"><button @click="$emit(\'changed\')">Refresh ingestion summary</button></section>' } }));
 vi.mock('@inertiajs/vue3', () => ({ Head: { render: () => null }, Link: { props: ['href'], template: '<a :href="href"><slot /></a>' }, router: { reload: mocks.reload, get: mocks.navigate } }));
 vi.mock('reka-ui', async () => {
     const { h } = await import('vue');
@@ -16,9 +18,14 @@ let host;
 let props;
 const base = '/admin/nhl-sat-models';
 const model = (extra = {}) => ({ id: 1, name: 'Sep2026', version: 'sat_v1', train: ['20242025'], test: '20252026', projection: '20252026', status: 'complete', notes: '', updated_at: '2026-11-26T15:00:00Z', training: { excluded_rate: .1, excluded: 10, total: 100 }, build: {}, outdated: [], pregame: null, automation: { enabled: false, settings_url: `${base}/1/context/auto-sync`, toggle_url: `${base}/1/context/auto-sync` }, actions: [{ group: 'Analysis', label: 'Build Pregame', url: `${base}/1/context/build`, data: {}, enabled: true, link: false }, { group: 'Predict', label: 'Run Season Games', url: `${base}/1/season-games`, data: {}, enabled: false, link: true, reason: 'Build profiles first.' }], ...extra });
+const ingestion = (extra = {}) => ({ total: 100, assessed: 100, unassessed: 0, complete_games: 100, coverage_pct: 100,
+    checked_at: '2026-12-02T10:00:00Z', sources: Object.fromEntries(['schedule','pbp','boxscore','shifts','players','arenas']
+        .map(key => [key, { total: 100, assessed: 100, unassessed: 0, complete: 100, coverage_pct: 100, fail: 0, unchecked: 0 }])),
+    seasons: [{ season: '20252026', total: 100, assessed: 100, sources: {} }], ...extra });
 const pregame = (extra = {}) => ({ source: { id: 1, name: 'Sep2026', test: '20252026', train: ['20242025'] }, health: 'recorded', run: { id: 10, status: 'completed', completed: 20, total: 20, excluded: 0, failed: 0 }, issues: [], workers: [], worker_activity: { available: true, workers: [] }, coverage: [{ season: '20252026', games: 20, covered: 20 }], workstreams: [{ key: 'players', name: 'Player context', stage: 'context', state: 'completed', completed_days: 10, total_days: 10, active_claims: 0, snapshot_count: 500, description: 'Player form', note: 'Player, team, goalie, rankings and travel tasks share this context pool.' }], limits: { league: 4, context: 2 }, automation: model().automation, snapshots: { players: 500, teams: 40 }, history: [], workers_url: `${base}/pregame/workers`, inspector_url: `${base}/pregame/inspect`, ...extra });
 const mount = (extra = {}) => {
     props = reactive({ models: [model()], pagination: [], statuses: ['complete', 'running'], filters: {}, seasonOptions: ['20242025'], pregame: pregame(), ...extra });
+    if (props.pregame && !Object.prototype.hasOwnProperty.call(props.pregame, 'tier_one')) props.pregame.tier_one = ingestion();
     host = document.createElement('div'); document.body.append(host);
     app = createApp({ render: () => h(Workspace, props) }); app.provide('notify', mocks.notify); app.mount(host);
 };
@@ -1116,16 +1123,14 @@ it('shows all four independent health layers without using source health for the
     mount({ pregame: pregame({ data_health: { completeness: { complete_pct: .2 }, layers: fourLayers() } }) });
     expect(host.querySelectorAll('[data-health-layer]')).toHaveLength(4);
     expect(host.querySelector('[data-health-complete]').textContent).toBe('100%');
-    expect(host.querySelector('[data-health-layer="sources"]').textContent).toContain('99%');
+    expect(host.querySelector('[data-health-layer="sources"]').textContent).toContain('100% confirmed');
     expect(host.querySelector('[data-health-layer="stored"]').textContent).toContain('100%');
 });
 it('opens only the selected layer findings from its own inspect action', async () => {
     mount({ pregame: pregame({ data_health: { layers: fourLayers() } }) });
-    await click('Inspect Source data health');
-    const findings = host.querySelector('[aria-label="Shared data findings"]');
-    expect(findings.textContent).toContain('Source data · Findings');
-    expect(findings.textContent).toContain('Missing sources: shifts');
-    expect(findings.textContent).not.toContain('Team undefined');
+    await click('Inspect Tier 1 – External Ingestion health');
+    expect(host.querySelector('[data-tier-one-detail]').getAttribute('data-workspace')).toBe('true');
+    expect(host.querySelector('[aria-label="Shared data findings"]')).toBeNull();
 });
 it('keeps unknown calculated reference evidence visible without lowering stored coverage', async () => {
     const layers = fourLayers();
@@ -1138,22 +1143,22 @@ it('keeps unknown calculated reference evidence visible without lowering stored 
 });
 it('does not pretend a context rebuild repairs a missing raw source', async () => {
     mount({ pregame: pregame({ counts_checked_at: 'current', data_health: { layers: fourLayers() } }) });
-    await click('Inspect Source data health');
-    expect(button('Full source import · Sep2026')).toBeDefined();
+    await click('Inspect Tier 1 – External Ingestion health');
+    expect(host.querySelector('[data-tier-one-detail]')).not.toBeNull();
     expect(button('Rebuild this game · Sep2026')).toBeUndefined();
 });
-it('confirms source imports and sends their exact layer scope', async () => {
+it('passes the selected ingestion item and season to the existing source manager', async () => {
     mount({ pregame: pregame({ counts_checked_at: 'current', data_health: { layers: fourLayers() } }) });
-    await click('Inspect Source data health'); await click('Full source import · Sep2026');
+    await click('Inspect Player shifts ingestion');
     expect(mocks.post).not.toHaveBeenCalled();
-    await click('Confirm source import 2026020001 · Sep2026');
-    expect(mocks.post).toHaveBeenCalledWith(`${base}/pregame/repair`, { data_game_id: 2026020001, data_source_id: 1,
-        health_checked_at: 'current', data_layer: 'sources' }, expect.any(Object));
+    expect(host.querySelector('[data-tier-one-detail]').getAttribute('data-source')).toBe('shifts');
+    expect(host.querySelector('[data-tier-one-detail]').getAttribute('data-season')).toBe('20252026');
 });
 it('allows independent source repair inspection while pregame maintenance is running', async () => {
     mount({ pregame: pregame({ counts_checked_at: 'current', run: { id: 253, status: 'running' }, data_health: { layers: fourLayers() } }) });
-    await click('Inspect Source data health');
-    expect(button('Full source import · Sep2026').disabled).toBe(false);
+    expect(button('Inspect Tier 1 – External Ingestion health').disabled).toBe(false);
+    await click('Inspect Tier 1 – External Ingestion health');
+    expect(host.querySelector('[data-tier-one-detail]')).not.toBeNull();
 });
 it('shows observed layer workers with their shared-job qualification', () => {
     mount({ pregame: pregame({ data_health: { layers: fourLayers() }, layer_activity: {
@@ -1173,14 +1178,64 @@ it('shows linked source import progress inside the pregame workspace', () => {
     expect(host.querySelector('[aria-label="Recent source repairs"]').textContent).toContain('Game 2026020001 · Import #24 · Running');
 });
 it('routes the main review button to the layer that actually needs attention', async () => {
-    mount({ pregame: pregame({ data_health: { layers: fourLayers() } }) });
+    mount({ pregame: pregame({ data_health: { layers: fourLayers() }, tier_one: ingestion({ unassessed: 1 }) }) });
     await click('Review data gaps');
-    expect(host.querySelector('[aria-label="Shared data findings"]').textContent).toContain('Source data · Findings');
+    expect(host.querySelector('[data-tier-one-detail]')).not.toBeNull();
     expect(mocks.post).not.toHaveBeenCalled();
 });
 it('keeps the open layer and its filtered findings during quiet activity refreshes', async () => {
     mount({ pregame: pregame({ data_health: { layers: fourLayers() } }) });
-    await click('View Source data partial games');
+    await click('Inspect Player shifts ingestion');
     props.pregameActivity = { source_id: 1, layer_activity: { sources: { available: true, workers: [] } } }; await nextTick();
-    expect(host.querySelector('[aria-label="Shared data findings"]').textContent).toContain('Source data · Partial games');
+    expect(host.querySelector('[data-tier-one-detail]').getAttribute('data-source')).toBe('shifts');
+});
+
+it('lists all six ingestion items within the original source box', () => {
+    mount();
+    expect(host.querySelectorAll('[data-health-layer="sources"] [data-ingestion-source]')).toHaveLength(6);
+    expect(host.querySelector('[data-health-layer="sources"] h3').textContent).toBe('Tier 1 – External Ingestion');
+});
+it('keeps ingestion health unavailable rather than borrowing the mixed source percentage', () => {
+    mount({ pregame: pregame({ tier_one: null, data_health: { layers: fourLayers() } }) });
+    const source = host.querySelector('[data-health-layer="sources"]');
+    expect(source.textContent).toContain('Not assessed'); expect(source.textContent).not.toContain('99%');
+    expect(source.querySelectorAll('[data-ingestion-source]')).toHaveLength(6);
+});
+it('labels partial ingestion evidence as confirmed coverage and exposes the unassessed population', () => {
+    mount({ pregame: pregame({ tier_one: ingestion({ assessed: 20, unassessed: 80, coverage_pct: 20 }) }) });
+    const source = host.querySelector('[data-health-layer="sources"]');
+    expect(source.textContent).toContain('20% confirmed'); expect(source.textContent).toContain('80 unassessed');
+});
+it('opens the first affected historical season rather than defaulting to the newest one', async () => {
+    mount({ pregame: pregame({ tier_one: ingestion({ seasons: [
+        { season: '20222023', total: 100, assessed: 100, sources: { shifts: { fail: 2 } } },
+        { season: '20262027', total: 100, assessed: 100, sources: {} },
+    ] }) }) });
+    await click('Inspect Player shifts ingestion');
+    expect(host.querySelector('[data-tier-one-detail]').getAttribute('data-season')).toBe('20222023');
+});
+it('prioritizes a known source problem over a different unassessed season', async () => {
+    mount({ pregame: pregame({ tier_one: ingestion({ seasons: [
+        { season: '20222023', total: 100, assessed: 0, sources: {} },
+        { season: '20262027', total: 100, assessed: 100, sources: { shifts: { fail: 1 } } },
+    ] }) }) });
+    await click('Inspect Player shifts ingestion');
+    expect(host.querySelector('[data-tier-one-detail]').getAttribute('data-season')).toBe('20262027');
+});
+it('retains the header and the other three health layers when ingestion changes', () => {
+    mount({ pregame: pregame({ data_health: { latest_context_date: '2026-12-02', layers: fourLayers() } }) });
+    expect(host.querySelector('[data-health-complete]').textContent).toBe('100%');
+    expect(host.querySelector('[data-health-latest]').textContent).toContain('2026');
+    expect([...host.querySelectorAll('[data-health-layer] h3')].slice(1).map(node => node.textContent))
+        .toEqual(['Calculation inputs', 'Calculated values', 'Stored pregame data']);
+});
+
+it('keeps derived processing workers out of the Tier 1 ingestion box', () => {
+    mount({ pregame: pregame({ layer_activity: { sources: { available: true, workers: [
+        { job: 'BuildNhlShotAttemptFactsJob', state: 'running', task: 'Building shot facts', server: 'queue', pid: 1, job_id: 'a' },
+        { job: 'ImportPbpNhlJob', state: 'running', task: 'Importing play-by-play', server: 'queue', pid: 2, job_id: 'b' },
+    ] } } }) });
+    const source = host.querySelector('[data-health-layer="sources"]');
+    expect(source.textContent).toContain('1 workers observed');
+    expect(source.textContent).not.toContain('Building shot facts');
 });

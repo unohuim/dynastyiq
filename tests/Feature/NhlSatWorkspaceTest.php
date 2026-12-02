@@ -1534,3 +1534,26 @@ it('does not allow a storage-only finding to authorize an unrelated source-layer
     ])->assertUnprocessable();
     Bus::assertNotDispatched(\App\Jobs\NhlDiscoveryJob::class);
 });
+
+it('publishes exact game identities for Tier 1 without changing the stored completeness headline', function (): void {
+    ($this->completeDataGame)();
+    ($this->read)()->assertJsonPath('props.pregame.data_health.completeness.complete_pct', 100)
+        ->assertJsonPath('props.pregame.tier_one.total', 1)->assertJsonPath('props.pregame.tier_one.unassessed', 1);
+    $workspace = app(NhlSatPregameWorkspace::class);
+    expect($workspace->healthCache()->get($workspace->healthKey($this->pilot))['tier_one_inventory']['20222023'])->toBe([2022020001]);
+});
+
+it('retains older published Pregame evidence while resolving the Tier 1 scope through metadata', function (): void {
+    ($this->completeDataGame)();
+    ($this->publishHealth)();
+    $workspace = app(NhlSatPregameWorkspace::class);
+    $key = $workspace->healthKey($this->pilot);
+    $saved = $workspace->healthCache()->get($key);
+    unset($saved['tier_one_inventory']);
+    $workspace->healthCache()->forever($key, $saved);
+    $this->actingAs($this->admin)->getJson('/admin/nhl-sat-models/pregame/health')->assertOk()
+        ->assertJsonPath('health_snapshot.available', true)->assertJsonPath('data_health.completeness.complete_pct', 100)
+        ->assertJsonPath('tier_one.total', 1);
+    expect($workspace->healthCache()->get($key)['counts_checked_at'])->toBe($saved['counts_checked_at']);
+    Bus::assertNothingDispatched();
+});

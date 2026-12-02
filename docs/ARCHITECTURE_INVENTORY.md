@@ -8,6 +8,12 @@ previous figures and expose scoped confirmed recovery. Existing importer behavio
 is preserved; no derived-fact, pregame or prediction readiness is certified.
 Authority: `imports/NhlTierOneSourceHealth.yaml`.
 
+The Pregame grid's first card embeds that same Tier 1 evidence across its exact
+shared game inventory, with six item rows and scoped inspection in the existing
+drawer. Weighted game counts and explicit unassessed evidence replace the old
+mixed source percentage in that card only; header/other layers and the published
+health cache identity are retained. Authority: `admin/NhlSatWorkspace.yaml`.
+
 Pregame health reports four independent layers: imported sources, recorded historical
 inputs, calculated values, and stored snapshot/metric rows. Stored rows supply the
 headline percentage; unknown participant/reference proof remains explicit. Bounded

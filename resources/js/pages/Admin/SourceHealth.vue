@@ -1,12 +1,15 @@
 <script setup>
 import { computed, inject, onBeforeUnmount, onMounted, ref, watch } from 'vue';
 
+const props = defineProps({ initialSeason: { type: String, default: null }, initialSource: { type: String, default: '' },
+    scopeSeasons: { type: Array, default: () => [] }, workspace: { type: Boolean, default: false } });
+const emit = defineEmits(['changed']);
 const notify = inject('notify', () => {});
 const endpoint = '/admin/nhl-game-imports/sources';
 const year = new Date().getMonth() >= 6 ? new Date().getFullYear() : new Date().getFullYear() - 1;
-const season = ref(`${year}${year + 1}`);
+const season = ref(props.initialSeason ?? props.scopeSeasons[0] ?? `${year}${year + 1}`);
 const gameType = ref(2);
-const source = ref('');
+const source = ref(props.initialSource);
 const filter = ref('issues');
 const page = ref(1);
 const data = ref(null);
@@ -21,6 +24,7 @@ let disposed = false;
 let reading = false;
 const names = { schedule: 'Schedule & results', pbp: 'Play-by-play', boxscore: 'Official boxscores', shifts: 'Player shifts', players: 'Player identities', arenas: 'Arena references' };
 const rows = computed(() => Object.entries(data.value?.summary?.sources ?? {}));
+const availableSeasons = computed(() => [...new Set(props.scopeSeasons.length ? props.scopeSeasons : [season.value, ...(data.value?.seasons ?? [])])]);
 const active = computed(() => ['queued', 'running'].includes(data.value?.assessment?.status));
 const time = value => value ? new Date(value).toLocaleString() : 'Not recorded';
 const seasonLabel = value => `${value.slice(0, 4)}–${value.slice(6)}`;
@@ -46,12 +50,15 @@ async function load(quiet = false) {
     let timedOut = false;
     const deadline = setTimeout(() => { timedOut = true; activeController.abort(); }, 15000);
     const query = new URLSearchParams({ season: season.value, game_type: String(gameType.value), filter: filter.value, page: String(page.value) });
+    if (props.workspace) query.set('workspace', '1');
     if (source.value) query.set('source', source.value);
     try {
         const result = await request(`${endpoint}?${query}`, { signal: controller.signal });
         if (disposed || own !== sequence) return;
+        const changed = data.value && (data.value.assessment_id !== result.assessment_id || JSON.stringify(data.value.summary) !== JSON.stringify(result.summary));
         if (data.value?.assessment_id !== result.assessment_id) confirmation.value = null;
         data.value = result; page.value = result.page; error.value = '';
+        if (changed) emit('changed');
     } catch (failure) {
         if (!disposed && own === sequence && (failure.name !== 'AbortError' || timedOut) && !quiet)
             error.value = timedOut ? 'Source health took too long to respond. Retry shortly.' : failure.message;
@@ -66,6 +73,7 @@ async function assess(restart = false) {
     busy.value = true; error.value = '';
     try {
         const body = { season: season.value, game_type: gameType.value };
+        if (props.workspace) body.workspace = true;
         if (restart) body.restart = true;
         const result = await request(`${endpoint}/assess`, { method: 'POST', body: JSON.stringify(body) });
         confirmation.value = null;
@@ -101,8 +109,8 @@ onBeforeUnmount(() => { disposed = true; sequence++; clearInterval(timer); contr
         <div class="flex flex-wrap items-end justify-between gap-3">
             <div><h3 class="text-sm font-semibold">Tier 1 · Imported sources</h3><p class="mt-1 text-xs text-slate-400">Coverage of saved source records and their quality checks. Shot facts and on-ice processing are assessed separately.</p></div>
             <div class="flex flex-wrap items-end gap-2">
-                <label class="text-xs text-slate-400">Season<select v-model="season" aria-label="Source season" :disabled="busy" class="mt-1 block rounded border-slate-600 bg-slate-900 py-1.5 text-xs text-white"><option v-for="value in [...new Set([season, ...(data?.seasons ?? [])])]" :key="value" :value="value">{{ seasonLabel(value) }}</option></select></label>
-                <label class="text-xs text-slate-400">Game type<select v-model.number="gameType" aria-label="Source game type" :disabled="busy" class="mt-1 block rounded border-slate-600 bg-slate-900 py-1.5 text-xs text-white"><option :value="2">Regular season</option><option :value="3">Playoffs</option><option :value="1">Preseason</option></select></label>
+                <label class="text-xs text-slate-400">Season<select v-model="season" aria-label="Source season" :disabled="busy" class="mt-1 block rounded border-slate-600 bg-slate-900 py-1.5 text-xs text-white"><option v-for="value in availableSeasons" :key="value" :value="value">{{ seasonLabel(value) }}</option></select></label>
+                <label v-if="!workspace" class="text-xs text-slate-400">Game type<select v-model.number="gameType" aria-label="Source game type" :disabled="busy" class="mt-1 block rounded border-slate-600 bg-slate-900 py-1.5 text-xs text-white"><option :value="2">Regular season</option><option :value="3">Playoffs</option><option :value="1">Preseason</option></select></label>
                 <button type="button" :class="buttonClass" :disabled="busy || (active && !data?.assessment?.stalled)" @click="assess()">{{ busy ? 'Submitting…' : data?.assessment?.stalled || data?.assessment?.status === 'failed' ? 'Resume assessment' : 'Assess sources' }}</button>
                 <button v-if="data?.assessment?.status === 'failed' || data?.assessment?.stalled" type="button" :class="buttonClass" :disabled="busy" @click="assess(true)">{{ confirmation === 'restart' ? 'Confirm new assessment' : 'Start new assessment' }}</button>
             </div>
@@ -117,6 +125,7 @@ onBeforeUnmount(() => { disposed = true; sequence++; clearInterval(timer); contr
                 <p>All required sources covered <strong>{{ data.summary ? `${data.summary.complete_games} / ${data.summary.total}` : 'Not assessed' }}</strong></p>
             </div>
             <p class="mt-2 text-[11px] text-slate-400">Coverage means the required saved records pass structural checks. Quality counts show passed, failed and unchecked games. These checks do not prove that every game in the NHL schedule has been discovered.</p>
+            <p v-if="workspace" class="mt-1 text-[11px] text-sky-200">Showing this season’s games from the shared Pregame inventory: {{ data.assessed_games }} assessed / {{ data.inventory_total }} games. Season assessment checks the shared, model-independent season source inventory; this view filters its results to the panel’s games.</p>
             <div class="mt-2 min-h-14 text-xs text-slate-400" aria-label="Source assessment progress">
                 <template v-if="data.assessment?.status"><p>{{ label(data.assessment.status) }} · {{ data.assessment.processed }} / {{ data.assessment.total }} games assessed<span v-if="data.assessment.stalled" class="ml-2 text-amber-300">No recent progress · resume available</span></p><progress v-if="active && data.assessment.total" aria-label="Source assessment completion" :value="data.assessment.processed" :max="data.assessment.total" class="mt-2 block h-1 w-full accent-sky-500" /><p v-if="data.assessment.error" class="mt-1 text-red-300">{{ data.assessment.error }}</p><p v-if="active && data.checked_at" class="mt-1">Showing the last published assessment while the new check runs.</p></template>
                 <p v-else>No assessment has run for this selection. Press Assess sources to check stored data.</p>

@@ -15,7 +15,7 @@ const select = async (label, value) => {
     const node = document.querySelector(`[aria-label="${label}"]`); node.value = value;
     node.dispatchEvent(new Event('change', { bubbles: true })); await settle();
 };
-const mount = async () => { app = createApp(SourceHealth); app.provide('notify', notification); app.mount('#health'); await settle(); };
+const mount = async (props = {}) => { app = createApp(SourceHealth, props); app.provide('notify', notification); app.mount('#health'); await settle(); };
 const response = value => ({ ok: true, headers: { get: () => 'application/json' }, json: async () => structuredClone(value) });
 
 beforeEach(() => {
@@ -189,4 +189,26 @@ it('loads the requested next page and retains aggregate counts', async () => {
 it('stops polling and aborts pending requests on unmount', async () => {
     await mount(); const count = fetcher.mock.calls.length; app.unmount(); app = null;
     await vi.advanceTimersByTimeAsync(15000); expect(fetcher).toHaveBeenCalledTimes(count);
+});
+
+it('opens the requested historical source and limits the season selector to the shared scope', async () => {
+    await mount({ initialSource: 'shifts', initialSeason: '20252026', scopeSeasons: ['20252026'], workspace: true });
+    expect(fetcher.mock.calls[0][0]).toContain('season=20252026');
+    expect(fetcher.mock.calls[0][0]).toContain('source=shifts');
+    expect(fetcher.mock.calls[0][0]).toContain('workspace=1');
+    expect(document.querySelector('[aria-label="Source season"]').options).toHaveLength(1);
+    expect(document.querySelector('[aria-label="Source game type"]')).toBeNull();
+});
+it('identifies workspace assessment requests without changing standalone requests', async () => {
+    await mount({ initialSeason: '20252026', scopeSeasons: ['20252026'], workspace: true });
+    await click('Assess sources');
+    const [, options] = fetcher.mock.calls.find(([url]) => url.endsWith('/assess'));
+    expect(JSON.parse(options.body)).toEqual({ season: '20252026', game_type: 2, workspace: true });
+});
+it('notifies the parent when a replacement source assessment is published', async () => {
+    const changed = vi.fn();
+    await mount({ onChanged: changed });
+    payload.assessment_id = '00000000-0000-4000-8000-000000000009';
+    await vi.advanceTimersByTimeAsync(5000); await settle();
+    expect(changed).toHaveBeenCalledTimes(1);
 });

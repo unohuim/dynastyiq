@@ -16,6 +16,20 @@ scope before confirmation. Reference gaps identify their real maintenance path.
 Quiet polling retains content, selection and scroll without feed notifications;
 initial/user-action failures use existing inline feedback and shared toast design.
 
+Within the existing Pregame health grid, replace only the Source data card with
+Tier 1 – External Ingestion. List schedule/results, PBP, official boxscores,
+player shifts, player identities and arena references inside that same card.
+Each row shows confirmed coverage with numerator/denominator, assessment coverage
+and separate quality-failure/unchecked counts. Keep unassessed games explicit;
+partial evidence is a confirmed lower bound, not an estimate of the missing data.
+Explain that these checks replace the former mixed source/processing percentage.
+Display the assessment date and keep the stored-data header and other three cards
+in place. Clicking an item opens the existing source manager in the existing
+drawer, preselecting an affected historical season/source, with season choices
+and findings filtered to the same shared inventory. Preserve those choices through
+quiet refresh and refresh the summary after new source evidence publishes. No
+page navigation or broad layout replacement is required.
+
 This document defines the **authoritative UI design rules** for this repository.
 
 ## Leagues workspace
