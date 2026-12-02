@@ -1119,7 +1119,8 @@ it('counts upcoming snapshots without adding them to completed game completeness
     ($this->sharedGame)();
     DB::table('nhl_games')->update(['game_state' => 'FUT']);
     ($this->read)()->assertJsonPath('props.pregame.snapshots.teams', 2)
-        ->assertJsonPath('props.pregame.data_health.eligible_games', 0);
+        ->assertJsonPath('props.pregame.data_health.eligible_games', 0)
+        ->assertJsonPath('props.pregame.data_health.latest_context_date', '2022-10-10');
 });
 
 it('measures saved data after a requested build without requiring legacy audit flags', function (): void {
@@ -1327,4 +1328,40 @@ it('publishes zero missing and partial days for a complete data population', fun
     ($this->completeDataGame)();
     ($this->read)()->assertJsonPath('props.pregame.data_health.completeness.missing_days', 0)
         ->assertJsonPath('props.pregame.data_health.completeness.partial_days', 0);
+});
+
+it('publishes the absolute latest paired context date across game states', function (string $state): void {
+    ($this->sharedGame)(2026020001, '2026-12-02');
+    DB::table('nhl_games')->where('nhl_game_id', 2026020001)->update(['game_state' => $state, 'season_id' => '20262027']);
+    ($this->read)()->assertJsonPath('props.pregame.data_health.latest_context_date', '2026-12-02');
+})->with(['FUT', 'PRE', 'LIVE', 'CRIT', 'FINAL', 'OFF']);
+
+it('keeps newer one team context from replacing the latest paired date', function (): void {
+    ($this->sharedGame)(2026020001, '2026-12-02');
+    ($this->sharedGame)(2026020002, '2026-12-03');
+    DB::table('nhl_games')->update(['game_state' => 'FUT', 'season_id' => '20262027']);
+    $context = DB::table('nhl_team_game_pregame_contexts')->where('nhl_game_id', 2026020002)->where('nhl_team_id', 2)->value('id');
+    DB::table('nhl_player_game_pregame_contexts')->where('team_context_id', $context)->delete();
+    DB::table('nhl_team_game_pregame_contexts')->where('id', $context)->delete();
+    ($this->read)()->assertJsonPath('props.pregame.data_health.latest_context_date', '2026-12-02')
+        ->assertJsonPath('props.pregame.data_health.completeness.eligible_games', 0);
+});
+
+it('does not pair newer team contexts with different statistical cutoffs', function (): void {
+    ($this->sharedGame)(2026020001, '2026-12-02');
+    ($this->sharedGame)(2026020002, '2026-12-03');
+    DB::table('nhl_games')->update(['game_state' => 'PRE']);
+    DB::table('nhl_team_game_pregame_contexts')->where('nhl_game_id', 2026020002)->where('nhl_team_id', 2)
+        ->update(['source_cutoff_at' => '2026-12-03 22:00:00']);
+    ($this->read)()->assertJsonPath('props.pregame.data_health.latest_context_date', '2026-12-02');
+});
+
+it('includes supplemental upcoming context outside the base source seasons in the latest date', function (): void {
+    ($this->sharedGame)(2026020001, '2026-12-02');
+    DB::table('nhl_games')->update(['game_state' => 'FUT', 'season_id' => '20262027']);
+    ($this->supplementGame)(2026020001);
+    DB::table('nhl_player_game_pregame_contexts')->where('model_run_id', $this->pilot->id)->delete();
+    DB::table('nhl_team_game_pregame_contexts')->where('model_run_id', $this->pilot->id)->delete();
+    ($this->read)()->assertJsonPath('props.pregame.data_health.latest_context_date', '2026-12-02')
+        ->assertJsonPath('props.pregame.data_health.completeness.eligible_games', 0);
 });

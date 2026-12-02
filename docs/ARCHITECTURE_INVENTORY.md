@@ -4,7 +4,8 @@ Pregame health now measures saved-data coverage independently of audit verificat
 The builder supplies required metric dimensions; bounded worker audits check rows,
 participants and calculable values without loading full metric payloads. The panel
 shows complete/partial/missing game counts, separate missing/partial date counts and scoped, confirmed context rebuilds
-for displayed findings. Authority: `admin/NhlSatWorkspace.yaml` and
+for displayed findings. Latest context freshness includes all stored game statuses,
+including upcoming games, independently of the completed-game completeness denominator. Authority: `admin/NhlSatWorkspace.yaml` and
 `stats/NhlPregameContextEvidence.yaml`.
 
 Shared Pregame now reads Sep2026 base facts plus explicitly named sat_v2

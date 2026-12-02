@@ -463,6 +463,8 @@ class NhlSatPregameWorkspace
             ->select('context.nhl_game_id')->groupBy('context.nhl_game_id')
             ->groupByRaw("COALESCE(CAST(context.source_cutoff_at AS TEXT), 'unknown-' || CAST(context.model_run_id AS TEXT))")
             ->havingRaw('COUNT(DISTINCT context.nhl_team_id) >= 2');
+        // Freshness covers every stored game state; completeness retains its completed-game population.
+        $health['latest_context_date'] = DB::table('nhl_games')->whereIn('nhl_game_id', clone $covered)->max('game_date');
         $games = $this->inventoryGames($pilot);
         $seasonIds = collect($sources)->flatMap(fn ($source) => $this->sourceSeasons($source))
             ->merge((clone $games)->distinct()->pluck('season_id'))->unique()->sort()->values();

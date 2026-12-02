@@ -78,7 +78,7 @@ unknown games, complete games absent from findings, future games or another scop
 
 | Modified test file | it declarations | New declarations |
 | --- | ---: | ---: |
-| tests/Feature/NhlSatWorkspaceTest.php | 126 | 21 |
+| tests/Feature/NhlSatWorkspaceTest.php | 130 | 25 |
 | resources/js/pages/Admin/SatModels/Index.test.js | 153 | 17 |
 
 Both cohesive suites exceed the 20-test minimum. Datasets add cases beyond these
@@ -119,3 +119,23 @@ Prior audit jobs with older keys cannot publish into the new summary.
 - Keep the existing cache key and published health values. New fields appear after
   the normal background assessment; opening the page neither recalculates history
   nor starts a context rebuild.
+
+## Follow-up: absolute latest context date
+
+Latest context reuses the shared paired-team query across all game states, dates,
+game types and stored source seasons. It requires both actual team identities at
+one cutoff; a newer single side or mismatched cutoffs cannot advance the date.
+This query runs only while publishing the worker summary. HTTP reads, completed
+regular-season completeness denominators and source ownership remain unchanged.
+
+Authored coverage maps to `publishes the absolute latest paired context date across
+game states` (FUT/PRE/LIVE/CRIT/FINAL/OFF), `keeps newer one team context from
+replacing the latest paired date`, `does not pair newer team contexts with different
+statistical cutoffs`, and `includes supplemental upcoming context outside the base
+source seasons in the latest date`. Existing upcoming-snapshot coverage also asserts
+the newest date while the completed denominator stays zero. Request/write/read
+coverage and unchanged endpoint authorization remain covered by the matrix above.
+The component changes its explanatory copy only; existing rendering coverage remains.
+Four PHP declarations added; current full-suite counts are above. Source review and
+git diff --check performed; tests/builds/operations not run. No migration required.
+The date refreshes through the existing background summary assessment.
