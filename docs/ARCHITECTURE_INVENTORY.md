@@ -1,10 +1,13 @@
 # Architecture Inventory
 
-Pregame health now measures saved-data coverage independently of audit verification.
-The builder supplies required metric dimensions; bounded worker audits check rows,
-participants and calculable values without loading full metric payloads. The panel
-shows complete/partial/missing game counts, separate missing/partial date counts and scoped, confirmed context rebuilds
-for displayed findings. Latest context freshness includes all stored game statuses,
+Pregame health reports four independent layers: imported sources, recorded historical
+inputs, calculated values, and stored snapshot/metric rows. Stored rows supply the
+headline percentage; unknown participant/reference proof remains explicit. Bounded
+background audits reuse source integrity checks without provider calls. Each layer
+has counts, dates, findings and scoped actions. Confirmed source repairs use canonical
+single-game Full imports; context repairs retain source-owned admission. Actual source
+and context execution observations remain separate from worker capacity, with shared
+jobs labelled. Latest context freshness includes all stored game statuses,
 including upcoming games, independently of the completed-game completeness denominator. Authority: `admin/NhlSatWorkspace.yaml` and
 `stats/NhlPregameContextEvidence.yaml`.
 

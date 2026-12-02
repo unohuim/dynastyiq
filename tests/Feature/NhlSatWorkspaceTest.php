@@ -21,7 +21,7 @@ use Inertia\Testing\AssertableInertia as Assert;
 beforeEach(function (): void {
     $this->travelTo(\Carbon\CarbonImmutable::parse('2026-11-26 16:00:00 UTC'));
     $this->withoutVite();
-    $this->mock(\App\Services\NhlPregameWorkerActivity::class)->shouldReceive('snapshot')->andReturn([
+    $this->mock(\App\Services\NhlPregameWorkerActivity::class)->shouldReceive('snapshot', 'sourceSnapshot')->andReturn([
         'available' => true, 'workers' => [], 'truncated' => false, 'observed_at' => '2026-11-26T16:00:00+00:00',
     ]);
     Bus::fake();
@@ -209,6 +209,23 @@ beforeEach(function (): void {
         }
 
         return $run;
+    };
+
+
+    $this->sourceReadyGame = function (int $gameId = 2022020001): void {
+        foreach (DB::table('nhl_game_summaries')->where('nhl_game_id', $gameId)->where('toi', '>', 0)->get() as $summary) {
+            DB::table('nhl_boxscores')->insert(['nhl_game_id' => $gameId, 'nhl_team_id' => $summary->nhl_team_id,
+                'nhl_player_id' => $summary->nhl_player_id, 'toi_seconds' => $summary->toi]);
+            DB::table('nhl_shifts')->insert(['nhl_game_id' => $gameId, 'nhl_player_id' => $summary->nhl_player_id,
+                'shift_number' => 1, 'period' => 1, 'start_time' => '00:00', 'end_time' => '15:00',
+                'shift_start_seconds' => 0, 'shift_end_seconds' => $summary->toi, 'team_abbrev' => 'T'.$summary->nhl_team_id,
+                'team_name' => 'Team '.$summary->nhl_team_id, 'first_name' => 'Player', 'last_name' => (string) $summary->nhl_player_id]);
+            if (! DB::table('nhl_player_game_strength_summaries')->where('nhl_game_id', $gameId)->where('nhl_player_id', $summary->nhl_player_id)->exists()) {
+                $player = \App\Models\Player::where('nhl_id', $summary->nhl_player_id)->firstOrFail();
+                DB::table('nhl_player_game_strength_summaries')->insert(['nhl_game_id' => $gameId, 'player_id' => $player->id,
+                    'nhl_player_id' => $summary->nhl_player_id, 'team_id' => $summary->nhl_team_id, 'strength' => 'EV', 'toi' => $summary->toi]);
+            }
+        }
     };
 
 });
@@ -878,13 +895,16 @@ it('keeps the live activity read independent of a missing summary', function ():
     Bus::assertNothingDispatched();
 });
 
-it('does not read normalized statistics or source repairs while polling activity', function (): void {
+it('keeps activity source imports bounded without reading normalized statistics or hydrating full repair history', function (): void {
     ($this->build)(['options' => ['repair_sources' => true, 'source_repairs_complete' => false]]);
     DB::enableQueryLog();
     $this->actingAs($this->admin)->getJson('/admin/nhl-sat-models/pregame/activity')->assertOk();
     $queries = collect(DB::getQueryLog())->pluck('query')->implode(' ');
     DB::disableQueryLog();
-    expect($queries)->not->toContain('pregame_context_metrics')->not->toContain('nhl_game_import_runs');
+    expect($queries)->not->toContain('pregame_context_metrics');
+    $imports = collect(DB::getQueryLog())->pluck('query')->filter(fn ($query): bool => str_contains($query, 'nhl_game_import_runs'));
+    expect($imports)->toHaveCount(1);
+    expect($imports->first())->toContain('limit 200', 'limit 20')->not->toContain('select *');
 });
 
 it('keeps audit cache identities isolated from a changed Train season definition', function (): void {
@@ -1181,8 +1201,9 @@ it('identifies recorded missing history separately from legitimate empty history
     ($this->completeDataGame)();
     DB::table('nhl_player_game_pregame_context_metrics')->where('metric_key', 'individual_missing_games')
         ->where('window_key', 'l5')->where('strength', 'EV')->update(['value' => 1]);
-    ($this->read)()->assertJsonPath('props.pregame.data_health.completeness.partial_games', 1)
-        ->assertJsonPath('props.pregame.data_health.completeness.reasons.metric_values.samples.0.details.0.missing_history_games', 1);
+    ($this->read)()->assertJsonPath('props.pregame.data_health.completeness.complete_games', 1)
+        ->assertJsonPath('props.pregame.data_health.layers.inputs.partial_games', 1)
+        ->assertJsonPath('props.pregame.data_health.layers.inputs.reasons.history_sources.samples.0.details.0.missing_history_games', 1);
 });
 
 it('counts missing rate values when a positive exposure makes the rate calculable', function (): void {
@@ -1191,14 +1212,15 @@ it('counts missing rate values when a positive exposure makes the rate calculabl
     (clone $rows)->where('metric_key', 'games')->update(['value' => 1]);
     (clone $rows)->where('metric_key', 'toi_seconds')->update(['value' => 600]);
     (clone $rows)->whereIn('metric_key', ['sat', 'sog', 'goals'])->update(['value' => 0]);
-    $response = ($this->read)()->assertJsonPath('props.pregame.data_health.completeness.partial_games', 1);
-    expect($response->json('props.pregame.data_health.completeness.reasons.metric_values.samples.0.details.0.unavailable_metrics'))->toContain('sat_per_60');
+    $response = ($this->read)()->assertJsonPath('props.pregame.data_health.layers.calculated.partial_games', 1);
+    expect($response->json('props.pregame.data_health.layers.calculated.reasons.metric_values.samples.0.details.0.unavailable_metrics'))->toContain('sat_per_60');
 });
 
 it('requires participating goalies rather than accepting skater only summaries', function (): void {
     ($this->completeDataGame)();
     DB::table('nhl_game_summaries')->whereIn('nhl_player_id', [201, 202])->delete();
-    ($this->read)()->assertJsonPath('props.pregame.data_health.completeness.reasons.goalie_context.games', 1);
+    ($this->read)()->assertJsonPath('props.pregame.data_health.completeness.reasons.participant_evidence.games', 1)
+        ->assertJsonPath('props.pregame.data_health.completeness.unknown_games', 1);
 });
 
 it('stops the data complete boundary at the first partial game independently of audit flags', function (): void {
@@ -1296,8 +1318,8 @@ it('flags missing travel and rest values when stored prior game history exists',
     (clone $rows)->whereIn('metric_key', ['wins', 'win_pct', 'goals_for', 'goals_against', 'goals_for_per_game', 'goals_against_per_game',
         'sat_for', 'sat_against', 'sat_for_per_game', 'sat_against_per_game', 'sog_for', 'sog_against'])->update(['value' => 0]);
     (clone $rows)->where('metric_key', 'games')->update(['value' => 1]);
-    $response = ($this->read)()->assertJsonPath('props.pregame.data_health.completeness.partial_games', 1);
-    expect($response->json('props.pregame.data_health.completeness.reasons.metric_values.samples.0.details.0.unavailable_metrics'))->toContain('travel_km_since_last_game');
+    $response = ($this->read)()->assertJsonPath('props.pregame.data_health.layers.calculated.partial_games', 1);
+    expect($response->json('props.pregame.data_health.layers.calculated.reasons.metric_values.samples.0.details.0.unavailable_metrics'))->toContain('travel_km_since_last_game');
 });
 
 it('does not mark a finished game incomplete for extra unused anticipated player rows', function (): void {
@@ -1364,4 +1386,151 @@ it('includes supplemental upcoming context outside the base source seasons in th
     DB::table('nhl_team_game_pregame_contexts')->where('model_run_id', $this->pilot->id)->delete();
     ($this->read)()->assertJsonPath('props.pregame.data_health.latest_context_date', '2026-12-02')
         ->assertJsonPath('props.pregame.data_health.completeness.eligible_games', 0);
+});
+
+it('publishes four independent health layers while keeping stored coverage independent of source imports', function (): void {
+    ($this->completeDataGame)();
+    ($this->read)()->assertJsonPath('props.pregame.data_health.layers.stored.complete_pct', 100)
+        ->assertJsonPath('props.pregame.data_health.layers.sources.partial_games', 1)
+        ->assertJsonPath('props.pregame.data_health.layers.inputs.complete_games', 1)
+        ->assertJsonPath('props.pregame.data_health.layers.calculated.complete_games', 1)
+        ->assertJsonPath('props.pregame.data_health.completeness.complete_pct', 100);
+});
+
+it('uses the canonical bounded source auditor without creating runs or fetching provider data', function (): void {
+    ($this->completeDataGame)();
+    ($this->sourceReadyGame)();
+    $before = \App\Models\NhlGameImportRun::count();
+    ($this->read)()->assertJsonPath('props.pregame.data_health.layers.sources.complete_games', 1)
+        ->assertJsonPath('props.pregame.data_health.layers.sources.reasons', []);
+    expect(\App\Models\NhlGameImportRun::count())->toBe($before);
+    Bus::assertNothingDispatched();
+});
+
+it('keeps source and storage counts distinct when imported facts exist but pregame rows do not', function (): void {
+    ($this->completeDataGame)();
+    ($this->sourceReadyGame)();
+    DB::table('nhl_player_game_pregame_contexts')->delete();
+    DB::table('nhl_team_game_pregame_contexts')->delete();
+    ($this->read)()->assertJsonPath('props.pregame.data_health.layers.sources.complete_games', 1)
+        ->assertJsonPath('props.pregame.data_health.layers.stored.missing_games', 1)
+        ->assertJsonPath('props.pregame.data_health.layers.inputs.unknown_games', 1)
+        ->assertJsonPath('props.pregame.data_health.layers.calculated.missing_games', 1);
+});
+
+it('classifies entirely absent imports as missing source data instead of missing pregame storage', function (): void {
+    ($this->completeDataGame)();
+    DB::table('nhl_shot_attempts_facts')->delete();
+    DB::table('play_by_plays')->delete();
+    DB::table('nhl_player_game_strength_summaries')->delete();
+    ($this->read)()->assertJsonPath('props.pregame.data_health.layers.sources.missing_games', 1)
+        ->assertJsonPath('props.pregame.data_health.layers.stored.complete_games', 1);
+});
+
+it('reports historical input gaps separately while retaining stored rows', function (): void {
+    ($this->completeDataGame)();
+    DB::table('nhl_player_game_pregame_context_metrics')->where('metric_key', 'individual_missing_games')->where('window_key', 'l5')->update(['value' => 1]);
+    ($this->read)()->assertJsonPath('props.pregame.data_health.layers.inputs.partial_games', 1)
+        ->assertJsonPath('props.pregame.data_health.layers.calculated.partial_games', 1)
+        ->assertJsonPath('props.pregame.data_health.layers.stored.complete_games', 1);
+});
+
+it('treats absent input-window evidence as unknown rather than proving unavailable raw history', function (): void {
+    ($this->sharedGame)();
+    ($this->read)()->assertJsonPath('props.pregame.data_health.layers.inputs.unknown_games', 1)
+        ->assertJsonPath('props.pregame.data_health.layers.inputs.missing_games', 0)
+        ->assertJsonPath('props.pregame.data_health.layers.inputs.reasons.input_evidence.games', 1);
+});
+
+it('separates missing league comparison evidence from incomplete stored metric rows', function (): void {
+    ($this->completeDataGame)();
+    DB::table('nhl_player_game_pregame_context_metrics')->where('metric_key', 'sat')->where('window_key', 'l5')
+        ->where('strength', 'ALL')->update(['value' => 4, 'sample_games' => 1]);
+    ($this->read)()->assertJsonPath('props.pregame.data_health.layers.calculated.unknown_games', 1)
+        ->assertJsonPath('props.pregame.data_health.layers.calculated.reasons.comparison_evidence.games', 1)
+        ->assertJsonPath('props.pregame.data_health.layers.stored.complete_games', 1);
+});
+
+it('flags incomplete recorded league comparisons as calculated-value gaps', function (): void {
+    ($this->completeDataGame)();
+    DB::table('nhl_player_game_pregame_context_metrics')->where('metric_key', 'sat')->where('window_key', 'l5')
+        ->where('strength', 'ALL')->update(['value' => 4, 'sample_games' => 1, 'league_average' => 2, 'rank_population' => 5]);
+    ($this->read)()->assertJsonPath('props.pregame.data_health.layers.calculated.partial_games', 1)
+        ->assertJsonPath('props.pregame.data_health.layers.calculated.reasons.comparisons.games', 1)
+        ->assertJsonPath('props.pregame.data_health.layers.stored.complete_games', 1);
+});
+
+it('accepts zero-denominator comparison percentage nulls when the recorded reference is otherwise complete', function (): void {
+    ($this->completeDataGame)();
+    DB::table('nhl_player_game_pregame_context_metrics')->where('metric_key', 'sat')->where('window_key', 'l5')
+        ->where('strength', 'ALL')->update(['value' => 0, 'sample_games' => 1, 'league_average' => 0, 'rank_population' => 5,
+            'league_rank' => 1, 'signed_difference' => 0, 'absolute_difference' => 0]);
+    ($this->read)()->assertJsonPath('props.pregame.data_health.layers.calculated.complete_games', 1);
+});
+
+it('rejects an unbounded source integrity scan before reading source records', function (): void {
+    $games = collect(range(1, 251))->map(fn ($id): object => (object) ['nhl_game_id' => $id]);
+    expect(fn () => app(\App\Services\NhlPregameSourceRepairs::class)->auditGames($games))->toThrow(InvalidArgumentException::class);
+});
+
+it('preserves whole-season source repair audits through bounded source pages', function (): void {
+    for ($index = 1; $index <= 251; $index++) {
+        ($this->repairGame)(2022020000 + $index, '20222023', '2022-10-10', false);
+    }
+    $run = ($this->build)(['season_ids' => ['20222023'], 'options' => [
+        'workstream_pipeline' => true, 'repair_sources' => true, 'source_audit_version' => 2,
+    ]]);
+    $auditor = $this->partialMock(\App\Services\NhlPregameSourceRepairs::class);
+    $auditor->shouldReceive('auditGames')->once()->withArgs(fn ($games): bool => $games->count() === 250)
+        ->andReturn([2022020001 => [['code' => 'shot_facts']]]);
+    $auditor->shouldReceive('auditGames')->once()->withArgs(fn ($games): bool => $games->count() === 1)
+        ->andReturn([2022020251 => [['code' => 'missing_shifts']]]);
+    expect(array_keys($auditor->audit($run)))->toBe([2022020001, 2022020251]);
+    Bus::assertNothingDispatched();
+});
+
+it('queues a confirmed source-layer repair through single-game Full discovery while preserving active pregame work', function (): void {
+    ($this->sharedGame)();
+    ($this->publishHealth)();
+    $active = ($this->build)(['status' => 'running']);
+    $payload = app(NhlSatPregameWorkspace::class)->payload();
+    $response = $this->actingAs($this->admin)->postJson('/admin/nhl-sat-models/pregame/repair', [
+        'data_game_id' => 2022020001, 'data_source_id' => $this->pilot->id, 'data_layer' => 'sources', 'health_checked_at' => $payload['counts_checked_at'],
+    ])->assertAccepted();
+    $import = \App\Models\NhlGameImportRun::findOrFail($response->json('source_import_id'));
+    expect($import->payload['auto_process'])->toBeTrue();
+    expect($import->payload['pregame_repair_game_id'])->toBe(2022020001);
+    expect($active->fresh()->status)->toBe('running');
+    Bus::assertDispatched(\App\Jobs\NhlDiscoveryJob::class);
+    Bus::assertNotDispatched(PrepareNhlPregameContextRunJob::class);
+    $this->actingAs($this->admin)->getJson('/admin/nhl-sat-models/pregame/activity')
+        ->assertJsonPath('source_imports.0.id', $import->id)->assertJsonPath('source_imports.0.status', 'queued');
+});
+
+it('reuses an active source repair instead of dispatching a duplicate discovery', function (): void {
+    ($this->sharedGame)();
+    ($this->publishHealth)();
+    $payload = app(NhlSatPregameWorkspace::class)->payload();
+    $request = ['data_game_id' => 2022020001, 'data_source_id' => $this->pilot->id, 'data_layer' => 'sources', 'health_checked_at' => $payload['counts_checked_at']];
+    $first = $this->actingAs($this->admin)->postJson('/admin/nhl-sat-models/pregame/repair', $request)->assertAccepted();
+    $this->actingAs($this->admin)->postJson('/admin/nhl-sat-models/pregame/repair', $request)->assertAccepted()
+        ->assertJsonPath('source_import_id', $first->json('source_import_id'));
+    Bus::assertDispatchedTimes(\App\Jobs\NhlDiscoveryJob::class, 1);
+});
+
+it('rejects unknown or incomplete layer repair requests', function (array $request): void {
+    $this->actingAs($this->admin)->postJson('/admin/nhl-sat-models/pregame/repair', $request)->assertUnprocessable();
+    Bus::assertNothingDispatched();
+})->with([[['data_layer' => 'unknown']], [['data_layer' => 'sources']], [['data_game_id' => 2022020001, 'data_layer' => 'sources']]]);
+
+it('does not allow a storage-only finding to authorize an unrelated source-layer repair', function (): void {
+    ($this->completeDataGame)();
+    ($this->sourceReadyGame)();
+    DB::table('nhl_player_game_pregame_context_metrics')->where('metric_key', 'ipp')->delete();
+    ($this->publishHealth)();
+    $payload = app(NhlSatPregameWorkspace::class)->payload();
+    $this->actingAs($this->admin)->postJson('/admin/nhl-sat-models/pregame/repair', [
+        'data_game_id' => 2022020001, 'data_source_id' => $this->pilot->id, 'data_layer' => 'sources', 'health_checked_at' => $payload['counts_checked_at'],
+    ])->assertUnprocessable();
+    Bus::assertNotDispatched(\App\Jobs\NhlDiscoveryJob::class);
 });

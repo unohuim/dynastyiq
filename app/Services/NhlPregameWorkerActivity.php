@@ -23,9 +23,20 @@ use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\Redis;
 use Throwable;
 
-/** Best-effort, pilot-only execution telemetry; never changes queue or prediction authority. */
+/** Best-effort shared-workspace execution telemetry; never changes queue or prediction authority. */
 class NhlPregameWorkerActivity
 {
+    private const SOURCE_JOBS = [
+        \App\Jobs\ImportBoxscoreNhlJob::class => 'Importing boxscores',
+        \App\Jobs\ImportPbpNhlJob::class => 'Importing play-by-play',
+        \App\Jobs\ImportShiftsNhlJob::class => 'Importing shifts',
+        \App\Jobs\BuildNhlShotAttemptFactsJob::class => 'Building shot facts',
+        \App\Jobs\RebuildNhlOnIceStatsJob::class => 'Rebuilding on-ice summaries',
+        \App\Jobs\MakeShiftUnitsNhlJob::class => 'Building shift units',
+        \App\Jobs\ConnectEventsShiftUnitsNhlJob::class => 'Linking game events',
+        \App\Jobs\SumNhlGameUnitsJob::class => 'Summarizing on-ice units',
+        \App\Jobs\SummarizePbpNhlJob::class => 'Summarizing play-by-play',
+    ];
     private const JOBS = [
         PrepareNhlPregameContextRunJob::class => 'Preparing game selection',
         LoadNhlPregameContextRunJob::class => 'Coordinating work',
@@ -51,7 +62,7 @@ class NhlPregameWorkerActivity
             $payload = $event->job->payload();
             $name = $payload['data']['commandName'] ?? null;
             $command = $payload['data']['command'] ?? null;
-            if (! is_string($name) || ! isset(self::JOBS[$name]) || ! is_string($command) || strlen($command) > 262144) {
+            if (! is_string($name) || (! isset(self::JOBS[$name]) && ! isset(self::SOURCE_JOBS[$name])) || ! is_string($command) || strlen($command) > 262144) {
                 return;
             }
             // Disallow all classes, including the queued job: no wakeup, model restoration or arbitrary code.
@@ -60,16 +71,21 @@ class NhlPregameWorkerActivity
                 return;
             }
             $properties = (array) $decoded;
+            if (($properties['__PHP_Incomplete_Class_Name'] ?? null) === $name && isset(self::SOURCE_JOBS[$name])) {
+                $this->sourceStarted($event, $payload, $properties, $name);
+
+                return;
+            }
             if (($properties['__PHP_Incomplete_Class_Name'] ?? null) !== $name
                 || ! is_int($properties['runId'] ?? null) || $properties['runId'] <= 0) {
                 return;
             }
-            $pilot = app(NhlSatPregameWorkspace::class)->pilot();
-            if ($pilot === null) {
+            $modelIds = app(NhlSatPregameWorkspace::class)->observedModelIds();
+            if ($modelIds === []) {
                 return;
             }
-            $run = NhlPregameContextRun::query()->where('model_run_id', $pilot->id)
-                ->whereKey($properties['runId'])->first(['id']);
+            $run = NhlPregameContextRun::query()->whereIn('model_run_id', $modelIds)
+                ->whereKey($properties['runId'])->first(['id', 'model_run_id']);
             if ($run === null) {
                 return;
             }
@@ -94,7 +110,7 @@ class NhlPregameWorkerActivity
                 'attempt' => $event->job->attempts(), 'started_at' => now()->toIso8601String(),
                 'deadline_at' => now()->addSeconds($timeout + 30)->toIso8601String()];
             $member = json_encode($record, JSON_THROW_ON_ERROR);
-            $key = $this->key((int) $pilot->id);
+            $key = $this->key((int) $run->model_run_id);
             // Store cleanup ownership before writing, so a partial Redis failure can still be cleaned up.
             $this->active[spl_object_id($event->job)] = compact('key', 'member');
             $redis = $this->redis();
@@ -125,7 +141,7 @@ class NhlPregameWorkerActivity
     public function snapshot(NhlModelRun $model): array
     {
         $empty = ['available' => false, 'workers' => [], 'truncated' => false, 'observed_at' => now()->toIso8601String()];
-        if (! NhlSatPregameWorkspace::isPilot($model)) {
+        if (! in_array((int) $model->id, app(NhlSatPregameWorkspace::class)->observedModelIds(), true)) {
             return $empty;
         }
         try {
@@ -157,6 +173,65 @@ class NhlPregameWorkerActivity
 
             return ['available' => true, 'workers' => $workers, 'truncated' => count($members) > 200,
                 'observed_at' => now()->toIso8601String()];
+        } catch (Throwable) {
+            return $empty;
+        }
+    }
+
+    /** Observe allowlisted import jobs without instantiating their commands or changing their admission. */
+    private function sourceStarted(JobProcessing $event, array $payload, array $properties, string $name): void
+    {
+        $gameId = $properties['gameId'] ?? $properties['nhlGameId'] ?? null;
+        if (! is_int($gameId) || $gameId <= 0) {
+            return;
+        }
+        $game = DB::table('nhl_games')->where('nhl_game_id', $gameId)->first(['game_date']);
+        if ($game === null) {
+            return;
+        }
+        $identity = $this->identity();
+        $timeout = is_numeric($payload['timeout'] ?? null) ? max(1, min(3600, (int) $payload['timeout'])) : 600;
+        $record = ['job_id' => (string) ($payload['uuid'] ?? $event->job->getJobId() ?? 'unknown'),
+            'run_id' => is_int($properties['runId'] ?? null) ? $properties['runId'] : 0,
+            'task' => self::SOURCE_JOBS[$name], 'job' => class_basename($name), 'game_id' => $gameId, 'game_date' => $game->game_date,
+            'server' => $identity['server'], 'pid' => $identity['pid'], 'connection' => $event->connectionName,
+            'queue' => (string) $event->job->getQueue(), 'attempt' => $event->job->attempts(),
+            'started_at' => now()->toIso8601String(), 'deadline_at' => now()->addSeconds($timeout + 30)->toIso8601String()];
+        $member = json_encode($record, JSON_THROW_ON_ERROR);
+        $key = 'nhl-pregame-worker-activity:sources';
+        $this->active[spl_object_id($event->job)] = compact('key', 'member');
+        $redis = $this->redis();
+        $redis->zadd($key, now()->timestamp + $timeout + 30, $member);
+        $redis->expire($key, 7200);
+    }
+
+    /** Read bounded import observations in the shared game scope; absence of telemetry stays unavailable. */
+    public function sourceSnapshot(): array
+    {
+        $empty = ['available' => false, 'workers' => [], 'truncated' => false, 'observed_at' => now()->toIso8601String()];
+        try {
+            $redis = $this->redis();
+            $key = 'nhl-pregame-worker-activity:sources';
+            $redis->zremrangebyscore($key, '-inf', now()->timestamp - 120);
+            $members = $redis->zrange($key, 0, 200);
+            $records = [];
+            foreach (array_slice($members, 0, 200) as $member) {
+                try {
+                    $record = json_decode($member, true, 32, JSON_THROW_ON_ERROR);
+                    if (is_array($record) && is_int($record['game_id'] ?? null) && is_string($record['deadline_at'] ?? null)) {
+                        $record['state'] = \Carbon\CarbonImmutable::parse($record['deadline_at'])->isPast() ? 'unconfirmed' : 'running';
+                        $record['pool'] = 'sources';
+                        $record['work_progress'] = null;
+                        $records[] = $record;
+                    }
+                } catch (Throwable) {
+                    continue;
+                }
+            }
+            $ids = app(NhlSatPregameWorkspace::class)->observedGameIds(array_column($records, 'game_id'));
+
+            return ['available' => true, 'workers' => array_values(array_filter($records, fn ($row): bool => in_array($row['game_id'], $ids, true))),
+                'truncated' => count($members) > 200, 'observed_at' => now()->toIso8601String()];
         } catch (Throwable) {
             return $empty;
         }

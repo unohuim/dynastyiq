@@ -40,6 +40,21 @@ class NhlPregameSourceRepairs
             ->when($run->start_date !== null, fn ($query) => $query->whereDate('game_date', '>=', $run->start_date))
             ->when($run->end_date !== null, fn ($query) => $query->whereDate('game_date', '<=', $run->end_date))
             ->orderBy('nhl_game_id')->get(['nhl_game_id', 'home_team_id', 'away_team_id']);
+
+        $issues = [];
+        foreach ($games->chunk(250) as $batch) {
+            $issues += $this->auditGames($batch);
+        }
+
+        return $issues;
+    }
+
+    /** Reuse source integrity checks for an explicitly bounded read-only health page, without admitting imports. */
+    public function auditGames(\Illuminate\Support\Collection $games): array
+    {
+        if ($games->count() > 250) {
+            throw new \InvalidArgumentException('Source health requires at most 250 explicitly selected games.');
+        }
         $issues = [];
         $add = static function (int $id, string $code, string $detail, array $evidence = []) use (&$issues): void {
             $issues[$id] ??= [];

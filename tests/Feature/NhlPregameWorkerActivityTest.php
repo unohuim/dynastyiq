@@ -117,6 +117,10 @@ beforeEach(function (): void {
         return $job;
     };
     $this->snapshot = fn (): array => $this->tracker->snapshot($this->pilot);
+    $this->sourceGame = function (int $id = 2025020001, string $season = '20252026'): void {
+        DB::table('nhl_games')->insert(['nhl_game_id' => $id, 'season_id' => $season, 'game_type' => 2, 'game_date' => '2025-10-10',
+            'game_dow' => 'Fri', 'game_month' => 'Oct', 'game_state' => 'FINAL', 'start_time_utc' => '2025-10-10 23:00:00', 'home_team_id' => 1, 'away_team_id' => 2]);
+    };
     $this->day = DB::table('nhl_pregame_context_run_days')->insertGetId([
         'run_id' => $this->run->id, 'game_date' => '2025-10-10',
     ]);
@@ -168,10 +172,10 @@ it('does not label synchronous execution as a queue worker', function (): void {
     expect(($this->snapshot)()['workers'])->toBe([]);
 });
 
-it('ignores production model executions', function (): void {
+it('ignores unrelated production model executions', function (): void {
     $other = $this->pilot->replicate();
     $other->run_key = 'production';
-    $other->name = 'sat_v2';
+    $other->name = 'unrelated_v3';
     $other->save();
     $this->run->update(['model_run_id' => $other->id]);
     ($this->start)();
@@ -406,4 +410,60 @@ it('serves committed date progress for an observed execution through authorized 
         ->assertJsonPath('props.pregameActivity.worker_activity.workers.0.pool', 'context')
         ->assertJsonPath('props.pregameActivity.worker_activity.workers.0.work_progress.percent', 60);
     Bus::assertNothingDispatched();
+});
+
+it('observes the explicitly configured supplemental context source without mixing its workers into the base', function (): void {
+    $other = $this->pilot->replicate();
+    $other->run_key = 'shared-supplement';
+    $other->name = 'sat_v2';
+    $other->save();
+    $this->run->update(['model_run_id' => $other->id]);
+    ($this->start)();
+    expect($this->tracker->snapshot($other)['workers'])->toHaveCount(1);
+    expect(($this->snapshot)()['workers'])->toBe([]);
+});
+
+it('observes a scoped source import separately from pregame context workers', function (): void {
+    ($this->sourceGame)();
+    ($this->start)(($this->makeJob)(new \App\Jobs\ImportPbpNhlJob(2025020001)));
+    $source = $this->tracker->sourceSnapshot();
+    expect($source['available'])->toBeTrue();
+    expect($source['workers'])->toHaveCount(1);
+    expect($source['workers'][0])->toMatchArray(['game_id' => 2025020001, 'task' => 'Importing play-by-play', 'pool' => 'sources', 'state' => 'running']);
+    expect(($this->snapshot)()['workers'])->toBe([]);
+});
+
+it('filters unrelated source seasons from shared source worker observations', function (): void {
+    ($this->sourceGame)(2030020001, '20302031');
+    ($this->start)(($this->makeJob)(new \App\Jobs\ImportPbpNhlJob(2030020001)));
+    expect($this->tracker->sourceSnapshot()['workers'])->toBe([]);
+});
+
+it('cleans up exactly the finished source import observation', function (): void {
+    ($this->sourceGame)();
+    $job = ($this->start)(($this->makeJob)(new \App\Jobs\ImportPbpNhlJob(2025020001)));
+    $this->tracker->finished(new JobProcessed('redis', $job));
+    expect($this->tracker->sourceSnapshot()['workers'])->toBe([]);
+});
+
+it('reports unavailable source telemetry without failing the business job', function (): void {
+    ($this->sourceGame)();
+    $this->redis->failWrite = true;
+    ($this->start)(($this->makeJob)(new \App\Jobs\ImportPbpNhlJob(2025020001)));
+    $this->redis->failRead = true;
+    expect($this->tracker->sourceSnapshot()['available'])->toBeFalse();
+    Bus::assertNothingDispatched();
+});
+
+it('downgrades a past deadline source observation before expiry cleanup', function (): void {
+    ($this->sourceGame)();
+    ($this->start)(($this->makeJob)(new \App\Jobs\ImportPbpNhlJob(2025020001)));
+    $this->travelTo(\Carbon\CarbonImmutable::parse('2026-11-26 16:02:00 UTC'));
+    expect($this->tracker->sourceSnapshot()['workers'][0]['state'])->toBe('unconfirmed');
+});
+
+it('handles the alternate game identity property on on-ice rebuild jobs', function (): void {
+    ($this->sourceGame)();
+    ($this->start)(($this->makeJob)(new \App\Jobs\RebuildNhlOnIceStatsJob(2025020001)));
+    expect($this->tracker->sourceSnapshot()['workers'][0]['game_id'])->toBe(2025020001);
 });

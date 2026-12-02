@@ -1105,3 +1105,82 @@ it('disables both date links when every assessed game is complete', () => {
     expect(host.querySelector('[data-health-missing-days]').disabled).toBe(true);
     expect(host.querySelector('[data-health-partial-days]').disabled).toBe(true);
 });
+
+const healthLayerData = (extra = {}) => ({ complete_games: 100, partial_games: 0, missing_games: 0, unknown_games: 0,
+    eligible_games: 100, complete_pct: 100, partial_days: 0, missing_days: 0, unknown_days: 0,
+    latest_context_date: '2026-12-01', complete_through: '2026-11-30', reasons: {}, ...extra });
+const fourLayers = () => ({ stored: healthLayerData(), inputs: healthLayerData(), calculated: healthLayerData(),
+    sources: healthLayerData({ complete_games: 99, partial_games: 1, complete_pct: 99, partial_days: 1,
+        reasons: { source_presence: { games: 1, samples: [{ ...dataGap('partial', 2026020001), layer: 'sources', details: [{ missing_sources: ['shifts'] }] }] } } }) });
+it('shows all four independent health layers without using source health for the stored headline', () => {
+    mount({ pregame: pregame({ data_health: { completeness: { complete_pct: .2 }, layers: fourLayers() } }) });
+    expect(host.querySelectorAll('[data-health-layer]')).toHaveLength(4);
+    expect(host.querySelector('[data-health-complete]').textContent).toBe('100%');
+    expect(host.querySelector('[data-health-layer="sources"]').textContent).toContain('99%');
+    expect(host.querySelector('[data-health-layer="stored"]').textContent).toContain('100%');
+});
+it('opens only the selected layer findings from its own inspect action', async () => {
+    mount({ pregame: pregame({ data_health: { layers: fourLayers() } }) });
+    await click('Inspect Source data health');
+    const findings = host.querySelector('[aria-label="Shared data findings"]');
+    expect(findings.textContent).toContain('Source data · Findings');
+    expect(findings.textContent).toContain('Missing sources: shifts');
+    expect(findings.textContent).not.toContain('Team undefined');
+});
+it('keeps unknown calculated reference evidence visible without lowering stored coverage', async () => {
+    const layers = fourLayers();
+    layers.calculated = healthLayerData({ complete_games: 99, complete_pct: 99, unknown_games: 1, unknown_days: 1,
+        reasons: { comparison_evidence: { games: 1, samples: [{ ...dataGap('unknown', 2026020001), layer: 'calculated' }] } } });
+    mount({ pregame: pregame({ data_health: { layers } }) });
+    expect(host.querySelector('[data-health-complete]').textContent).toBe('100%');
+    await click('View Calculated values unknown games');
+    expect(host.querySelector('[aria-label="Shared data findings"]').textContent).toContain('Comparison availability is unknown');
+});
+it('does not pretend a context rebuild repairs a missing raw source', async () => {
+    mount({ pregame: pregame({ counts_checked_at: 'current', data_health: { layers: fourLayers() } }) });
+    await click('Inspect Source data health');
+    expect(button('Full source import · Sep2026')).toBeDefined();
+    expect(button('Rebuild this game · Sep2026')).toBeUndefined();
+});
+it('confirms source imports and sends their exact layer scope', async () => {
+    mount({ pregame: pregame({ counts_checked_at: 'current', data_health: { layers: fourLayers() } }) });
+    await click('Inspect Source data health'); await click('Full source import · Sep2026');
+    expect(mocks.post).not.toHaveBeenCalled();
+    await click('Confirm source import 2026020001 · Sep2026');
+    expect(mocks.post).toHaveBeenCalledWith(`${base}/pregame/repair`, { data_game_id: 2026020001, data_source_id: 1,
+        health_checked_at: 'current', data_layer: 'sources' }, expect.any(Object));
+});
+it('allows independent source repair inspection while pregame maintenance is running', async () => {
+    mount({ pregame: pregame({ counts_checked_at: 'current', run: { id: 253, status: 'running' }, data_health: { layers: fourLayers() } }) });
+    await click('Inspect Source data health');
+    expect(button('Full source import · Sep2026').disabled).toBe(false);
+});
+it('shows observed layer workers with their shared-job qualification', () => {
+    mount({ pregame: pregame({ data_health: { layers: fourLayers() }, layer_activity: {
+        inputs: { available: true, shared: true, workers: [{ state: 'running', server: 'queue', pid: 7, job_id: 'a', task: 'Building context' }] },
+        sources: { available: true, workers: [] },
+    } }) });
+    expect(host.querySelector('[data-health-layer="inputs"]').textContent).toContain('1 workers observed · shared jobs');
+    expect(host.querySelector('[data-health-layer="sources"]').textContent).toContain('0 workers observed');
+});
+it('keeps layer worker availability distinct from zero observed executions', () => {
+    mount({ pregame: pregame({ data_health: { layers: fourLayers() } }) });
+    expect(host.querySelector('[data-health-layer="sources"]').textContent).toContain('Worker activity unavailable');
+    expect(host.querySelector('[data-health-layer="sources"]').textContent).not.toContain('0 workers observed');
+});
+it('shows linked source import progress inside the pregame workspace', () => {
+    mount({ pregame: pregame({ data_health: { layers: fourLayers() }, source_imports: [{ id: 24, game_id: 2026020001, status: 'running' }] }) });
+    expect(host.querySelector('[aria-label="Recent source repairs"]').textContent).toContain('Game 2026020001 · Import #24 · Running');
+});
+it('routes the main review button to the layer that actually needs attention', async () => {
+    mount({ pregame: pregame({ data_health: { layers: fourLayers() } }) });
+    await click('Review data gaps');
+    expect(host.querySelector('[aria-label="Shared data findings"]').textContent).toContain('Source data · Findings');
+    expect(mocks.post).not.toHaveBeenCalled();
+});
+it('keeps the open layer and its filtered findings during quiet activity refreshes', async () => {
+    mount({ pregame: pregame({ data_health: { layers: fourLayers() } }) });
+    await click('View Source data partial games');
+    props.pregameActivity = { source_id: 1, layer_activity: { sources: { available: true, workers: [] } } }; await nextTick();
+    expect(host.querySelector('[aria-label="Shared data findings"]').textContent).toContain('Source data · Partial games');
+});

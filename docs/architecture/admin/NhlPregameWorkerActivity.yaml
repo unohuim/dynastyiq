@@ -3,14 +3,15 @@ type: Best Effort Scoped Queue Telemetry
 location:
   - app/Services/NhlPregameWorkerActivity.php
   - app/Providers/AppServiceProvider.php
-purpose: Expose observed historical-pilot queue execution separately from durable date claims without participating in processing authority.
+purpose: Expose observed shared-Pregame source and context queue execution separately from durable claims without participating in processing authority.
 when_to_use:
   - Monitoring actual started pregame deliveries from the authorized SAT Pregame workspace.
 when_not_to_use:
   - Admitting, retrying, cancelling or recovering business jobs.
   - Certifying process liveness, provisioning workers or bypassing Horizon authorization.
 rules:
-  - Observe only allowlisted pregame job classes belonging to the uniquely resolved historical workspace pilot. Other model jobs and synchronous calls produce no execution records.
+  - Observe only allowlisted pregame classes belonging to the explicitly resolved Sep2026 base or sat_v2 supplement. Unrelated model jobs and synchronous calls produce no context execution records. Model ownership remains unchanged.
+  - Observe allowlisted boxscore, play-by-play, shift, shot-fact and on-ice processing classes using only inert scalar game identity. Source observations use separate bounded Redis storage and are filtered to the shared workspace game universe before display. Never restore a serialized command or perform provider calls to observe work.
   - Read bounded inert serialized metadata with all classes disabled. Never instantiate queued commands, restore serialized models or expose command inputs and claim secrets.
   - Store bounded, expiring observation records in shared queue Redis outside queue reservation keys. Completion removes only the matching execution; retries and other workers retain their own observations.
   - Resolve the observer within the queue job container scope so start and finish share cleanup ownership. Exceptions and terminal failures clear observations; expiry bounds abandoned records after process termination.
@@ -22,6 +23,7 @@ public_interface:
   - Queue JobProcessing event observer
   - Queue JobProcessed, JobExceptionOccurred and JobFailed cleanup observers
   - NhlPregameWorkerActivity.snapshot
+  - NhlPregameWorkerActivity.sourceSnapshot
 example_usage: |
   The workspace shows a pilot league-calculation delivery with its server, PID,
   date and elapsed time. Its durable date claim remains a separate observation.

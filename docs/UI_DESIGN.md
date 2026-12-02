@@ -909,6 +909,18 @@ server-side before pagination. One game means one NHL game, not one date contain
 several games. Unknown discoveries remain visible until counts resolve. Hiding a
 run does not pause, cancel or delete it; active hidden work keeps status polling on.
 
+Pregame health displays four parallel responsive cards: Source data, Calculation
+inputs, Calculated values, and Stored pregame data. Each shows completeness and
+game counts, partial/missing/unknown dates, latest evidence and complete-through
+dates, and a scoped findings action. The headline measures stored snapshots and
+required rows only. Explain recorded input readiness separately from raw sources;
+unknown proof must stay visible rather than appearing as missing data or zero.
+Source findings offer a confirmed single-game Full import; other findings use the
+existing scoped context repair and explain source prerequisites. Recent source
+import status remains visible in this workspace. Layer execution lists reserve
+space during quiet refresh, distinguish unavailable telemetry from zero, and label
+context workers shared across layers so users do not count them multiple times.
+
 Saved-data completeness and audit verification use separate displays. Legacy audit
 flags must never supply or suppress the headline data percentage. Keep verification
 in a compact accessible disclosure with the standard caret, calm transition and
