@@ -64,7 +64,7 @@ unknown games, complete games absent from findings, future games or another scop
 - `does not invent a completeness percentage from legacy verified counts`.
 - `opens only partial game samples from the partial count`.
 - `opens only missing game samples from the missing count`.
-- `opens all gap causes from the incomplete days count`.
+- `opens missing game samples from the missing days count`.
 - `restores all gap samples from a filtered drawer without requesting the server`.
 - `shows the specific missing metric window and strength`.
 - `requires confirmation before rebuilding a single sampled game`.
@@ -78,8 +78,8 @@ unknown games, complete games absent from findings, future games or another scop
 
 | Modified test file | it declarations | New declarations |
 | --- | ---: | ---: |
-| tests/Feature/NhlSatWorkspaceTest.php | 124 | 19 |
-| resources/js/pages/Admin/SatModels/Index.test.js | 149 | 13 |
+| tests/Feature/NhlSatWorkspaceTest.php | 126 | 21 |
+| resources/js/pages/Admin/SatModels/Index.test.js | 153 | 17 |
 
 Both cohesive suites exceed the 20-test minimum. Datasets add cases beyond these
 counts. Full test files remain in the repository.
@@ -101,3 +101,21 @@ No migration required. The v4 summary key requires a new background health
 assessment after deployment; existing scheduler/explicit Prepare health summary
 uses projections. This assesses saved data and does not rebuild all context.
 Prior audit jobs with older keys cannot publish into the new summary.
+
+## Follow-up: separate missing and partial days
+
+- Backend coverage: mixed dates count once in both categories; multiple same-status
+  games count once per date; complete populations expose zeros. Existing HTTP
+  completeness assertions cover both additive fields after worker publication.
+- Frontend coverage: each day control opens its matching game samples; overlap is
+  explained; old cached summaries show unknown counts; zero/unknown links disable;
+  quiet health replacement updates counts without closing the maintenance drawer.
+- Requirements: distinct counts, matching filters, overlap semantics and retained
+  legacy aggregate are SATISFIED in authored coverage. No endpoint, permission,
+  repair or worker admission changes; the existing auth/scope matrix applies.
+- Two backend and four frontend declarations added in this follow-up. Current
+  complete-file counts are shown above. No tests, builds or operational work run;
+  source review and git diff --check only. No migration required.
+- Keep the existing cache key and published health values. New fields appear after
+  the normal background assessment; opening the page neither recalculates history
+  nor starts a context rebuild.

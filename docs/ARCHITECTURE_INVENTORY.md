@@ -3,7 +3,7 @@
 Pregame health now measures saved-data coverage independently of audit verification.
 The builder supplies required metric dimensions; bounded worker audits check rows,
 participants and calculable values without loading full metric payloads. The panel
-shows complete/partial/missing game counts and scoped, confirmed context rebuilds
+shows complete/partial/missing game counts, separate missing/partial date counts and scoped, confirmed context rebuilds
 for displayed findings. Authority: `admin/NhlSatWorkspace.yaml` and
 `stats/NhlPregameContextEvidence.yaml`.
 

@@ -1142,7 +1142,9 @@ it('partitions games into complete partial and missing without dropping any deno
         ->assertJsonPath('props.pregame.data_health.completeness.partial_games', 1)
         ->assertJsonPath('props.pregame.data_health.completeness.missing_games', 1)
         ->assertJsonPath('props.pregame.data_health.completeness.complete_pct', 33.3)
-        ->assertJsonPath('props.pregame.data_health.completeness.incomplete_days', 1);
+        ->assertJsonPath('props.pregame.data_health.completeness.incomplete_days', 1)
+        ->assertJsonPath('props.pregame.data_health.completeness.partial_days', 1)
+        ->assertJsonPath('props.pregame.data_health.completeness.missing_days', 1);
 });
 
 it('requires every canonical metric key even when another unknown key preserves the row count', function (): void {
@@ -1307,4 +1309,22 @@ it('does not mark a finished game incomplete for extra unused anticipated player
     DB::table('nhl_player_game_pregame_contexts')->insert($row);
     ($this->read)()->assertJsonPath('props.pregame.data_health.completeness.complete_pct', 100)
         ->assertJsonPath('props.pregame.health', 'recorded');
+});
+
+it('counts each missing or partial date once across multiple affected games', function (): void {
+    ($this->repairGame)(2022020001, '20222023', '2022-10-10', false);
+    ($this->repairGame)(2022020002, '20222023', '2022-10-10', false);
+    ($this->sharedGame)(2022020003, '2022-10-11');
+    ($this->sharedGame)(2022020004, '2022-10-11');
+    ($this->read)()->assertJsonPath('props.pregame.data_health.completeness.missing_games', 2)
+        ->assertJsonPath('props.pregame.data_health.completeness.partial_games', 2)
+        ->assertJsonPath('props.pregame.data_health.completeness.missing_days', 1)
+        ->assertJsonPath('props.pregame.data_health.completeness.partial_days', 1)
+        ->assertJsonPath('props.pregame.data_health.completeness.incomplete_days', 2);
+});
+
+it('publishes zero missing and partial days for a complete data population', function (): void {
+    ($this->completeDataGame)();
+    ($this->read)()->assertJsonPath('props.pregame.data_health.completeness.missing_days', 0)
+        ->assertJsonPath('props.pregame.data_health.completeness.partial_days', 0);
 });

@@ -869,6 +869,8 @@ class NhlSatPregameWorkspace
                 'missing_games' => $dataTotals['missing'], 'eligible_games' => $games->count(),
                 'complete_pct' => $games->isEmpty() ? null : floor(1000 * $dataTotals['complete'] / $games->count()) / 10,
                 'incomplete_days' => collect($dataDates)->filter(fn ($counts): bool => $counts['partial'] + $counts['missing'] > 0)->count(),
+                'partial_days' => collect($dataDates)->filter(fn ($counts): bool => $counts['partial'] > 0)->count(),
+                'missing_days' => collect($dataDates)->filter(fn ($counts): bool => $counts['missing'] > 0)->count(),
                 'complete_through' => $dataThrough, 'reasons' => $dataReasons],
             'eligible_games' => $games->count(), 'complete_games' => $totals['complete'], 'incomplete_games' => $totals['incomplete'], 'unverified_games' => $totals['unverified'],
             'fully_complete_pct' => $games->isEmpty() || $totals['unverified'] > 0 ? null : round(100 * $totals['complete'] / $games->count(), 1),

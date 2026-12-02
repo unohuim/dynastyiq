@@ -790,13 +790,13 @@ it('updates diagnoses quietly after a repair is verified', async () => {
 const storedHealth = (extra = {}) => ({ scope: 'Shared Pregame facts · completed regular-season games',
     complete_through: '2025-10-10', latest_context_date: '2025-10-12', latest_results_included: null,
     fully_complete_pct: 95, confirmed_complete_pct: 95, complete_games: 95, eligible_games: 100,
-    incomplete_days: 3, unverified_days: 0, completeness: { complete_games: 95, partial_games: 3, missing_games: 2, eligible_games: 100, complete_pct: 95, incomplete_days: 3, complete_through: '2025-10-10', reasons: {} }, ...extra });
+    incomplete_days: 3, unverified_days: 0, completeness: { complete_games: 95, partial_games: 3, missing_games: 2, eligible_games: 100, complete_pct: 95, incomplete_days: 3, partial_days: 3, missing_days: 1, complete_through: '2025-10-10', reasons: {} }, ...extra });
 
 it('leads with saved data completeness rather than the active run percentage', () => {
     mount({ pregame: pregame({ data_health: storedHealth(), run: { id: 253, status: 'running', rebuilt_pct: 8, total: 5248, completed: 420 } }) });
     const header = host.querySelector('[aria-label="Pregame data health"]');
     expect(header.textContent).toContain('95%'); expect(header.textContent).not.toContain('8% rebuilt');
-    expect(header.querySelector('[data-health-days]').textContent).toBe('3');
+    expect(header.querySelector('[data-health-partial-days]').textContent).toBe('3');
 });
 it('keeps maintenance counts inside a collapsed accessible disclosure initially', async () => {
     mount({ pregame: pregame({ data_health: storedHealth() }) });
@@ -829,9 +829,9 @@ it('shows unverified days and a confirmed percentage without certifying every ga
 });
 it('keeps an opened maintenance disclosure open during quiet health updates', async () => {
     mount({ pregame: pregame({ data_health: storedHealth() }) }); await click('Maintenance activity');
-    props.pregame = pregame({ data_health: storedHealth({ completeness: { ...storedHealth().completeness, incomplete_days: 2 } }) }); await nextTick();
+    props.pregame = pregame({ data_health: storedHealth({ completeness: { ...storedHealth().completeness, partial_days: 2 } }) }); await nextTick();
     expect(button('Maintenance activity').getAttribute('aria-expanded')).toBe('true');
-    expect(host.querySelector('[data-health-days]').textContent).toBe('2');
+    expect(host.querySelector('[data-health-partial-days]').textContent).toBe('2');
 });
 
 it('does not fetch health or telemetry while only the model registry is open', () => {
@@ -988,7 +988,7 @@ it('does not display zero shared workers when a source observation is unavailabl
 
 const dataGap = (status, gameId) => ({ game_id: gameId, date: '2026-10-10', status, source_model_ids: [1],
     details: [{ entity: 'player', player_id: 101, team_id: 1, window: 'l10', strength: 'EV', missing_metrics: ['ipp'], unavailable_metrics: [], missing_history_games: 0 }] });
-const dataCoverage = () => ({ complete_games: 95, partial_games: 3, missing_games: 2, eligible_games: 100, complete_pct: 95, incomplete_days: 3,
+const dataCoverage = () => ({ complete_games: 95, partial_games: 3, missing_games: 2, eligible_games: 100, complete_pct: 95, incomplete_days: 3, partial_days: 2, missing_days: 2,
     reasons: { metric_rows: { games: 5, samples: [dataGap('partial', 2026020001), dataGap('missing', 2026020002)] } } });
 it('shows populated data coverage even when no audit checkpoint is verified', () => {
     mount({ pregame: pregame({ data_health: storedHealth({ complete_games: 0, confirmed_complete_pct: 0, fully_complete_pct: null, completeness: dataCoverage() }) }) });
@@ -1015,10 +1015,10 @@ it('opens only missing game samples from the missing count', async () => {
     expect(findings.textContent).toContain('2026020002');
     expect(findings.textContent).not.toContain('2026020001');
 });
-it('opens all gap causes from the incomplete days count', async () => {
+it('opens missing game samples from the missing days count', async () => {
     mount({ pregame: pregame({ data_health: storedHealth({ completeness: dataCoverage() }) }) });
-    await click('View incomplete days');
-    expect(host.querySelector('[aria-label="Shared data findings"]').textContent).toContain('2026020001');
+    await click('View days with missing games');
+    expect(host.querySelector('[aria-label="Shared data findings"]').textContent).not.toContain('2026020001');
     expect(host.querySelector('[aria-label="Shared data findings"]').textContent).toContain('2026020002');
 });
 it('restores all gap samples from a filtered drawer without requesting the server', async () => {
@@ -1075,4 +1075,33 @@ it('routes the main data gap action to findings instead of running a missing row
     expect(host.querySelector('[aria-label="Shared data findings"]')).not.toBeNull();
     expect(mocks.post).not.toHaveBeenCalled();
     expect(host.querySelector('#sat-pregame-issues-panel').textContent).not.toContain('Repair Sep2026 source');
+});
+
+it('shows separate missing and partial day counts and explains overlapping dates', () => {
+    mount({ pregame: pregame({ data_health: storedHealth({ completeness: dataCoverage() }) }) });
+    expect(host.querySelector('[data-health-missing-days]').textContent).toBe('2');
+    expect(host.querySelector('[data-health-partial-days]').textContent).toBe('2');
+    expect(host.textContent).toContain('A date can appear in both counts');
+});
+it('opens only partial game samples from the partial days count', async () => {
+    mount({ pregame: pregame({ data_health: storedHealth({ completeness: dataCoverage() }) }) });
+    await click('View days with partial games');
+    const findings = host.querySelector('[aria-label="Shared data findings"]');
+    expect(findings.textContent).toContain('2026020001');
+    expect(findings.textContent).not.toContain('2026020002');
+    expect(mocks.post).not.toHaveBeenCalled();
+});
+it('keeps new day counts unavailable while an older cached assessment is displayed', () => {
+    mount({ pregame: pregame({ data_health: { completeness: { incomplete_days: 3, complete_pct: 90 } } }) });
+    expect(host.querySelector('[data-health-missing-days]').textContent).toBe('—');
+    expect(host.querySelector('[data-health-partial-days]').textContent).toBe('—');
+    expect(host.querySelector('[data-health-missing-days]').disabled).toBe(true);
+    expect(host.querySelector('[data-health-partial-days]').disabled).toBe(true);
+});
+it('disables both date links when every assessed game is complete', () => {
+    mount({ pregame: pregame({ data_health: { completeness: { partial_days: 0, missing_days: 0 } } }) });
+    expect(host.querySelector('[data-health-missing-days]').textContent).toBe('0');
+    expect(host.querySelector('[data-health-partial-days]').textContent).toBe('0');
+    expect(host.querySelector('[data-health-missing-days]').disabled).toBe(true);
+    expect(host.querySelector('[data-health-partial-days]').disabled).toBe(true);
 });
