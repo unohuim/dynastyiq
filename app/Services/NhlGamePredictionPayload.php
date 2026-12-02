@@ -913,6 +913,12 @@ class NhlGamePredictionPayload
     private function withDressedRoster(array $team, ?array $lineup, ?array $starter): array
     {
         $team['roster'] = $this->predictionRoster($team['roster'] ?? []);
+        $game = empty($lineup['nhl_game_id']) ? null : DB::table('nhl_games')->where('nhl_game_id', $lineup['nhl_game_id'])->first();
+        if ($game !== null && app(NhlLineupAvailability::class)->applies($game)) {
+            $lineup['players'] = app(NhlStartingGoalieSelector::class)->withGoaliePair(
+                $game, $lineup['team_abbrev'] ?? $team['team_abbrev'], $lineup['players'] ?? [], $starter
+            );
+        }
         $goalies = collect($lineup['players'] ?? [])->where('lineup_role', 'goalie')
             ->where('line_key', 'G')->whereIn('slot_index', [1, 2])->sortBy('slot_index')->values();
         if (in_array($starter['selection_source'] ?? null, ['manual_starter_override', 'nhl_boxscore', 'starting_goalie_observation'], true)) {

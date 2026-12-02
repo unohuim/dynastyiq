@@ -34,20 +34,24 @@ beforeEach(function (): void {
     foreach (['away' => ['STL', 19], 'home' => ['NYI', 2]] as $side => [$team, $teamId]) {
         $players = [];
         $lines = [];
-        foreach (range(1, 19) as $slot) {
+        foreach (range(1, 20) as $slot) {
             $id = 8800000 + $teamId * 100 + $slot;
             $name = ucfirst(strtolower($team)).chr(96 + $slot).' Skater'.chr(96 + $slot);
             $role = $slot <= 12 ? 'forward' : ($slot <= 18 ? 'defense' : 'goalie');
             $line = $slot <= 12 ? 'F'.(int) ceil($slot / 3) : ($slot <= 18 ? 'D'.(int) ceil(($slot - 12) / 2) : 'G');
-            $index = $slot <= 12 ? ($slot - 1) % 3 + 1 : ($slot <= 18 ? ($slot - 13) % 2 + 1 : 1);
+            $index = $slot <= 12 ? ($slot - 1) % 3 + 1 : ($slot <= 18 ? ($slot - 13) % 2 + 1 : $slot - 18);
             DB::table('players')->insert(['nhl_id' => $id, 'full_name' => $name, 'first_name' => explode(' ', $name)[0],
                 'last_name' => explode(' ', $name)[1], 'team_abbrev' => $team, 'position' => $role === 'forward' ? 'C' : ($role === 'defense' ? 'D' : 'G'),
                 'pos_type' => $role === 'forward' ? 'F' : ($role === 'defense' ? 'D' : 'G')]);
             $players[] = ['nhl_player_id' => $id, 'player_name' => $name, 'lineup_role' => $role,
                 'line_key' => $line, 'slot_index' => $index, 'position' => $role === 'forward' ? 'F' : ($role === 'defense' ? 'D' : 'G')];
+            if ($slot > 18) {
+                $players[array_key_last($players)] += ['player_id' => (int) DB::table('players')->where('nhl_id', $id)->value('id'),
+                    'resolution_status' => 'resolved', 'is_starter' => $slot === 19];
+            }
             if ($slot <= 18) {
                 $lines[$line][] = $name;
-            } else {
+            } elseif ($slot === 19) {
                 $this->payload['inputs'][$side.'_goalie_id'] = $id;
                 $this->payload['goalies'][$side] = ['nhl_player_id' => $id, 'name' => $name];
             }
@@ -76,7 +80,7 @@ afterEach(function (): void {
 it('restores STLs complete projected roster after prediction publication with no report', function (): void {
     $revision = ($this->save)();
     $this->assertDatabaseCount('nhl_current_lineups', 0);
-    ($this->read)()->assertOk()->assertJsonCount(19, 'game.teams.away.players')
+    ($this->read)()->assertOk()->assertJsonCount(20, 'game.teams.away.players')
         ->assertJsonPath('game.teams.away.lineup_status', 'projected')
         ->assertJsonPath('game.teams.away.prediction_revision_id', $revision['meta']['prediction_revision_id']);
 });
@@ -89,7 +93,7 @@ it('returns the exact calculated player list rather than independently selecting
 it('returns both teams and preserves home and away ownership', function (): void {
     ($this->save)();
     ($this->read)()->assertOk()->assertJsonPath('game.teams.away.team_abbrev', 'STL')
-        ->assertJsonPath('game.teams.home.team_abbrev', 'NYI')->assertJsonCount(19, 'game.teams.home.players');
+        ->assertJsonPath('game.teams.home.team_abbrev', 'NYI')->assertJsonCount(20, 'game.teams.home.players');
 });
 
 it('provides the same saved participants on the date schedule endpoint', function (): void {
@@ -191,7 +195,7 @@ it('does not let an invalid team snapshot suppress the other complete team', fun
     $payload = $this->payload;
     unset($payload['anticipated_lineups']['away'], $payload['teams']['away']);
     ($this->save)($payload);
-    ($this->read)()->assertOk()->assertJsonPath('game.teams.away.players', [])->assertJsonCount(19, 'game.teams.home.players');
+    ($this->read)()->assertOk()->assertJsonPath('game.teams.away.players', [])->assertJsonCount(20, 'game.teams.home.players');
 });
 
 it('reconstructs older presentation from that same revisions calculated roster', function (): void {
@@ -218,7 +222,7 @@ it('does not restore an injured unavailable player from a stale successful snaps
     NhlPlayerInjury::create(['nhl_player_id' => 8801901, 'player_name' => 'Fixture injured skater', 'team_abbrev' => 'STL',
         'availability' => 'out', 'evidence_level' => 'reported', 'status_text' => 'Out', 'sources' => ['cbs'],
         'first_observed_at' => now(), 'last_observed_at' => now(), 'last_seen_at' => now()]);
-    ($this->read)()->assertOk()->assertJsonPath('game.teams.away.players', [])->assertJsonCount(19, 'game.teams.home.players');
+    ($this->read)()->assertOk()->assertJsonPath('game.teams.away.players', [])->assertJsonCount(20, 'game.teams.home.players');
 });
 
 it('preserves valid manual input and publishes that same lineup to partner reads', function (): void {
@@ -227,8 +231,7 @@ it('preserves valid manual input and publishes that same lineup to partner reads
     ])->assertCreated()->json('lineup');
     $payload = $this->payload;
     $payload['anticipated_lineups']['away'] = $submitted;
-    // This fixture has no submitted starter; retain the calculated starter in the snapshot.
-    $payload['anticipated_lineups']['away']['players'][] = $this->payload['anticipated_lineups']['away']['players'][18];
+    // Submission reads now include both effective goalies even when the text omitted them.
     $revision = ($this->save)($payload);
     $before = DB::table('nhl_current_lineups')->first();
     $read = ($this->read)()->assertOk()->assertJsonPath('game.teams.away.lineup_status', 'manual');
@@ -300,7 +303,7 @@ it('publishes generated participants to the shared current store before predicti
     app(\App\Services\NhlAnticipatedLineupImporter::class)->publishGeneratedLineups($this->game, $record);
     $this->assertDatabaseCount('nhl_game_prediction_revisions', 0);
     $this->assertDatabaseHas('nhl_current_lineups', ['team_abbrev' => 'STL', 'evidence_status' => 'projected', 'source_count' => 0]);
-    ($this->read)()->assertOk()->assertJsonCount(19, 'game.teams.away.players')
+    ($this->read)()->assertOk()->assertJsonCount(20, 'game.teams.away.players')
         ->assertJsonPath('game.teams.away.lineup_status', 'projected')
         ->assertJsonPath('game.teams.away.sources.0.platform', 'dynastyiq');
 });
@@ -432,7 +435,7 @@ it('requires stats read scope when returning a saved forecast with current lineu
 it('never generates replacement participants while reading current or saved lineups', function (): void {
     ($this->save)();
     $this->mock(\App\Services\NhlCustomGamePredictionInputs::class)->shouldNotReceive('anticipatedParticipants');
-    ($this->read)()->assertOk()->assertJsonCount(19, 'game.teams.away.players');
+    ($this->read)()->assertOk()->assertJsonCount(20, 'game.teams.away.players');
 });
 
 it('replaces an older generated roster only when its effective assignments change', function (): void {

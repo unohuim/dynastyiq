@@ -1793,8 +1793,14 @@ backward compatibility. Listed goalies have `lineup_role: goalie`, `line_key: G`
 `slot_index: 1` (G1) or `2` (G2), `player_name`, `nhl_player_id`, `position: G`,
 and `is_starter`. Both listed goalies are included even if G2 has no performance
 projection. Only the selected starter affects goalie simulation; G2 is not a
-second starter. Unknown identities remain null. Without listed goalies, the
-selected starter is included when available, but no backup is invented.
+second starter. Upcoming effective lineups require two distinct, resolved,
+eligible goalies from the canonical team roster. If no backup is supplied, DIQ
+retains the other listed goalie or chooses an eligible team goalie by prior
+current-season regular-season GP (positive TOI only), then last-season GP and
+NHL ID. Target-day and future results are excluded. Injured or scratched goalies
+are excluded; an unavailable pair produces a `goalies` validation error.
+Inferred backups do not rewrite the submitted observation or require a goalie model.
+Historical participants and frozen prediction snapshots retain their original evidence.
 Evidence-only responses also return this field; projected roster previews remain
 previews, not confirmed dressed participants.
 
@@ -1827,7 +1833,10 @@ the original submitted lineup and goalie observations remain immutable.
 If the chosen player lacks an NHL ID or usable goalie model, predictions report
 the missing prerequisite rather than silently selecting another goalie.
 The prediction dressed roster uses the selected current starter as G1; selecting the listed G2
-swaps the two goalie slots. Other changes preserve the listed backup where possible.
+swaps the two goalie slots. Other changes preserve an eligible supplied backup,
+then resolve a replacement using the same two-goalie rule. Current lineup API
+reads, manual responses and prediction inputs use this shared rule; a new starter
+report does not leave the former starter and new starter in the same G1/G2 slot.
 
 The picker uses session-authenticated, super-admin-only browser endpoints (not
 partner API endpoints): `GET /games/{nhlGameId}/goalies?team_abbrev=TOR` lists

@@ -84,6 +84,12 @@ class NhlAnticipatedLineupImporter
         if ($availabilityErrors !== []) {
             throw \Illuminate\Validation\ValidationException::withMessages(['text' => $availabilityErrors]);
         }
+        $selector = app(NhlStartingGoalieSelector::class);
+        $submittedStarter = collect($players)->where('lineup_role', 'goalie')->firstWhere('slot_index', 1);
+        // Validate an effective pair before persisting; inferred identities are not submitted evidence.
+        $selector->withGoaliePair($game, $teamAbbrev, $players, $submittedStarter === null
+            ? $selector->select((int) $game->nhl_game_id, $teamAbbrev, (string) $game->season_id)
+            : ['nhl_player_id' => $submittedStarter['nhl_player_id']]);
         $url = route('games.show', ['nhlGameId' => $game->nhl_game_id]);
         $actor = $apiClient !== null ? 'api-client-' . $apiClient->id : 'user-' . $userId;
         $candidate = [

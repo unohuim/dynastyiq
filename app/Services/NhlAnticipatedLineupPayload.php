@@ -41,6 +41,12 @@ class NhlAnticipatedLineupPayload
                 foreach (['away', 'home'] as $side) {
                     $abbrev = (string) $game->{$side . '_team_abbrev'};
                     $lineup = $lineups->get($game->nhl_game_id . ':' . $abbrev);
+                    $starter = $goalies->select((int) $game->nhl_game_id, $abbrev, (string) $game->season_id);
+                    if ($starter === null && app(NhlLineupAvailability::class)->applies($game)) {
+                        $first = collect($lineup['players'] ?? [])->where('lineup_role', 'goalie')->firstWhere('slot_index', 1);
+                        $starter = $first === null ? null : ['nhl_player_id' => $first['nhl_player_id'],
+                            'name' => $first['player_name'], 'selection_source' => 'prediction_starter', 'status' => 'projected'];
+                    }
                     $teams[$side] = [
                         'team_id' => $game->{$side . '_team_id'} ?? $teamIds->get($abbrev),
                         'team_abbrev' => $abbrev,
@@ -57,9 +63,7 @@ class NhlAnticipatedLineupPayload
                         'sources' => $lineup['sources'] ?? [],
                         'prediction_revision_id' => $lineup['prediction_revision_id'] ?? null,
                         'predicted_at' => $lineup['predicted_at'] ?? null,
-                        'starting_goalie' => $goalies->select(
-                            (int) $game->nhl_game_id, $abbrev, (string) $game->season_id
-                        ),
+                        'starting_goalie' => $starter,
                     ];
                 }
 
@@ -250,7 +254,7 @@ class NhlAnticipatedLineupPayload
             ->whereIn('nhl_game_id', $games->keys())->orderBy('nhl_game_id')->orderBy('team_abbrev')->get()
             ->filter(fn (NhlCurrentLineup $row): bool => $this->isEligible($row, $date));
         $lineups = $rows->toBase()->map(function (NhlCurrentLineup $row) use ($games): ?array {
-            $lineup = $this->lineup($row);
+            $lineup = $this->withGoalies($this->lineup($row), $games->get($row->nhl_game_id));
 
             return app(NhlLineupAvailability::class)->errors(
                 $games->get($row->nhl_game_id), $row->team_abbrev, $lineup['players']
@@ -318,6 +322,7 @@ class NhlAnticipatedLineupPayload
                     || (int) ($lineup['nhl_game_id'] ?? $game->nhl_game_id) !== (int) $game->nhl_game_id) {
                     continue;
                 }
+                $lineup = $this->withGoalies($lineup, $game);
                 $players = collect($lineup['players'] ?? []);
                 $skaters = $players->whereIn('lineup_role', ['forward', 'defense']);
                 $ids = $skaters->pluck('nhl_player_id')->filter(fn ($id): bool => $id !== null);
@@ -365,10 +370,26 @@ class NhlAnticipatedLineupPayload
             return null;
         }
 
-        $lineup = $row ? $this->lineup($row) : null;
         $game = NhlGame::query()->find($nhlGameId);
+        $lineup = $row ? $this->lineup($row) : null;
+        if ($lineup !== null && $game !== null) {
+            $lineup = $this->withGoalies($lineup, $game);
+        }
         if ($lineup !== null && $game !== null && app(NhlLineupAvailability::class)->errors($game, $teamAbbrev, $lineup['players'] ?? []) !== []) {
             return null;
+        }
+
+        return $lineup;
+    }
+
+    /** Align effective goalie slots on every current-lineup read; preserve source observations. */
+    private function withGoalies(array $lineup, object $game): array
+    {
+        if (app(NhlLineupAvailability::class)->applies($game)) {
+            $selector = app(NhlStartingGoalieSelector::class);
+            $lineup['players'] = $selector->withGoaliePair($game, $lineup['team_abbrev'],
+                collect($lineup['players'])->map(fn ($player): array => (array) $player)->all(),
+                $selector->select((int) $game->nhl_game_id, $lineup['team_abbrev'], (string) $game->season_id));
         }
 
         return $lineup;

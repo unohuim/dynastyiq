@@ -754,13 +754,12 @@ class NhlCustomGamePredictionInputs
                     'player_name' => DB::table('players')->where('nhl_id', $starterId)->value('full_name') ?? (string) $starterId,
                     'lineup_role' => 'goalie', 'line_key' => 'G', 'slot_index' => 1, 'position' => 'G', 'is_starter' => true];
             }
-            if (! $storedBoxscore && $source === 'anticipated_lineup') {
-                $backups = collect($roster)->where('lineup_role', 'goalie')
-                    ->filter(fn ($p): bool => (int) ($p['nhl_player_id'] ?? 0) > 0 && (int) $p['nhl_player_id'] !== (int) $starterId
-                        && $availability->errors($game, $abbrev, [$p]) === []);
-                if (($backup = $backups->firstWhere('slot_index', 2) ?? $backups->first()) !== null) {
-                    $snapshot[] = [...$backup, 'line_key' => 'G', 'slot_index' => 2, 'is_starter' => false];
-                }
+            if (! $storedBoxscore) {
+                $pair = app(NhlStartingGoalieSelector::class)->withGoaliePair($game, $abbrev,
+                    array_merge($snapshot, collect($roster ?? [])->where('lineup_role', 'goalie')->values()->all()),
+                    $starter ?? null);
+                $snapshot = $pair;
+                $record['starters'][$team] = (int) collect($pair)->where('lineup_role', 'goalie')->firstWhere('slot_index', 1)['nhl_player_id'];
             }
             $record['lineups'][$team] = ['nhl_game_id' => (int) $game->nhl_game_id, 'team_abbrev' => $abbrev,
                 'manual_override' => $source === 'anticipated_lineup' && (bool) ($lineup['manual_override'] ?? false),

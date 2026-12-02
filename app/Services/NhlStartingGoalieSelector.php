@@ -267,6 +267,116 @@ class NhlStartingGoalieSelector
             ->orderBy('full_name')->get(['id', 'nhl_id', 'full_name', 'head_shot_url', 'current_league_abbrev']);
     }
 
+    /**
+     * Resolve effective upcoming goalie slots without rewriting reported evidence.
+     * Keep a supplied backup, swap an existing G2, then use strictly prior NHL GP.
+     *
+     * @param array<int,array<string,mixed>> $players
+     * @param array<string,mixed>|null $starter
+     * @return array<int,array<string,mixed>>
+     */
+    public function withGoaliePair(object $game, string $teamAbbrev, array $players, ?array $starter): array
+    {
+        $availability = app(NhlLineupAvailability::class);
+        if (! $availability->applies($game)) {
+            return $players;
+        }
+        $teamAbbrev = mb_strtoupper($teamAbbrev);
+        $blocked = $availability->blocked($game, $teamAbbrev)->pluck('nhl_player_id')
+            ->merge(collect($players)->where('lineup_role', 'scratch')->pluck('nhl_player_id'))
+            ->filter()->map(fn ($id): int => (int) $id);
+        $eligible = $this->teamGoalies($teamAbbrev)->toBase()->filter(fn (Player $player): bool =>
+            (int) $player->nhl_id > 0 && ! $blocked->contains((int) $player->nhl_id))->keyBy('nhl_id');
+        $listed = collect($players)->where('lineup_role', 'goalie')->where('line_key', 'G')
+            ->whereIn('slot_index', [1, 2])->sortBy('slot_index')
+            ->filter(fn (array $row): bool => $eligible->has((int) ($row['nhl_player_id'] ?? 0)));
+        $starterId = (int) ($starter['nhl_player_id'] ?? $listed->first()['nhl_player_id'] ?? 0);
+        $ranked = null;
+        if ($starterId === 0 && $starter === null) {
+            $splitSquad = DB::table('nhl_games')->whereDate('game_date', $game->game_date)
+                ->where(fn ($query) => $query->where('away_team_abbrev', $teamAbbrev)->orWhere('home_team_abbrev', $teamAbbrev))
+                ->count() > 1;
+            if (! $splitSquad) {
+                $ranked = $this->goaliesByPriorGames($game, $eligible);
+                $starterId = (int) ($ranked->first()?->nhl_id ?? 0);
+            }
+        }
+        if (! $eligible->has($starterId)) {
+            throw \Illuminate\Validation\ValidationException::withMessages([
+                'goalies' => 'A resolved, eligible starting goalie belonging to '.$teamAbbrev.' is required.',
+            ]);
+        }
+        $backupId = (int) data_get($starter, 'backup.nhl_player_id', 0);
+        if ($backupId === $starterId || ! $eligible->has($backupId)) {
+            $other = $listed->reject(fn (array $row): bool => (int) $row['nhl_player_id'] === $starterId);
+            $backupId = (int) (($other->firstWhere('slot_index', 2) ?? $other->first())['nhl_player_id'] ?? 0);
+        }
+        if ($backupId === 0) {
+            $current = NhlCurrentLineup::query()->with('observation.players')
+                ->where('nhl_game_id', $game->nhl_game_id)->where('team_abbrev', $teamAbbrev)->first();
+            $currentPlayers = $current?->observation?->isEligibleForGameDate(Carbon::parse($game->game_date))
+                ? $current->observation->players : [];
+            $previousGoalies = collect($currentPlayers)->where('lineup_role', 'goalie')
+                ->where('line_key', 'G')->whereIn('slot_index', [1, 2])
+                ->filter(fn ($row): bool => $eligible->has((int) $row['nhl_player_id']) && (int) $row['nhl_player_id'] !== $starterId);
+            $backupId = (int) (($previousGoalies->firstWhere('slot_index', 2) ?? $previousGoalies->first())['nhl_player_id'] ?? 0);
+        }
+        if ($backupId === 0) {
+            $ranked ??= $this->goaliesByPriorGames($game, $eligible);
+            $backupId = (int) ($ranked->except($starterId)->first()?->nhl_id ?? 0);
+        }
+        if ($backupId === 0) {
+            throw \Illuminate\Validation\ValidationException::withMessages([
+                'goalies' => 'Two distinct eligible goalies are required for '.$teamAbbrev.'. No eligible backup could be found.',
+            ]);
+        }
+        $rows = collect([$starterId, $backupId])->map(function (int $id, int $index) use ($eligible, $listed): array {
+            $player = $eligible->get($id);
+
+            return [...($listed->firstWhere('nhl_player_id', $id) ?? []),
+                'player_id' => (int) $player->id, 'nhl_player_id' => $id, 'player_name' => $player->full_name,
+                'lineup_role' => 'goalie', 'line_key' => 'G', 'slot_index' => $index + 1,
+                'position' => 'G', 'resolution_status' => 'resolved', 'is_starter' => $index === 0];
+        });
+
+        return collect($players)->reject(fn (array $row): bool => ($row['lineup_role'] ?? null) === 'goalie')
+            ->concat($rows)->values()->all();
+    }
+
+    /**
+     * Rank current team members by actual prior regular-season appearances.
+     * Last-season GP breaks ties, then NHL identity makes zero-history selection stable.
+     *
+     * @param Collection<int,Player> $eligible
+     * @return Collection<int,Player>
+     */
+    private function goaliesByPriorGames(object $game, Collection $eligible): Collection
+    {
+        $season = (string) $game->season_id;
+        $previous = ((int) substr($season, 0, 4) - 1).substr($season, 0, 4);
+        $cutoff = min(Carbon::parse($game->game_date)->toDateString(), now('America/Toronto')->toDateString());
+        $games = DB::table('nhl_game_summaries as summary')
+            ->join('nhl_games as history', 'history.nhl_game_id', '=', 'summary.nhl_game_id')
+            ->whereIn('summary.nhl_player_id', $eligible->keys())->where('summary.toi', '>', 0)
+            ->whereIn('history.game_state', ['FINAL', 'OFF'])->where('history.game_type', 2)
+            ->whereIn('history.season_id', [$season, $previous])->where('history.game_date', '<', $cutoff)
+            ->selectRaw('summary.nhl_player_id, history.season_id, COUNT(*) as games')
+            ->groupBy('summary.nhl_player_id', 'history.season_id')->get()
+            ->keyBy(fn (object $row): string => $row->nhl_player_id.':'.$row->season_id);
+
+        return $eligible->sort(function (Player $a, Player $b) use ($games, $season, $previous): int {
+            foreach ([$season, $previous] as $period) {
+                $comparison = (int) ($games->get($b->nhl_id.':'.$period)?->games ?? 0)
+                    <=> (int) ($games->get($a->nhl_id.':'.$period)?->games ?? 0);
+                if ($comparison !== 0) {
+                    return $comparison;
+                }
+            }
+
+            return (int) $a->nhl_id <=> (int) $b->nhl_id;
+        });
+    }
+
     private function official(int $nhlGameId, string $teamAbbrev): ?int
     {
         if (! Schema::hasTable('nhl_game_summaries') || ! Schema::hasColumn('nhl_game_summaries', 'goalie_started')) {
@@ -319,6 +429,7 @@ class NhlStartingGoalieSelector
             'name' => $row->player_name,
             'provider' => $row->provider,
             'observed_at' => $row->getRawOriginal('fetched_at'),
+            'backup' => data_get($row->raw_evidence, 'backup'),
         ];
     }
 

@@ -165,6 +165,10 @@ class NhlGamesController extends Controller
             if ($errors !== []) {
                 throw \Illuminate\Validation\ValidationException::withMessages(['player_id' => $errors]);
             }
+            $current = \App\Models\NhlCurrentLineup::query()->with('observation.players')
+                ->where('nhl_game_id', $nhlGameId)->where('team_abbrev', $team)->first();
+            $selector->withGoaliePair($game, $team, $current?->observation?->players?->toArray() ?? [],
+                ['nhl_player_id' => (int) $player->nhl_id]);
             $isHome = $team === $game->home_team_abbrev;
             \App\Models\NhlStartingGoalieObservation::query()->create([
                 'nhl_game_id' => $nhlGameId, 'game_date' => $game->game_date,
