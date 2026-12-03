@@ -76,6 +76,11 @@ const expanded = ref('goalies');
 const panel = ref(null);
 const maintenanceOpen = ref(false);
 const auditOpen = ref(false);
+const tierViewport = window.matchMedia?.('(max-width: 639px)');
+const mobileTiers = ref(tierViewport?.matches ?? false);
+const expandedTiers = reactive({});
+const tierIsOpen = key => !mobileTiers.value || Boolean(expandedTiers[key]);
+const updateTierViewport = event => { mobileTiers.value = event.matches; };
 const dataHealth = computed(() => pregame.value?.data_health ?? {});
 const dataCompleteness = computed(() => dataHealth.value.layers?.stored ?? dataHealth.value.completeness ?? {});
 const healthLayer = ref('stored');
@@ -195,11 +200,41 @@ const layerDefinitions = [
 const healthLayers = computed(() => layerDefinitions.map(layer => {
     const activity = pregame.value?.layer_activity?.[layer.key] ?? { available: false, workers: [] };
     const available = !activityUnavailable.value && activity.available;
-    return { ...layer, data: dataHealth.value.layers?.[layer.key] ?? {}, activity: { ...activity, available,
+    return { ...layer, summary: tierSummary(layer.key), data: dataHealth.value.layers?.[layer.key] ?? {}, activity: { ...activity, available,
         workers: (activity.workers ?? []).filter(worker => layer.key !== 'sources'
             || ['ImportBoxscoreNhlJob', 'ImportPbpNhlJob', 'ImportShiftsNhlJob'].includes(worker.job))
             .map(worker => available ? worker : { ...worker, state: 'unknown' }) } };
 }));
+function tierSummary(key) {
+    const dataset = key === 'sources' ? tierOne.value : key === 'facts' ? tierTwo.value : null;
+    if (dataset === null) {
+        const data = dataHealth.value.layers?.[key] ?? {};
+        const workers = pregame.value?.layer_activity?.[key];
+        return { complete: data.complete_pct ?? null, confirmed: null, errors: null,
+            status: !activityUnavailable.value && workers?.available && workers.workers?.some(worker => worker.state === 'running')
+                ? 'Checking' : data.complete_pct == null ? 'Not assessed' : data.complete_pct === 100 ? 'Complete' : 'Needs attention' };
+    }
+    const rows = key === 'sources' ? tierOneRows.value : factRows.value;
+    const total = Number(dataset.total);
+    // Each game has several independent checks. Aggregate check rates by their
+    // full population, including unchecked games, rather than averaging seasons.
+    const checkPercent = field => total > 0 && rows.some(row => Number(row.assessed) > 0)
+        && rows.every(row => row[field] != null)
+        ? Math.floor(1000 * rows.reduce((sum, row) => sum + Number(row[field]), 0) / (total * rows.length)) / 10 : null;
+    const confirmed = checkPercent('pass');
+    const errors = checkPercent('fail');
+    const complete = dataset.total != null && dataset.complete_games != null && total > 0 && rows.some(row => Number(row.assessed) > 0)
+        ? Math.floor(1000 * Number(dataset.complete_games) / total) / 10 : null;
+    const monitors = Object.values(dataset.monitors ?? {});
+    const status = monitors.some(monitor => monitor.workers > 0 && monitor.status === 'checking') ? 'Checking'
+        : monitors.some(monitor => monitor.status === 'pausing') ? 'Pausing'
+        : monitors.some(monitor => monitor.status === 'error') ? 'Error'
+        : monitors.some(monitor => monitor.enabled && monitor.status === 'queued') ? 'Queued'
+        : errors > 0 ? 'Needs attention' : complete == null ? 'Not assessed'
+        : complete < 100 || (confirmed != null && confirmed < 100) ? 'Needs attention'
+        : monitors.some(monitor => monitor.enabled) ? 'Monitoring' : 'Complete';
+    return { complete, confirmed, errors, status };
+}
 const selectedHealthLayer = computed(() => dataHealth.value.layers?.[healthLayer.value] ?? (healthLayer.value === 'stored' ? dataCompleteness.value : {}));
 const selectedHealthLayerName = computed(() => layerDefinitions.find(layer => layer.key === healthLayer.value)?.name ?? 'Stored pregame data');
 const hasHealthGaps = computed(() => healthLayers.value.some(layer => layer.key === 'sources' ? tierOneNeedsAttention.value
@@ -507,8 +542,8 @@ async function loadActivity() {
 }
 function loadInitialHealth() { if (!pregame.value) loadHealth(); if (!lastActivity.value) loadActivity(); }
 watch(tab, value => { if (value === 'pregame') loadInitialHealth(); });
-onMounted(() => { schedule(); if (tab.value === 'pregame') loadInitialHealth(); });
-onBeforeUnmount(() => { disposed = true; clearTimeout(timer); controller.abort(); });
+onMounted(() => { tierViewport?.addEventListener('change', updateTierViewport); schedule(); if (tab.value === 'pregame') loadInitialHealth(); });
+onBeforeUnmount(() => { tierViewport?.removeEventListener('change', updateTierViewport); disposed = true; clearTimeout(timer); controller.abort(); });
 function closePanel() { if (busy.value) return; panel.value = null; panelModel.value = null; failure.value = ''; errors.value = {}; }
 function openPanel(value, model = null) { healthLayer.value = 'stored'; completenessFilter.value = 'all'; sampleConfirmation.value = null; panel.value = value; panelModel.value = model; failure.value = ''; errors.value = {}; confirmation.value = null; }
 async function mutate(method, url, data = {}, after = null) {
@@ -651,7 +686,14 @@ const panelTitle = computed(() => ({ create: 'Create Model', actions: panelModel
                         <section aria-label="Pregame health layers" class="mt-3 grid gap-3 sm:grid-cols-2 xl:grid-cols-3">
                             <article v-for="layer in healthLayers" :key="layer.key" :data-health-layer="layer.key" class="min-w-0"
                                 :class="['sources', 'facts'].includes(layer.key) ? 'rounded-none border border-cyan-300/15 bg-gradient-to-br from-[#081b2a] to-[#020b14] px-0 py-3 sm:rounded-xl sm:p-3' : 'rounded border border-[#294052] bg-[#0b1823] p-3'">
-                                <h3 class="text-xs font-semibold">{{ layer.name }}</h3><p class="mt-1" :class="['sources', 'facts'].includes(layer.key) ? 'text-[9px] leading-relaxed text-sky-100/70' : 'min-h-10 text-[9px] text-slate-400'">{{ layer.description }}</p>
+                                <button type="button" :aria-label="`${tierIsOpen(layer.key) ? 'Collapse' : 'Expand'} ${layer.name}`" :aria-expanded="tierIsOpen(layer.key)" :aria-controls="`pregame-tier-${layer.key}`"
+                                    class="block w-full rounded px-2 text-left focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-cyan-300 sm:hidden" @click="expandedTiers[layer.key] = !expandedTiers[layer.key]">
+                                    <span class="flex items-center gap-2"><span class="min-w-0 flex-1 text-[11px] font-semibold">{{ layer.name }}</span><span data-tier-status class="text-[9px] text-slate-400">{{ layer.summary.status }}</span><svg aria-hidden="true" viewBox="0 0 20 20" fill="none" stroke="currentColor" class="size-3 shrink-0 transition-transform duration-300 ease-out motion-reduce:transition-none" :class="tierIsOpen(layer.key) ? 'rotate-180' : ''"><path d="m4 7 6 6 6-6" /></svg></span>
+                                    <span class="mt-1 flex flex-wrap gap-x-3 gap-y-1 text-[9px]"><span>Complete <strong data-tier-complete class="font-semibold text-white">{{ layer.summary.complete == null ? '—' : `${number(layer.summary.complete)}%` }}</strong></span><span title="Passed source or fact checks divided by all required checks; unavailable for layers without quality checks">Confirmed <strong data-tier-confirmed class="font-semibold text-lime-300">{{ layer.summary.confirmed == null ? '—' : `${number(layer.summary.confirmed)}%` }}</strong></span><span title="Failed source or fact checks divided by all required checks; unchecked evidence is not an error">Errors <strong data-tier-errors class="font-semibold" :class="layer.summary.errors > 0 ? 'text-red-300' : 'text-slate-400'">{{ layer.summary.errors == null ? '—' : `${number(layer.summary.errors)}%` }}</strong></span></span>
+                                </button>
+                                <h3 class="hidden text-xs font-semibold sm:block">{{ layer.name }}</h3>
+                                <div :id="`pregame-tier-${layer.key}`" :aria-hidden="!tierIsOpen(layer.key)" :inert="!tierIsOpen(layer.key)" class="grid transition-[grid-template-rows,opacity] duration-300 ease-out motion-reduce:transition-none" :class="tierIsOpen(layer.key) ? 'grid-rows-[1fr] opacity-100' : 'grid-rows-[0fr] opacity-0'"><div class="min-h-0 overflow-hidden">
+                                <p class="mt-1" :class="['sources', 'facts'].includes(layer.key) ? 'text-[9px] leading-relaxed text-sky-100/70' : 'min-h-10 text-[9px] text-slate-400'">{{ layer.description }}</p>
                                 <template v-if="layer.key === 'sources'">
                                     <div data-tier-one-overview class="mt-2 grid grid-cols-2 divide-x divide-sky-200/25 rounded-none border border-sky-200/25 bg-gradient-to-br from-[#102432] to-[#030e18] py-1.5 sm:rounded-lg">
                                         <div class="flex min-w-0 items-center gap-1.5 px-1.5"><TierOneSourceIcon source="arenas" class="size-4 shrink-0 text-cyan-300" /><div><strong class="block text-[11px] font-semibold text-white">{{ number(tierOne.complete_games) }} / {{ number(tierOne.total) }}</strong><span class="text-[9px] text-sky-100/75">Games complete</span></div></div>
@@ -687,6 +729,7 @@ const panelTitle = computed(() => ({ create: 'Create Model', actions: panelModel
                                 <p v-if="!['sources', 'facts'].includes(layer.key)" class="mt-2 text-[9px] text-slate-400">{{ !activityUnavailable && layer.activity.available ? `${layer.activity.workers.filter(worker => worker.state === 'running').length} workers observed` : 'Worker activity unavailable' }}<span v-if="layer.activity.shared"> · shared jobs</span></p>
                                 <div v-if="!['sources', 'facts'].includes(layer.key)" class="mt-1 h-20 overflow-y-auto text-[9px] text-slate-400"><p v-for="worker in layer.activity.workers" :key="`${worker.server}:${worker.pid}:${worker.job_id}`" class="mt-1">{{ worker.task }} · {{ worker.game_date ?? 'Coordination' }} · {{ worker.server }} / {{ worker.pid }} · {{ label(worker.state) }}<span v-if="worker.work_progress" class="block">{{ worker.work_progress.label }}</span></p><p v-if="!layer.activity.workers.length">{{ layer.activity.available ? 'No executing jobs observed.' : 'Execution status is unknown.' }}</p></div>
                                 <button type="button" :aria-label="`Inspect ${layer.name} health`" :disabled="['sources', 'facts'].includes(layer.key) && !tierOneSeasons.length" class="mt-2 rounded text-[10px] text-sky-300 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-sky-300 disabled:opacity-50" @click="layer.key === 'sources' ? openTierOne() : layer.key === 'facts' ? openTierTwo() : openDataIssues('all', layer.key)">Inspect {{ layer.name }}</button>
+                                </div></div>
                             </article>
                         </section>
                         <section v-if="pregame.source_imports?.length" aria-label="Recent source repairs" class="mt-3 max-h-28 overflow-y-auto rounded border border-[#294052] p-2 text-[10px]"><h3 class="font-semibold">Recent source repairs · latest 20</h3><p v-for="item in pregame.source_imports" :key="item.id" class="mt-1 text-slate-400">Game {{ item.game_id }} · Import #{{ item.id }} · {{ label(item.status) }}<span v-if="item.last_error" class="ml-2 text-amber-200">{{ item.last_error }}</span></p></section>

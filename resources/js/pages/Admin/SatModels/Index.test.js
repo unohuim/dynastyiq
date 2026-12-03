@@ -44,7 +44,7 @@ beforeEach(() => {
     mocks.get.mockResolvedValue({ data: { frequency_hours: 3, start_time: '06:30', include_update_pregame: true } });
     mocks.reload.mockImplementation(options => options.onFinish?.());
 });
-afterEach(() => { app?.unmount(); app = null; host?.remove(); vi.useRealTimers(); });
+afterEach(() => { app?.unmount(); app = null; host?.remove(); vi.useRealTimers(); vi.unstubAllGlobals(); });
 
 it('shows structured model information without legacy row HTML', () => {
     mount(); expect(host.querySelector('[data-model-id="1"]').textContent).toContain('Sep2026');
@@ -1119,11 +1119,119 @@ const healthLayerData = (extra = {}) => ({ complete_games: 100, partial_games: 0
 const fourLayers = () => ({ stored: healthLayerData(), inputs: healthLayerData(), calculated: healthLayerData(),
     sources: healthLayerData({ complete_games: 99, partial_games: 1, complete_pct: 99, partial_days: 1,
         reasons: { source_presence: { games: 1, samples: [{ ...dataGap('partial', 2026020001), layer: 'sources', details: [{ missing_sources: ['shifts'] }] }] } } }) });
-it('shows all four independent health layers without using source health for the stored headline', () => {
+const tierViewport = (mobile = true) => {
+    let change;
+    const media = { matches: mobile, addEventListener: vi.fn((event, listener) => { change = listener; }), removeEventListener: vi.fn() };
+    vi.stubGlobal('matchMedia', vi.fn(() => media));
+    return { media, resize: async matches => { change({ matches }); await nextTick(); } };
+};
+it('starts all five mobile tier disclosures collapsed and inert', () => {
+    tierViewport(); mount();
+    expect(host.querySelectorAll('[data-health-layer]')).toHaveLength(5);
+    for (const key of ['sources', 'facts', 'inputs', 'calculated', 'stored']) {
+        const content = host.querySelector(`#pregame-tier-${key}`);
+        expect(content.getAttribute('aria-hidden')).toBe('true');
+        expect(content.hasAttribute('inert')).toBe(true);
+        expect(content.classList.contains('grid-rows-[0fr]')).toBe(true);
+    }
+});
+it('opens a mobile tier without opening its siblings', async () => {
+    tierViewport(); mount(); await click('Expand Tier 1 – External Ingestion');
+    expect(host.querySelector('#pregame-tier-sources').getAttribute('aria-hidden')).toBe('false');
+    expect(host.querySelector('#pregame-tier-facts').getAttribute('aria-hidden')).toBe('true');
+    expect(button('Collapse Tier 1 – External Ingestion').getAttribute('aria-expanded')).toBe('true');
+});
+it('collapses a mobile tier after a second explicit press', async () => {
+    tierViewport(); mount(); await click('Expand Calculation inputs'); await click('Collapse Calculation inputs');
+    expect(host.querySelector('#pregame-tier-inputs').getAttribute('aria-hidden')).toBe('true');
+    expect(button('Expand Calculation inputs').getAttribute('aria-expanded')).toBe('false');
+});
+it('allows multiple mobile tiers to remain expanded', async () => {
+    tierViewport(); mount(); await click('Expand Calculation inputs'); await click('Expand Calculated values');
+    expect(host.querySelector('#pregame-tier-inputs').getAttribute('aria-hidden')).toBe('false');
+    expect(host.querySelector('#pregame-tier-calculated').getAttribute('aria-hidden')).toBe('false');
+});
+it('keeps all desktop tier contents expanded and interactive', () => {
+    tierViewport(false); mount();
+    for (const key of ['sources', 'facts', 'inputs', 'calculated', 'stored']) {
+        const content = host.querySelector(`#pregame-tier-${key}`);
+        expect(content.getAttribute('aria-hidden')).toBe('false');
+        expect(content.hasAttribute('inert')).toBe(false);
+    }
+});
+it('restores mobile disclosure choices after switching to desktop and back', async () => {
+    const viewport = tierViewport(); mount(); await click('Expand Tier 2 – Summarized Facts');
+    await viewport.resize(false);
+    expect(host.querySelector('#pregame-tier-sources').getAttribute('aria-hidden')).toBe('false');
+    await viewport.resize(true);
+    expect(host.querySelector('#pregame-tier-sources').getAttribute('aria-hidden')).toBe('true');
+    expect(host.querySelector('#pregame-tier-facts').getAttribute('aria-hidden')).toBe('false');
+});
+it('retains mobile disclosure state when new health props arrive', async () => {
+    tierViewport(); mount(); await click('Expand Stored pregame data');
+    props.pregame = pregame({ data_health: { layers: fourLayers() } }); await nextTick();
+    expect(host.querySelector('#pregame-tier-stored').getAttribute('aria-hidden')).toBe('false');
+    expect(host.querySelector('#pregame-tier-inputs').getAttribute('aria-hidden')).toBe('true');
+    expect(host.querySelector('[data-health-layer="stored"] [data-tier-complete]').textContent).toBe('100%');
+});
+it('shows unknown quality as unavailable instead of inventing calculated-layer percentages', () => {
+    tierViewport(); mount({ pregame: pregame({ data_health: { layers: fourLayers() } }) });
+    const layer = host.querySelector('[data-health-layer="calculated"]');
+    expect(layer.querySelector('[data-tier-complete]').textContent).toBe('100%');
+    expect(layer.querySelector('[data-tier-confirmed]').textContent).toBe('—');
+    expect(layer.querySelector('[data-tier-errors]').textContent).toBe('—');
+});
+it('uses every required source check as the confirmation and error denominator', () => {
+    tierViewport(); const data = ingestion();
+    data.sources = Object.fromEntries(Object.keys(data.sources).map(key => [key,
+        { total: 100, assessed: 50, complete: 50, pass: 30, fail: 10, coverage_pct: 50, confirmed_pct: 30 }]));
+    data.complete_games = 50;
+    mount({ pregame: pregame({ tier_one: data }) });
+    const layer = host.querySelector('[data-health-layer="sources"]');
+    expect(layer.querySelector('[data-tier-complete]').textContent).toBe('50%');
+    expect(layer.querySelector('[data-tier-confirmed]').textContent).toBe('30%');
+    expect(layer.querySelector('[data-tier-errors]').textContent).toBe('10%');
+});
+it('shows missing Tier 2 assessments as unknown while retaining its header', () => {
+    tierViewport(); mount(); const layer = host.querySelector('[data-health-layer="facts"]');
+    expect(layer.querySelector('[data-tier-status]').textContent).toBe('Not assessed');
+    expect(layer.querySelector('[data-tier-complete]').textContent).toBe('—');
+    expect(layer.querySelector('[data-tier-confirmed]').textContent).toBe('—');
+    expect(layer.querySelector('[data-tier-errors]').textContent).toBe('—');
+});
+it('summarizes all four Tier 2 checks independently of Tier 1', () => {
+    tierViewport(); const facts = Object.fromEntries(['shot_facts', 'game_summaries', 'on_ice', 'units']
+        .map(key => [key, { total: 100, assessed: 100, complete: 90, pass: 80, fail: 5 }]));
+    mount({ pregame: pregame({ tier_two: { total: 100, complete_games: 85, facts, monitors: {} } }) });
+    const layer = host.querySelector('[data-health-layer="facts"]');
+    expect(layer.querySelector('[data-tier-complete]').textContent).toBe('85%');
+    expect(layer.querySelector('[data-tier-confirmed]').textContent).toBe('80%');
+    expect(layer.querySelector('[data-tier-errors]').textContent).toBe('5%');
+});
+it('distinguishes an executing source checker from queued source work', async () => {
+    tierViewport(); const data = ingestion({ monitors: { pbp: { enabled: true, status: 'queued', workers: 0 } } });
+    mount({ pregame: pregame({ tier_one: data }) });
+    const status = () => host.querySelector('[data-health-layer="sources"] [data-tier-status]').textContent;
+    expect(status()).toBe('Queued');
+    props.pregame.tier_one.monitors.pbp = { enabled: true, status: 'checking', workers: 1 }; await nextTick();
+    expect(status()).toBe('Checking');
+});
+it('removes the responsive tier listener when leaving the workspace', () => {
+    const viewport = tierViewport(); mount(); const listener = viewport.media.addEventListener.mock.calls[0][1];
+    app.unmount(); app = null;
+    expect(viewport.media.removeEventListener).toHaveBeenCalledWith('change', listener);
+});
+it('associates each mobile tier control with its own accessible animated region', () => {
+    tierViewport(); mount(); const toggle = button('Expand Tier 1 – External Ingestion');
+    expect(toggle.getAttribute('aria-controls')).toBe('pregame-tier-sources');
+    expect(toggle.querySelector('svg').classList.contains('motion-reduce:transition-none')).toBe(true);
+    expect(host.querySelector('#pregame-tier-sources').classList.contains('motion-reduce:transition-none')).toBe(true);
+});
+it('shows all five independent health layers without using source health for the stored headline', () => {
     mount({ pregame: pregame({ data_health: { completeness: { complete_pct: .2 }, layers: fourLayers() } }) });
-    expect(host.querySelectorAll('[data-health-layer]')).toHaveLength(4);
+    expect(host.querySelectorAll('[data-health-layer]')).toHaveLength(5);
     expect(host.querySelector('[data-health-complete]').textContent).toBe('100%');
-    expect(host.querySelector('[data-health-layer="sources"]').textContent).toContain('100% confirmed');
+    expect(host.querySelector('[data-health-layer="sources"] [data-tier-complete]').textContent).toBe('100%');
     expect(host.querySelector('[data-health-layer="stored"]').textContent).toContain('100%');
 });
 it('opens only the selected layer findings from its own inspect action', async () => {
@@ -1227,7 +1335,7 @@ it('retains the header and the other three health layers when ingestion changes'
     expect(host.querySelector('[data-health-complete]').textContent).toBe('100%');
     expect(host.querySelector('[data-health-latest]').textContent).toContain('2026');
     expect([...host.querySelectorAll('[data-health-layer] h3')].slice(1).map(node => node.textContent))
-        .toEqual(['Calculation inputs', 'Calculated values', 'Stored pregame data']);
+        .toEqual(['Tier 2 – Summarized Facts', 'Calculation inputs', 'Calculated values', 'Stored pregame data']);
 });
 
 it('keeps derived processing workers out of the Tier 1 ingestion box', () => {

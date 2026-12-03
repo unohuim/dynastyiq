@@ -1,5 +1,17 @@
 # UI_DESIGN.md - Canonical UI Direction & Constraints
 
+On mobile (below 640px), every top-level Pregame health layer is an independent,
+initially collapsed accordion. Its compact header retains the layer name, current
+status, Complete %, Confirmed % and Errors %. Keep source/fact controls, individual
+items, descriptions and detailed findings inside the disclosure. Completeness uses
+the recorded game population; Tier 1/2 confirmation and error rates use all required
+source/fact checks, including unchecked games in their denominator. Never invent
+quality percentages for layers that do not record quality checks; show an em dash.
+Preserve each disclosure through quiet refreshes. Use accessible controls, inert
+collapsed content, standard height/opacity/caret motion and reduced-motion support.
+Desktop keeps all layers expanded with the existing headings and contents; moving
+between viewports preserves the user's mobile disclosure choices.
+
 The Pregame health grid includes a new peer **Tier 2 – Summarized Facts** directly
 after Tier 1, at the same normal card width. Keep the existing Calculation inputs,
 Calculated values and Stored pregame cards distinct. Tier 2 lists Shot-attempt
