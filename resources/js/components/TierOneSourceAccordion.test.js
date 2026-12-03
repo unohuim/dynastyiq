@@ -1,9 +1,24 @@
-import { afterEach, describe, expect, it } from 'vitest';
+import { afterEach, describe, expect, it, vi } from 'vitest';
 import { createApp, h, nextTick, reactive } from 'vue';
 import TierOneSourceAccordion from './TierOneSourceAccordion.vue';
 
 let app;
 let root;
+
+function scrollEnvironment({ mobile = true, reduced = false } = {}) {
+    vi.stubGlobal('matchMedia', vi.fn(query => ({ matches: query.includes('max-width') ? mobile : reduced })));
+    vi.stubGlobal('scrollY', 700);
+    vi.stubGlobal('scrollX', 0);
+    const scroll = vi.fn();
+    vi.stubGlobal('scrollTo', scroll);
+    return scroll;
+}
+
+function finishDisclosure(expand, propertyName = 'grid-template-rows') {
+    const event = new Event('transitionend', { bubbles: true });
+    Object.defineProperty(event, 'propertyName', { value: propertyName });
+    document.getElementById(expand.getAttribute('aria-controls')).dispatchEvent(event);
+}
 
 async function mount(extra = {}) {
     root = document.createElement('div');
@@ -38,6 +53,7 @@ afterEach(() => {
     root?.remove();
     app = null;
     root = null;
+    vi.unstubAllGlobals();
 });
 
 describe('Tier 1 source accordion', () => {
@@ -281,5 +297,105 @@ describe('Tier 1 source accordion', () => {
         chevron.click();
         await nextTick();
         expect(expand.getAttribute('aria-expanded')).toBe('true');
+    });
+
+    it('aligns an expanded mobile header after its disclosure finishes', async () => {
+        const scroll = scrollEnvironment();
+        const { expand } = await mount();
+        root.querySelector('header').getBoundingClientRect = () => ({ top: 240 });
+        expand.click();
+        await nextTick();
+        expect(scroll).not.toHaveBeenCalled();
+        finishDisclosure(expand);
+        expect(scroll).toHaveBeenCalledWith({ left: 0, top: 940, behavior: 'smooth' });
+    });
+
+    it('restores the original mobile scroll position when collapsed', async () => {
+        const scroll = scrollEnvironment();
+        const { expand } = await mount();
+        expand.click();
+        await nextTick();
+        finishDisclosure(expand);
+        vi.stubGlobal('scrollY', 1100);
+        expand.click();
+        await nextTick();
+        finishDisclosure(expand);
+        expect(scroll).toHaveBeenLastCalledWith({ left: 0, top: 700, behavior: 'smooth' });
+    });
+
+    it('uses immediate mobile scrolling for reduced motion without a transition event', async () => {
+        const scroll = scrollEnvironment({ reduced: true });
+        const { expand } = await mount();
+        root.querySelector('header').getBoundingClientRect = () => ({ top: 200 });
+        expand.click();
+        await nextTick();
+        expect(scroll).toHaveBeenCalledWith({ left: 0, top: 900, behavior: 'instant' });
+        expand.click();
+        await nextTick();
+        expect(scroll).toHaveBeenLastCalledWith({ left: 0, top: 700, behavior: 'instant' });
+    });
+
+    it('does not move the desktop viewport on expansion or collapse', async () => {
+        const scroll = scrollEnvironment({ mobile: false });
+        const { expand } = await mount();
+        expand.click();
+        await nextTick();
+        finishDisclosure(expand);
+        expand.click();
+        await nextTick();
+        finishDisclosure(expand);
+        expect(scroll).not.toHaveBeenCalled();
+    });
+
+    it('ignores child transitions and unrelated transition properties', async () => {
+        const scroll = scrollEnvironment();
+        const { expand } = await mount();
+        expand.click();
+        await nextTick();
+        finishDisclosure(expand, 'opacity');
+        const child = new Event('transitionend', { bubbles: true });
+        Object.defineProperty(child, 'propertyName', { value: 'grid-template-rows' });
+        root.querySelector('[data-source-season]').dispatchEvent(child);
+        expect(scroll).not.toHaveBeenCalled();
+        finishDisclosure(expand);
+        expect(scroll).toHaveBeenCalledTimes(1);
+        finishDisclosure(expand);
+        expect(scroll).toHaveBeenCalledTimes(1);
+    });
+
+    it('does not scroll again when open source health refreshes', async () => {
+        const scroll = scrollEnvironment();
+        const { expand, props } = await mount();
+        expand.click();
+        await nextTick();
+        finishDisclosure(expand);
+        scroll.mockClear();
+        props.health = { ...props.health, confirmed_pct: 75 };
+        await nextTick();
+        finishDisclosure(expand);
+        expect(scroll).not.toHaveBeenCalled();
+    });
+
+    it('does not scroll when mobile monitoring is paused', async () => {
+        const scroll = scrollEnvironment();
+        const { pause } = await mount();
+        pause.click();
+        await nextTick();
+        expect(scroll).not.toHaveBeenCalled();
+    });
+
+    it('captures a fresh return position for each mobile opening', async () => {
+        const scroll = scrollEnvironment({ reduced: true });
+        const { expand } = await mount();
+        expand.click();
+        await nextTick();
+        expand.click();
+        await nextTick();
+        vi.stubGlobal('scrollY', 400);
+        expand.click();
+        await nextTick();
+        expand.click();
+        await nextTick();
+        expect(scroll).toHaveBeenLastCalledWith({ left: 0, top: 400, behavior: 'instant' });
     });
 });

@@ -94,7 +94,7 @@ The existing authorization and lifecycle middleware are retained.
 | --- | ---: |
 | `tests/Feature/NhlTierOneMonitoringTest.php` | 54 |
 | `resources/js/components/TierOneMonitorControl.test.js` | 35 |
-| `resources/js/components/TierOneSourceAccordion.test.js` | 34 |
+| `resources/js/components/TierOneSourceAccordion.test.js` | 42 |
 
 ## Accordion follow-up
 
@@ -161,6 +161,39 @@ bar replacing operational scan progress in this display. Authorization/scope
 matrix is unchanged because no endpoints or permission boundaries change. Vue
 coverage verifies the exposed DOM/payload contracts; no visual browser comparison,
 test execution or build was run. No new migration is required for this follow-up.
+
+## Mobile edge and disclosure-scroll follow-up
+
+Files changed: `resources/js/components/TierOneSourceAccordion.vue`,
+`resources/js/components/TierOneSourceAccordion.test.js`,
+`resources/js/pages/Admin/SatModels/Index.vue`, `docs/UI_DESIGN.md`,
+and this coverage report. The complete component test file is the review artifact.
+
+| Minimum coverage | Authored case | Status |
+| --- | --- | --- |
+| Mobile header alignment after opening | aligns an expanded mobile header after its disclosure finishes | COVERED |
+| Restore original position after closing | restores the original mobile scroll position when collapsed | COVERED |
+| Reduced motion without animation events | uses immediate mobile scrolling for reduced motion without a transition event | COVERED |
+| Desktop retains its viewport | does not move the desktop viewport on expansion or collapse | COVERED |
+| Ignore bubbled, unrelated and repeated animation events | ignores child transitions and unrelated transition properties | COVERED |
+| Background refresh does not scroll | does not scroll again when open source health refreshes | COVERED |
+| Monitoring controls do not scroll | does not scroll when mobile monitoring is paused | COVERED |
+| Reopening uses a fresh return position | captures a fresh return position for each mobile opening | COVERED |
+
+Requirements checklist:
+
+1. SATISFIED in authored code: zero mobile horizontal panel/item padding and no item side borders; existing vertical spacing retained.
+2. SATISFIED in authored code: explicitly opening aligns the header after disclosure motion; closing restores the saved viewport.
+3. SATISFIED in authored code: reduced-motion users scroll immediately; desktop and background refreshes retain their viewport.
+4. SATISFIED in authored code: existing metric, disclosure, scope and monitoring behavior retained.
+
+Endpoint × verb authorization/scope: not applicable to this follow-up; no HTTP,
+database, permission or backend behavior changes. The existing matrix remains
+unchanged. Frontend checklist: state transitions and DOM effects asserted;
+geometry, media preferences and scroll positions explicitly stubbed; no clocks,
+external calls or new application-global state. Mocks are removed after each case.
+The modified suite has 42 `it(...)` cases. Tests/builds were not executed;
+only diff checks and source review were performed. No new migration is required.
 
 ## Human-run checks
 

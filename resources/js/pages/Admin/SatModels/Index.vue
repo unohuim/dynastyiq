@@ -568,7 +568,7 @@ const panelTitle = computed(() => ({ create: 'Create Model', actions: panelModel
                         <p v-if="dataCompleteness.eligible_games != null" class="mt-2 text-[9px] text-slate-500">Stored coverage checks snapshots and required rows. Historical input gaps and unavailable calculated values are reported separately below.</p>
                         <section aria-label="Pregame health layers" class="mt-3 grid gap-3 sm:grid-cols-2 xl:grid-cols-3">
                             <article v-for="layer in healthLayers" :key="layer.key" :data-health-layer="layer.key" class="min-w-0"
-                                :class="layer.key === 'sources' ? 'rounded-xl border border-cyan-300/15 bg-gradient-to-br from-[#081b2a] to-[#020b14] px-1.5 py-3 sm:p-3' : 'rounded border border-[#294052] bg-[#0b1823] p-3'">
+                                :class="layer.key === 'sources' ? 'rounded-xl border border-cyan-300/15 bg-gradient-to-br from-[#081b2a] to-[#020b14] px-0 py-3 sm:p-3' : 'rounded border border-[#294052] bg-[#0b1823] p-3'">
                                 <h3 class="text-xs font-semibold">{{ layer.name }}</h3><p class="mt-1" :class="layer.key === 'sources' ? 'text-[9px] leading-relaxed text-sky-100/70' : 'min-h-10 text-[9px] text-slate-400'">{{ layer.description }}</p>
                                 <template v-if="layer.key === 'sources'">
                                     <div data-tier-one-overview class="mt-2 grid grid-cols-2 divide-x divide-sky-200/25 rounded-lg border border-sky-200/25 bg-gradient-to-br from-[#102432] to-[#030e18] py-1.5">

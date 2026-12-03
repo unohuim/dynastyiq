@@ -66,13 +66,19 @@ Never copy the references' sample numbers, phone frame, app chrome or design tit
 Expanded content follows the same compact density as the headers at all viewport
 sizes: an 80px completion ring, 8–10px supporting labels and metadata, 12px season
 percentages, small icons and closely spaced season rows. Use 6px or less horizontal
-padding inside expanded blocks, retaining every existing value and action.
+padding inside expanded blocks on desktop, retaining every existing value and action.
 
 The Tier 1 panel occupies one normal health-grid column, matching the width of
 the other panels. Stack its six source cards vertically at every viewport size.
 Keep collapsed cards roughly 65–75px high with compact type, icons, controls,
 metric strips and gaps so all six items can be scanned together. Mobile panel
-and item horizontal padding is 6px; avoid nested generous side gutters. Retain
+and item horizontal padding is zero, including expanded metadata and season lists;
+remove mobile item side borders and rounding so each item fills its container.
+Preserve vertical padding and desktop borders/spacing. On explicit mobile expansion,
+scroll the source header to the viewport top after disclosure motion completes;
+on collapse restore the pre-expansion scroll position after closing. Respect
+reduced motion with immediate scrolling. Prop refreshes and monitoring controls
+never trigger this scrolling. Retain
 the reference colors and expanded details. The other health panels retain their
 content and operations; the stored Pregame header is preserved. Keep accordion
 state through quiet refreshes, accessible disclosure buttons, inert collapsed
