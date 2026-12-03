@@ -63,6 +63,10 @@ season label, game count and the same two health percentages. Season rows have
 no controls or technical assessed/checked/worker counters. Detailed diagnostics
 remain available through the source-level findings action in the existing drawer.
 Never copy the references' sample numbers, phone frame, app chrome or design titles.
+Expanded content follows the same compact density as the headers at all viewport
+sizes: an 80px completion ring, 8–10px supporting labels and metadata, 12px season
+percentages, small icons and closely spaced season rows. Use 6px or less horizontal
+padding inside expanded blocks, retaining every existing value and action.
 
 The Tier 1 panel occupies one normal health-grid column, matching the width of
 the other panels. Stack its six source cards vertically at every viewport size.
