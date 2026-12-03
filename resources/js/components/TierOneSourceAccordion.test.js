@@ -429,30 +429,47 @@ describe('Tier 1 source accordion', () => {
         expect(root.querySelector('[data-source-season="20252026"] [data-season-errors]').textContent).toContain('33.3%');
     });
 
-    it('shows the executing worker and current game in reserved activity space', async () => {
+    it('shows checking context in the existing status beneath the title', async () => {
         await mount({ monitor: { status: 'checking', enabled: true, workers: 1, current_game_id: 2026020001,
             current_game_date: '2026-12-01', worker_host: 'test-worker', worker_pid: 42 } });
-        const activity = root.querySelector('[data-worker-activity]');
-        expect(activity.classList.contains('h-8')).toBe(true);
-        expect(activity.textContent).toContain('1 worker checking');
-        expect(activity.textContent).toContain('2026020001');
-        expect(activity.querySelector('p').title).toBe('test-worker / 42');
+        const status = root.querySelector('header [data-source-status]');
+        expect(status.textContent).toContain('Checking');
+        expect(status.textContent).toContain('Game 2026020001');
+        expect(status.textContent).toContain('2026');
+        expect(status.title).toContain('test-worker / 42');
+        expect(status.classList.contains('truncate')).toBe(true);
     });
 
     it('does not claim an executing worker when work is queued', async () => {
         await mount({ monitor: { status: 'queued', enabled: true, workers: 0 } });
-        expect(root.querySelector('[data-worker-activity]').textContent).toContain('Waiting for a worker');
-        expect(root.querySelector('[data-worker-activity]').textContent).not.toContain('1 worker');
+        expect(root.querySelector('header [data-source-status]').textContent).toBe('Queued');
+        expect(root.querySelector('header [data-source-status]').textContent).not.toContain('Game');
     });
 
-    it('shows automatic repair status and game independently of the checker', async () => {
-        await mount({ monitor: { status: 'checking', enabled: true, workers: 1,
+    it('keeps repair details in the expanded content instead of the header', async () => {
+        const { expand } = await mount({ monitor: { status: 'checking', enabled: true, workers: 1,
             automatic_repair: { game_id: 2026020002, status: 'running' } } });
-        expect(root.querySelector('[data-worker-activity]').textContent).toContain('Repair running · 2026020002');
+        const panel = document.getElementById(expand.getAttribute('aria-controls'));
+        expect(root.querySelector('header').textContent).not.toContain('Repair running');
+        expect(panel.querySelector('[data-source-activity]').textContent).toContain('Repair running · 2026020002');
+        expect(panel.getAttribute('aria-hidden')).toBe('true');
+        expand.click();
+        await nextTick();
+        expect(panel.getAttribute('aria-hidden')).toBe('false');
     });
 
     it('identifies reference findings that need their maintenance pathway', async () => {
         await mount({ source: 'arenas', name: 'Arena references', monitor: { enabled: true, status: 'queued' } });
-        expect(root.querySelector('[data-worker-activity]').textContent).toContain('Reference maintenance required');
+        expect(root.querySelector('[data-source-activity]').textContent).toContain('Reference maintenance required');
+        expect(root.querySelector('header').textContent).not.toContain('Reference maintenance required');
+    });
+
+    it('ends the compact header at the progress bar even when repair has completed', async () => {
+        await mount({ monitor: { status: 'error', enabled: true, workers: 0,
+            automatic_repair: { game_id: 2024020121, status: 'completed' } } });
+        expect(root.querySelector('header').lastElementChild.getAttribute('role')).toBe('progressbar');
+        expect(root.querySelector('[data-worker-activity]')).toBeNull();
+        expect(root.querySelector('header [data-source-status]').textContent).toBe('Error — retry scheduled');
+        expect(root.querySelector('header').textContent).not.toContain('Repair completed');
     });
 });

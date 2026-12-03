@@ -57,10 +57,13 @@ The thin health bar uses cyan for complete records and
 lime for the confirmed subset; it never represents worker checking-sweep progress.
 Confirmed means quality checks passed; complete means required source records
 are present, using the full population for both. Keep unknown values distinct
-from known zero. Reserve a compact two-line activity area beneath the metrics.
-Show an actual checking worker and current game, or explicit waiting/paused state;
-show automatic repair game/status or last activity separately. Worker host/PID
-may be inspected through the existing detail tooltip. Monitoring's waiting label
+from known zero. Keep one compact status line beneath the source title. While
+checking, append the current game date and game ID to that same line; truncate
+with full text in its tooltip so updates cannot make the header taller. Worker
+host/PID may be inspected in that tooltip only during actual execution. The
+collapsed header ends at the progress bar: never add activity rows below it.
+Automatic repair game/status, last activity and reference-maintenance guidance
+belong only inside the expanded content. Monitoring's waiting label
 never says up to date. Reference gaps explain that their maintenance pathway is
 required. Enabled scopes below either 100% continue checking and attempt supported
 source repairs with bounded retries; healthy scopes wait for routine checks.
@@ -82,8 +85,7 @@ padding inside expanded blocks on desktop, retaining every existing value and ac
 
 The Tier 1 panel occupies one normal health-grid column, matching the width of
 the other panels. Stack its six source cards vertically at every viewport size.
-Keep collapsed cards compact, allowing the reserved two-line activity area in
-addition to the original roughly 65–75px summary, with small type, icons, controls,
+Keep collapsed cards roughly 65–75px high, with small type, icons, controls,
 metric strips and gaps so all six items can be scanned together. Mobile panel
 and item horizontal padding is zero, including expanded metadata and season lists;
 remove mobile item side borders and rounding so each item fills its container.

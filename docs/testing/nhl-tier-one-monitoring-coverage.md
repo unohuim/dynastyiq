@@ -94,7 +94,7 @@ The existing authorization and lifecycle middleware are retained.
 | --- | ---: |
 | `tests/Feature/NhlTierOneMonitoringTest.php` | 70 |
 | `resources/js/components/TierOneMonitorControl.test.js` | 35 |
-| `resources/js/components/TierOneSourceAccordion.test.js` | 51 |
+| `resources/js/components/TierOneSourceAccordion.test.js` | 52 |
 
 ## Accordion follow-up
 
@@ -269,6 +269,30 @@ time, block stray HTTP and assert fake queue dispatch; provider effects are mock
 Current per-file counts: backend 70, accordion 51, controls 35. All exceed 20.
 These are authored cases, not passing results. Only source review and diff checks
 were performed; no tests, build, lint or operational commands were executed.
+
+## Compact checking-status placement
+
+Files changed: `resources/js/components/TierOneSourceAccordion.vue`,
+`resources/js/components/TierOneSourceAccordion.test.js`, `docs/UI_DESIGN.md`
+and this report. The complete suite remains the test review artifact.
+
+| Minimum coverage | Authored case | Status |
+| --- | --- | --- |
+| Checking details share the existing status under the title | shows checking context in the existing status beneath the title | COVERED |
+| Queued work does not claim execution | does not claim an executing worker when work is queued | COVERED |
+| Repair and reference detail stays inside the disclosure | keeps repair details in the expanded content instead of the header; identifies reference findings that need their maintenance pathway | COVERED |
+| No activity area follows the progress bar | ends the compact header at the progress bar even when repair has completed | COVERED |
+
+1. SATISFIED in authored code: checking date/game are appended to the existing single-line status, with overflow available through its tooltip.
+2. SATISFIED in authored code: the collapsed header ends at the progress bar, restoring the compact height.
+3. SATISFIED in authored code: repair status, last activity and reference-maintenance guidance stay in the expanded area.
+
+Endpoint × verb authorization/scope: not applicable; backend behavior, routes and
+permissions are unchanged. Frontend checklist: status/DOM placement and disclosure
+states asserted; existing deterministic mount and cleanup retained; no network,
+clock, global state or queue behavior added. The modified suite has 52 `it(...)`
+cases. Tests/builds were not run; only source review and diff checks were performed.
+No migration is required.
 
 ## Human-run checks
 

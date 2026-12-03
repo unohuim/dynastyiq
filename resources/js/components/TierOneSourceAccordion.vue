@@ -47,10 +47,12 @@ const circumference = 2 * Math.PI * 48;
 const errorPercent = health => Number(health.total) > 0 && Number(health.assessed) > 0
     ? Math.floor(1000 * Number(health.fail ?? 0) / Number(health.total)) / 10 : null;
 const repair = computed(() => props.monitor.automatic_repair);
-const workerActivity = computed(() => view.value.executing
-    ? `1 worker checking · ${view.value.game || 'Starting batch'}`
-    : view.value.status === 'queued' ? 'Waiting for a worker'
-        : view.value.status === 'monitoring' ? 'Waiting for the next check' : view.value.label);
+const statusText = computed(() => view.value.executing
+    ? [view.value.label, props.monitor.current_game_date ? date(props.monitor.current_game_date) : null,
+        props.monitor.current_game_id ? `Game ${props.monitor.current_game_id}` : 'Starting batch'].filter(Boolean).join(' · ')
+    : view.value.label);
+const statusTitle = computed(() => view.value.executing && props.monitor.worker_host
+    ? `${statusText.value} · ${props.monitor.worker_host} / ${props.monitor.worker_pid}` : statusText.value);
 const descriptions = { schedule: 'Game dates, teams and official results.', pbp: 'Game events and results in sequence.',
     boxscore: 'Official player and team game totals.', shifts: 'Recorded player shifts and ice time.',
     players: 'Player identities referenced by imported games.', arenas: 'Date-effective arena locations and references.' };
@@ -70,7 +72,7 @@ const seasonLabel = season => `${season.slice(0, 4)}–${season.slice(6)}`;
                 <span class="flex size-6 shrink-0 items-center justify-center rounded-md border border-sky-200/30 bg-gradient-to-b from-sky-200/15 to-cyan-950/20 text-slate-100 shadow-[inset_0_1px_0_rgba(186,230,253,0.15)]"><TierOneSourceIcon :source="source" class="size-4" /></span>
                 <span class="min-w-0"><span class="block text-[11px] font-semibold leading-tight text-white">{{ name }}</span>
                     <span class="mt-0.5 flex items-center gap-1 text-[8px] leading-tight" :class="view.status === 'error' ? 'text-red-300' : view.enabled ? 'text-teal-200' : 'text-slate-400'">
-                        <span aria-hidden="true" class="size-1.5 shrink-0 rounded-full" :class="view.enabled ? 'bg-teal-300 shadow-[0_0_7px_rgba(45,212,191,0.5)]' : 'bg-slate-500'" />{{ view.label }}
+                        <span aria-hidden="true" class="size-1.5 shrink-0 rounded-full" :class="view.enabled ? 'bg-teal-300 shadow-[0_0_7px_rgba(45,212,191,0.5)]' : 'bg-slate-500'" /><span data-source-status class="truncate" :title="statusTitle">{{ statusText }}</span>
                     </span>
                 </span>
             </button>
@@ -89,17 +91,16 @@ const seasonLabel = season => `${season.slice(0, 4)}–${season.slice(6)}`;
                 <span aria-hidden="true" data-complete-bar class="absolute inset-y-0 left-0 rounded-full bg-cyan-400 transition-[width] duration-300 ease-out motion-reduce:transition-none" :style="{ width: `${complete ?? 0}%` }" />
                 <span aria-hidden="true" data-confirmed-bar class="absolute inset-y-0 left-0 rounded-full bg-[#8cf51f] transition-[width] duration-300 ease-out motion-reduce:transition-none" :style="{ width: `${Math.min(confirmed ?? 0, complete ?? 0)}%` }" />
             </div>
-            <div data-worker-activity class="h-8 overflow-y-auto text-[8px] leading-4 text-slate-400">
-                <p :title="monitor.worker_host ? `${monitor.worker_host} / ${monitor.worker_pid}` : undefined">{{ workerActivity }}</p>
-                <p v-if="repair">Repair {{ repair.status }} · {{ repair.game_id }}</p>
-                <p v-else-if="view.enabled && ['players', 'arenas'].includes(source) && (Number(health.fail) > 0 || Number(health.missing) > 0 || Number(health.partial) > 0)">Reference maintenance required · Inspect source findings</p>
-                <p v-else>Last activity {{ time(monitor.heartbeat_at ?? monitor.last_checked_at) }}</p>
-            </div>
         </header>
         <div :id="contentId" :aria-hidden="!open" :inert="!open" class="grid transition-[grid-template-rows,opacity] duration-300 ease-out motion-reduce:transition-none" :class="open ? 'grid-rows-[1fr] opacity-100' : 'grid-rows-[0fr] opacity-0'" @transitionend="settleScroll">
             <div class="min-h-0 overflow-hidden">
                 <div class="space-y-1.5 pt-2">
                     <p class="text-[9px] leading-snug text-sky-100/70">{{ descriptions[source] }} Confirmed means quality checks passed.</p>
+                    <div data-source-activity class="text-[9px] leading-snug text-slate-400">
+                        <p v-if="repair">Repair {{ repair.status }} · {{ repair.game_id }}</p>
+                        <p v-if="view.enabled && ['players', 'arenas'].includes(source) && (Number(health.fail) > 0 || Number(health.missing) > 0 || Number(health.partial) > 0)">Reference maintenance required · Inspect source findings</p>
+                        <p>Last activity {{ time(monitor.heartbeat_at ?? monitor.last_checked_at) }}</p>
+                    </div>
                     <div data-source-status-hub class="grid grid-cols-2 items-center gap-1.5 rounded-none border border-cyan-300/30 bg-gradient-to-br from-cyan-900/10 to-[#020c15] px-0 py-1.5 sm:rounded-lg sm:px-1.5">
                         <div class="relative mx-auto aspect-square w-20" role="img" :aria-label="`${name}: ${percent(health.coverage_pct)} complete`">
                             <svg aria-hidden="true" viewBox="0 0 120 120" class="size-full -rotate-90"><circle cx="60" cy="60" r="48" fill="none" stroke="currentColor" stroke-width="8" class="text-cyan-950" /><circle data-completion-ring cx="60" cy="60" r="48" fill="none" stroke="currentColor" stroke-width="8" :stroke-dasharray="circumference" :stroke-dashoffset="circumference * (1 - (complete ?? 0) / 100)" class="text-cyan-400 drop-shadow-[0_0_5px_rgba(34,211,238,0.5)] transition-[stroke-dashoffset] duration-300 ease-out motion-reduce:transition-none" /></svg>
