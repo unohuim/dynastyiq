@@ -1,0 +1,110 @@
+# Tier 1 continuous source monitoring coverage
+
+## Files changed or created
+
+- `database/migrations/2026_12_02_000001_create_nhl_tier_one_source_monitors_table.php`
+- `app/Models/NhlTierOneSourceMonitor.php`
+- `app/Services/NhlTierOneMonitoring.php`
+- `app/Jobs/MonitorNhlTierOneSourceJob.php`
+- `app/Services/NhlTierOneHealth.php`
+- `app/Http/Controllers/Admin/NhlSourceHealthController.php`
+- `app/Providers/AppServiceProvider.php`
+- `routes/web.php`
+- `routes/console.php`
+- `resources/js/admin/tier-one-monitor.js`
+- `resources/js/components/TierOneMonitorControl.vue`
+- `resources/js/components/TierOneMonitorControl.test.js`
+- `resources/js/pages/Admin/SourceHealth.vue`
+- `resources/js/pages/Admin/SatModels/Index.vue`
+- `tests/Feature/NhlTierOneMonitoringTest.php`
+- `vitest.config.js` (reuse the installed Vue plugin for component tests; no dependency changes)
+- `docs/architecture/imports/NhlTierOneSourceMonitoring.yaml`
+- `docs/architecture/imports/NhlTierOneSourceHealth.yaml`
+- `docs/architecture/admin/NhlSatWorkspace.yaml`
+- `docs/ARCHITECTURE_INVENTORY.md`
+- `docs/ENUMS.md`
+- `docs/UI_DESIGN.md`
+- `docs/DB_SCHEMA.md` (only the new monitor inventory section)
+- This coverage report.
+
+## Finalized minimum coverage matrix
+
+**COVERED means authored coverage, not an executed or passing test result.**
+No tests, CI, lint, build, migration, imports, queues, scheduler or production operations were run.
+
+| Category | Status | Authored coverage |
+| --- | --- | --- |
+| A: Validation/authorization | COVERED | Guest/non-admin denial; source, season, type and enabled validation; workspace scope and migration requirement |
+| B: Normalization/state | COVERED | Persistent Play/Pause, bounded initial scan, resumable cursors, independent sources, enabled idle and actual execution |
+| C: Persistence | COVERED | HTTP control → settings row → HTTP status read; no settings created by GET; retained cursor and evidence on error |
+| D: Payload contract | COVERED | Monitor metadata, per-source assessed/unassessed counts, full denominator and source timestamps |
+| E: HTTP read contract | COVERED | `lets a super admin persist Play and read its queued source state through HTTP` and subsequent work → HTTP findings checks |
+| F: Queue/event work | COVERED | Explicit Bus assertions; one source lease across seasons; independent source admission; dirty game versions; stale delivery/failure rejection; recovery/backoff |
+| G: Frontend | COVERED | Mounted Vue component tests for actions, labels, disabled states, progress, real execution, retained DOM and page-local request scope |
+
+## Numbered requirements checklist
+
+1. SATISFIED in authored code: six independently controlled source items.
+2. SATISFIED in authored code: Play remains enabled until Pause; new monitors default paused.
+3. SATISFIED in authored code: mini health shows coverage, missing/partial findings, quality, dates and checking progress.
+4. SATISFIED in authored code: queued, checking, monitoring, pausing, paused and error states distinguish enabled settings from actual executing claims.
+5. SATISFIED in authored code: Pause completes the claimed ten-game page, preserves progress and prevents further work.
+6. SATISFIED in authored code: one admitted monitor per source across seasons, using existing games-processing workers.
+7. SATISFIED in authored code: source/import changes request exact-game rechecks; bounded periodic sweeps cover other changes.
+8. SATISFIED in authored code: checks preserve quality rules and do not import, repair, build pregame or change predictions.
+9. SATISFIED in authored code: shared cache publication preserves other sources and newer findings, with no false all-source completion.
+10. SATISFIED in authored code: durable migration, canonical schema/enum/architecture/UI documentation and explicit migration requirement.
+11. SATISFIED in authored code: no new dependencies, global JavaScript state or worker provisioning.
+
+## Endpoint × verb auth/scope matrix
+
+| Endpoint / verb | Cell | Test |
+| --- | --- | --- |
+| PUT `/admin/nhl-game-imports/sources/monitor` | Guest blocked | `blocks guest control requests` |
+| PUT same | Authenticated without permission blocked | `blocks authenticated users without super admin permission` |
+| PUT same | Super admin allowed | `lets a super admin persist Play and read its queued source state through HTTP` |
+| PUT same | Workspace validation | `retains current workspace scope validation before allowing controls` |
+| PUT same | Server-controlled seasons | `applies the shared card control only to server-validated inventory seasons` |
+| PUT same | No standalone scope escalation | `does not allow a standalone request to broaden itself to all seasons` |
+| PUT same | Selected drawer scope | `keeps the shared drawer control limited to its selected season` |
+| GET `/admin/nhl-game-imports/sources` | Guest blocked | `blocks guest health reads` |
+| GET same | Authenticated without permission blocked | `blocks health reads by users without super admin permission` |
+| GET same | Super admin allowed; action-driven read | `lets a super admin persist Play and read its queued source state through HTTP` |
+
+Organization/owner cells are N/A for existing global super-admin operational routes.
+The existing authorization and lifecycle middleware are retained.
+
+## Frontend component checklist
+
+- COVERED: actions emit only the requested Play/Pause boolean for their own component.
+- COVERED: page-local payload identifies the source and exact season/workspace scope.
+- COVERED: disabled, queued, checking, monitoring, pausing, paused, error and unavailable-schema states.
+- COVERED: reactive state transitions preserve controls and do not trigger writes during polling.
+- COVERED: accessible labels, pressed state and progress semantics.
+- COVERED: reserved activity region and reduced-motion progress styling.
+- COVERED: external calls and real-time dependencies are absent from component tests.
+- Authored integration: both screens reuse the component and existing toasts, preserving scroll/selection during quiet refresh.
+
+## Per-file test count report
+
+| File | Explicit `it(...)` declarations |
+| --- | ---: |
+| `tests/Feature/NhlTierOneMonitoringTest.php` | 44 |
+| `resources/js/components/TierOneMonitorControl.test.js` | 27 |
+
+## Human-run checks
+
+**Migration required** before using the controls:
+
+`2026_12_02_000001_create_nhl_tier_one_source_monitors_table.php`
+
+```sh
+php artisan migrate
+php artisan test tests/Feature/NhlTierOneMonitoringTest.php tests/Feature/NhlTierOneHealthTest.php
+npm run test -- --run resources/js/components/TierOneMonitorControl.test.js
+npm run build
+```
+
+Use the existing scheduler and games-processing queue deployments; this change
+does not provision or operate production workers. Migration/test execution and
+human review remain outstanding.

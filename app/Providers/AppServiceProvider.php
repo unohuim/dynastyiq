@@ -73,6 +73,15 @@ class AppServiceProvider extends ServiceProvider
         Event::listen(\App\Events\NhlPregameContextDayCompleted::class, \App\Listeners\QueueNhlGamePredictions::class);
         Event::listen(\App\Events\GamesDiscovered::class, \App\Listeners\StartDiscoveredGameProcessing::class);
         Event::listen(\App\Events\NhlGameImportStatusUpdated::class, \App\Listeners\RefreshNhlImportProgressSummary::class);
+        Event::listen(\App\Events\NhlGameImportStatusUpdated::class, function ($event): void {
+            if ($event->reason === 'stage-completed' && $event->gameId !== null
+                && in_array($event->stage, ['pbp', 'boxscore', 'shifts'], true)) {
+                app(\App\Services\NhlTierOneMonitoring::class)->gameChanged($event->gameId);
+            }
+        });
+        Event::listen(\App\Events\SatImported::class, function ($event): void {
+            app(\App\Services\NhlTierOneMonitoring::class)->gameChanged($event->nhlGameId);
+        });
         foreach (['saved', 'deleted'] as $action) {
             Event::listen('eloquent.'.$action.': '.\App\Models\NhlGameValidation::class, function ($validation): void {
                 app(\App\Listeners\RefreshNhlImportProgressSummary::class)->validationChanged($validation);

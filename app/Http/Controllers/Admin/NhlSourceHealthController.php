@@ -6,6 +6,7 @@ namespace App\Http\Controllers\Admin;
 
 use App\Http\Controllers\Controller;
 use App\Services\NhlTierOneHealth;
+use App\Services\NhlTierOneMonitoring;
 use Illuminate\Http\JsonResponse;
 use Illuminate\Http\Request;
 use Illuminate\Validation\Rule;
@@ -13,6 +14,29 @@ use Illuminate\Validation\Rule;
 /** Super-admin Tier 1 inspection and explicitly confirmed source repair. */
 class NhlSourceHealthController extends Controller
 {
+    /** Persist Play/Pause for one source in one season or the displayed shared inventory. */
+    public function monitor(Request $request, NhlTierOneMonitoring $monitoring): JsonResponse
+    {
+        $input = $request->validate([...$this->scopeRules(), 'workspace' => ['sometimes', 'boolean'],
+            'all_seasons' => ['sometimes', 'boolean'], 'source' => ['required', Rule::in(NhlTierOneHealth::SOURCES)],
+            'enabled' => ['required', 'boolean']]);
+        $seasons = [$input['season']];
+        if ($request->boolean('workspace')) {
+            $this->workspaceIds($input['season'], (int) $input['game_type']);
+            if ($request->boolean('all_seasons')) {
+                $seasons = array_map('strval', array_keys(app(\App\Services\NhlSatPregameWorkspace::class)->tierOneInventory()));
+            }
+        } else {
+            abort_if($request->boolean('all_seasons'), 422, 'All-seasons controls require the shared workspace scope.');
+        }
+        $monitoring->setEnabled($input['source'], $seasons, (int) $input['game_type'], (bool) $input['enabled']);
+
+        return response()->json(['message' => $input['enabled']
+            ? 'Source monitoring enabled. Checks continue until paused.'
+            : 'Source monitoring paused. Any claimed batch will finish first.',
+            'monitors' => $monitoring->summary($seasons, (int) $input['game_type'])]);
+    }
+
     /** Serve published evidence only, without auditing sources in the HTTP request. */
     public function index(Request $request, NhlTierOneHealth $health): JsonResponse
     {

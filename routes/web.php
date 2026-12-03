@@ -378,6 +378,7 @@ Route::middleware(GlobalFreshInstallGuard::class)->group(function () {
                         Route::get('/', 'index')->name('index');
                         Route::post('/assess', 'assess')->name('assess');
                         Route::post('/repair', 'repair')->name('repair');
+                        Route::put('/monitor', 'monitor')->name('monitor');
                     });
                 Route::get('/scheduled-processes/nhl-game-discovery', [\App\Http\Controllers\Admin\ScheduledProcessController::class, 'show'])
                     ->name('admin.scheduled-processes.discovery.show');

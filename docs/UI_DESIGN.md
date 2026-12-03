@@ -30,6 +30,19 @@ and findings filtered to the same shared inventory. Preserve those choices throu
 quiet refresh and refresh the summary after new source evidence publishes. No
 page navigation or broad layout replacement is required.
 
+Each Tier 1 item has separate accessible Play and Pause icon buttons alongside
+its mini health summary. Play keeps monitoring enabled until paused. The shared
+card controls that source across its displayed seasons; the drawer controls its
+selected season. Show coverage, missing/partial counts, quality issues, latest
+game checked, last checked time, scan progress and current execution. Distinguish
+enabled monitoring from an executing checker and from a health pass. Paused,
+queued, checking, monitoring, pausing and error presentations preserve existing
+findings. Pause finishes the claimed batch; its explanatory tooltip must say so.
+Retain the graphite styling, shared success/error toasts for control actions,
+keyboard focus, reduced-motion handling and reserved activity space. Quiet
+polling never inserts feed notifications, replaces the screen or resets filters.
+Without the migration, show disabled controls and a migration-required label.
+
 This document defines the **authoritative UI design rules** for this repository.
 
 ## Leagues workspace

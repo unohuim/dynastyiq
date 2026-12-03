@@ -3,6 +3,8 @@ import { computed, h, inject, onBeforeUnmount, onMounted, reactive, ref, watch }
 import { Head, Link, router } from '@inertiajs/vue3';
 import axios from 'axios';
 import SourceHealth from '../SourceHealth.vue';
+import TierOneMonitorControl from '../../../components/TierOneMonitorControl.vue';
+import { tierOneMonitorBody } from '../../../admin/tier-one-monitor';
 import { DialogRoot, DialogPortal, DialogOverlay, DialogContent, DialogTitle, DialogDescription } from 'reka-ui';
 
 const props = defineProps({ models: { type: Array, default: () => [] }, pagination: { type: Array, default: () => [] },
@@ -76,9 +78,24 @@ const dataHealth = computed(() => pregame.value?.data_health ?? {});
 const dataCompleteness = computed(() => dataHealth.value.layers?.stored ?? dataHealth.value.completeness ?? {});
 const healthLayer = ref('stored');
 const tierOneSource = ref('');
+const tierOneBusy = reactive({});
 const tierOne = computed(() => pregame.value?.tier_one ?? {});
 const tierOneNames = { schedule: 'Schedule & results', pbp: 'Play-by-play', boxscore: 'Official boxscores', shifts: 'Player shifts', players: 'Player identities', arenas: 'Arena references' };
 const tierOneRows = computed(() => Object.entries(tierOneNames).map(([key, name]) => ({ key, name, ...(tierOne.value.sources?.[key] ?? {}) })));
+async function toggleTierOne(row, enabled) {
+    if (tierOneBusy[row.key] || !tierOneSeasons.value.length) return;
+    tierOneBusy[row.key] = true;
+    try {
+        const { data } = await axios.put('/admin/nhl-game-imports/sources/monitor',
+            tierOneMonitorBody(row.key, enabled, tierOneSeasons.value.at(-1), 2, true, true), requestOptions);
+        if (disposed) return;
+        if (lastHealth.value?.tier_one) lastHealth.value.tier_one.monitors = data.monitors;
+        notify({ message: data.message, type: 'success' });
+        await loadHealth();
+    } catch (error) {
+        if (!disposed) notify({ message: error.response?.data?.message ?? 'Unable to change source monitoring.', type: 'error' });
+    } finally { tierOneBusy[row.key] = false; }
+}
 const tierOneSeasons = computed(() => (tierOne.value.seasons ?? []).map(season => String(season.season)).sort());
 const tierOneInitialSeason = computed(() => {
     const seasons = [...(tierOne.value.seasons ?? [])].sort((left, right) => String(left.season).localeCompare(String(right.season)));
@@ -553,12 +570,16 @@ const panelTitle = computed(() => ({ create: 'Create Model', actions: panelModel
                                     <strong class="mt-2 block text-base">{{ tierOne.coverage_pct == null ? 'Not assessed' : `${number(tierOne.coverage_pct)}% confirmed` }}</strong>
                                     <p class="text-[9px] text-slate-400">{{ tierOne.total == null ? 'Shared game scope unavailable' : `${number(tierOne.assessed)} / ${number(tierOne.total)} games assessed` }}<span v-if="tierOne.unassessed"> · {{ number(tierOne.unassessed) }} unassessed</span></p>
                                     <div class="mt-2 divide-y divide-[#294052]" aria-label="Tier 1 ingestion items">
-                                        <button v-for="row in tierOneRows" :key="row.key" type="button" :data-ingestion-source="row.key" :aria-label="`Inspect ${row.name} ingestion`" :disabled="!tierOneSeasons.length" class="flex w-full items-start justify-between gap-2 rounded py-2 text-left text-[9px] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-sky-300 disabled:opacity-50" @click="openTierOne(row.key)">
+                                        <div v-for="row in tierOneRows" :key="row.key" :data-ingestion-source="row.key" class="py-2">
+                                        <button type="button" :aria-label="`Inspect ${row.name} ingestion`" :disabled="!tierOneSeasons.length" class="flex w-full items-start justify-between gap-2 rounded text-left text-[9px] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-sky-300 disabled:opacity-50" @click="openTierOne(row.key)">
                                             <span class="text-slate-200">{{ row.name }}<span class="mt-0.5 block text-[8px] text-slate-500">{{ row.assessed == null ? '—' : number(row.assessed) }} / {{ row.total == null ? '—' : number(row.total) }} assessed</span></span>
                                             <span class="shrink-0 text-right"><span class="text-sky-200">{{ row.coverage_pct == null ? 'Not assessed' : `${number(row.coverage_pct)}% confirmed` }}</span><span v-if="row.assessed" class="mt-0.5 block text-[8px]"><span class="text-slate-400">{{ number(row.complete) }}/{{ number(row.total) }} covered</span> · <span class="text-red-300">{{ number(row.fail) }} quality failures</span><span class="block text-amber-200">{{ number(row.unchecked) }} unchecked<span v-if="row.unassessed"> · {{ number(row.unassessed) }} unassessed</span></span></span></span>
                                         </button>
+                                        <p class="mt-1 text-[8px] text-slate-400">{{ number(row.missing) }} missing · {{ number(row.partial) }} partial · Latest game {{ row.latest_date ? shortDate(row.latest_date) : 'Not checked' }}</p>
+                                        <TierOneMonitorControl :source="row.key" :name="row.name" :monitor="tierOne.monitors?.[row.key] ?? {}" :busy="Boolean(tierOneBusy[row.key]) || !tierOneSeasons.length" @toggle="toggleTierOne(row, $event)" />
+                                        </div>
                                     </div>
-                                    <p class="mt-2 text-[8px] text-slate-500">{{ tierOne.message ?? (tierOne.checked_at ? `Oldest assessment: ${time(tierOne.checked_at)}` : 'Tier 1 checks have not been published for this scope.') }}</p>
+                                    <p class="mt-2 text-[8px] text-slate-500">{{ tierOne.message ?? (tierOne.latest_assessed_at ? `Latest source check: ${time(tierOne.latest_assessed_at)}` : 'Tier 1 checks have not been published for this scope.') }}</p>
                                     <p class="mt-1 text-[8px] text-slate-500">Confirmed coverage uses this panel’s games. Unassessed games remain unknown. These checks replace the previous mixed source/processing percentage.</p>
                                 </template>
                                 <template v-else>
@@ -567,8 +588,8 @@ const panelTitle = computed(() => ({ create: 'Create Model', actions: panelModel
                                 <dl class="mt-2 space-y-1 text-[9px]"><div class="flex justify-between gap-2"><dt class="text-slate-400">Latest evidence</dt><dd>{{ layer.data.latest_context_date ? shortDate(layer.data.latest_context_date) : 'Unknown' }}</dd></div><div class="flex justify-between gap-2"><dt class="text-slate-400">Complete through</dt><dd>{{ layer.data.complete_through ? shortDate(layer.data.complete_through) : 'No verified range' }}</dd></div></dl>
                                 <div class="mt-2 flex flex-wrap gap-2 text-[9px]"><button v-for="status in ['missing','partial','unknown']" :key="status" type="button" :disabled="!layer.data[`${status}_days`]" :aria-label="`View ${layer.name} days with ${status} games`" class="text-sky-300 disabled:text-slate-500" @click="openDataIssues(status, layer.key)">{{ number(layer.data[`${status}_days`]) }} {{ status }} days</button></div>
                                 </template>
-                                <p class="mt-2 text-[9px] text-slate-400">{{ !activityUnavailable && layer.activity.available ? `${layer.activity.workers.filter(worker => worker.state === 'running').length} workers observed` : 'Worker activity unavailable' }}<span v-if="layer.activity.shared"> · shared jobs</span></p>
-                                <div class="mt-1 h-20 overflow-y-auto text-[9px] text-slate-400"><p v-for="worker in layer.activity.workers" :key="`${worker.server}:${worker.pid}:${worker.job_id}`" class="mt-1">{{ worker.task }} · {{ worker.game_date ?? 'Coordination' }} · {{ worker.server }} / {{ worker.pid }} · {{ label(worker.state) }}<span v-if="worker.work_progress" class="block">{{ worker.work_progress.label }}</span></p><p v-if="!layer.activity.workers.length">{{ layer.activity.available ? 'No executing jobs observed.' : 'Execution status is unknown.' }}</p></div>
+                                <p v-if="layer.key !== 'sources'" class="mt-2 text-[9px] text-slate-400">{{ !activityUnavailable && layer.activity.available ? `${layer.activity.workers.filter(worker => worker.state === 'running').length} workers observed` : 'Worker activity unavailable' }}<span v-if="layer.activity.shared"> · shared jobs</span></p>
+                                <div v-if="layer.key !== 'sources'" class="mt-1 h-20 overflow-y-auto text-[9px] text-slate-400"><p v-for="worker in layer.activity.workers" :key="`${worker.server}:${worker.pid}:${worker.job_id}`" class="mt-1">{{ worker.task }} · {{ worker.game_date ?? 'Coordination' }} · {{ worker.server }} / {{ worker.pid }} · {{ label(worker.state) }}<span v-if="worker.work_progress" class="block">{{ worker.work_progress.label }}</span></p><p v-if="!layer.activity.workers.length">{{ layer.activity.available ? 'No executing jobs observed.' : 'Execution status is unknown.' }}</p></div>
                                 <button type="button" :aria-label="`Inspect ${layer.name} health`" :disabled="layer.key === 'sources' && !tierOneSeasons.length" class="mt-2 rounded text-[10px] text-sky-300 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-sky-300 disabled:opacity-50" @click="layer.key === 'sources' ? openTierOne() : openDataIssues('all', layer.key)">Inspect {{ layer.name }}</button>
                             </article>
                         </section>

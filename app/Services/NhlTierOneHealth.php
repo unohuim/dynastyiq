@@ -95,8 +95,9 @@ class NhlTierOneHealth
                 return false;
             }
             $this->cache()->forever($key.':checkpoint', $checkpoint);
+            $rows = $this->mergeRows($this->cache()->get($key)['rows'] ?? [], $checkpoint['rows']);
             $this->cache()->forever($key, ['id' => $id, 'checked_at' => now()->toIso8601String(),
-                'rows' => $checkpoint['rows'], 'summary' => $this->summarize($checkpoint['rows'])]);
+                'rows' => $rows, 'summary' => $this->summarize($rows)]);
             $this->cache()->forget($key.':checkpoint');
             $this->cache()->forever($key.':state', [...$state, 'status' => 'completed', 'updated_at' => now()->toIso8601String()]);
 
@@ -126,7 +127,10 @@ class NhlTierOneHealth
         $state = $this->publicState($this->cache()->get($key.':state', []));
         $scopeRows = $gameIds === null ? ($saved['rows'] ?? []) : array_intersect_key($saved['rows'] ?? [], array_flip($gameIds));
         $rows = collect($scopeRows)->filter(function ($game) use ($source, $filter): bool {
-            $sources = $source === null ? $game['sources'] : [$source => $game['sources'][$source]];
+            $sources = $source === null ? $game['sources'] : array_intersect_key($game['sources'], [$source => true]);
+            if ($sources === []) {
+                return false;
+            }
 
             return collect($sources)->contains(fn ($row): bool => match ($filter) {
                 'missing', 'partial' => $row['coverage'] === $filter,
@@ -139,7 +143,7 @@ class NhlTierOneHealth
         $page = min(max(1, $page), max(1, (int) ceil($rows->count() / 20)));
         $games = $rows->forPage($page, 20)->map(function ($row) use ($source): array {
             if ($source !== null) {
-                $row['sources'] = [$source => $row['sources'][$source]];
+                $row['sources'] = array_intersect_key($row['sources'], [$source => true]);
             }
             $row['repair'] = $this->cache()->get('nhl-tier-one-repair:'.$row['game_id']);
             if ($row['repair'] !== null) {
@@ -152,9 +156,11 @@ class NhlTierOneHealth
 
         return ['assessment_id' => $saved['id'] ?? null, 'checked_at' => $saved['checked_at'] ?? null,
             'scope' => 'Completed stored games; undiscovered games require schedule verification.',
-            'summary' => $saved === null ? null : ($gameIds === null ? $saved['summary'] : $this->summarize($scopeRows)),
+            'summary' => $saved === null ? null : $this->summarize($scopeRows, $gameIds === null
+                ? max(count($scopeRows), (int) ($saved['summary']['total'] ?? 0)) : count($gameIds)),
             'inventory_total' => $gameIds === null ? null : count($gameIds), 'assessed_games' => count($scopeRows),
             'assessment' => $state, 'games' => $games,
+            'monitors' => app(NhlTierOneMonitoring::class)->summary([$season], $type),
             'page' => $page, 'last_page' => max(1, (int) ceil($rows->count() / 20)), 'total' => $rows->count(),
             'seasons' => DB::table('nhl_games')->distinct()->orderByDesc('season_id')->pluck('season_id')->all()];
     }
@@ -169,26 +175,76 @@ class NhlTierOneHealth
         foreach ($inventory ?? [] as $season => $ids) {
             $saved = $this->cache()->get($this->key((string) $season, 2));
             $selected = array_intersect_key($saved['rows'] ?? [], array_flip($ids));
-            $selected = array_filter($selected, fn ($game): bool => count(array_intersect(self::SOURCES, array_keys($game['sources'] ?? []))) === count(self::SOURCES));
             $rows += $selected;
-            $unassessed += count($ids) - count($selected);
-            $seasons[] = ['season' => (string) $season, 'total' => count($ids), 'assessed' => count($selected),
-                'checked_at' => $saved['checked_at'] ?? null, 'sources' => $this->summarize($selected)['sources']];
+            $fullyAssessed = count(array_filter($selected, fn ($game): bool => count(array_intersect(self::SOURCES, array_keys($game['sources'] ?? []))) === count(self::SOURCES)));
+            $unassessed += count($ids) - $fullyAssessed;
+            $seasons[] = ['season' => (string) $season, 'total' => count($ids), 'assessed' => $fullyAssessed,
+                'checked_at' => $saved['checked_at'] ?? null, 'sources' => $this->summarize($selected, count($ids))['sources']];
         }
         $summary = $this->summarize($rows);
-        foreach ($summary['sources'] as &$source) {
-            $source['assessed'] = count($rows);
-            $source['unassessed'] = $inventory === null ? null : $unassessed;
+        foreach ($summary['sources'] as $name => &$source) {
+            $source['assessed'] = count(array_filter($rows, fn ($game): bool => isset($game['sources'][$name])));
+            $source['unassessed'] = $total === null ? null : $total - $source['assessed'];
             $source['total'] = $total;
-            $source['coverage_pct'] = $total === null || $total === 0 || $rows === [] ? null : floor(1000 * $source['complete'] / $total) / 10;
+            $source['coverage_pct'] = $total === null || $total === 0 || $source['assessed'] === 0 ? null : floor(1000 * $source['complete'] / $total) / 10;
         }
         unset($source);
         $times = collect($seasons)->pluck('checked_at')->filter();
 
-        return ['total' => $total, 'assessed' => count($rows), 'unassessed' => $inventory === null ? null : $unassessed,
+        $lastSourceCheck = collect($summary['sources'])->pluck('last_checked_at')->filter()->max();
+
+        return ['total' => $total, 'assessed' => $total === null ? 0 : $total - $unassessed, 'unassessed' => $inventory === null ? null : $unassessed,
             'complete_games' => $summary['complete_games'],
-            'coverage_pct' => $total === null || $total === 0 || $rows === [] ? null : floor(1000 * $summary['complete_games'] / $total) / 10,
-            'checked_at' => $times->min(), 'latest_assessed_at' => $times->max(), 'sources' => $summary['sources'], 'seasons' => $seasons];
+            'coverage_pct' => $total === null || $total === 0 || $total === $unassessed ? null : floor(1000 * $summary['complete_games'] / $total) / 10,
+            'checked_at' => $times->min(), 'latest_assessed_at' => max($times->max() ?? '', $lastSourceCheck ?? '') ?: null,
+            'sources' => $summary['sources'], 'seasons' => $seasons,
+            'monitors' => app(NhlTierOneMonitoring::class)->summary(array_map('strval', array_keys($inventory ?? [])))];
+    }
+
+    /** Merge independently checked sources without erasing other findings or newer evidence. */
+    public function publishSources(string $season, int $type, array $rows): void
+    {
+        if ($rows === []) {
+            return;
+        }
+        $key = $this->key($season, $type);
+        $this->cache()->lock($key.':lock', 120)->block(10, function () use ($key, $rows, $season, $type): void {
+            $saved = $this->cache()->get($key) ?? ['id' => (string) Str::uuid(), 'checked_at' => null, 'rows' => []];
+            $saved['rows'] = $this->mergeRows($saved['rows'], $rows);
+            $total = DB::table('nhl_games')->where('season_id', $season)->where('game_type', $type)
+                ->whereIn('game_state', ['OFF', 'FINAL'])->count();
+            $saved['summary'] = $this->summarize($saved['rows'], $total);
+            $this->cache()->forever($key, $saved);
+            $checkpoint = $this->cache()->get($key.':checkpoint');
+            if ($checkpoint !== null) {
+                $checkpoint['rows'] = $this->mergeRows($checkpoint['rows'], array_intersect_key($rows, $checkpoint['rows']));
+                $this->cache()->forever($key.':checkpoint', $checkpoint);
+            }
+        });
+    }
+
+    /** Prefer the latest source observation when scans and repairs overlap. */
+    private function mergeRows(array $saved, array $incoming): array
+    {
+        foreach ($incoming as $id => $row) {
+            $prior = $saved[$id] ?? [];
+            $sources = $prior['sources'] ?? [];
+            foreach ($sources as &$finding) {
+                $finding['checked_at'] ??= $prior['checked_at'] ?? '';
+            }
+            unset($finding);
+            foreach ($row['sources'] as $source => $finding) {
+                $checked = $finding['checked_at'] ?? $row['checked_at'];
+                $previous = $sources[$source]['checked_at'] ?? ($prior['checked_at'] ?? '');
+                if ($checked >= $previous) {
+                    $sources[$source] = [...$finding, 'checked_at' => $checked];
+                }
+            }
+            $saved[$id] = [...$prior, ...$row, 'sources' => $sources,
+                'checked_at' => max($prior['checked_at'] ?? '', $row['checked_at'])];
+        }
+
+        return $saved;
     }
 
     /** Validate a displayed finding before admitting a source-only, per-game repair. */
@@ -289,21 +345,25 @@ class NhlTierOneHealth
     }
 
     /** Assess raw ingestion and shared references only; no SAT, unit or on-ice tables are read. */
-    public function assessGame(object $game, ?string $ignoreRepairId = null): array
+    public function assessGame(object $game, ?string $ignoreRepairId = null, ?string $onlySource = null): array
     {
         $id = (int) $game->nhl_game_id;
         $importing = $this->sourceWriting($id, $ignoreRepairId);
-        $plays = DB::table('play_by_plays')->where('nhl_game_id', $id)->whereNull('withdrawn_at')->get([
+        $plays = $onlySource === null || in_array($onlySource, ['pbp', 'players'], true)
+            ? DB::table('play_by_plays')->where('nhl_game_id', $id)->whereNull('withdrawn_at')->get([
             'nhl_event_id', 'period', 'period_type', 'type_desc_key', 'event_owner_team_id', 'shooting_player_id',
             'scoring_player_id', 'goalie_in_net_player_id', 'assist1_player_id', 'assist2_player_id', 'blocking_player_id',
             'hitting_player_id', 'hittee_player_id', 'fo_winning_player_id', 'fo_losing_player_id', 'nhl_player_id',
             'committed_by_player_id', 'drawn_by_player_id', 'shot_type', 'updated_at',
-        ]);
-        $boxes = DB::table('nhl_boxscores')->where('nhl_game_id', $id)->get();
-        $shifts = DB::table('nhl_shifts')->where('nhl_game_id', $id)->get(['nhl_player_id', 'period', 'shift_start_seconds', 'shift_end_seconds', 'updated_at']);
+        ]) : collect();
+        $boxes = $onlySource === null || in_array($onlySource, ['boxscore', 'shifts', 'players'], true)
+            ? DB::table('nhl_boxscores')->where('nhl_game_id', $id)->get() : collect();
+        $shifts = $onlySource === null || in_array($onlySource, ['shifts', 'players'], true)
+            ? DB::table('nhl_shifts')->where('nhl_game_id', $id)->get(['nhl_player_id', 'period', 'shift_start_seconds', 'shift_end_seconds', 'updated_at']) : collect();
         $provider = DB::table('nhl_game_source_statuses')->where('nhl_game_id', $id)->get(['source', 'status', 'reason', 'checked_at'])->keyBy('source');
-        $state = DB::table('nhl_pbp_processing_states')->where('nhl_game_id', $id)
-            ->first(['pending_version', 'processed_version', 'pending_payload', 'removal_candidate', 'last_error']);
+        $state = $onlySource === null || in_array($onlySource, ['pbp', 'boxscore'], true)
+            ? DB::table('nhl_pbp_processing_states')->where('nhl_game_id', $id)
+                ->first(['pending_version', 'processed_version', 'pending_payload', 'removal_candidate', 'last_error']) : null;
         $snapshot = json_decode($state->pending_payload ?? '{}', true);
         $snapshot = is_array($snapshot) ? $snapshot : [];
         $sources = [];
@@ -432,7 +492,8 @@ class NhlTierOneHealth
             $playerIds = $playerIds->merge($plays->pluck($field));
         }
         $playerIds = $playerIds->filter(fn ($value): bool => $value !== null && (int) $value > 0)->unique()->values();
-        $known = DB::table('players')->whereIn('nhl_id', $playerIds)->get(['nhl_id', 'first_name', 'last_name', 'updated_at']);
+        $known = $onlySource === null || $onlySource === 'players'
+            ? DB::table('players')->whereIn('nhl_id', $playerIds)->get(['nhl_id', 'first_name', 'last_name', 'updated_at']) : collect();
         $unknownIds = $playerIds->diff($known->pluck('nhl_id'))->values()->all();
         $playerIssues = $unknownIds ? ['Unresolved NHL player IDs: '.implode(', ', $unknownIds)] : [];
         if ($known->contains(fn ($player): bool => empty($player->last_name))) {
@@ -443,10 +504,11 @@ class NhlTierOneHealth
         }
         $sources['players'] = $this->result($known->isNotEmpty(), $playerIssues,
             $playerIds->isEmpty() ? ['Import participants/events before identity coverage can be assessed.'] : [], $known->max('updated_at'), $known->count(), $playerIssues !== []);
-        $arena = DB::table('nhl_arena_locations')->where('nhl_team_id', $game->home_team_id)
+        $arena = $onlySource === null || $onlySource === 'arenas'
+            ? DB::table('nhl_arena_locations')->where('nhl_team_id', $game->home_team_id)
             ->where(fn ($query) => $query->whereNull('effective_from')->orWhereDate('effective_from', '<=', $game->game_date))
             ->where(fn ($query) => $query->whereNull('effective_to')->orWhereDate('effective_to', '>=', $game->game_date))
-            ->orderByDesc('effective_from')->first();
+            ->orderByDesc('effective_from')->first() : null;
         $arenaIssues = $arena === null ? ['No arena reference for home team '.$game->home_team_id.' on '.$game->game_date] : [];
         if ($arena !== null && (! is_numeric($arena->latitude) || ! is_numeric($arena->longitude)
             || abs((float) $arena->latitude) > 90 || abs((float) $arena->longitude) > 180)) {
@@ -457,6 +519,9 @@ class NhlTierOneHealth
             $result['provider'] = isset($provider[$source]) ? (array) $provider[$source] : null;
         }
         unset($result);
+        if ($onlySource !== null) {
+            $sources = array_intersect_key($sources, [$onlySource => true]);
+        }
         $importing = $importing || $this->sourceWriting($id, $ignoreRepairId);
         if ($importing) {
             foreach ($sources as &$result) {
@@ -490,27 +555,32 @@ class NhlTierOneHealth
 
         return ['coverage' => ! $present ? 'missing' : ($incomplete ? 'partial' : 'complete'),
             'quality' => ! $present ? 'unchecked' : ($issues ? 'fail' : ($unknown ? 'unchecked' : 'pass')),
-            'records' => $records, 'updated_at' => $updatedAt,
+            'records' => $records, 'updated_at' => $updatedAt, 'checked_at' => now()->format('Y-m-d\TH:i:s.vP'),
             'issues' => array_values(array_unique($issues)), 'unchecked' => array_values(array_unique($unknown))];
     }
 
     /** Count games once per source and retain distinct missing/partial date counts. */
-    private function summarize(array $games): array
+    private function summarize(array $games, ?int $population = null): array
     {
-        $summary = ['total' => count($games), 'complete_games' => 0, 'sources' => []];
+        $total = $population ?? count($games);
+        $summary = ['total' => $total, 'complete_games' => 0, 'sources' => []];
         foreach (self::SOURCES as $source) {
-            $rows = collect($games)->map(fn ($game): array => [...$game['sources'][$source], 'date' => $game['date']]);
+            $rows = collect($games)->filter(fn ($game): bool => isset($game['sources'][$source]))
+                ->map(fn ($game): array => [...$game['sources'][$source], 'date' => $game['date']]);
             $complete = $rows->where('coverage', 'complete')->count();
-            $summary['sources'][$source] = ['total' => count($games), 'complete' => $complete,
-                'coverage_pct' => $games === [] ? null : floor(1000 * $complete / count($games)) / 10,
+            $summary['sources'][$source] = ['total' => $total, 'complete' => $complete,
+                'coverage_pct' => $total === 0 || $rows->isEmpty() ? null : floor(1000 * $complete / $total) / 10,
                 'partial' => $rows->where('coverage', 'partial')->count(), 'missing' => $rows->where('coverage', 'missing')->count(),
                 'pass' => $rows->where('quality', 'pass')->count(), 'fail' => $rows->where('quality', 'fail')->count(),
                 'unchecked' => $rows->where('quality', 'unchecked')->count(),
                 'missing_days' => $rows->where('coverage', 'missing')->pluck('date')->unique()->count(),
                 'partial_days' => $rows->where('coverage', 'partial')->pluck('date')->unique()->count(),
+                'assessed' => $rows->count(), 'unassessed' => $total - $rows->count(),
+                'last_checked_at' => $rows->max('checked_at'),
                 'latest_date' => $rows->where('coverage', '!=', 'missing')->max('date'), 'last_record_update' => $rows->max('updated_at')];
         }
-        $summary['complete_games'] = collect($games)->filter(fn ($game): bool => collect($game['sources'])->every(fn ($row): bool => $row['coverage'] === 'complete'))->count();
+        $summary['complete_games'] = collect($games)->filter(fn ($game): bool => count(array_intersect(self::SOURCES, array_keys($game['sources']))) === count(self::SOURCES)
+            && collect($game['sources'])->every(fn ($row): bool => $row['coverage'] === 'complete'))->count();
 
         return $summary;
     }

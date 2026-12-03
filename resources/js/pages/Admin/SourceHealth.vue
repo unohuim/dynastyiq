@@ -1,5 +1,7 @@
 <script setup>
 import { computed, inject, onBeforeUnmount, onMounted, ref, watch } from 'vue';
+import TierOneMonitorControl from '../../components/TierOneMonitorControl.vue';
+import { tierOneMonitorBody } from '../../admin/tier-one-monitor';
 
 const props = defineProps({ initialSeason: { type: String, default: null }, initialSource: { type: String, default: '' },
     scopeSeasons: { type: Array, default: () => [] }, workspace: { type: Boolean, default: false } });
@@ -17,6 +19,7 @@ const error = ref('');
 const busy = ref(false);
 const initialLoading = ref(true);
 const confirmation = ref(null);
+const monitorBusy = ref({});
 let timer;
 let controller;
 let sequence = 0;
@@ -32,6 +35,24 @@ const label = value => value ? value.replaceAll('_', ' ').replace(/^./, letter =
 const repairLabel = key => key === 'schedule' ? 'Refresh schedule date' : `Reimport ${names[key]}`;
 const repairActive = game => ['queued', 'running'].includes(game.repair?.status) && !game.repair?.stalled;
 const buttonClass = 'rounded border border-slate-600 px-2.5 py-1.5 text-xs text-slate-200 transition-colors duration-150 hover:bg-slate-700 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-sky-400 disabled:opacity-40 motion-reduce:transition-none';
+
+async function toggleMonitor(key, enabled) {
+    if (monitorBusy.value[key]) return;
+    const selectedSeason = season.value;
+    const selectedType = gameType.value;
+    monitorBusy.value[key] = true;
+    try {
+        const result = await request(`${endpoint}/monitor`, { method: 'PUT', body: JSON.stringify(
+            tierOneMonitorBody(key, enabled, selectedSeason, selectedType, props.workspace)) });
+        if (disposed || selectedSeason !== season.value || selectedType !== gameType.value) return;
+        if (data.value) data.value.monitors = result.monitors;
+        notify({ message: result.message, type: 'success' });
+        emit('changed');
+        await load(true);
+    } catch (failure) {
+        if (!disposed) notify({ message: failure.message, type: 'error' });
+    } finally { monitorBusy.value[key] = false; }
+}
 
 async function request(url, options = {}) {
     const response = await fetch(url, { credentials: 'same-origin', headers: { Accept: 'application/json',
@@ -119,6 +140,14 @@ onBeforeUnmount(() => { disposed = true; sequence++; clearInterval(timer); contr
         <p v-if="confirmation === 'restart'" class="mt-2 text-xs text-amber-200">Start a new check using the current game selection? Only the unfinished assessment checkpoint is replaced. Published figures remain visible. <button type="button" :class="buttonClass" @click="confirmation = null">Cancel</button></p>
         <p v-if="initialLoading && !data" role="status" class="min-h-24 py-6 text-xs text-slate-400">Loading the last source assessment…</p>
         <template v-if="data">
+            <div class="mt-3 grid gap-2 sm:grid-cols-2" aria-label="Independent Tier 1 source monitors">
+                <article v-for="(name, key) in names" :key="key" class="min-w-0 rounded border border-slate-700 bg-[#101820] p-2">
+                    <button type="button" class="text-left text-xs text-sky-200 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-sky-300" @click="selectSource(key)">{{ name }}</button>
+                    <p class="mt-1 text-[9px] text-slate-400">{{ data.summary?.sources?.[key]?.coverage_pct == null ? 'Not assessed' : `${data.summary.sources[key].coverage_pct}% covered` }} · {{ data.summary?.sources?.[key]?.fail ?? '—' }} quality issues</p>
+                    <p class="text-[8px] text-slate-400">{{ data.summary?.sources?.[key]?.missing ?? '—' }} missing · {{ data.summary?.sources?.[key]?.partial ?? '—' }} partial · Latest game {{ data.summary?.sources?.[key]?.latest_date ?? 'Not checked' }}</p>
+                    <TierOneMonitorControl :source="key" :name="name" :monitor="data.monitors?.[key] ?? {}" :busy="Boolean(monitorBusy[key])" @toggle="toggleMonitor(key, $event)" />
+                </article>
+            </div>
             <div class="mt-3 flex flex-wrap gap-x-6 gap-y-2 border-y border-slate-700 py-2 text-xs">
                 <p>Last full assessment <span class="text-slate-400">{{ time(data.checked_at) }}</span></p>
                 <p>Completed games <strong>{{ data.summary?.total ?? '—' }}</strong></p>

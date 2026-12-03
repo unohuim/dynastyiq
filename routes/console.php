@@ -2,6 +2,12 @@
 
 use Illuminate\Support\Facades\Schedule;
 
+Schedule::call(fn () => app(\App\Services\NhlTierOneMonitoring::class)->dispatchDue())
+    ->name('nhl-tier-one-source-monitors')
+    ->everyMinute()
+    ->onOneServer()
+    ->withoutOverlapping(2);
+
 Schedule::call(fn () => app(\App\Services\NhlSatPregameWorkspace::class)->queueHealthRefresh())
     ->name('nhl-sat-pregame-health')
     ->everyMinute()

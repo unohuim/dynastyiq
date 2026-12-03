@@ -8,6 +8,14 @@ previous figures and expose scoped confirmed recovery. Existing importer behavio
 is preserved; no derived-fact, pregame or prediction readiness is certified.
 Authority: `imports/NhlTierOneSourceHealth.yaml`.
 
+Each Tier 1 source also supports persistent Play/Pause monitoring. Operational
+rows keep source/season checkpoints and leases; statistical findings remain in
+the shared source cache. Existing ingestion workers check independent bounded
+pages and recover abandoned deliveries. Import notifications request exact-game
+rechecks; bounded minute sweeps catch other changes. The shared card and source
+drawer reuse one Vue control without automatic source repair.
+Authority: `imports/NhlTierOneSourceMonitoring.yaml`.
+
 The Pregame grid's first card embeds that same Tier 1 evidence across its exact
 shared game inventory, with six item rows and scoped inspection in the existing
 drawer. Weighted game counts and explicit unassessed evidence replace the old

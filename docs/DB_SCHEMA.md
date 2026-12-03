@@ -1,5 +1,18 @@
 # Database Schema Inventory (DB_SCHEMA)
 
+## Tier 1 source monitoring controls
+
+Migration `2026_12_02_000001_create_nhl_tier_one_source_monitors_table.php` adds
+`nhl_tier_one_source_monitors`, uniquely keyed by source, season ID and game type.
+It stores enabled/status controls, bounded scan cursor and upper game identity,
+processed/total counts, pending game change tokens, last check/full-sweep dates,
+next due time, execution lease identity/expiry, worker host/PID, current game/date,
+heartbeat and retry/error metadata. Due-time and source-lease indexes support
+bounded admission. These are operational settings and progress, with no SAT-model
+foreign key or duplicate statistical facts. Existing shared database-cache keys
+continue to hold source assessment findings. New controls default disabled.
+Migration rollback removes only the monitor settings/progress table.
+
 ## NHL game import cleanup reference indexes
 
 Migration `2026_10_27_000001_add_nhl_import_cleanup_reference_indexes.php` adds
