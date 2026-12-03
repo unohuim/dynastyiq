@@ -64,9 +64,13 @@ no controls or technical assessed/checked/worker counters. Detailed diagnostics
 remain available through the source-level findings action in the existing drawer.
 Never copy the references' sample numbers, phone frame, app chrome or design titles.
 
-The Tier 1 panel spans the health grid, stacking source cards on mobile and using
-two source columns on desktop. The other three health panels retain their content
-and operations below it; the stored Pregame header is preserved. Keep accordion
+The Tier 1 panel occupies one normal health-grid column, matching the width of
+the other panels. Stack its six source cards vertically at every viewport size.
+Keep collapsed cards roughly 65–75px high with compact type, icons, controls,
+metric strips and gaps so all six items can be scanned together. Mobile panel
+and item horizontal padding is 6px; avoid nested generous side gutters. Retain
+the reference colors and expanded details. The other health panels retain their
+content and operations; the stored Pregame header is preserved. Keep accordion
 state through quiet refreshes, accessible disclosure buttons, inert collapsed
 content, standard height/opacity/caret motion and reserved source-feedback space.
 
