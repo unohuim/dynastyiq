@@ -47,7 +47,7 @@ const circumference = 2 * Math.PI * 48;
 const descriptions = { schedule: 'Game dates, teams and official results.', pbp: 'Game events and results in sequence.',
     boxscore: 'Official player and team game totals.', shifts: 'Recorded player shifts and ice time.',
     players: 'Player identities referenced by imported games.', arenas: 'Date-effective arena locations and references.' };
-const rows = computed(() => [...props.seasons].sort((a, b) => String(a.season).localeCompare(String(b.season)))
+const rows = computed(() => [...props.seasons].sort((a, b) => String(b.season).localeCompare(String(a.season)))
     .map(season => ({ season: String(season.season), health: { total: season.total, ...(season.sources?.[props.source] ?? {}) } })));
 const seasonLabel = season => `${season.slice(0, 4)}–${season.slice(6)}`;
 </script>

@@ -195,6 +195,24 @@ external calls or new application-global state. Mocks are removed after each cas
 The modified suite has 42 `it(...)` cases. Tests/builds were not executed;
 only diff checks and source review were performed. No new migration is required.
 
+## Newest-season-first ordering
+
+Files changed: `resources/js/components/TierOneSourceAccordion.vue`,
+`resources/js/components/TierOneSourceAccordion.test.js`, `docs/UI_DESIGN.md`
+and this report. The complete test file remains the review artifact.
+
+| Minimum coverage | Authored case | Status |
+| --- | --- | --- |
+| Every source displays the newest season first | orders the displayed seasons newest first | COVERED |
+
+1. SATISFIED in authored code: descending season order is applied by the shared component.
+2. SATISFIED in authored code: existing values, controls and disclosure behavior remain unchanged.
+
+Endpoint × verb auth/scope: not applicable; no endpoint or permission changes.
+Frontend checklist: deterministic DOM order asserted, no network/clock dependencies,
+no new global state. The modified suite retains 42 `it(...)` cases. Tests/builds
+were not run. No migration is required.
+
 ## Human-run checks
 
 **Migration required** before using the controls:

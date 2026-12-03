@@ -109,10 +109,10 @@ describe('Tier 1 source accordion', () => {
         expect(root.querySelector('[data-source-season="20252026"]')).toBe(season);
     });
 
-    it('orders the displayed seasons chronologically', async () => {
+    it('orders the displayed seasons newest first', async () => {
         await mount();
         expect([...root.querySelectorAll('[data-source-season]')].map(element => element.dataset.sourceSeason))
-            .toEqual(['20252026', '20262027']);
+            .toEqual(['20262027', '20252026']);
     });
 
     it('uses human-readable season labels', async () => {

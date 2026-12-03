@@ -58,7 +58,7 @@ reference-driven cards, preserving the app's existing navigation and logo.
 Expanded source cards use
 `docs/designs/tier-one-source-status-reference.png` as visual authority: cyan
 completion ring, prominent lime confirmation value, game count / latest game /
-last checked metadata, then chronological season cards with a calendar icon,
+last checked metadata, then season cards sorted newest first with a calendar icon,
 season label, game count and the same two health percentages. Season rows have
 no controls or technical assessed/checked/worker counters. Detailed diagnostics
 remain available through the source-level findings action in the existing drawer.
