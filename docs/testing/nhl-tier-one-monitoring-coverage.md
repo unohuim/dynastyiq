@@ -14,6 +14,8 @@
 - `resources/js/admin/tier-one-monitor.js`
 - `resources/js/components/TierOneMonitorControl.vue`
 - `resources/js/components/TierOneMonitorControl.test.js`
+- `resources/js/components/TierOneSourceAccordion.vue`
+- `resources/js/components/TierOneSourceAccordion.test.js`
 - `resources/js/pages/Admin/SourceHealth.vue`
 - `resources/js/pages/Admin/SatModels/Index.vue`
 - `tests/Feature/NhlTierOneMonitoringTest.php`
@@ -89,8 +91,45 @@ The existing authorization and lifecycle middleware are retained.
 
 | File | Explicit `it(...)` declarations |
 | --- | ---: |
-| `tests/Feature/NhlTierOneMonitoringTest.php` | 44 |
-| `resources/js/components/TierOneMonitorControl.test.js` | 27 |
+| `tests/Feature/NhlTierOneMonitoringTest.php` | 54 |
+| `resources/js/components/TierOneMonitorControl.test.js` | 30 |
+| `resources/js/components/TierOneSourceAccordion.test.js` | 28 |
+
+## Accordion follow-up
+
+This follow-up adds no migration, new endpoint or worker behavior. Its changed
+files are the two source services, the existing compact control and its tests,
+the new accordion and its tests, the SAT Models page, the existing backend test
+file, and the canonical enum/UI/architecture documents plus this report.
+
+### Coverage matrix
+
+| Requirement | Authored coverage |
+| --- | --- |
+| Collapsed initially; all requested header elements remain visible | COVERED: accordion defaults, header name/status, scan bar, two percentages and exactly one pair of source controls |
+| Expand/collapse without remounting or losing state during refresh | COVERED: disclosure, retained nodes, open/closed reactive refresh tests |
+| Season-by-season health and execution | COVERED: chronology, labels, per-season percentages/status/progress/worker and backend `by_season` cases |
+| No season-level controls | COVERED: season articles contain no buttons, inputs or selects |
+| Confirmation separate from completeness | COVERED: real PBP records with and without accepted verification; 50% confirmed vs 100% complete; full-population and per-season denominator tests |
+| Unknown separate from known zero | COVERED: empty/unassessed backend cases and null/zero UI percentages |
+| Existing control behavior and authorization | COVERED: compact-control cases and existing action-driven HTTP/auth/scope matrix above |
+| Quiet rendering, accessibility and motion | COVERED: disclosure ARIA, reserved activity region, reduced-motion classes and no writes on prop refresh |
+
+### Requirements checklist
+
+1. SATISFIED in authored code: independent source accordions start collapsed.
+2. SATISFIED in authored code: headers show name, status, scan bar, source Play/Pause, quality-confirmed and record-complete percentages.
+3. SATISFIED in authored code: expanded season rows show their own details and no controls.
+4. SATISFIED in authored code: both percentages use the full respective population, with missing verification and unassessed data preserved.
+5. SATISFIED in authored code: existing source-wide control scope, checking jobs and read authorization remain in place.
+6. SATISFIED in authored code: disclosure state survives quiet refresh; disclosure and controls are separate interactions.
+7. SATISFIED in authored code: additive season metadata exposes no internal lease tokens.
+
+The existing GET/PUT authorization and scope matrix above remains applicable;
+there is no new endpoint, permission or tenant boundary. The component coverage
+now additionally verifies disclosure ARIA, independent button behavior, read-only
+season rows, reduced motion and retained DOM. Counts above refer to explicit
+authored cases, not executed tests.
 
 ## Human-run checks
 
@@ -101,7 +140,7 @@ The existing authorization and lifecycle middleware are retained.
 ```sh
 php artisan migrate
 php artisan test tests/Feature/NhlTierOneMonitoringTest.php tests/Feature/NhlTierOneHealthTest.php
-npm run test -- --run resources/js/components/TierOneMonitorControl.test.js
+npm run test -- --run resources/js/components/TierOneMonitorControl.test.js resources/js/components/TierOneSourceAccordion.test.js
 npm run build
 ```
 

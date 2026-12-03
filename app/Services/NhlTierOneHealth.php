@@ -187,6 +187,7 @@ class NhlTierOneHealth
             $source['unassessed'] = $total === null ? null : $total - $source['assessed'];
             $source['total'] = $total;
             $source['coverage_pct'] = $total === null || $total === 0 || $source['assessed'] === 0 ? null : floor(1000 * $source['complete'] / $total) / 10;
+            $source['confirmed_pct'] = $total === null || $total === 0 || $source['assessed'] === 0 ? null : floor(1000 * $source['pass'] / $total) / 10;
         }
         unset($source);
         $times = collect($seasons)->pluck('checked_at')->filter();
@@ -570,6 +571,7 @@ class NhlTierOneHealth
             $complete = $rows->where('coverage', 'complete')->count();
             $summary['sources'][$source] = ['total' => $total, 'complete' => $complete,
                 'coverage_pct' => $total === 0 || $rows->isEmpty() ? null : floor(1000 * $complete / $total) / 10,
+                'confirmed_pct' => $total === 0 || $rows->isEmpty() ? null : floor(1000 * $rows->where('quality', 'pass')->count() / $total) / 10,
                 'partial' => $rows->where('coverage', 'partial')->count(), 'missing' => $rows->where('coverage', 'missing')->count(),
                 'pass' => $rows->where('quality', 'pass')->count(), 'fail' => $rows->where('quality', 'fail')->count(),
                 'unchecked' => $rows->where('quality', 'unchecked')->count(),

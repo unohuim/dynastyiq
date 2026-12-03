@@ -14,6 +14,9 @@ the shared source cache. Existing ingestion workers check independent bounded
 pages and recover abandoned deliveries. Import notifications request exact-game
 rechecks; bounded minute sweeps catch other changes. The shared card and source
 drawer reuse one Vue control without automatic source repair.
+The Pregame source rows are collapsed accordions with source-level controls and
+read-only season details. Quality-confirmed and record-complete percentages are
+distinct; season execution metadata is prepared read-only status.
 Authority: `imports/NhlTierOneSourceMonitoring.yaml`.
 
 The Pregame grid's first card embeds that same Tier 1 evidence across its exact

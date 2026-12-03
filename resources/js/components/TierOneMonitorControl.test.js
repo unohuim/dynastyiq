@@ -181,4 +181,22 @@ describe('independent source monitor controls', () => {
     it('does not broaden standalone controls through an all-seasons argument', () => {
         expect(tierOneMonitorBody('players', true, '20262027', 2, false, true).all_seasons).toBeUndefined();
     });
+
+    it('keeps status and controls visible in compact mode', async () => {
+        const { play, pause } = await mount({ status: 'checking', enabled: true }, { compact: true });
+        expect(play).not.toBeNull();
+        expect(pause).not.toBeNull();
+        expect(root.textContent).toContain('Checking');
+    });
+
+    it('keeps the progress bar visible in compact mode', async () => {
+        await mount({ processed: 3, total: 10 }, { compact: true });
+        expect(root.querySelector('[role="progressbar"]').getAttribute('aria-valuenow')).toBe('30');
+    });
+
+    it('omits the expanded activity region in compact mode', async () => {
+        await mount({ processed: 3, total: 10 }, { compact: true });
+        expect(root.querySelector('.h-16')).toBeNull();
+        expect(root.textContent).not.toContain('games checked');
+    });
 });

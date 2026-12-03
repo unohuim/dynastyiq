@@ -1,0 +1,241 @@
+import { afterEach, describe, expect, it } from 'vitest';
+import { createApp, h, nextTick, reactive } from 'vue';
+import TierOneSourceAccordion from './TierOneSourceAccordion.vue';
+
+let app;
+let root;
+
+async function mount(extra = {}) {
+    root = document.createElement('div');
+    document.body.append(root);
+    const toggles = [];
+    const inspections = [];
+    const health = { total: 100, assessed: 90, complete: 80, coverage_pct: 80, pass: 60, confirmed_pct: 60,
+        fail: 20, unchecked: 10, missing: 0, partial: 10, unassessed: 10 };
+    const props = reactive({ source: 'pbp', name: 'Play-by-play', health,
+        monitor: { available: true, enabled: true, all_enabled: true, status: 'checking', workers: 1,
+            processed: 25, total: 100, by_season: {
+                20252026: { available: true, enabled: false, status: 'paused', workers: 0, processed: 20, total: 60 },
+                20262027: { available: true, enabled: true, status: 'checking', workers: 1, processed: 5, total: 40,
+                    current_game_id: 2026020001, current_game_date: '2026-12-01', worker_host: 'fixture-host', worker_pid: 123 },
+            } },
+        seasons: [
+            { season: '20262027', sources: { pbp: { ...health, total: 40, assessed: 30, complete: 30,
+                coverage_pct: 75, pass: 30, confirmed_pct: 75, latest_date: '2026-12-01' } } },
+            { season: '20252026', sources: { pbp: { ...health, total: 60, assessed: 60, complete: 50,
+                coverage_pct: 83.3, pass: 30, confirmed_pct: 50, latest_date: '2026-04-15' } } },
+        ], busy: false, onToggle: value => toggles.push(value), onInspect: () => inspections.push('pbp'), ...extra });
+    app = createApp({ setup: () => () => h(TierOneSourceAccordion, { ...props }) });
+    app.mount(root);
+    await nextTick();
+    return { props, toggles, inspections, expand: root.querySelector('[aria-expanded]'),
+        play: root.querySelector('[aria-label="Play Play-by-play monitoring"]'),
+        pause: root.querySelector('[aria-label="Pause Play-by-play monitoring"]') };
+}
+
+afterEach(() => {
+    app?.unmount();
+    root?.remove();
+    app = null;
+    root = null;
+});
+
+describe('Tier 1 source accordion', () => {
+    it('starts collapsed', async () => {
+        const { expand } = await mount();
+        expect(expand.getAttribute('aria-expanded')).toBe('false');
+    });
+
+    it('marks collapsed season details hidden from assistive technology', async () => {
+        const { expand } = await mount();
+        expect(document.getElementById(expand.getAttribute('aria-controls')).getAttribute('aria-hidden')).toBe('true');
+    });
+
+    it('keeps the source name and status in the collapsed header', async () => {
+        await mount();
+        expect(root.querySelector('header').textContent).toContain('Play-by-play');
+        expect(root.querySelector('header').textContent).toContain('Checking');
+    });
+
+    it('shows confirmed and complete as separate percentages', async () => {
+        await mount();
+        const header = root.querySelector('header').textContent;
+        expect(header).toContain('60% confirmed');
+        expect(header).toContain('80% complete');
+    });
+
+    it('keeps the scan bar visible while collapsed', async () => {
+        await mount();
+        expect(root.querySelector('header [role="progressbar"]').getAttribute('aria-valuenow')).toBe('25');
+    });
+
+    it('has exactly one Play and one Pause button at source level', async () => {
+        await mount();
+        expect(root.querySelectorAll('[aria-label^="Play "]')).toHaveLength(1);
+        expect(root.querySelectorAll('[aria-label^="Pause "]')).toHaveLength(1);
+    });
+
+    it('expands season details through the disclosure button', async () => {
+        const { expand } = await mount();
+        expand.click();
+        await nextTick();
+        expect(expand.getAttribute('aria-expanded')).toBe('true');
+        expect(document.getElementById(expand.getAttribute('aria-controls')).getAttribute('aria-hidden')).toBe('false');
+    });
+
+    it('collapses again without destroying the season nodes', async () => {
+        const { expand } = await mount();
+        const season = root.querySelector('[data-source-season="20252026"]');
+        expand.click();
+        await nextTick();
+        expand.click();
+        await nextTick();
+        expect(expand.getAttribute('aria-expanded')).toBe('false');
+        expect(root.querySelector('[data-source-season="20252026"]')).toBe(season);
+    });
+
+    it('orders the displayed seasons chronologically', async () => {
+        await mount();
+        expect([...root.querySelectorAll('[data-source-season]')].map(element => element.dataset.sourceSeason))
+            .toEqual(['20252026', '20262027']);
+    });
+
+    it('uses human-readable season labels', async () => {
+        await mount();
+        expect(root.querySelector('[data-source-season="20252026"]').textContent).toContain('2025–26');
+    });
+
+    it('displays the percentages belonging to each season', async () => {
+        await mount();
+        const first = root.querySelector('[data-source-season="20252026"]').textContent;
+        const second = root.querySelector('[data-source-season="20262027"]').textContent;
+        expect(first).toContain('50% confirmed');
+        expect(first).toContain('83.3% complete');
+        expect(second).toContain('75% confirmed');
+    });
+
+    it('does not put controls inside any season row', async () => {
+        await mount();
+        for (const season of root.querySelectorAll('[data-source-season]')) {
+            expect(season.querySelectorAll('button, input, select')).toHaveLength(0);
+        }
+    });
+
+    it('shows the season-specific status and scan progress', async () => {
+        await mount();
+        const first = root.querySelector('[data-source-season="20252026"]');
+        const second = root.querySelector('[data-source-season="20262027"]');
+        expect(first.textContent).toContain('Paused');
+        expect(second.textContent).toContain('Checking');
+        expect(second.querySelector('[role="progressbar"]').getAttribute('aria-valuenow')).toBe('12.5');
+    });
+
+    it('shows seasonal worker and current-game information only in its own row', async () => {
+        await mount();
+        expect(root.querySelector('[data-source-season="20262027"]').textContent).toContain('fixture-host / 123');
+        expect(root.querySelector('[data-source-season="20252026"]').textContent).not.toContain('fixture-host');
+    });
+
+    it('emits Play without expanding the accordion', async () => {
+        const { play, expand, toggles } = await mount({ monitor: { available: true, enabled: false, all_enabled: false } });
+        play.click();
+        await nextTick();
+        expect(toggles).toEqual([true]);
+        expect(expand.getAttribute('aria-expanded')).toBe('false');
+    });
+
+    it('emits Pause without expanding the accordion', async () => {
+        const { pause, expand, toggles } = await mount();
+        pause.click();
+        await nextTick();
+        expect(toggles).toEqual([false]);
+        expect(expand.getAttribute('aria-expanded')).toBe('false');
+    });
+
+    it('blocks both controls during a save', async () => {
+        const { play, pause } = await mount({ busy: true });
+        expect(play.disabled).toBe(true);
+        expect(pause.disabled).toBe(true);
+    });
+
+    it('preserves expansion through a background health refresh', async () => {
+        const { expand, props } = await mount();
+        expand.click();
+        await nextTick();
+        props.health = { ...props.health, confirmed_pct: 70 };
+        props.seasons = props.seasons.map(season => ({ ...season }));
+        await nextTick();
+        expect(expand.getAttribute('aria-expanded')).toBe('true');
+        expect(root.querySelector('header').textContent).toContain('70% confirmed');
+    });
+
+    it('does not open a collapsed accordion when worker status refreshes', async () => {
+        const { expand, props } = await mount();
+        props.monitor = { ...props.monitor, status: 'monitoring', workers: 0 };
+        await nextTick();
+        expect(expand.getAttribute('aria-expanded')).toBe('false');
+    });
+
+    it('keeps unknown percentages distinct from known zero', async () => {
+        await mount({ health: {} });
+        expect(root.querySelector('header').textContent).toContain('— confirmed');
+        expect(root.querySelector('header').textContent).not.toContain('0% confirmed');
+    });
+
+    it('shows a genuine zero quality-pass percentage', async () => {
+        await mount({ health: { confirmed_pct: 0, coverage_pct: 100 } });
+        expect(root.querySelector('header').textContent).toContain('0% confirmed');
+        expect(root.querySelector('header').textContent).toContain('100% complete');
+    });
+
+    it('provides a source-level findings action separately from disclosure', async () => {
+        const { inspections, toggles, expand } = await mount();
+        expand.click();
+        await nextTick();
+        [...root.querySelectorAll('button')].find(button => button.textContent.includes('Inspect source findings')).click();
+        expect(inspections).toEqual(['pbp']);
+        expect(toggles).toEqual([]);
+    });
+
+    it('reserves season activity space for errors and worker messages', async () => {
+        const { props } = await mount();
+        props.monitor.by_season['20262027'] = { available: true, status: 'error', enabled: true, error: 'Retry scheduled' };
+        await nextTick();
+        const region = root.querySelector('[data-source-season="20262027"] [data-season-activity]');
+        expect(region.classList.contains('h-12')).toBe(true);
+        expect(region.textContent).toContain('Retry scheduled');
+    });
+
+    it('keeps controls disabled when the monitor migration is unavailable', async () => {
+        const { play, pause } = await mount({ monitor: { available: false } });
+        expect(play.disabled).toBe(true);
+        expect(pause.disabled).toBe(true);
+    });
+
+    it('respects reduced motion for disclosure and caret transitions', async () => {
+        const { expand } = await mount();
+        expect(expand.querySelector('svg').classList.contains('motion-reduce:transition-none')).toBe(true);
+        expect(document.getElementById(expand.getAttribute('aria-controls')).classList.contains('motion-reduce:transition-none')).toBe(true);
+    });
+
+    it('retains health values when season monitoring metadata is absent', async () => {
+        await mount({ monitor: { available: true } });
+        const first = root.querySelector('[data-source-season="20252026"]').textContent;
+        expect(first).toContain('Paused');
+        expect(first).toContain('83.3% complete');
+    });
+
+    it('does not submit monitoring changes when props refresh', async () => {
+        const { props, toggles } = await mount();
+        props.monitor = { ...props.monitor, processed: 30 };
+        await nextTick();
+        expect(toggles).toEqual([]);
+    });
+
+    it('handles an unavailable season inventory without fabricating rows', async () => {
+        await mount({ seasons: [] });
+        expect(root.querySelectorAll('[data-source-season]')).toHaveLength(0);
+        expect(root.textContent).toContain('Season details are not available yet.');
+        expect([...root.querySelectorAll('button')].find(button => button.textContent.includes('Inspect source findings')).disabled).toBe(true);
+    });
+});

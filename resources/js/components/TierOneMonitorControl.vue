@@ -3,7 +3,7 @@ import { computed } from 'vue';
 import { tierOneMonitorView } from '../admin/tier-one-monitor';
 
 const props = defineProps({ source: { type: String, required: true }, name: { type: String, required: true },
-    monitor: { type: Object, default: () => ({}) }, busy: { type: Boolean, default: false } });
+    monitor: { type: Object, default: () => ({}) }, busy: { type: Boolean, default: false }, compact: { type: Boolean, default: false } });
 const emit = defineEmits(['toggle']);
 const view = computed(() => tierOneMonitorView(props.monitor));
 const time = value => value ? new Date(value).toLocaleString() : 'Not checked';
@@ -30,7 +30,7 @@ const buttonClass = 'inline-flex size-7 items-center justify-center rounded bord
         <div class="h-1 overflow-hidden rounded bg-slate-700/70" role="progressbar" :aria-label="`${name} scan progress`" :aria-valuenow="view.percent ?? undefined" aria-valuemin="0" aria-valuemax="100">
             <div class="h-full rounded bg-sky-500 transition-[width] duration-300 ease-out motion-reduce:transition-none" :style="{ width: `${view.percent ?? 0}%` }" />
         </div>
-        <div class="h-16 overflow-y-auto text-[8px] leading-4 text-slate-400">
+        <div v-if="!compact" class="h-16 overflow-y-auto text-[8px] leading-4 text-slate-400">
             <p>{{ view.progress }} · {{ monitor.workers ?? 0 }} checking</p>
             <p>{{ view.game || `Last checked: ${time(monitor.last_checked_at)}` }}</p>
             <p v-if="view.executing && monitor.worker_host" class="truncate">{{ monitor.worker_host }} / {{ monitor.worker_pid }}</p>

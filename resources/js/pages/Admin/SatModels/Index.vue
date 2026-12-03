@@ -3,7 +3,7 @@ import { computed, h, inject, onBeforeUnmount, onMounted, reactive, ref, watch }
 import { Head, Link, router } from '@inertiajs/vue3';
 import axios from 'axios';
 import SourceHealth from '../SourceHealth.vue';
-import TierOneMonitorControl from '../../../components/TierOneMonitorControl.vue';
+import TierOneSourceAccordion from '../../../components/TierOneSourceAccordion.vue';
 import { tierOneMonitorBody } from '../../../admin/tier-one-monitor';
 import { DialogRoot, DialogPortal, DialogOverlay, DialogContent, DialogTitle, DialogDescription } from 'reka-ui';
 
@@ -567,20 +567,16 @@ const panelTitle = computed(() => ({ create: 'Create Model', actions: panelModel
                             <article v-for="layer in healthLayers" :key="layer.key" :data-health-layer="layer.key" class="min-w-0 rounded border border-[#294052] bg-[#0b1823] p-3">
                                 <h3 class="text-xs font-semibold">{{ layer.name }}</h3><p class="mt-1 min-h-10 text-[9px] text-slate-400">{{ layer.description }}</p>
                                 <template v-if="layer.key === 'sources'">
-                                    <strong class="mt-2 block text-base">{{ tierOne.coverage_pct == null ? 'Not assessed' : `${number(tierOne.coverage_pct)}% confirmed` }}</strong>
+                                    <strong class="mt-2 block text-base">{{ tierOne.coverage_pct == null ? 'Not assessed' : `${number(tierOne.coverage_pct)}% complete` }}</strong>
                                     <p class="text-[9px] text-slate-400">{{ tierOne.total == null ? 'Shared game scope unavailable' : `${number(tierOne.assessed)} / ${number(tierOne.total)} games assessed` }}<span v-if="tierOne.unassessed"> · {{ number(tierOne.unassessed) }} unassessed</span></p>
                                     <div class="mt-2 divide-y divide-[#294052]" aria-label="Tier 1 ingestion items">
-                                        <div v-for="row in tierOneRows" :key="row.key" :data-ingestion-source="row.key" class="py-2">
-                                        <button type="button" :aria-label="`Inspect ${row.name} ingestion`" :disabled="!tierOneSeasons.length" class="flex w-full items-start justify-between gap-2 rounded text-left text-[9px] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-sky-300 disabled:opacity-50" @click="openTierOne(row.key)">
-                                            <span class="text-slate-200">{{ row.name }}<span class="mt-0.5 block text-[8px] text-slate-500">{{ row.assessed == null ? '—' : number(row.assessed) }} / {{ row.total == null ? '—' : number(row.total) }} assessed</span></span>
-                                            <span class="shrink-0 text-right"><span class="text-sky-200">{{ row.coverage_pct == null ? 'Not assessed' : `${number(row.coverage_pct)}% confirmed` }}</span><span v-if="row.assessed" class="mt-0.5 block text-[8px]"><span class="text-slate-400">{{ number(row.complete) }}/{{ number(row.total) }} covered</span> · <span class="text-red-300">{{ number(row.fail) }} quality failures</span><span class="block text-amber-200">{{ number(row.unchecked) }} unchecked<span v-if="row.unassessed"> · {{ number(row.unassessed) }} unassessed</span></span></span></span>
-                                        </button>
-                                        <p class="mt-1 text-[8px] text-slate-400">{{ number(row.missing) }} missing · {{ number(row.partial) }} partial · Latest game {{ row.latest_date ? shortDate(row.latest_date) : 'Not checked' }}</p>
-                                        <TierOneMonitorControl :source="row.key" :name="row.name" :monitor="tierOne.monitors?.[row.key] ?? {}" :busy="Boolean(tierOneBusy[row.key]) || !tierOneSeasons.length" @toggle="toggleTierOne(row, $event)" />
-                                        </div>
+                                        <TierOneSourceAccordion v-for="row in tierOneRows" :key="row.key" :source="row.key" :name="row.name"
+                                            :health="row" :monitor="tierOne.monitors?.[row.key] ?? {}" :seasons="tierOne.seasons ?? []"
+                                            :busy="Boolean(tierOneBusy[row.key]) || !tierOneSeasons.length"
+                                            @toggle="toggleTierOne(row, $event)" @inspect="openTierOne(row.key)" />
                                     </div>
                                     <p class="mt-2 text-[8px] text-slate-500">{{ tierOne.message ?? (tierOne.latest_assessed_at ? `Latest source check: ${time(tierOne.latest_assessed_at)}` : 'Tier 1 checks have not been published for this scope.') }}</p>
-                                    <p class="mt-1 text-[8px] text-slate-500">Confirmed coverage uses this panel’s games. Unassessed games remain unknown. These checks replace the previous mixed source/processing percentage.</p>
+                                    <p class="mt-1 text-[8px] text-slate-500">Confirmed means quality checks passed; complete means required source records are present. Both use all games in this panel. Unassessed games remain unknown.</p>
                                 </template>
                                 <template v-else>
                                 <strong class="mt-2 block text-base">{{ layer.data.complete_pct == null ? 'Not assessed' : `${number(layer.data.complete_pct)}%` }}</strong><p class="text-[9px] text-slate-400">{{ layer.data.eligible_games == null ? 'Awaiting layer assessment' : `${number(layer.data.complete_games)} / ${number(layer.data.eligible_games)} completed games complete` }}</p>

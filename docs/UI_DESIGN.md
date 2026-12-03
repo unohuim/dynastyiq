@@ -19,7 +19,7 @@ initial/user-action failures use existing inline feedback and shared toast desig
 Within the existing Pregame health grid, replace only the Source data card with
 Tier 1 – External Ingestion. List schedule/results, PBP, official boxscores,
 player shifts, player identities and arena references inside that same card.
-Each row shows confirmed coverage with numerator/denominator, assessment coverage
+Each row shows record completeness with numerator/denominator, assessment coverage
 and separate quality-failure/unchecked counts. Keep unassessed games explicit;
 partial evidence is a confirmed lower bound, not an estimate of the missing data.
 Explain that these checks replace the former mixed source/processing percentage.
@@ -42,6 +42,19 @@ Retain the graphite styling, shared success/error toasts for control actions,
 keyboard focus, reduced-motion handling and reserved activity space. Quiet
 polling never inserts feed notifications, replaces the screen or resets filters.
 Without the migration, show disabled controls and a migration-required label.
+
+In the Pregame Tier 1 card, each source is an independently expandable accordion,
+collapsed initially. Its compact header always shows the source name, monitoring
+status, scan-progress bar, source-level Play/Pause buttons, percent confirmed and
+percent complete. Confirmed means quality checks passed; complete means required
+source records are present, using the full population for both. Keep unknown
+percentages distinct from known zero. Expanded details list seasons chronologically
+with their own status, progress, two percentages, counts, dates and execution
+information. Season rows are read-only and have no Play/Pause or allocation
+controls. The source-level findings action retains the existing inspection drawer.
+Keep accordion state through quiet refreshes, use accessible disclosure buttons,
+inert collapsed content, standard height/opacity/caret motion and reserved activity
+space. Other health cards and the stored Pregame header retain their layout.
 
 This document defines the **authoritative UI design rules** for this repository.
 

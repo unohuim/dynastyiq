@@ -442,3 +442,103 @@ it('preserves the original check time of untouched legacy source findings', func
     expect($saved['rows'][2026020001]['sources']['arenas']['checked_at'])->toBe($original)
         ->and($saved['rows'][2026020001]['sources']['pbp']['checked_at'])->toBe(now()->format('Y-m-d\TH:i:s.vP'));
 });
+
+describe('source confirmation and read-only season details', function (): void {
+    beforeEach(function (): void {
+        $this->qualityGames = function (bool $proof = true): void {
+            foreach ([2026020001, 2026020002] as $id) {
+                ($this->game)($id);
+                DB::table('play_by_plays')->insert(['nhl_game_id' => $id, 'nhl_event_id' => '1',
+                    'period' => 3, 'period_type' => 'REG', 'type_desc_key' => 'game-end', 'updated_at' => now()]);
+            }
+            if ($proof) {
+                DB::table('nhl_pbp_processing_states')->insert(['nhl_game_id' => 2026020001,
+                    'pending_version' => 1, 'processed_version' => 1,
+                    'pending_payload' => json_encode(['plays' => [['eventId' => 1]]], JSON_THROW_ON_ERROR)]);
+            }
+            $rows = [];
+            foreach (DB::table('nhl_games')->whereIn('nhl_game_id', [2026020001, 2026020002])->get() as $game) {
+                $rows[$game->nhl_game_id] = $this->health->assessGame($game, onlySource: 'pbp');
+            }
+            $this->health->publishSources('20262027', 2, $rows);
+        };
+    });
+
+    it('separates quality-confirmed games from complete saved records in HTTP results', function (): void {
+        ($this->qualityGames)();
+        ($this->read)()->assertOk()->assertJsonPath('summary.sources.pbp.confirmed_pct', 50)
+            ->assertJsonPath('summary.sources.pbp.coverage_pct', 100)
+            ->assertJsonPath('summary.sources.pbp.pass', 1)->assertJsonPath('summary.sources.pbp.unchecked', 1);
+    });
+
+    it('uses the full shared inventory for both percentages', function (): void {
+        ($this->qualityGames)();
+        ($this->game)(2026020003);
+        $summary = $this->health->inventorySummary(['20262027' => [2026020001, 2026020002, 2026020003]]);
+        expect($summary['sources']['pbp']['confirmed_pct'])->toBe(33.3)
+            ->and($summary['sources']['pbp']['coverage_pct'])->toBe(66.6)
+            ->and($summary['sources']['pbp']['unassessed'])->toBe(1);
+    });
+
+    it('returns the same separate percentages in season details', function (): void {
+        ($this->qualityGames)();
+        $summary = $this->health->inventorySummary(['20262027' => [2026020001, 2026020002]]);
+        expect($summary['seasons'][0]['sources']['pbp']['confirmed_pct'])->toBe(50.0)
+            ->and($summary['seasons'][0]['sources']['pbp']['coverage_pct'])->toBe(100.0);
+    });
+
+    it('shows known zero confirmation when all existing feeds lack verification proof', function (): void {
+        ($this->qualityGames)(false);
+        ($this->read)()->assertJsonPath('summary.sources.pbp.confirmed_pct', 0)
+            ->assertJsonPath('summary.sources.pbp.coverage_pct', 100);
+    });
+
+    it('does not invent confirmation for unassessed source data', function (): void {
+        ($this->game)();
+        $summary = $this->health->inventorySummary(['20262027' => [2026020001]]);
+        expect($summary['sources']['pbp']['confirmed_pct'])->toBeNull()
+            ->and($summary['sources']['pbp']['coverage_pct'])->toBeNull();
+    });
+
+    it('keeps both percentages unknown for an empty population', function (): void {
+        $summary = $this->health->inventorySummary(['20262027' => []]);
+        expect($summary['sources']['pbp']['confirmed_pct'])->toBeNull()
+            ->and($summary['sources']['pbp']['coverage_pct'])->toBeNull();
+    });
+
+    it('reports each seasons own monitoring state without changing the aggregate', function (): void {
+        ($this->play)('pbp', ['20252026', '20262027']);
+        NhlTierOneSourceMonitor::where('source', 'pbp')->where('season_id', '20252026')->update([
+            'status' => 'checking', 'worker_host' => 'fixture-host', 'worker_pid' => 123,
+            'current_game_id' => 2025020001, 'current_game_date' => '2026-04-15', 'lease_expires_at' => now()->addMinute()]);
+        NhlTierOneSourceMonitor::where('source', 'pbp')->where('season_id', '20262027')->update([
+            'is_enabled' => false, 'status' => 'paused', 'lease_token' => null, 'lease_expires_at' => null]);
+        $summary = $this->monitoring->summary(['20252026', '20262027'])['pbp'];
+        expect($summary['status'])->toBe('checking')->and($summary['workers'])->toBe(1)
+            ->and($summary['by_season']['20252026']['status'])->toBe('checking')
+            ->and($summary['by_season']['20252026']['worker_host'])->toBe('fixture-host')
+            ->and($summary['by_season']['20262027']['status'])->toBe('paused')
+            ->and($summary['by_season']['20262027']['workers'])->toBe(0);
+    });
+
+    it('exposes paused defaults for seasons without monitoring settings', function (): void {
+        $summary = $this->monitoring->summary(['20252026', '20262027'])['pbp'];
+        expect($summary['by_season']['20252026']['status'])->toBe('paused')
+            ->and($summary['by_season']['20262027']['enabled'])->toBeFalse();
+        $this->assertDatabaseCount('nhl_tier_one_source_monitors', 0);
+    });
+
+    it('does not expose internal lease tokens in seasonal status', function (): void {
+        ($this->play)();
+        $season = $this->monitoring->summary(['20262027'])['pbp']['by_season']['20262027'];
+        expect($season)->not->toHaveKey('lease_token')->not->toHaveKey('lease_expires_at');
+    });
+
+    it('serves seasonal status after a real control request without dispatching from GET', function (): void {
+        $this->actingAs($this->admin)->putJson($this->url.'/monitor', $this->scope)->assertOk();
+        $this->assertDatabaseHas('nhl_tier_one_source_monitors', ['source' => 'pbp', 'season_id' => '20262027', 'is_enabled' => true]);
+        ($this->read)()->assertJsonPath('monitors.pbp.by_season.20262027.status', 'queued')
+            ->assertJsonPath('monitors.pbp.by_season.20262027.workers', 0);
+        Bus::assertDispatchedTimes(MonitorNhlTierOneSourceJob::class, 1);
+    });
+});

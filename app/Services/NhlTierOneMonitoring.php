@@ -259,10 +259,35 @@ class NhlTierOneMonitoring
                     ? $group->min('last_full_checked_at')?->toIso8601String() : null,
                 'current_game_id' => $worker?->current_game_id, 'current_game_date' => $worker?->current_game_date?->toDateString(),
                 'worker_host' => $worker?->worker_host, 'worker_pid' => $worker?->worker_pid,
-                'heartbeat_at' => $worker?->heartbeat_at?->toIso8601String(), 'error' => $error?->last_error];
+                'heartbeat_at' => $worker?->heartbeat_at?->toIso8601String(), 'error' => $error?->last_error,
+                'by_season' => collect(array_unique($seasons))->mapWithKeys(fn ($season): array => [
+                    (string) $season => $this->seasonSummary($group->firstWhere('season_id', (string) $season), $available),
+                ])->all()];
         }
 
         return $sources;
+    }
+
+    /** Expose read-only per-season status without changing the source-level control scope. */
+    private function seasonSummary(?NhlTierOneSourceMonitor $row, bool $available): array
+    {
+        $executing = $row !== null && in_array($row->status, ['checking', 'pausing'], true)
+            && $row->lease_expires_at?->isFuture();
+        $status = $row?->status ?? 'paused';
+        if (! $executing && in_array($status, ['checking', 'pausing'], true)) {
+            $status = $row?->is_enabled ? 'queued' : 'paused';
+        }
+
+        return ['available' => $available, 'enabled' => (bool) $row?->is_enabled,
+            'status' => $status, 'workers' => $executing ? 1 : 0,
+            'processed' => (int) ($row?->processed ?? 0), 'total' => (int) ($row?->total ?? 0),
+            'last_checked_at' => $row?->last_checked_at?->toIso8601String(),
+            'last_full_checked_at' => $row?->last_full_checked_at?->toIso8601String(),
+            'current_game_id' => $executing ? $row->current_game_id : null,
+            'current_game_date' => $executing ? $row->current_game_date?->toDateString() : null,
+            'worker_host' => $executing ? $row->worker_host : null,
+            'worker_pid' => $executing ? $row->worker_pid : null,
+            'error' => $row?->last_error];
     }
 
     /** Use only completed stored games in the monitor's model-independent season scope. */

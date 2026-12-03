@@ -8,6 +8,7 @@ location:
   - app/Services/NhlTierOneHealth.php
   - app/Http/Controllers/Admin/NhlSourceHealthController.php
   - resources/js/components/TierOneMonitorControl.vue
+  - resources/js/components/TierOneSourceAccordion.vue
   - resources/js/pages/Admin/SourceHealth.vue
   - resources/js/pages/Admin/SatModels/Index.vue
 purpose: Keep each imported source independently monitored until an operator pauses it, with durable progress and truthful execution visibility.
@@ -27,6 +28,7 @@ rules:
   - Pause prevents queued admission and permits only the already-claimed page to finish, commit its evidence and save its cursor. It never terminates workers or cancels unrelated jobs. Play resumes the stored cursor and pending rechecks. Rapid pause/play does not create another lease beside a running page.
   - Publish compact source findings incrementally under the existing season publication lock, merging by source check time. Preserve other sources and newer monitor or repair findings when legacy assessments publish. Unchecked and unassessed remain distinct; a game is fully assessed only when all source findings exist. Full-population denominators do not shrink to the checked page.
   - Execution ownership, heartbeat and current game are saved only during claimed checking. Enabled waiting, queued and paused states report zero executing workers. Stored health and monitoring state remain separate; errors keep evidence and retry with bounded backoff only while enabled. Failure callbacks and late deliveries cannot overwrite a newer lease.
+  - Source accordion headers retain source-level controls and independent quality-confirmed and record-complete percentages. Expanded seasonal details are read-only projections of prepared findings plus monitor metadata; no season-level controls, extra assessments or settings writes occur on disclosure or reads. Quiet refresh preserves the user's disclosure state. Per-season responses expose neither leases nor internal change tokens.
   - The settings table stores only controls, bounded progress and pending game identities. Source states and response fields are canonical in ENUMS.md; source rows and quiet live updates are governed by UI_DESIGN.md and UI_MOTION.md.
 public_interface:
   - PUT /admin/nhl-game-imports/sources/monitor
