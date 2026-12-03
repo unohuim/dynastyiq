@@ -77,6 +77,8 @@ remove mobile item side borders and rounding so each item fills its container.
 Mobile overview, metric strips and expanded panels also have square corners.
 Mobile season lists have no vertical gaps or enclosing border; each square season
 row has only a bottom border, preventing doubled borders between adjacent seasons.
+Inset each mobile season row's calendar and label content 6px from the left edge;
+the row backgrounds and separators remain flush with their container.
 Preserve vertical padding and desktop borders/spacing. On explicit mobile expansion,
 scroll the source header to the viewport top after disclosure motion completes;
 on collapse restore the pre-expansion scroll position after closing. Respect
