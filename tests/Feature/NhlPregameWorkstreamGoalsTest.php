@@ -133,6 +133,139 @@ it('requires all area limits', function (): void {
     expect(DB::table('nhl_pregame_workstream_goals')->count())->toBe(0);
 });
 
+it('persists hygiene opt in and reads its allocations through the activity endpoint', function (): void {
+    $this->limits['players'] = 6;
+    $this->actingAs($this->admin)->putJson('/admin/nhl-sat-models/pregame/goals', ['areas' => $this->limits, 'hygiene' => true])->assertOk();
+    expect(data_get($this->model->fresh()->run_config, 'pregame_hygiene.enabled'))->toBeTrue();
+    $this->assertDatabaseHas('nhl_pregame_workstream_goals', ['model_run_id' => $this->model->id, 'area' => 'players', 'worker_limit' => 6]);
+    $this->getJson('/admin/nhl-sat-models/pregame/activity')->assertOk()
+        ->assertJsonPath('workstream_goals.hygiene_enabled', true)->assertJsonPath('workstream_goals.areas.0.worker_limit', 6);
+    Bus::assertDispatched(\App\Jobs\RefreshNhlSatPregameHealthJob::class);
+});
+
+it('pauses every hygiene area by assigning zero while retaining enrollment', function (): void {
+    $this->actingAs($this->admin)->putJson('/admin/nhl-sat-models/pregame/goals',
+        ['areas' => array_fill_keys(array_keys($this->limits), 0), 'hygiene' => true])->assertOk();
+    expect((int) DB::table('nhl_pregame_workstream_goals')->sum('worker_limit'))->toBe(0);
+    $this->getJson('/admin/nhl-sat-models/pregame/activity')->assertOk()->assertJsonPath('workstream_goals.hygiene_enabled', true);
+});
+
+it('does not create a new statistical model revision for hygiene allocation', function (): void {
+    $before = $this->model->updated_at->toIso8601String(); $this->travel(1)->minutes();
+    $this->actingAs($this->admin)->putJson('/admin/nhl-sat-models/pregame/goals', ['areas' => $this->limits, 'hygiene' => true])->assertOk();
+    expect($this->model->fresh()->updated_at->toIso8601String())->toBe($before);
+});
+
+it('rejects a malformed hygiene control flag without enrolling goals', function (): void {
+    $this->actingAs($this->admin)->putJson('/admin/nhl-sat-models/pregame/goals', ['areas' => $this->limits, 'hygiene' => 'maybe'])->assertUnprocessable();
+    expect(DB::table('nhl_pregame_workstream_goals')->count())->toBe(0);
+});
+
+it('keeps normal allocations out of the new hygiene mode', function (): void {
+    $this->actingAs($this->admin)->putJson('/admin/nhl-sat-models/pregame/goals', ['areas' => $this->limits])->assertOk();
+    expect(data_get($this->model->fresh()->run_config, 'pregame_hygiene.enabled'))->toBeNull();
+});
+
+it('does not enroll a production model through hygiene controls', function (): void {
+    $this->model->update(['name' => 'sat_v2']);
+    $this->actingAs($this->admin)->putJson('/admin/nhl-sat-models/pregame/goals', ['areas' => $this->limits, 'hygiene' => true])->assertConflict();
+    expect(DB::table('nhl_pregame_workstream_goals')->count())->toBe(0);
+});
+
+it('claims newest completed dates first only for hygiene runs', function (): void {
+    ($this->game)(2022020001, '2022-10-10'); ($this->game)(2022020002, '2022-10-11');
+    $run = ($this->start)();
+    $run->update(['options' => [...$run->options, 'hygiene_pipeline' => true]]);
+    $this->service->coordinate($this->model->id);
+    $claims = DB::table('nhl_pregame_workstream_tasks as t')->join('nhl_pregame_workstream_goals as g', 'g.id', '=', 't.goal_id')
+        ->where('t.run_id', $run->id)->where('g.area', 'teams')->where('t.state', 'claimed')->pluck('t.nhl_game_id')->all();
+    expect(array_map('intval', $claims))->toBe([2022020002]);
+});
+
+it('accepts a game bound hygiene repair only from the matching published assessment', function (): void {
+    ($this->game)(); $workspace = app(\App\Services\NhlSatPregameWorkspace::class);
+    $workspace->healthCache()->put($workspace->healthKey($this->model), ['counts_checked_at' => '2026-11-26T16:00:00+00:00',
+        'data_health' => ['hygiene' => ['repairs' => [['game_id' => 2022020001, 'source_model_id' => $this->model->id, 'areas' => ['players' => true]]]]]]);
+    $response = $this->actingAs($this->admin)->postJson('/admin/nhl-sat-models/pregame/repair',
+        ['hygiene_game_id' => 2022020001, 'hygiene_checked_at' => '2026-11-26T16:00:00+00:00'])->assertAccepted();
+    $run = NhlPregameContextRun::findOrFail($response->json('progress.id'));
+    expect($run->options['game_ids'])->toBe([2022020001])->and($run->options['only_missing'])->toBeFalse()
+        ->and($run->options['hygiene_pipeline'])->toBeTrue()->and($run->options['repair_sources'])->toBeFalse();
+    $this->getJson('/admin/nhl-sat-models/pregame/activity')->assertOk()->assertJsonPath('run.id', $run->id);
+});
+
+it('rejects stale hygiene repair evidence', function (): void {
+    $workspace = app(\App\Services\NhlSatPregameWorkspace::class);
+    $workspace->healthCache()->put($workspace->healthKey($this->model), ['counts_checked_at' => 'newer']);
+    $this->actingAs($this->admin)->postJson('/admin/nhl-sat-models/pregame/repair',
+        ['hygiene_game_id' => 2022020001, 'hygiene_checked_at' => 'older'])->assertConflict();
+    expect(NhlPregameContextRun::count())->toBe(0);
+});
+
+it('rejects a supplemental model candidate from pilot hygiene repair', function (): void {
+    $workspace = app(\App\Services\NhlSatPregameWorkspace::class);
+    $workspace->healthCache()->put($workspace->healthKey($this->model), ['counts_checked_at' => 'same',
+        'data_health' => ['hygiene' => ['repairs' => [['game_id' => 2022020001, 'source_model_id' => 999, 'areas' => ['players' => true]]]]]]);
+    $this->actingAs($this->admin)->postJson('/admin/nhl-sat-models/pregame/repair',
+        ['hygiene_game_id' => 2022020001, 'hygiene_checked_at' => 'same'])->assertConflict();
+});
+
+it('rejects mixed hygiene and legacy repair scopes', function (): void {
+    $this->actingAs($this->admin)->postJson('/admin/nhl-sat-models/pregame/repair',
+        ['hygiene_game_id' => 2022020001, 'hygiene_checked_at' => 'same', 'area' => 'players'])->assertUnprocessable();
+});
+
+it('selects at most ten newest pilot hygiene repairs from prepared evidence', function (): void {
+    $this->service->enrol($this->model); $workspace = app(\App\Services\NhlSatPregameWorkspace::class);
+    $candidates = array_map(fn ($day) => ['game_id' => 2022020000 + $day, 'date' => sprintf('2022-10-%02d', $day),
+        'source_model_id' => $this->model->id, 'areas' => ['players' => true]], range(1, 12));
+    $candidates[] = ['game_id' => 2026020001, 'date' => '2026-11-26', 'source_model_id' => 999, 'areas' => ['players' => true]];
+    $workspace->healthCache()->put($workspace->healthKey($this->model), ['data_health' => ['hygiene' => ['version' => 1, 'repairs' => $candidates]]]);
+    $run = NhlPregameContextRun::create(['model_run_id' => $this->model->id, 'action' => 'backfill', 'status' => 'queued', 'season_ids' => ['20222023']]);
+    $this->mock(NhlPregameContextOrchestrator::class)->shouldReceive('queueModelRepair')->once()
+        ->withArgs(fn ($model, $user, $options): bool => $model->id === $this->model->id && $user === null
+            && $options['hygiene_pipeline'] === true && $options['game_ids'] === range(2022020012, 2022020003))
+        ->andReturn($run);
+    (new ReflectionMethod($this->service, 'maintainHygiene'))->invoke($this->service, $this->model);
+});
+
+it('does not repeat a hygiene repair within its cooldown', function (): void {
+    $this->service->enrol($this->model); $workspace = app(\App\Services\NhlSatPregameWorkspace::class);
+    $workspace->healthCache()->put($workspace->healthKey($this->model), ['data_health' => ['hygiene' => ['version' => 1,
+        'repairs' => [['game_id' => 2022020001, 'date' => '2022-10-10', 'source_model_id' => $this->model->id, 'areas' => ['players' => true]]]]]]);
+    $run = NhlPregameContextRun::create(['model_run_id' => $this->model->id, 'action' => 'backfill', 'status' => 'queued', 'season_ids' => ['20222023']]);
+    $this->mock(NhlPregameContextOrchestrator::class)->shouldReceive('queueModelRepair')->once()->andReturn($run);
+    $method = new ReflectionMethod($this->service, 'maintainHygiene');
+    $method->invoke($this->service, $this->model); $method->invoke($this->service, $this->model);
+});
+
+it('caps repeated automatic hygiene repairs at three for one source generation', function (): void {
+    $this->service->enrol($this->model); $workspace = app(\App\Services\NhlSatPregameWorkspace::class);
+    $workspace->healthCache()->put($workspace->healthKey($this->model), ['data_health' => ['hygiene' => ['version' => 1,
+        'repairs' => [['game_id' => 2022020001, 'date' => '2022-10-10', 'source_model_id' => $this->model->id, 'areas' => ['players' => true]]]]]]);
+    $run = NhlPregameContextRun::create(['model_run_id' => $this->model->id, 'action' => 'backfill', 'status' => 'queued', 'season_ids' => ['20222023']]);
+    $this->mock(NhlPregameContextOrchestrator::class)->shouldReceive('queueModelRepair')->times(3)->andReturn($run);
+    $method = new ReflectionMethod($this->service, 'maintainHygiene');
+    foreach (range(1, 4) as $unused) { $method->invoke($this->service, $this->model); $this->travel(16)->minutes(); }
+});
+
+it('admits no hygiene repair when every area allocation is paused', function (): void {
+    $this->service->enrol($this->model);
+    DB::table('nhl_pregame_workstream_goals')->update(['worker_limit' => 0]);
+    $this->mock(NhlPregameContextOrchestrator::class)->shouldNotReceive('queueModelRepair');
+    (new ReflectionMethod($this->service, 'maintainHygiene'))->invoke($this->service, $this->model);
+    expect(NhlPregameContextRun::count())->toBe(0);
+});
+
+it('revokes stopped run restart permission after a later Stop update', function (): void {
+    $run = NhlPregameContextRun::create(['model_run_id' => $this->model->id, 'action' => 'backfill', 'status' => 'stopped', 'season_ids' => ['20222023']]);
+    $this->service->configureHygiene($this->model, $this->limits, true);
+    $model = $this->model->fresh(); $method = new ReflectionMethod($this->service, 'hygieneRestartAuthorized');
+    expect($method->invoke($this->service, $model, $run))->toBeTrue();
+    $this->travel(2)->minutes(); $run->update(['last_error' => 'Stopped again']);
+    expect($method->invoke($this->service, $model, $run->fresh()))->toBeFalse();
+});
+
 it('rejects negative area limits', function (): void {
     $this->limits['players'] = -1;
     $this->actingAs($this->admin)->putJson('/admin/nhl-sat-models/pregame/goals', ['areas' => $this->limits])->assertUnprocessable();

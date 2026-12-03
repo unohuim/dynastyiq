@@ -1,0 +1,35 @@
+name: Pregame Hygiene
+type: Prepared Metric Health And Explicit Pilot Maintenance
+location:
+  - app/Services/NhlPregameHygiene.php
+  - app/Services/NhlSatPregameWorkspace.php
+  - app/Services/NhlPregameWorkstreams.php
+  - resources/js/components/TierThreePregameHygiene.vue
+purpose: Unite historical-input availability, computed-value consistency and normalized-row coverage in one actionable metric-window-strength health surface.
+when_to_use:
+  - Inspecting or maintaining the approved shared Pregame inventory from SAT HQ.
+  - Explicitly enabling persistent Sep2026 hygiene allocations or confirming a recorded game repair.
+when_not_to_use:
+  - Changing prediction formulas or automatically maintaining the supplemental production model.
+  - Treating unproved arithmetic or unsupported builder metrics as verified data.
+rules:
+  - Existing context evidence and workstream goals own calculations, statistical chronology, leases, dependencies and canonical storage. Their aggregate game-level health cannot describe individual metric-family/window/strength gaps; this helper adds prepared diagnostic counts and bounded examples without another statistical table or calculator.
+  - Canonical builder shapes define required stored dimensions. Count expected team/player/goalie parents even when absent; preserve shared source preference, cutoffs and explicit Train definitions. Unsupported discussed metrics remain unavailable, visibly require builder support and never become automatic repair candidates.
+  - Complete measures required value-row presence. Confirmed measures supported stored-value bounds, rate arithmetic or comparison-metadata consistency checks; it does not certify raw source correctness, recompute every numerator, or independently re-rank league peers. Missing required rows and known invalid values are errors; missing historical evidence and unsupported quality proof remain unconfirmed. Legitimate empty history and zero-denominator null rates are allowed.
+  - Worker-side audit pages accumulate compact family/window/strength cells, counts and bounded issue samples. Existing health summary reads and quiet polling consume only prepared evidence. Preserve prior stored-coverage headlines during replacement; a newer partial hygiene assessment explicitly labels its assessed game population and withholds global percentages until all eligible games have been assessed.
+  - Opted-in hygiene audits reuse published Tier One and Tier Two source/fact findings instead of repeating raw-source integrity audits. Missing prepared proof stays unknown and directs the operator to the owning tier. Required participant identities and context parent/opponent/cutoff consistency remain independently checked; an unverified participant population withholds global percentages.
+  - Enabling hygiene makes audit and calculation admission newest-first. Source population, horizon and source-generation changes invalidate partial assessment. For opted-in hygiene, new maintenance run IDs alone do not reset the live assessment; its bounded pages describe observations at their check time and later passes reconcile changed values. Historical complete-through boundaries remain chronological regardless of scan order.
+  - Explicit hygiene controls reuse the six existing goal allocations and projections workers. Zero pauses new area claims; claimed pages may finish. Operational opt-in is retained in the pilot run configuration without changing its statistical revision timestamp. Explicit Play may resume eligible paused work or authorize replacement after the exact stopped predecessor; polling never revokes a later Stop.
+  - The coordinator consumes prepared supported repair candidates, chooses at most ten newest eligible pilot games and uses canonical bounded area tasks. Explicit game selections bypass only-missing snapshot filtering so incorrect existing values can be upserted. Source blocks remain visible; hygiene never imports raw sources, clears errors by declaration or changes supplemental ownership.
+  - Automatic repair admission uses per-game source-generation cooldowns and bounded attempt caps, with the same protection for broad source-dirty maintenance. Exhausted findings stay actionable for human inspection; never spin on unsupported metrics or block unrelated games. Existing legacy work retains its original checkpoints before new hygiene admission.
+  - Explicit single-game repair requires a matching prepared check timestamp and an eligible primary-source candidate. Existing super-admin authorization, active-run admission and Stop/commit fences remain authoritative. Metrics and task controls are independent from predictions and API publication.
+public_interface:
+  - data_health.hygiene on the existing Pregame health payload
+  - PUT /admin/nhl-sat-models/pregame/goals with hygiene controls
+  - POST /admin/nhl-sat-models/pregame/repair with a recorded hygiene game and timestamp
+  - NhlPregameHygiene
+example_usage: |
+  Open Tier 3, inspect Skaters > Shot attempts > L10 / PP and review its samples.
+  Play all enables an adjustable twelve-slot starting allocation on existing workers.
+  A required stored-value gap can be repaired for its game; a source-blocked window
+  directs the operator to Tier 1/2, and an unsupported metric requires builder work.

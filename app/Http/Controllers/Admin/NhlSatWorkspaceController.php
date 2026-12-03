@@ -65,7 +65,26 @@ class NhlSatWorkspaceController extends Controller
             'data_layer' => ['nullable', Rule::in(['sources', 'inputs', 'calculated', 'stored'])],
             'health_checked_at' => ['nullable', 'string', 'max:80', 'required_with:data_game_id'],
             'issue_code' => ['nullable', Rule::in(array_keys(\App\Services\NhlPregameSourceRepairs::definitions()))],
+            'hygiene_game_id' => ['nullable', 'integer', 'min:1', 'required_with:hygiene_checked_at'],
+            'hygiene_checked_at' => ['nullable', 'string', 'max:80', 'required_with:hygiene_game_id'],
             'run_id' => ['required_with:issue_code', 'integer', 'min:1']]);
+        if (isset($input['hygiene_game_id'])) {
+            abort_if(isset($input['data_game_id']) || isset($input['issue_code']) || isset($input['run_id'])
+                || isset($input['area']) || isset($input['game_id']), 422, 'Choose one repair scope.');
+            $saved = $workspace->healthCache()->get($workspace->healthKey($pilot), []);
+            $partial = $workspace->healthCache()->get($workspace->healthKey($pilot).':hygiene');
+            $evidence = is_array($partial) && ($partial['checked_at'] ?? '') > ($saved['counts_checked_at'] ?? '')
+                ? $partial : data_get($saved, 'data_health.hygiene', []);
+            abort_unless(($evidence['checked_at'] ?? $saved['counts_checked_at'] ?? null) === $input['hygiene_checked_at'], 409, 'The hygiene assessment changed. Refresh before confirming.');
+            $candidate = collect($evidence['repairs'] ?? [])->first(fn ($row): bool =>
+                (int) $row['game_id'] === (int) $input['hygiene_game_id'] && (int) $row['source_model_id'] === (int) $pilot->id);
+            abort_if($candidate === null, 409, 'No supported pilot repair is recorded for this game. Repair source blockers first.');
+            $run = app(NhlPregameWorkstreams::class)->repair($pilot, $request->user()?->id,
+                [(int) $input['hygiene_game_id']], hygiene: true);
+
+            return response()->json(['message' => 'Pregame values repair queued for this game. Existing inputs and source ownership are retained.',
+                'progress' => $workspace->progress($run)], 202);
+        }
         if (isset($input['data_game_id'])) {
             abort_if(isset($input['area']) || isset($input['game_id']) || isset($input['issue_code']) || isset($input['run_id']), 422, 'Choose one repair scope.');
             $layer = $input['data_layer'] ?? 'stored';
@@ -122,7 +141,8 @@ class NhlSatWorkspaceController extends Controller
     /** Assign six independently schedulable area limits without changing Horizon process counts. */
     public function goals(Request $request, NhlSatPregameWorkspace $workspace, NhlPregameWorkstreams $workstreams): JsonResponse
     {
-        $rules = ['areas' => ['required', 'array:'.implode(',', array_keys(NhlPregameWorkstreams::AREAS))]];
+        $rules = ['areas' => ['required', 'array:'.implode(',', array_keys(NhlPregameWorkstreams::AREAS))],
+            'hygiene' => ['sometimes', 'boolean'], 'hygiene_start' => ['sometimes', 'boolean']];
         foreach (NhlPregameWorkstreams::AREAS as $area => $name) {
             $rules['areas.'.$area] = ['required', 'integer', 'between:0,25'];
         }
@@ -130,7 +150,11 @@ class NhlSatWorkspaceController extends Controller
         $pilot = $workspace->pilot();
         abort_if($pilot === null, 409, 'Sep2026 pilot source is unavailable.');
         $limits = array_map('intval', $input['areas']);
-        $workstreams->allocate($pilot, $limits);
+        if ($request->boolean('hygiene')) {
+            $workstreams->configureHygiene($pilot, $limits, $request->boolean('hygiene_start'));
+        } else {
+            $workstreams->allocate($pilot, $limits);
+        }
 
         return response()->json(['message' => 'Area allocations updated. Claimed tasks finish their current page; new assignments use these limits.', 'areas' => $limits]);
     }

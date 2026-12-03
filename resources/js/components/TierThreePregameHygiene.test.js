@@ -1,0 +1,156 @@
+/* @vitest-environment jsdom */
+import { afterEach, expect, it } from 'vitest';
+import { createApp, h, nextTick, reactive } from 'vue';
+import Hygiene from './TierThreePregameHygiene.vue';
+
+let app;
+let root;
+async function mount(extra = {}) {
+    root = document.createElement('div'); document.body.append(root);
+    const events = [];
+    const sample = { game_id: 2025020001, date: '2025-10-10', source_model_id: 1, team_id: 10, player_id: 101,
+        window: 'l10', strength: 'EV', metric: 'sat_per_60', cause: 'Stored arithmetic or bounds failed' };
+    const cell = { window: 'l10', strength: 'EV', total: 10, present: 8, pass: 5, fail: 2, unknown: 3, blocked: 1, samples: [sample] };
+    const area = { key: 'players', name: 'Skaters', total: 10, present: 8, pass: 5, fail: 2, unknown: 3,
+        complete_pct: 80, confirmed_pct: 50, families: [{ key: 'attempts', name: 'Shot attempts', ...cell, cells: [cell] }], not_captured: ['TOI share'] };
+    const props = reactive({ health: { version: 1, areas: [area] }, goals: { available: true, areas: [
+        { key: 'players', enrolled: true, worker_limit: 3, state: 'queued', remaining: 5, workers: [] },
+    ] }, pilotId: 1, busy: false, confirmation: null,
+    onPlay: () => events.push(['play']), onPause: () => events.push(['pause']), onRefresh: () => events.push(['refresh']),
+    onAllocate: value => events.push(['allocate', value]), onRepair: value => events.push(['repair', value.game_id]),
+    ...extra });
+    app = createApp({ render: () => h(Hygiene, props) }); app.mount(root); await nextTick();
+    const button = text => [...root.querySelectorAll('button')].find(node => node.getAttribute('aria-label') === text || node.textContent.trim() === text);
+    return { props, events, button, sample };
+}
+afterEach(() => { app?.unmount(); root?.remove(); app = null; root = null; });
+async function openFamily() {
+    root.querySelector('[aria-label="Expand Skaters details"]')?.click(); await nextTick();
+    root.querySelector('[data-hygiene-family] button').click(); await nextTick();
+}
+
+it('does not render detailed cells until a family is expanded', async () => {
+    await mount(); expect(root.querySelector('[data-hygiene-cell]')).toBeNull();
+    await openFamily(); expect(root.querySelector('[data-hygiene-cell]')).not.toBeNull();
+});
+it('does not call unavailable activity zero executing workers', async () => {
+    await mount({ activityAvailable: false });
+    expect(root.querySelector('[data-hygiene-area="players"]').textContent).toContain('— workers executing');
+    expect(root.querySelector('[data-hygiene-area="players"] [data-source-status]').textContent).toBe('Worker activity unavailable');
+});
+it('offers a fact-inspection action when participant coverage is unverified', async () => {
+    let inspected = false;
+    const { button } = await mount({ health: { version: 1, population_unknown_games: 2 }, onFacts: () => { inspected = true; } });
+    button('Inspect participant facts').click(); expect(inspected).toBe(true);
+});
+it('describes calculation pause semantics on the shared controls', async () => {
+    const { button } = await mount();
+    expect(button('Pause Skaters monitoring').title).toBe('Finish claimed calculation pages and pause new area assignments');
+});
+it('does not describe a source blocker as a scheduled retry', async () => {
+    const { props } = await mount(); props.goals.areas[0].state = 'blocked'; await nextTick();
+    expect(root.querySelector('[data-hygiene-area="players"] [data-source-status]').textContent).toBe('Blocked — inspect findings');
+});
+it('opens the affected area and metric failures when its error percentage is pressed', async () => {
+    await mount(); root.querySelector('[data-hygiene-area="players"] [data-metric="errors"]').click(); await nextTick();
+    expect(root.querySelector('[aria-label="Collapse Skaters details"]').getAttribute('aria-expanded')).toBe('true');
+    expect(root.querySelector('[data-hygiene-family] button').getAttribute('aria-expanded')).toBe('true');
+    expect(root.querySelector('[data-hygiene-cell]')).not.toBeNull();
+});
+
+it('shows six independent area headers', async () => {
+    await mount(); expect(root.querySelectorAll('[data-hygiene-area]')).toHaveLength(6);
+});
+it('shows required value checks instead of claiming game counts', async () => {
+    await mount(); expect(root.querySelector('[data-hygiene-area="players"] header').textContent).toContain('Value checks');
+});
+it('uses the shared default collapsed area disclosure', async () => {
+    const { button } = await mount(); expect(button('Expand Skaters details').getAttribute('aria-expanded')).toBe('false');
+});
+it('expands area details on explicit interaction', async () => {
+    const { button } = await mount(); button('Expand Skaters details').click(); await nextTick();
+    expect(button('Collapse Skaters details').getAttribute('aria-expanded')).toBe('true');
+});
+it('shows captured coverage separately from quality', async () => {
+    await mount(); const header = root.querySelector('[data-hygiene-area="players"] header');
+    expect(header.querySelector('[data-metric="complete"]').textContent).toBe('80%');
+    expect(header.querySelector('[data-metric="confirmed"]').textContent).toBe('50%');
+});
+it('reports error checks as their own percentage', async () => {
+    await mount(); expect(root.querySelector('[data-hygiene-area="players"] [data-metric="errors"]').textContent).toBe('20%');
+});
+it('emits play all only when explicitly pressed', async () => {
+    const { events, button } = await mount(); expect(events).toEqual([]); button('Play all').click(); expect(events).toEqual([['play']]);
+});
+it('emits pause all independently', async () => {
+    const { events, button } = await mount(); button('Pause all').click(); expect(events).toEqual([['pause']]);
+});
+it('requests assessment without implying a calculation run', async () => {
+    const { events, button } = await mount(); button('Refresh assessment').click(); expect(events).toEqual([['refresh']]);
+});
+it('emits an area pause as zero allocation', async () => {
+    const { events, button } = await mount(); button('Pause Skaters monitoring').click();
+    expect(events).toEqual([['allocate', { area: 'players', limit: 0 }]]);
+});
+it('emits a changed worker allocation', async () => {
+    const { events } = await mount(); const input = root.querySelector('[aria-label="Skaters hygiene workers"]');
+    input.value = '6'; input.dispatchEvent(new Event('change')); expect(events).toEqual([['allocate', { area: 'players', limit: 6 }]]);
+});
+it('disables controls while the parent request is active', async () => {
+    const { button } = await mount({ busy: true }); expect(button('Play all').disabled).toBe(true);
+    expect(root.querySelector('[aria-label="Skaters hygiene workers"]').disabled).toBe(true);
+});
+it('does not allow controls without the existing operational schema', async () => {
+    const { button } = await mount({ goals: { available: false, areas: [] } }); expect(button('Play all').disabled).toBe(true);
+});
+it('keeps absent assessments unknown rather than zero', async () => {
+    await mount({ health: {} }); expect(root.textContent).toContain('has not been assessed');
+    expect(root.querySelector('[data-metric="complete"]').textContent).toBe('—');
+});
+it('shows unsupported builder values explicitly', async () => {
+    await mount(); expect(root.textContent).toContain('Not captured: TOI share');
+});
+it('retains a legacy maintenance dependency explanation', async () => {
+    await mount({ goals: { available: true, legacy_active: true, areas: [] } });
+    expect(root.textContent).toContain('Hygiene work waits for it to finish');
+});
+it('shows metric window and strength cells', async () => {
+    await mount(); await openFamily(); expect(root.querySelector('[data-hygiene-cell]').textContent).toContain('l10 · EV');
+});
+it('identifies the affected player game and metric', async () => {
+    await mount(); await openFamily(); const cell = root.querySelector('[data-hygiene-cell]');
+    expect(cell.textContent).toContain('2025020001 · Player 101 · sat_per_60');
+});
+it('emits a game repair request for parent confirmation', async () => {
+    const { button, events } = await mount(); await openFamily(); button('Repair this game').click(); expect(events).toEqual([['repair', 2025020001]]);
+});
+it('renders the explicit second repair confirmation', async () => {
+    const { button } = await mount({ confirmation: 2025020001 }); await openFamily(); expect(button('Confirm repair this game')).toBeDefined();
+});
+it('prevents a pilot repair of supplemental source evidence', async () => {
+    const { props, button } = await mount(); await openFamily(); props.health.areas[0].families[0].cells[0].samples[0].source_model_id = 2; await nextTick();
+    expect(button('Repair this game')).toBeUndefined(); expect(root.textContent).toContain('Supplemental source');
+});
+it('directs historical source blockers to the underlying source tiers', async () => {
+    const { props, button } = await mount(); await openFamily(); props.health.areas[0].families[0].cells[0].samples[0].cause = 'Historical source facts are incomplete'; await nextTick();
+    expect(button('Repair this game')).toBeUndefined(); expect(root.textContent).toContain('Tier 1/2 source evidence');
+});
+it('does not offer a rebuild for unsupported builder metrics', async () => {
+    const { props, button } = await mount(); await openFamily(); props.health.areas[0].families[0].cells[0].samples[0].unsupported = true; await nextTick();
+    expect(button('Repair this game')).toBeUndefined(); expect(root.textContent).toContain('Builder support is required');
+});
+it('retains family disclosure choices through health refreshes', async () => {
+    const { props } = await mount(); const toggle = root.querySelector('[data-hygiene-family] button'); toggle.click(); await nextTick();
+    props.health = { ...props.health, confirmed_pct: 60 }; await nextTick(); expect(toggle.getAttribute('aria-expanded')).toBe('true');
+});
+it('supports strength filtering without network requests', async () => {
+    const { props, events } = await mount(); await openFamily(); const family = props.health.areas[0].families[0];
+    family.cells.push({ ...family.cells[0], strength: 'PP' }); await nextTick();
+    const select = root.querySelector('[aria-label="Skaters strength"]'); select.value = 'PP'; select.dispatchEvent(new Event('change')); await nextTick();
+    expect(root.querySelectorAll('[data-hygiene-cell]')).toHaveLength(1); expect(root.querySelector('[data-hygiene-cell]').textContent).toContain('PP');
+    expect(events).toEqual([]);
+});
+it('shows actual worker identity within its area', async () => {
+    const { props } = await mount(); props.goals.areas[0].workers = [{ task_id: 9, game_id: 2025020001, game_date: '2025-10-10', server: 'queue', pid: 17 }]; await nextTick();
+    expect(root.querySelector('[data-hygiene-area="players"]').textContent).toContain('queue / 17');
+});

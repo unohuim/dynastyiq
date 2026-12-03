@@ -1,5 +1,25 @@
 # UI_DESIGN.md - Canonical UI Direction & Constraints
 
+The Pregame grid has exactly three normal-width peers: Tier 1 – External Ingestion,
+Tier 2 – Summarized Facts, and Tier 3 – Pregame Hygiene. Tier 3 replaces the three
+visible Calculation inputs, Calculated values and Stored pregame boxes while
+preserving the existing stored-data headline and compatible diagnostic layers.
+Inside Tier 3, use compact collapsed Skaters, Teams, Goalies, League averages,
+Rankings & comparisons and Travel & rest cards. Reuse Tier 1's density, Play/Pause,
+health strip, quiet updates and mobile square/flush disclosure treatment. Label
+its population Value checks, not games. Keep all activity inside expanded details.
+Expanded areas show editable allocations, actual started worker identity, metric
+families, window and strength filters, error/unconfirmed/source-blocked counts and
+bounded specific game/player samples. Family disclosures use standard accessible
+motion. Preserve filters and expansion during refresh. Show incomplete assessment
+population explicitly; global percentages stay unavailable until its full pass,
+while metric cards describe assessed checks. Unsupported values say builder support
+is required and offer no misleading rebuild. Pilot repairs require a second explicit
+confirmation and the published timestamp; supplemental data identifies its source
+maintenance owner. Play all uses a twelve-slot starting allocation across existing
+workers; it does not provision workers. Pause all sets allocations to zero. Keep
+the existing legacy-maintenance warning and all underlying source/prediction paths.
+
 The SAT Models registry keeps Predict → Run Season Games accessible without
 performing a Test-season readiness scan while rendering or refreshing model rows.
 The explicitly opened Season Games workflow displays prerequisites and retains
@@ -18,8 +38,8 @@ Desktop keeps all layers expanded with the existing headings and contents; movin
 between viewports preserves the user's mobile disclosure choices.
 
 The Pregame health grid includes a new peer **Tier 2 – Summarized Facts** directly
-after Tier 1, at the same normal card width. Keep the existing Calculation inputs,
-Calculated values and Stored pregame cards distinct. Tier 2 lists Shot-attempt
+after Tier 1, at the same normal card width. Tier 3 combines the downstream
+pregame checks in one peer. Tier 2 lists Shot-attempt
 facts, Game summaries, Strength / on-ice summaries, and Shift units & event links.
 Reuse Tier 1's compact collapsed headers, metrics, icons, progress bar, independent
 Play/Pause, mobile square/flush treatment, 6px season-label inset and disclosure
@@ -60,7 +80,7 @@ Each row shows record completeness with numerator/denominator, assessment covera
 and separate quality-failure/unchecked counts. Keep unassessed games explicit;
 partial evidence is a confirmed lower bound, not an estimate of the missing data.
 Explain that these checks replace the former mixed source/processing percentage.
-Display the assessment date and keep the stored-data header and other three cards
+Display the assessment date and keep the stored-data header and Tier 2/3 peers
 in place. Clicking an item opens the existing source manager in the existing
 drawer, preselecting an affected historical season/source, with season choices
 and findings filtered to the same shared inventory. Preserve those choices through
@@ -1050,10 +1070,10 @@ server-side before pagination. One game means one NHL game, not one date contain
 several games. Unknown discoveries remain visible until counts resolve. Hiding a
 run does not pause, cancel or delete it; active hidden work keeps status polling on.
 
-Pregame health displays four parallel responsive cards: Source data, Calculation
-inputs, Calculated values, and Stored pregame data. Each shows completeness and
-game counts, partial/missing/unknown dates, latest evidence and complete-through
-dates, and a scoped findings action. The headline measures stored snapshots and
+Pregame health displays the three tier cards specified above. Compatible internal
+input, calculated and stored diagnostics retain completeness, game counts,
+partial/missing/unknown dates, latest evidence, complete-through dates and scoped
+findings actions. The headline measures stored snapshots and
 required rows only. Explain recorded input readiness separately from raw sources;
 unknown proof must stay visible rather than appearing as missing data or zero.
 Source findings offer a confirmed single-game Full import; other findings use the

@@ -195,7 +195,7 @@ class NhlPregameContextOrchestrator
 
         return $this->queueBackfill($seasons, $model->id, $createdBy, array_merge($runOptions, $this->workspaceOptions($model), [
             'trigger' => 'manual_repair',
-            'only_missing' => true,
+            'only_missing' => ! (bool) ($runOptions['hygiene_pipeline'] ?? false) || empty($runOptions['game_ids']),
             'source_preflight' => true,
             'train_season_ids' => array_map('strval', $model->train_season_ids ?? []),
             'pipeline_version' => self::CHECKPOINT_PIPELINE,

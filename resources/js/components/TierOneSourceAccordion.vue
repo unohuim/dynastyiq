@@ -8,7 +8,8 @@ const props = defineProps({ source: { type: String, required: true }, name: { ty
     health: { type: Object, default: () => ({}) }, monitor: { type: Object, default: () => ({}) },
     seasons: { type: Array, default: () => [] }, busy: { type: Boolean, default: false },
     description: { type: String, default: '' }, icon: { type: String, default: '' },
-    seasonKey: { type: String, default: 'sources' }, findingsLabel: { type: String, default: 'Inspect source findings' } });
+    seasonKey: { type: String, default: 'sources' }, findingsLabel: { type: String, default: 'Inspect source findings' },
+    countLabel: { type: String, default: 'Total games' }, countUnit: { type: String, default: 'games' } });
 const emit = defineEmits(['toggle', 'inspect']);
 const open = ref(false);
 const header = ref(null);
@@ -36,6 +37,7 @@ async function toggleDetails() {
     await nextTick();
     if (reducedMotion()) settleScroll();
 }
+defineExpose({ expand: () => { if (!open.value) return toggleDetails(); } });
 const number = value => value == null ? '—' : Number(value).toLocaleString('en-CA');
 const percent = value => value == null ? '—' : `${number(value)}%`;
 const time = value => value ? new Date(value).toLocaleString(undefined, { month: 'short', day: 'numeric', hour: 'numeric', minute: '2-digit' }) : 'Not checked';
@@ -49,10 +51,10 @@ const circumference = 2 * Math.PI * 48;
 const errorPercent = health => Number(health.total) > 0 && Number(health.assessed) > 0
     ? Math.floor(1000 * Number(health.fail ?? 0) / Number(health.total)) / 10 : null;
 const repair = computed(() => props.monitor.automatic_repair);
-const statusText = computed(() => view.value.executing
+const statusText = computed(() => props.monitor.activity_unknown ? 'Worker activity unavailable' : props.monitor.status_label ?? (view.value.executing
     ? [view.value.label, props.monitor.current_game_date ? date(props.monitor.current_game_date) : null,
         props.monitor.current_game_id ? `Game ${props.monitor.current_game_id}` : 'Starting batch'].filter(Boolean).join(' · ')
-    : view.value.label);
+    : view.value.label));
 const statusTitle = computed(() => view.value.executing && props.monitor.worker_host
     ? `${statusText.value} · ${props.monitor.worker_host} / ${props.monitor.worker_pid}` : statusText.value);
 const descriptions = { schedule: 'Game dates, teams and official results.', pbp: 'Game events and results in sequence.',
@@ -84,10 +86,10 @@ const seasonLabel = season => `${season.slice(0, 4)}–${season.slice(6)}`;
             </button>
             </div>
             <dl class="grid grid-cols-4 divide-x divide-sky-200/25 rounded-none border border-sky-200/15 bg-gradient-to-b from-[#0d1d2b] to-[#05101a] py-0.5 text-center shadow-[inset_0_1px_0_rgba(186,230,253,0.05)] sm:rounded">
-                <div class="flex min-w-0 flex-col px-0 sm:px-0.5" :title="`${number(health.pass)} of ${number(health.total)} games pass quality checks`"><dt class="order-2 text-[8px] leading-tight text-sky-100/80">Confirmed</dt><dd data-metric="confirmed" class="order-1 text-xs font-bold leading-tight text-[#8cf51f]">{{ percent(health.confirmed_pct) }}</dd></div>
+                <div class="flex min-w-0 flex-col px-0 sm:px-0.5" :title="`${number(health.pass)} of ${number(health.total)} ${countUnit} pass quality checks`"><dt class="order-2 text-[8px] leading-tight text-sky-100/80">Confirmed</dt><dd data-metric="confirmed" class="order-1 text-xs font-bold leading-tight text-[#8cf51f]">{{ percent(health.confirmed_pct) }}</dd></div>
                 <div class="flex min-w-0 flex-col px-0 sm:px-0.5" :title="`${number(health.complete)} of ${number(health.total)} games have complete records`"><dt class="order-2 text-[8px] leading-tight text-sky-100/80">Complete</dt><dd data-metric="complete" class="order-1 text-xs font-bold leading-tight text-white">{{ percent(health.coverage_pct) }}</dd></div>
-                <div class="flex min-w-0 flex-col px-0 sm:px-0.5"><dt class="order-2 text-[8px] leading-tight text-sky-100/80">Total games</dt><dd data-metric="total" class="order-1 text-xs font-bold leading-tight text-white">{{ number(health.total) }}</dd></div>
-                <div class="flex min-w-0 flex-col px-0 sm:px-0.5"><dt class="order-2 text-[8px] leading-tight text-sky-100/80">Errors</dt><dd class="order-1"><button type="button" data-metric="errors" class="text-xs font-bold leading-tight disabled:cursor-default" :class="Number(health.fail) > 0 ? 'text-red-300 underline decoration-dotted underline-offset-2' : 'text-slate-300'" :disabled="!Number(health.fail)" :aria-label="`Inspect ${name} quality failures: ${number(health.fail)} games`" @click="emit('inspect')">{{ percent(errorPercent(health)) }}</button><span class="block text-[8px] leading-tight text-slate-400">{{ number(health.fail) }} games</span></dd></div>
+                <div class="flex min-w-0 flex-col px-0 sm:px-0.5"><dt class="order-2 text-[8px] leading-tight text-sky-100/80">{{ countLabel }}</dt><dd data-metric="total" class="order-1 text-xs font-bold leading-tight text-white">{{ number(health.total) }}</dd></div>
+                <div class="flex min-w-0 flex-col px-0 sm:px-0.5"><dt class="order-2 text-[8px] leading-tight text-sky-100/80">Errors</dt><dd class="order-1"><button type="button" data-metric="errors" class="text-xs font-bold leading-tight disabled:cursor-default" :class="Number(health.fail) > 0 ? 'text-red-300 underline decoration-dotted underline-offset-2' : 'text-slate-300'" :disabled="!Number(health.fail)" :aria-label="`Inspect ${name} quality failures: ${number(health.fail)} ${countUnit}`" @click="emit('inspect')">{{ percent(errorPercent(health)) }}</button><span class="block text-[8px] leading-tight text-slate-400">{{ number(health.fail) }} {{ countUnit }}</span></dd></div>
             </dl>
             <div class="relative h-0.5 overflow-hidden rounded-full bg-cyan-950/70" role="progressbar" :aria-label="`${name} records complete`" :aria-valuenow="complete ?? undefined" aria-valuemin="0" aria-valuemax="100">
                 <span aria-hidden="true" data-complete-bar class="absolute inset-y-0 left-0 rounded-full bg-cyan-400 transition-[width] duration-300 ease-out motion-reduce:transition-none" :style="{ width: `${complete ?? 0}%` }" />
@@ -96,6 +98,7 @@ const seasonLabel = season => `${season.slice(0, 4)}–${season.slice(6)}`;
         </header>
         <div :id="contentId" :aria-hidden="!open" :inert="!open" class="grid transition-[grid-template-rows,opacity] duration-300 ease-out motion-reduce:transition-none" :class="open ? 'grid-rows-[1fr] opacity-100' : 'grid-rows-[0fr] opacity-0'" @transitionend="settleScroll">
             <div class="min-h-0 overflow-hidden">
+                <slot>
                 <div class="space-y-1.5 pt-2">
                     <p class="text-[9px] leading-snug text-sky-100/70">{{ description || descriptions[source] }} Confirmed means quality checks passed.</p>
                     <div data-source-activity class="text-[9px] leading-snug text-slate-400">
@@ -127,6 +130,7 @@ const seasonLabel = season => `${season.slice(0, 4)}–${season.slice(6)}`;
                     <div data-source-feedback class="h-8 overflow-y-auto text-[9px] leading-tight"><p v-if="monitor.error" class="text-red-300">{{ monitor.error }}</p></div>
                     <button type="button" class="rounded-md border border-cyan-300/20 px-1.5 py-1 text-[9px] text-cyan-200 transition-colors duration-150 hover:bg-cyan-400/10 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-cyan-300 disabled:opacity-40 motion-reduce:transition-none" :disabled="!rows.length" @click="emit('inspect')">{{ findingsLabel }}</button>
                 </div>
+                </slot>
             </div>
         </div>
     </section>

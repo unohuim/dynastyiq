@@ -6,6 +6,7 @@ import SourceHealth from '../SourceHealth.vue';
 import TierOneSourceAccordion from '../../../components/TierOneSourceAccordion.vue';
 import TierOneSourceIcon from '../../../components/TierOneSourceIcon.vue';
 import TierTwoFactFindings from '../../../components/TierTwoFactFindings.vue';
+import TierThreePregameHygiene from '../../../components/TierThreePregameHygiene.vue';
 import { tierOneMonitorBody } from '../../../admin/tier-one-monitor';
 import { DialogRoot, DialogPortal, DialogOverlay, DialogContent, DialogTitle, DialogDescription } from 'reka-ui';
 
@@ -204,8 +205,44 @@ const healthLayers = computed(() => layerDefinitions.map(layer => {
         workers: (activity.workers ?? []).filter(worker => layer.key !== 'sources'
             || ['ImportBoxscoreNhlJob', 'ImportPbpNhlJob', 'ImportShiftsNhlJob'].includes(worker.job))
             .map(worker => available ? worker : { ...worker, state: 'unknown' }) } };
-}));
+}).filter(layer => ['sources', 'facts'].includes(layer.key)).concat([{
+    key: 'hygiene', name: 'Tier 3 – Pregame Hygiene',
+    description: 'Historical inputs, calculated values and saved pregame metrics · newest completed games first.',
+    data: dataHealth.value.hygiene ?? {}, activity: { workers: [], available: true }, summary: tierSummary('hygiene'),
+}]));
+const hygieneConfirmation = ref(null);
+function hygieneLimits(overrides = {}) {
+    return Object.fromEntries(['players', 'teams', 'goalies', 'league', 'rankings', 'travel'].map(key => [key,
+        overrides[key] ?? goalAreas.value.find(area => area.key === key)?.worker_limit ?? 0]));
+}
+function allocateHygiene({ area, limit }) {
+    mutate('put', pregame.value.goals_url, { areas: hygieneLimits({ [area]: limit }), hygiene: true, hygiene_start: limit > 0 });
+}
+function playHygiene() {
+    mutate('put', pregame.value.goals_url, { areas: hygieneLimits({ players: 6, teams: 1, goalies: 2, league: 1, rankings: 1, travel: 1 }), hygiene: true, hygiene_start: true });
+}
+function pauseHygiene() {
+    mutate('put', pregame.value.goals_url, { areas: Object.fromEntries(Object.keys(hygieneLimits()).map(key => [key, 0])), hygiene: true });
+}
+function repairHygiene(sample) {
+    if (hygieneConfirmation.value !== sample.game_id) { hygieneConfirmation.value = sample.game_id; return; }
+    mutate('post', pregame.value.repair_url, { hygiene_game_id: sample.game_id,
+        hygiene_checked_at: dataHealth.value.hygiene?.checked_at ?? pregame.value.health_snapshot?.checked_at }, () => { hygieneConfirmation.value = null; });
+}
+function inspectHygiene(key) {
+    const area = goalAreas.value.find(row => row.key === key);
+    if (area) investigateArea(area);
+}
 function tierSummary(key) {
+    if (key === 'hygiene') {
+        const health = dataHealth.value.hygiene ?? {};
+        return { complete: health.complete_pct ?? null, confirmed: health.confirmed_pct ?? null, errors: health.error_pct ?? null,
+            status: !activityUnavailable.value && lastActivity.value?.source_id === pregame.value?.source?.id
+                && goalAreas.value.some(area => area.workers?.length) ? 'Checking'
+                : health.assessment_complete === false ? 'Assessing' : health.fail > 0 ? 'Needs attention'
+                : !health.version ? 'Not assessed' : health.population_unknown_games > 0 ? 'Unverified population'
+                    : health.unknown > 0 ? 'Unconfirmed' : 'Complete' };
+    }
     const dataset = key === 'sources' ? tierOne.value : key === 'facts' ? tierTwo.value : null;
     if (dataset === null) {
         const data = dataHealth.value.layers?.[key] ?? {};
@@ -239,6 +276,7 @@ const selectedHealthLayer = computed(() => dataHealth.value.layers?.[healthLayer
 const selectedHealthLayerName = computed(() => layerDefinitions.find(layer => layer.key === healthLayer.value)?.name ?? 'Stored pregame data');
 const hasHealthGaps = computed(() => healthLayers.value.some(layer => layer.key === 'sources' ? tierOneNeedsAttention.value
     : layer.key === 'facts' ? factRows.value.some(row => row.confirmed_pct !== 100 || row.coverage_pct !== 100)
+    : layer.key === 'hygiene' ? !layer.data.version || layer.data.fail > 0 || layer.data.unknown > 0 || layer.data.population_unknown_games > 0
     : Number(layer.data.partial_games ?? 0) + Number(layer.data.missing_games ?? 0) + Number(layer.data.unknown_games ?? 0) > 0));
 const hasDataGaps = computed(() => Number(dataCompleteness.value.partial_games ?? 0) + Number(dataCompleteness.value.missing_games ?? 0) > 0);
 const completenessFilter = ref('all');
@@ -455,7 +493,7 @@ const sharedRunningWorkers = computed(() => {
     if (activityUnavailable.value || sources.some(source => !source.available)) return null;
     return new Set(sources.flatMap(source => source.workers.filter(worker => worker.state === 'running').map(worker => `${worker.server}:${worker.pid}`))).size;
 });
-function openHealthFindings() { const first = hasDataGaps.value ? 'stored' : healthLayers.value.find(layer => layer.key === 'sources' ? tierOneNeedsAttention.value : layer.key === 'facts' ? factRows.value.some(row => row.confirmed_pct !== 100 || row.coverage_pct !== 100) : Number(layer.data.partial_games ?? 0) + Number(layer.data.missing_games ?? 0) + Number(layer.data.unknown_games ?? 0) > 0)?.key ?? 'stored'; if (first === 'sources') openTierOne(); else if (first === 'facts') openTierTwo(); else openDataIssues('all', first); }
+function openHealthFindings() { const first = hasDataGaps.value ? 'stored' : healthLayers.value.find(layer => layer.key === 'sources' ? tierOneNeedsAttention.value : layer.key === 'facts' ? factRows.value.some(row => row.confirmed_pct !== 100 || row.coverage_pct !== 100) : layer.data.fail > 0 || layer.data.unknown > 0)?.key ?? 'stored'; if (first === 'sources') openTierOne(); else if (first === 'facts') openTierTwo(); else openDataIssues('all', first === 'hygiene' ? 'calculated' : first); }
 function openTierOne(source = '') { openPanel('tier-one'); tierOneSource.value = source; }
 function openDataIssues(status = 'all', layer = 'stored') { openPanel('repair'); completenessFilter.value = status; healthLayer.value = layer; }
 function repairSample(sample, sourceId) {
@@ -684,8 +722,8 @@ const panelTitle = computed(() => ({ create: 'Create Model', actions: panelModel
                         </div>
                         <p v-if="dataCompleteness.eligible_games != null" class="mt-2 text-[9px] text-slate-500">Stored coverage checks snapshots and required rows. Historical input gaps and unavailable calculated values are reported separately below.</p>
                         <section aria-label="Pregame health layers" class="mt-3 grid gap-3 sm:grid-cols-2 xl:grid-cols-3">
-                            <article v-for="layer in healthLayers" :key="layer.key" :data-health-layer="layer.key" class="min-w-0"
-                                :class="['sources', 'facts'].includes(layer.key) ? 'rounded-none border border-cyan-300/15 bg-gradient-to-br from-[#081b2a] to-[#020b14] px-0 py-3 sm:rounded-xl sm:p-3' : 'rounded border border-[#294052] bg-[#0b1823] p-3'">
+                            <article v-for="layer in healthLayers" :key="layer.key" :data-health-layer="layer.key"
+                                class="min-w-0 rounded-none border border-cyan-300/15 bg-gradient-to-br from-[#081b2a] to-[#020b14] px-0 py-3 sm:rounded-xl sm:p-3">
                                 <button type="button" :aria-label="`${tierIsOpen(layer.key) ? 'Collapse' : 'Expand'} ${layer.name}`" :aria-expanded="tierIsOpen(layer.key)" :aria-controls="`pregame-tier-${layer.key}`"
                                     class="block w-full rounded px-2 text-left focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-cyan-300 sm:hidden" @click="expandedTiers[layer.key] = !expandedTiers[layer.key]">
                                     <span class="flex items-center gap-2"><span class="min-w-0 flex-1 text-[11px] font-semibold">{{ layer.name }}</span><span data-tier-status class="text-[9px] text-slate-400">{{ layer.summary.status }}</span><svg aria-hidden="true" viewBox="0 0 20 20" fill="none" stroke="currentColor" class="size-3 shrink-0 transition-transform duration-300 ease-out motion-reduce:transition-none" :class="tierIsOpen(layer.key) ? 'rotate-180' : ''"><path d="m4 7 6 6 6-6" /></svg></span>
@@ -720,15 +758,21 @@ const panelTitle = computed(() => ({ create: 'Create Model', actions: panelModel
                                     <p v-if="tierTwo.message" class="mt-2 text-[10px] text-amber-200">{{ tierTwo.message }}</p>
                                     <p class="mt-2 text-[9px] text-sky-100/50">Complete means required derived rows exist. Confirmed means checked against stored source evidence. Missing prerequisites remain unconfirmed.</p>
                                 </template>
+                                <template v-else-if="layer.key === 'hygiene'">
+                                    <TierThreePregameHygiene :health="dataHealth.hygiene ?? {}" :goals="pregame.workstream_goals ?? {}" :busy="busy || !pilot"
+                                        :activity-available="!activityUnavailable && lastActivity?.source_id === pilot?.id && managedGoals"
+                                        :checked-at="pregame.health_snapshot?.checked_at" :pilot-id="pilot?.id" :confirmation="hygieneConfirmation"
+                                        @allocate="allocateHygiene" @play="playHygiene" @pause="pauseHygiene" @inspect="inspectHygiene" @repair="repairHygiene"
+                                        @facts="openTierTwo('game_summaries')"
+                                        @refresh="mutate('post', pregame.health_snapshot.refresh_url)" />
+                                </template>
                                 <template v-else>
                                 <strong class="mt-2 block text-base">{{ layer.data.complete_pct == null ? 'Not assessed' : `${number(layer.data.complete_pct)}%` }}</strong><p class="text-[9px] text-slate-400">{{ layer.data.eligible_games == null ? 'Awaiting layer assessment' : `${number(layer.data.complete_games)} / ${number(layer.data.eligible_games)} completed games complete` }}</p>
                                 <div class="mt-2 flex flex-wrap gap-x-3 gap-y-1 text-[9px]"><button v-for="[status, title] in [['partial','partial'],['missing','missing'],['unknown','unknown']]" :key="status" type="button" :disabled="!layer.data[`${status}_games`]" :aria-label="`View ${layer.name} ${status} games`" class="rounded text-sky-300 underline decoration-dotted underline-offset-2 disabled:text-slate-500 disabled:no-underline" @click="openDataIssues(status, layer.key)">{{ number(layer.data[`${status}_games`]) }} {{ title }}</button></div>
                                 <dl class="mt-2 space-y-1 text-[9px]"><div class="flex justify-between gap-2"><dt class="text-slate-400">Latest evidence</dt><dd>{{ layer.data.latest_context_date ? shortDate(layer.data.latest_context_date) : 'Unknown' }}</dd></div><div class="flex justify-between gap-2"><dt class="text-slate-400">Complete through</dt><dd>{{ layer.data.complete_through ? shortDate(layer.data.complete_through) : 'No verified range' }}</dd></div></dl>
                                 <div class="mt-2 flex flex-wrap gap-2 text-[9px]"><button v-for="status in ['missing','partial','unknown']" :key="status" type="button" :disabled="!layer.data[`${status}_days`]" :aria-label="`View ${layer.name} days with ${status} games`" class="text-sky-300 disabled:text-slate-500" @click="openDataIssues(status, layer.key)">{{ number(layer.data[`${status}_days`]) }} {{ status }} days</button></div>
                                 </template>
-                                <p v-if="!['sources', 'facts'].includes(layer.key)" class="mt-2 text-[9px] text-slate-400">{{ !activityUnavailable && layer.activity.available ? `${layer.activity.workers.filter(worker => worker.state === 'running').length} workers observed` : 'Worker activity unavailable' }}<span v-if="layer.activity.shared"> · shared jobs</span></p>
-                                <div v-if="!['sources', 'facts'].includes(layer.key)" class="mt-1 h-20 overflow-y-auto text-[9px] text-slate-400"><p v-for="worker in layer.activity.workers" :key="`${worker.server}:${worker.pid}:${worker.job_id}`" class="mt-1">{{ worker.task }} · {{ worker.game_date ?? 'Coordination' }} · {{ worker.server }} / {{ worker.pid }} · {{ label(worker.state) }}<span v-if="worker.work_progress" class="block">{{ worker.work_progress.label }}</span></p><p v-if="!layer.activity.workers.length">{{ layer.activity.available ? 'No executing jobs observed.' : 'Execution status is unknown.' }}</p></div>
-                                <button type="button" :aria-label="`Inspect ${layer.name} health`" :disabled="['sources', 'facts'].includes(layer.key) && !tierOneSeasons.length" class="mt-2 rounded text-[10px] text-sky-300 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-sky-300 disabled:opacity-50" @click="layer.key === 'sources' ? openTierOne() : layer.key === 'facts' ? openTierTwo() : openDataIssues('all', layer.key)">Inspect {{ layer.name }}</button>
+                                <button type="button" :aria-label="`Inspect ${layer.name} health`" :disabled="['sources', 'facts'].includes(layer.key) && !tierOneSeasons.length" class="mt-2 rounded text-[10px] text-sky-300 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-sky-300 disabled:opacity-50" @click="layer.key === 'sources' ? openTierOne() : layer.key === 'facts' ? openTierTwo() : openDataIssues('all', layer.key === 'hygiene' ? 'calculated' : layer.key)">Inspect {{ layer.name }}</button>
                                 </div></div>
                             </article>
                         </section>

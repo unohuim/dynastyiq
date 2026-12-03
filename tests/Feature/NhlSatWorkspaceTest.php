@@ -1198,6 +1198,48 @@ it('requires every canonical metric key even when another unknown key preserves 
     expect($response->json('props.pregame.data_health.completeness.reasons.metric_rows.samples.0.details.0.missing_metrics'))->toContain('ipp');
 });
 
+it('publishes prepared hygiene metric families with windows and strengths', function (): void {
+    ($this->completeDataGame)();
+    $response = ($this->read)()->assertOk()->assertJsonPath('props.pregame.data_health.hygiene.version', 1)
+        ->assertJsonPath('props.pregame.data_health.hygiene.assessment_complete', true)
+        ->assertJsonCount(6, 'props.pregame.data_health.hygiene.areas');
+    $players = collect($response->json('props.pregame.data_health.hygiene.areas'))->firstWhere('key', 'players');
+    $cells = collect($players['families'])->flatMap(fn ($family) => $family['cells']);
+    expect($cells->contains(fn ($cell): bool => $cell['window'] === 'l20' && $cell['strength'] === 'PP'))->toBeTrue();
+});
+
+it('detects incorrect stored pregame rate arithmetic without rewriting the value', function (): void {
+    ($this->completeDataGame)();
+    foreach (['games' => 1, 'toi_seconds' => 3600, 'sat' => 10, 'sat_per_60' => 99] as $key => $value) {
+        DB::table('nhl_player_game_pregame_context_metrics')->where('window_key', 'l5')->where('strength', 'EV')
+            ->where('metric_key', $key)->update(['value' => $value]);
+    }
+    $response = ($this->read)()->assertOk();
+    $area = collect($response->json('props.pregame.data_health.hygiene.areas'))->firstWhere('key', 'players');
+    $family = collect($area['families'])->firstWhere('key', 'attempts');
+    expect(collect($family['cells'])->first(fn ($cell): bool => $cell['window'] === 'l5' && $cell['strength'] === 'EV')['fail'])->toBeGreaterThan(0);
+    expect(DB::table('nhl_player_game_pregame_context_metrics')->where('window_key', 'l5')->where('strength', 'EV')
+        ->where('metric_key', 'sat_per_60')->value('value'))->toEqual(99);
+});
+
+it('serves a newer partial hygiene assessment without replacing the saved headline', function (): void {
+    ($this->completeDataGame)(); ($this->publishHealth)();
+    $workspace = app(NhlSatPregameWorkspace::class);
+    $workspace->healthCache()->put($workspace->healthKey($this->pilot).':hygiene', ['version' => 1,
+        'checked_at' => '2026-11-26T16:00:01+00:00', 'assessment_complete' => false,
+        'assessed_games' => 10, 'eligible_games' => 100, 'complete_pct' => null, 'repairs' => []]);
+    $this->actingAs($this->admin)->getJson('/admin/nhl-sat-models/pregame/health')->assertOk()
+        ->assertJsonPath('data_health.hygiene.assessed_games', 10)->assertJsonPath('data_health.hygiene.complete_pct', null)
+        ->assertJsonPath('data_health.completeness.complete_pct', 100);
+});
+
+it('reuses prepared source evidence rather than raw integrity audits in hygiene mode', function (): void {
+    ($this->completeDataGame)();
+    $this->pilot->update(['run_config' => ['pregame_hygiene' => ['enabled' => true, 'version' => 1]]]);
+    $this->mock(\App\Services\NhlPregameSourceRepairs::class)->makePartial()->shouldNotReceive('auditGames');
+    ($this->read)()->assertOk()->assertJsonPath('props.pregame.data_health.hygiene.assessment_complete', true);
+});
+
 it('requires every window and strength rather than one metric row per snapshot', function (string $window, string $strength): void {
     ($this->completeDataGame)();
     DB::table('nhl_player_game_pregame_context_metrics')->where('window_key', $window)->where('strength', $strength)->delete();

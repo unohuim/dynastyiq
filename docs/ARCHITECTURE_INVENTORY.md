@@ -1,5 +1,14 @@
 # Architecture Inventory
 
+## Pregame Hygiene
+
+Canonical authority: `docs/architecture/stats/NhlPregameHygiene.yaml`.
+Tier 3 unites prepared metric/window/strength health and explicit Sep2026 goal
+controls using existing context, goal and task storage. It exposes bounded error
+examples, unsupported dimensions, newest-first admission and protected retries.
+Shared health reads remain prepared-only; production prediction sources retain
+their ownership. Existing input/calculated/stored diagnostic keys remain compatible.
+
 Tier 2 Summarized Facts is a separate global health/maintenance layer for shot
 facts, individual game summaries, strength/on-ice summaries and unit/event graphs.
 Read-only audits use one game per games-processing delivery, prepared shared-cache

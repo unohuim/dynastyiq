@@ -48,15 +48,22 @@ class NhlPregameWorkstreams
     }
 
     /** Start missing-context maintenance without touching valid games or active legacy runs. */
-    public function repair(NhlModelRun $model, ?int $userId = null, array $gameIds = [], ?int $replacesRunId = null, ?int $expectedRunId = null): NhlPregameContextRun
-    {
+    public function repair(
+        NhlModelRun $model,
+        ?int $userId = null,
+        array $gameIds = [],
+        ?int $replacesRunId = null,
+        ?int $expectedRunId = null,
+        bool $hygiene = false,
+    ): NhlPregameContextRun {
         $this->enrol($model);
         $goals = DB::table(self::GOALS)->where('model_run_id', $model->id)->get();
         $dirty = $goals->whereNotNull('dirty_from')->min('dirty_from');
         $run = app(NhlPregameContextOrchestrator::class)->queueModelRepair($model, $userId, [
             'workstream_pipeline' => true, 'source_dirty_from' => $dirty,
-            'repair_sources' => $userId !== null,
-            'source_audit_version' => $userId !== null ? NhlPregameSourceRepairs::AUDIT_VERSION : null,
+            ...($hygiene ? ['hygiene_pipeline' => true] : []),
+            'repair_sources' => $userId !== null && ! $hygiene,
+            'source_audit_version' => $userId !== null && ! $hygiene ? NhlPregameSourceRepairs::AUDIT_VERSION : null,
             ...($replacesRunId === null ? [] : ['replaces_run_id' => $replacesRunId]),
             ...($expectedRunId === null ? [] : ['diagnosis_run_id' => $expectedRunId]),
             ...($gameIds === [] ? [] : ['game_ids' => $gameIds]),
@@ -119,6 +126,97 @@ class NhlPregameWorkstreams
             }
         });
         CoordinateNhlPregameWorkstreamsJob::dispatch((int) $model->id);
+    }
+
+    /** Opt the existing pilot goals into persistent, newest-first metric maintenance. */
+    public function configureHygiene(NhlModelRun $model, array $limits, bool $start = false): void
+    {
+        $this->allocate($model, $limits);
+        $latest = NhlPregameContextRun::latestForModel((int) $model->id);
+        DB::transaction(function () use ($model, $latest, $limits, $start): void {
+            $locked = NhlModelRun::whereKey($model->id)->lockForUpdate()->firstOrFail();
+            $config = $locked->run_config ?? [];
+            $config['pregame_hygiene'] = ['enabled' => true, 'version' => NhlPregameHygiene::VERSION];
+            if ($start && array_sum($limits) > 0 && $latest?->status === 'stopped') {
+                $config['pregame_hygiene']['restart_after_run_id'] = (int) $latest->id;
+                $config['pregame_hygiene']['restart_after_run_updated_at'] = $latest->updated_at?->format('Y-m-d H:i:s.u');
+            }
+            // Operational allocation is not a new statistical model revision.
+            $locked->timestamps = false;
+            $locked->update(['run_config' => $config]);
+        });
+        if (array_sum($limits) > 0) {
+            app(NhlSatPregameWorkspace::class)->queueHealthRefresh($model);
+        }
+        if ($start && array_sum($limits) > 0 && $latest !== null && data_get($latest->options, 'workstream_pipeline')
+            && in_array($latest->status, ['paused', 'pausing'], true)) {
+            $this->resume($latest);
+        } elseif ($start && $latest?->status === 'stopped') {
+            $this->maintainHygiene($model);
+        }
+    }
+
+    /** Select bounded repair candidates from prepared evidence, retaining legacy work and source ownership. */
+    private function maintainHygiene(NhlModelRun $model): void
+    {
+        $allGoals = DB::table(self::GOALS)->where('model_run_id', $model->id)->get();
+        $goals = $allGoals->where('worker_limit', '>', 0);
+        if ($goals->isEmpty()) {
+            return;
+        }
+        $workspace = app(NhlSatPregameWorkspace::class);
+        $cache = $workspace->healthCache();
+        $saved = $cache->get($workspace->healthKey($model), []);
+        $workspace->queueHealthRefresh($model);
+        $partial = $cache->get($workspace->healthKey($model).':hygiene');
+        $evidence = is_array($partial) && ($partial['checked_at'] ?? '') > ($saved['counts_checked_at'] ?? '')
+            ? $partial : data_get($saved, 'data_health.hygiene');
+        if (! is_array($evidence) || ($evidence['version'] ?? null) !== NhlPregameHygiene::VERSION) {
+            return;
+        }
+        $enabled = $goals->pluck('area')->all();
+        $generation = sha1(json_encode($allGoals->sortBy('area')->pluck('generation', 'area')->all(), JSON_THROW_ON_ERROR));
+        $selected = [];
+        $attempts = [];
+        $hasCandidates = false;
+        foreach (collect($evidence['repairs'] ?? [])->sortByDesc(fn ($candidate): string => $candidate['date'].'|'.$candidate['game_id']) as $candidate) {
+            if ((int) $candidate['source_model_id'] !== (int) $model->id || array_intersect($enabled, array_keys($candidate['areas'])) === []) {
+                continue;
+            }
+            $hasCandidates = true;
+            $key = 'pregame-hygiene-attempt:'.$model->id.':'.$candidate['game_id'].':'.$generation;
+            $prior = $cache->get($key, []);
+            if (($prior['attempts'] ?? 0) >= 3 || ($prior['queued_at'] ?? '') > now()->subMinutes(15)->toIso8601String()) {
+                continue;
+            }
+            $selected[] = (int) $candidate['game_id'];
+            $attempts[$key] = (int) ($prior['attempts'] ?? 0) + 1;
+            if (count($selected) === 10) {
+                break;
+            }
+        }
+        if ($selected === []) {
+            $key = 'pregame-hygiene-dirty:'.$model->id.':'.$generation;
+            $prior = $cache->get($key, []);
+            if (! $hasCandidates && $goals->contains(fn ($goal): bool => $goal->dirty_from !== null)
+                && ($prior['attempts'] ?? 0) < 3 && ($prior['queued_at'] ?? '') <= now()->subMinutes(15)->toIso8601String()) {
+                $this->repair($model, hygiene: true);
+                $cache->put($key, ['attempts' => (int) ($prior['attempts'] ?? 0) + 1,
+                    'queued_at' => now()->toIso8601String()], now()->addDays(30));
+            }
+            return;
+        }
+        $this->repair($model, gameIds: $selected, hygiene: true);
+        foreach ($attempts as $key => $attempt) {
+            $cache->put($key, ['attempts' => $attempt, 'queued_at' => now()->toIso8601String()], now()->addDays(30));
+        }
+    }
+
+    /** A later Stop/update revokes the earlier explicit restart permission. */
+    private function hygieneRestartAuthorized(NhlModelRun $model, NhlPregameContextRun $run): bool
+    {
+        return (int) data_get($model->run_config, 'pregame_hygiene.restart_after_run_id') === (int) $run->id
+            && data_get($model->run_config, 'pregame_hygiene.restart_after_run_updated_at') === $run->updated_at?->format('Y-m-d H:i:s.u');
     }
 
     /** Materialize small independently owned tasks after existing source preflight. */
@@ -224,6 +322,11 @@ class NhlPregameWorkstreams
                 if ($run !== null && in_array($run->status, ['queued', 'running', 'pausing', 'paused'], true)) {
                     return;
                 }
+                if (($run?->status !== 'stopped' || $this->hygieneRestartAuthorized($pilot, $run))
+                    && data_get($pilot->run_config, 'pregame_hygiene.enabled')) {
+                    $this->maintainHygiene($pilot);
+                    return;
+                }
                 if ($run?->status !== 'stopped' && DB::table(self::GOALS)->where('model_run_id', $modelId)
                     ->where(fn ($goal) => $goal->whereNotNull('dirty_from')->orWhereNull('run_id'))->exists()) {
                     $this->repair($pilot);
@@ -234,6 +337,10 @@ class NhlPregameWorkstreams
                 return;
             }
             if ($run->status === 'stopped') {
+                if ($this->hygieneRestartAuthorized($pilot, $run)) {
+                    $this->maintainHygiene($pilot);
+                    return;
+                }
                 $this->stop($run);
                 $this->refreshGoals($run);
                 return;
@@ -269,7 +376,8 @@ class NhlPregameWorkstreams
                 $this->blockDependents($run);
                 if ($run->status === 'running') {
                     foreach (DB::table(self::GOALS)->where('model_run_id', $modelId)->orderBy('id')->get() as $goal) {
-                        $deliveries = DB::transaction(function () use ($goal, $run): array {
+                        $newestFirst = data_get($run->options, 'hygiene_pipeline') || data_get($pilot->run_config, 'pregame_hygiene.enabled');
+                        $deliveries = DB::transaction(function () use ($goal, $run, $newestFirst): array {
                             if (! NhlPregameContextRun::whereKey($run->id)->where('status', 'running')->exists()) {
                                 return [];
                             }
@@ -278,7 +386,12 @@ class NhlPregameWorkstreams
                                 ->whereIn('state', ['claimed', 'working'])->count();
                             $slots = max(0, (int) $current->worker_limit - $active);
                             $deliveries = [];
-                            foreach ($this->ready($run, $goal)->orderBy('t.id')->limit($slots)->lockForUpdate()->get('t.*') as $task) {
+                            $ready = $this->ready($run, $goal);
+                            if ($newestFirst) {
+                                $ready->orderByDesc(DB::table('nhl_pregame_context_run_days as priority_day')
+                                    ->whereColumn('priority_day.id', 't.run_day_id')->select('priority_day.game_date'));
+                            }
+                            foreach ($ready->orderBy('t.id')->limit($slots)->lockForUpdate()->get('t.*') as $task) {
                                 $token = (string) Str::uuid();
                                 DB::table(self::TASKS)->where('id', $task->id)->update(['state' => 'claimed', 'claim_token' => $token,
                                     'lease_expires_at' => now()->addMinutes(30), 'attempts' => DB::raw('attempts + 1'), 'updated_at' => now()]);
@@ -296,8 +409,12 @@ class NhlPregameWorkstreams
             $this->refreshGoals($run->fresh());
             $changed = DB::table(self::GOALS)->where('model_run_id', $modelId)->whereNotNull('dirty_from')->where('worker_limit', '>', 0)->get()
                 ->contains(fn ($goal): bool => (int) $goal->generation !== (int) data_get($run->options, 'goal_generations.'.$goal->area, -1));
-            if (in_array($run->fresh()->status, ['completed', 'failed'], true) && $changed) {
-                $this->repair($pilot);
+            if (in_array($run->fresh()->status, ['completed', 'failed'], true)) {
+                if (data_get($pilot->run_config, 'pregame_hygiene.enabled')) {
+                    $this->maintainHygiene($pilot);
+                } elseif ($changed) {
+                    $this->repair($pilot);
+                }
             }
         } finally {
             $lock->release();
@@ -747,7 +864,7 @@ class NhlPregameWorkstreams
                 'workers' => $workers->all(), 'checked_at' => $goal?->checked_at,
                 'blockers' => $blockers->take(50)->all(), 'blockers_truncated' => $blockers->count() > 50];
         }
-        return ['available' => true, 'areas' => $areas, 'legacy_active' => $latest !== null
+        return ['available' => true, 'areas' => $areas, 'hygiene_enabled' => (bool) data_get($model->run_config, 'pregame_hygiene.enabled'), 'legacy_active' => $latest !== null
             && ! data_get($latest->options, 'workstream_pipeline') && in_array($latest->status, ['queued', 'running', 'pausing', 'paused'], true)];
     }
 }

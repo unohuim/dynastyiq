@@ -57,6 +57,12 @@ afterEach(() => {
 });
 
 describe('Tier 1 source accordion', () => {
+    it('labels reusable hygiene counters as checks while preserving the shared header', async () => {
+        await mount({ countLabel: 'Value checks', countUnit: 'checks' });
+        const header = root.querySelector('header');
+        expect(header.textContent).toContain('Value checks');
+        expect(header.querySelector('[data-metric="errors"]').getAttribute('aria-label')).toContain('20 checks');
+    });
     it('starts collapsed', async () => {
         const { expand } = await mount();
         expect(expand.getAttribute('aria-expanded')).toBe('false');
