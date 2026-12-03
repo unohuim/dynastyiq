@@ -74,6 +74,9 @@ Keep collapsed cards roughly 65–75px high with compact type, icons, controls,
 metric strips and gaps so all six items can be scanned together. Mobile panel
 and item horizontal padding is zero, including expanded metadata and season lists;
 remove mobile item side borders and rounding so each item fills its container.
+Mobile overview, metric strips and expanded panels also have square corners.
+Mobile season lists have no vertical gaps or enclosing border; each square season
+row has only a bottom border, preventing doubled borders between adjacent seasons.
 Preserve vertical padding and desktop borders/spacing. On explicit mobile expansion,
 scroll the source header to the viewport top after disclosure motion completes;
 on collapse restore the pre-expansion scroll position after closing. Respect
