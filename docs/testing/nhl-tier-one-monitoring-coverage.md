@@ -16,6 +16,7 @@
 - `resources/js/components/TierOneMonitorControl.test.js`
 - `resources/js/components/TierOneSourceAccordion.vue`
 - `resources/js/components/TierOneSourceAccordion.test.js`
+- `resources/js/components/TierOneSourceIcon.vue`
 - `resources/js/pages/Admin/SourceHealth.vue`
 - `resources/js/pages/Admin/SatModels/Index.vue`
 - `tests/Feature/NhlTierOneMonitoringTest.php`
@@ -92,8 +93,8 @@ The existing authorization and lifecycle middleware are retained.
 | File | Explicit `it(...)` declarations |
 | --- | ---: |
 | `tests/Feature/NhlTierOneMonitoringTest.php` | 54 |
-| `resources/js/components/TierOneMonitorControl.test.js` | 30 |
-| `resources/js/components/TierOneSourceAccordion.test.js` | 28 |
+| `resources/js/components/TierOneMonitorControl.test.js` | 35 |
+| `resources/js/components/TierOneSourceAccordion.test.js` | 34 |
 
 ## Accordion follow-up
 
@@ -106,9 +107,9 @@ file, and the canonical enum/UI/architecture documents plus this report.
 
 | Requirement | Authored coverage |
 | --- | --- |
-| Collapsed initially; all requested header elements remain visible | COVERED: accordion defaults, header name/status, scan bar, two percentages and exactly one pair of source controls |
+| Collapsed initially; all requested header elements remain visible | COVERED: accordion defaults, header name/status, health bar, two percentages, total games and exactly one pair of source controls |
 | Expand/collapse without remounting or losing state during refresh | COVERED: disclosure, retained nodes, open/closed reactive refresh tests |
-| Season-by-season health and execution | COVERED: chronology, labels, per-season percentages/status/progress/worker and backend `by_season` cases |
+| Season-by-season health | COVERED: chronology, labels, game counts, per-season percentages and absence of worker counters; backend `by_season` cases retain the prepared metadata contract |
 | No season-level controls | COVERED: season articles contain no buttons, inputs or selects |
 | Confirmation separate from completeness | COVERED: real PBP records with and without accepted verification; 50% confirmed vs 100% complete; full-population and per-season denominator tests |
 | Unknown separate from known zero | COVERED: empty/unassessed backend cases and null/zero UI percentages |
@@ -118,7 +119,7 @@ file, and the canonical enum/UI/architecture documents plus this report.
 ### Requirements checklist
 
 1. SATISFIED in authored code: independent source accordions start collapsed.
-2. SATISFIED in authored code: headers show name, status, scan bar, source Play/Pause, quality-confirmed and record-complete percentages.
+2. SATISFIED in authored code: headers show name, status, source Play/Pause, quality-confirmed and record-complete percentages, health bar and game count.
 3. SATISFIED in authored code: expanded season rows show their own details and no controls.
 4. SATISFIED in authored code: both percentages use the full respective population, with missing verification and unassessed data preserved.
 5. SATISFIED in authored code: existing source-wide control scope, checking jobs and read authorization remain in place.
@@ -130,6 +131,36 @@ there is no new endpoint, permission or tenant boundary. The component coverage
 now additionally verifies disclosure ARIA, independent button behavior, read-only
 season rows, reduced motion and retained DOM. Counts above refer to explicit
 authored cases, not executed tests.
+
+## Reference-design follow-up
+
+The approved visual references are retained at:
+
+- `docs/designs/tier-one-command-cards-mobile-reference.png` — source list.
+- `docs/designs/tier-one-source-status-reference.png` — expanded source details.
+
+This presentation-only follow-up changes the two source UI components, adds a
+decorative source icon component, adapts the SAT Models health-grid placement,
+updates the two Vue suites and promotes the visual authority into UI and
+architecture docs. No backend calculations, monitoring controls, queue routing,
+API requests or migrations change.
+
+| Requirement | Authored coverage |
+| --- | --- |
+| Command card uses live name/status and one Play/Pause pair | COVERED: existing disclosure/control cases and command-mode admission/event cases |
+| Metric strip uses actual confirmed, complete and game-count values | COVERED: dedicated data metric assertions, zero/null cases and total-game check |
+| Health bar represents record coverage and confirmed subset | COVERED: record-completeness ARIA value and distinct cyan/lime bar widths, independently of monitor progress |
+| Expanded ring represents the complete percentage | COVERED: accessible ring label and ring offset at known completeness |
+| Expanded metadata retains game and date context | COVERED: metadata group and actual complete/total values |
+| Season rows prioritize the two health values | COVERED: season values/counts, no buttons or worker counters, retained sorted rows |
+| Controls-only styling preserves existing behavior | COVERED: no duplicate status/scan bar, unchanged disabled states and action events |
+| Quiet updates retain disclosure state and reserved feedback | COVERED: existing reactive-state/disclosure cases and reserved source feedback area |
+
+Numbered requirements above remain satisfied in authored code with the health
+bar replacing operational scan progress in this display. Authorization/scope
+matrix is unchanged because no endpoints or permission boundaries change. Vue
+coverage verifies the exposed DOM/payload contracts; no visual browser comparison,
+test execution or build was run. No new migration is required for this follow-up.
 
 ## Human-run checks
 

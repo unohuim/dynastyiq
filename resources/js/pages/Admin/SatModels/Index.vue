@@ -4,6 +4,7 @@ import { Head, Link, router } from '@inertiajs/vue3';
 import axios from 'axios';
 import SourceHealth from '../SourceHealth.vue';
 import TierOneSourceAccordion from '../../../components/TierOneSourceAccordion.vue';
+import TierOneSourceIcon from '../../../components/TierOneSourceIcon.vue';
 import { tierOneMonitorBody } from '../../../admin/tier-one-monitor';
 import { DialogRoot, DialogPortal, DialogOverlay, DialogContent, DialogTitle, DialogDescription } from 'reka-ui';
 
@@ -80,6 +81,8 @@ const healthLayer = ref('stored');
 const tierOneSource = ref('');
 const tierOneBusy = reactive({});
 const tierOne = computed(() => pregame.value?.tier_one ?? {});
+const tierOneLastChecked = computed(() => tierOne.value.latest_assessed_at ? new Date(tierOne.value.latest_assessed_at)
+    .toLocaleString(undefined, { month: 'short', day: 'numeric', hour: 'numeric', minute: '2-digit' }) : 'Not checked');
 const tierOneNames = { schedule: 'Schedule & results', pbp: 'Play-by-play', boxscore: 'Official boxscores', shifts: 'Player shifts', players: 'Player identities', arenas: 'Arena references' };
 const tierOneRows = computed(() => Object.entries(tierOneNames).map(([key, name]) => ({ key, name, ...(tierOne.value.sources?.[key] ?? {}) })));
 async function toggleTierOne(row, enabled) {
@@ -563,20 +566,23 @@ const panelTitle = computed(() => ({ create: 'Create Model', actions: panelModel
                             <div><p class="text-[10px] text-slate-400">Latest results included</p><strong data-health-results class="mt-1 block text-xs">{{ healthDate(dataHealth.latest_results_included) }}</strong><p class="mt-1 text-[9px] text-slate-500">{{ dataHealth.latest_results_included ? 'Recorded historical result boundary' : 'The source records do not store this boundary' }}</p></div>
                         </div>
                         <p v-if="dataCompleteness.eligible_games != null" class="mt-2 text-[9px] text-slate-500">Stored coverage checks snapshots and required rows. Historical input gaps and unavailable calculated values are reported separately below.</p>
-                        <section aria-label="Pregame health layers" class="mt-3 grid gap-2 sm:grid-cols-2 xl:grid-cols-4">
-                            <article v-for="layer in healthLayers" :key="layer.key" :data-health-layer="layer.key" class="min-w-0 rounded border border-[#294052] bg-[#0b1823] p-3">
-                                <h3 class="text-xs font-semibold">{{ layer.name }}</h3><p class="mt-1 min-h-10 text-[9px] text-slate-400">{{ layer.description }}</p>
+                        <section aria-label="Pregame health layers" class="mt-3 grid gap-3 sm:grid-cols-2 xl:grid-cols-3">
+                            <article v-for="layer in healthLayers" :key="layer.key" :data-health-layer="layer.key" class="min-w-0"
+                                :class="layer.key === 'sources' ? 'rounded-2xl border border-cyan-300/15 bg-gradient-to-br from-[#081b2a] to-[#020b14] p-3 sm:col-span-2 sm:p-5 xl:col-span-3' : 'rounded border border-[#294052] bg-[#0b1823] p-3'">
+                                <h3 :class="layer.key === 'sources' ? 'text-lg font-semibold text-white sm:text-xl' : 'text-xs font-semibold'">{{ layer.name }}</h3><p class="mt-1" :class="layer.key === 'sources' ? 'text-xs leading-relaxed text-sky-100/70 sm:text-sm' : 'min-h-10 text-[9px] text-slate-400'">{{ layer.description }}</p>
                                 <template v-if="layer.key === 'sources'">
-                                    <strong class="mt-2 block text-base">{{ tierOne.coverage_pct == null ? 'Not assessed' : `${number(tierOne.coverage_pct)}% complete` }}</strong>
-                                    <p class="text-[9px] text-slate-400">{{ tierOne.total == null ? 'Shared game scope unavailable' : `${number(tierOne.assessed)} / ${number(tierOne.total)} games assessed` }}<span v-if="tierOne.unassessed"> · {{ number(tierOne.unassessed) }} unassessed</span></p>
-                                    <div class="mt-2 divide-y divide-[#294052]" aria-label="Tier 1 ingestion items">
+                                    <div data-tier-one-overview class="mt-4 grid grid-cols-2 divide-x divide-sky-200/25 rounded-2xl border border-sky-200/25 bg-gradient-to-br from-[#102432] to-[#030e18] py-3">
+                                        <div class="flex items-center gap-2 px-3 sm:gap-3 sm:px-4"><TierOneSourceIcon source="arenas" class="size-7 shrink-0 text-cyan-300 sm:size-8" /><div><strong class="block text-sm font-semibold text-white sm:text-lg">{{ number(tierOne.complete_games) }} / {{ number(tierOne.total) }}</strong><span class="text-[10px] text-sky-100/75 sm:text-xs">Games complete</span></div></div>
+                                        <div class="flex items-center gap-2 px-3 sm:gap-3 sm:px-4"><TierOneSourceIcon source="schedule" class="size-6 shrink-0 text-slate-100 sm:size-7" /><div><span class="block text-[10px] text-sky-100/75 sm:text-xs">Last checked</span><strong class="text-[11px] font-semibold text-white sm:text-sm">{{ tierOneLastChecked }}</strong></div></div>
+                                    </div>
+                                    <div class="mt-4 grid items-start gap-3 lg:grid-cols-2" aria-label="Tier 1 ingestion items">
                                         <TierOneSourceAccordion v-for="row in tierOneRows" :key="row.key" :source="row.key" :name="row.name"
                                             :health="row" :monitor="tierOne.monitors?.[row.key] ?? {}" :seasons="tierOne.seasons ?? []"
                                             :busy="Boolean(tierOneBusy[row.key]) || !tierOneSeasons.length"
                                             @toggle="toggleTierOne(row, $event)" @inspect="openTierOne(row.key)" />
                                     </div>
-                                    <p class="mt-2 text-[8px] text-slate-500">{{ tierOne.message ?? (tierOne.latest_assessed_at ? `Latest source check: ${time(tierOne.latest_assessed_at)}` : 'Tier 1 checks have not been published for this scope.') }}</p>
-                                    <p class="mt-1 text-[8px] text-slate-500">Confirmed means quality checks passed; complete means required source records are present. Both use all games in this panel. Unassessed games remain unknown.</p>
+                                    <p v-if="tierOne.message" class="mt-3 text-[10px] text-sky-100/60">{{ tierOne.message }}</p>
+                                    <p class="mt-3 text-[10px] text-sky-100/50">Confirmed means quality checks passed; complete means required source records are present. Both use all games in this panel. Unassessed games remain unknown.</p>
                                 </template>
                                 <template v-else>
                                 <strong class="mt-2 block text-base">{{ layer.data.complete_pct == null ? 'Not assessed' : `${number(layer.data.complete_pct)}%` }}</strong><p class="text-[9px] text-slate-400">{{ layer.data.eligible_games == null ? 'Awaiting layer assessment' : `${number(layer.data.complete_games)} / ${number(layer.data.eligible_games)} completed games complete` }}</p>

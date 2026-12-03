@@ -199,4 +199,35 @@ describe('independent source monitor controls', () => {
         expect(root.querySelector('.h-16')).toBeNull();
         expect(root.textContent).not.toContain('games checked');
     });
+
+    it('keeps only the two actions in controls-only mode', async () => {
+        const { play, pause } = await mount({ status: 'checking', enabled: true }, { controlsOnly: true });
+        expect(play).not.toBeNull();
+        expect(pause).not.toBeNull();
+        expect(root.textContent).not.toContain('Checking');
+    });
+
+    it('does not show a processing bar in controls-only mode', async () => {
+        await mount({ processed: 3, total: 10 }, { controlsOnly: true });
+        expect(root.querySelector('[role="progressbar"]')).toBeNull();
+    });
+
+    it('does not show worker activity in controls-only mode', async () => {
+        await mount({ status: 'checking', workers: 1, worker_host: 'fixture-host' }, { controlsOnly: true });
+        expect(root.querySelector('.h-16')).toBeNull();
+        expect(root.textContent).not.toContain('fixture-host');
+    });
+
+    it('uses the command-card button treatment without changing admission rules', async () => {
+        const { play, pause } = await mount({ enabled: true, all_enabled: true }, { command: true, controlsOnly: true });
+        expect(play.classList.contains('rounded-xl')).toBe(true);
+        expect(play.disabled).toBe(true);
+        expect(pause.disabled).toBe(false);
+    });
+
+    it('preserves action events in command-card mode', async () => {
+        const { play, events } = await mount({ enabled: false }, { command: true, controlsOnly: true });
+        play.click();
+        expect(events).toEqual([true]);
+    });
 });

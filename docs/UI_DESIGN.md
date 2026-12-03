@@ -33,8 +33,8 @@ page navigation or broad layout replacement is required.
 Each Tier 1 item has separate accessible Play and Pause icon buttons alongside
 its mini health summary. Play keeps monitoring enabled until paused. The shared
 card controls that source across its displayed seasons; the drawer controls its
-selected season. Show coverage, missing/partial counts, quality issues, latest
-game checked, last checked time, scan progress and current execution. Distinguish
+selected season. The findings manager retains coverage, missing/partial counts,
+quality issues, check dates, scan progress and current execution. Distinguish
 enabled monitoring from an executing checker and from a health pass. Paused,
 queued, checking, monitoring, pausing and error presentations preserve existing
 findings. Pause finishes the claimed batch; its explanatory tooltip must say so.
@@ -43,18 +43,32 @@ keyboard focus, reduced-motion handling and reserved activity space. Quiet
 polling never inserts feed notifications, replaces the screen or resets filters.
 Without the migration, show disabled controls and a migration-required label.
 
-In the Pregame Tier 1 card, each source is an independently expandable accordion,
-collapsed initially. Its compact header always shows the source name, monitoring
-status, scan-progress bar, source-level Play/Pause buttons, percent confirmed and
-percent complete. Confirmed means quality checks passed; complete means required
-source records are present, using the full population for both. Keep unknown
-percentages distinct from known zero. Expanded details list seasons chronologically
-with their own status, progress, two percentages, counts, dates and execution
-information. Season rows are read-only and have no Play/Pause or allocation
-controls. The source-level findings action retains the existing inspection drawer.
-Keep accordion state through quiet refreshes, use accessible disclosure buttons,
-inert collapsed content, standard height/opacity/caret motion and reserved activity
-space. Other health cards and the stored Pregame header retain their layout.
+The Pregame Tier 1 source list uses
+`docs/designs/tier-one-command-cards-mobile-reference.png` as visual authority.
+Each source is a collapsed navy command card with a distinct outlined source icon,
+monitoring status, cyan Play button, Pause button and separate disclosure chevron.
+The three-column metric strip shows lime Confirmed %, white Complete % and the
+actual total game count. The thin health bar uses cyan for complete records and
+lime for the confirmed subset; it never represents worker checking-sweep progress.
+Confirmed means quality checks passed; complete means required source records
+are present, using the full population for both. Keep unknown values distinct
+from known zero. Use restrained cyan border/glow treatments scoped to these
+reference-driven cards, preserving the app's existing navigation and logo.
+
+Expanded source cards use
+`docs/designs/tier-one-source-status-reference.png` as visual authority: cyan
+completion ring, prominent lime confirmation value, game count / latest game /
+last checked metadata, then chronological season cards with a calendar icon,
+season label, game count and the same two health percentages. Season rows have
+no controls or technical assessed/checked/worker counters. Detailed diagnostics
+remain available through the source-level findings action in the existing drawer.
+Never copy the references' sample numbers, phone frame, app chrome or design titles.
+
+The Tier 1 panel spans the health grid, stacking source cards on mobile and using
+two source columns on desktop. The other three health panels retain their content
+and operations below it; the stored Pregame header is preserved. Keep accordion
+state through quiet refreshes, accessible disclosure buttons, inert collapsed
+content, standard height/opacity/caret motion and reserved source-feedback space.
 
 This document defines the **authoritative UI design rules** for this repository.
 
