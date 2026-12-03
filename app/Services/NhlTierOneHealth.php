@@ -6,6 +6,7 @@ namespace App\Services;
 
 use App\Jobs\AssessNhlTierOneSourcesJob;
 use App\Jobs\RepairNhlTierOneSourceJob;
+use App\Models\NhlTierOneSourceMonitor;
 use Illuminate\Contracts\Cache\Repository;
 use Illuminate\Support\Facades\Cache;
 use Illuminate\Support\Facades\DB;
@@ -147,6 +148,7 @@ class NhlTierOneHealth
             }
             $row['repair'] = $this->cache()->get('nhl-tier-one-repair:'.$row['game_id']);
             if ($row['repair'] !== null) {
+                unset($row['repair']['monitor_id']);
                 $row['repair']['stalled'] = in_array($row['repair']['status'], ['queued', 'running'], true)
                     && $row['repair']['updated_at'] <= now()->subMinutes(15)->toIso8601String();
             }
@@ -249,7 +251,7 @@ class NhlTierOneHealth
     }
 
     /** Validate a displayed finding before admitting a source-only, per-game repair. */
-    public function repair(string $season, int $type, string $assessmentId, int $gameId, string $source): array
+    public function repair(string $season, int $type, string $assessmentId, int $gameId, string $source, ?int $monitorId = null): array
     {
         $saved = $this->cache()->get($this->key($season, $type));
         abort_unless(($saved['id'] ?? null) === $assessmentId, 409, 'The assessment changed. Refresh Sources before repairing.');
@@ -258,7 +260,7 @@ class NhlTierOneHealth
             && ($finding['coverage'] !== 'complete' || $finding['quality'] !== 'pass'), 422, 'Choose a repairable source finding.');
         $key = 'nhl-tier-one-repair:'.$gameId;
 
-        return $this->cache()->lock($key.':lock', 10)->block(3, function () use ($key, $season, $type, $gameId, $source, $assessmentId): array {
+        return $this->cache()->lock($key.':lock', 10)->block(3, function () use ($key, $season, $type, $gameId, $source, $assessmentId, $monitorId): array {
             $prior = $this->cache()->get($key);
             if (in_array($prior['status'] ?? null, ['queued', 'running'], true)
                 && ($prior['updated_at'] ?? '') > now()->subMinutes(15)->toIso8601String()) {
@@ -270,17 +272,64 @@ class NhlTierOneHealth
             abort_unless($finding !== null && ($finding['coverage'] !== 'complete' || $finding['quality'] !== 'pass'),
                 422, 'This source no longer has the displayed finding. Refresh Sources.');
             $this->assertGameIdle($gameId);
+            if ($monitorId !== null) {
+                abort_unless(NhlTierOneSourceMonitor::query()->whereKey($monitorId)->where('source', $source)
+                    ->where('season_id', $season)->where('game_type', $type)->where('is_enabled', true)->exists(),
+                    409, 'Automatic source monitoring was paused.');
+            }
             $state = ['id' => (string) Str::uuid(), 'game_id' => $gameId, 'source' => $source,
-                'status' => 'queued', 'updated_at' => now()->toIso8601String(), 'error' => null];
+                'status' => 'queued', 'updated_at' => now()->toIso8601String(), 'error' => null,
+                ...($monitorId === null ? [] : ['monitor_id' => $monitorId])];
             $this->cache()->forever($key, $state);
             try {
-                RepairNhlTierOneSourceJob::dispatch($season, $type, $gameId, $source, $state['id']);
+                RepairNhlTierOneSourceJob::dispatch($season, $type, $gameId, $source, $state['id'], $monitorId);
             } catch (\Throwable $error) {
                 $this->repairFailed($gameId, $state['id']);
                 throw $error;
             }
 
             return $state;
+        });
+    }
+
+    /** Admit at most one automatic repair per source; failed or unchanged games cool down for fifteen minutes. */
+    public function queueAutomaticRepair(int $monitorId, array $gameIds): void
+    {
+        $monitor = NhlTierOneSourceMonitor::find($monitorId);
+        if ($monitor === null || ! $monitor->is_enabled || ! in_array($monitor->source, self::REPAIRABLE, true)) {
+            return;
+        }
+        $slotKey = 'nhl-tier-one-auto-repair:'.$monitor->source;
+        $this->cache()->lock($slotKey.':lock', 10)->get(function () use ($monitor, $gameIds, $slotKey): void {
+            $activeGame = $this->cache()->get($slotKey);
+            $active = $activeGame === null ? null : $this->cache()->get('nhl-tier-one-repair:'.$activeGame);
+            if (in_array($active['status'] ?? null, ['queued', 'running'], true)
+                && ($active['updated_at'] ?? '') > now()->subMinutes(15)->toIso8601String()) {
+                return;
+            }
+            $saved = $this->cache()->get($this->key($monitor->season_id, (int) $monitor->game_type));
+            foreach ($gameIds as $gameId) {
+                $finding = $saved['rows'][$gameId]['sources'][$monitor->source] ?? null;
+                if ($finding === null || ($finding['coverage'] === 'complete' && $finding['quality'] === 'pass')) {
+                    continue;
+                }
+                $prior = $this->cache()->get('nhl-tier-one-repair:'.$gameId);
+                if (($prior['updated_at'] ?? '') > now()->subMinutes(15)->toIso8601String()) {
+                    continue;
+                }
+                try {
+                    $state = $this->repair($monitor->season_id, (int) $monitor->game_type, $saved['id'],
+                        (int) $gameId, $monitor->source, (int) $monitor->id);
+                    $this->cache()->put($slotKey, (int) $state['game_id'], now()->addMinutes(20));
+
+                    return;
+                } catch (\Symfony\Component\HttpKernel\Exception\HttpException $error) {
+                    if (! in_array($error->getStatusCode(), [409, 422], true)) {
+                        throw $error;
+                    }
+                    // Changed findings, paused controls and active imports are retried on a later scan.
+                }
+            }
         });
     }
 
@@ -299,6 +348,13 @@ class NhlTierOneHealth
         if (($state['id'] ?? null) !== $id || ! in_array($state['status'], ['queued', 'running'], true)) {
             return;
         }
+        if (isset($state['monitor_id']) && ! NhlTierOneSourceMonitor::query()->whereKey($state['monitor_id'])
+            ->where('source', $source)->where('season_id', $season)->where('game_type', $type)->where('is_enabled', true)->exists()) {
+            $this->cache()->forever($repairKey, [...$state, 'status' => 'cancelled', 'updated_at' => now()->toIso8601String(),
+                'message' => 'Automatic repair cancelled because monitoring was paused.']);
+
+            return;
+        }
         $this->assertGameIdle($gameId);
         $game = DB::table('nhl_games')->where('nhl_game_id', $gameId)->where('season_id', $season)->where('game_type', $type)
             ->whereIn('game_state', ['FINAL', 'OFF'])->first();
@@ -311,25 +367,12 @@ class NhlTierOneHealth
             'schedule' => app(NhlScheduleRefresh::class)->refreshDate($game->game_date),
             default => throw new \InvalidArgumentException('Unsupported Tier 1 source repair.'),
         };
-        $key = $this->key($season, $type);
         if (($this->cache()->get($repairKey)['id'] ?? null) !== $id) {
             return;
         }
         $fresh = DB::table('nhl_games')->where('nhl_game_id', $gameId)->first();
         $row = $this->assessGame($fresh ?? $game, $id);
-        $this->cache()->lock($key.':lock', 120)->block(10, function () use ($key, $gameId, $row): void {
-            $saved = $this->cache()->get($key);
-            if (isset($saved['rows'][$gameId])) {
-                $saved['rows'][$gameId] = $row;
-                $saved['summary'] = $this->summarize($saved['rows']);
-                $this->cache()->forever($key, $saved);
-            }
-            $checkpoint = $this->cache()->get($key.':checkpoint');
-            if (isset($checkpoint['rows'][$gameId])) {
-                $checkpoint['rows'][$gameId] = $row;
-                $this->cache()->forever($key.':checkpoint', $checkpoint);
-            }
-        });
+        $this->publishSources($season, $type, [$gameId => $row]);
         $this->cache()->forever($repairKey, [...$state, 'status' => 'completed', 'updated_at' => now()->toIso8601String(),
             'message' => 'Source refreshed and rechecked. Remaining findings are still shown.']);
     }

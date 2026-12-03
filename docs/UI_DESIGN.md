@@ -47,12 +47,24 @@ The Pregame Tier 1 source list uses
 `docs/designs/tier-one-command-cards-mobile-reference.png` as visual authority.
 Each source is a collapsed navy command card with a distinct outlined source icon,
 monitoring status, cyan Play button, Pause button and separate disclosure chevron.
-The three-column metric strip shows lime Confirmed %, white Complete % and the
-actual total game count. The thin health bar uses cyan for complete records and
+The four-column metric strip shows lime Confirmed %, white Complete %, the
+actual total game count and Errors %. Errors are failed quality checks divided
+by all games, with the failed-game count beneath; an unknown assessment remains
+unknown. A nonzero error figure opens the existing source findings drawer.
+Unconfirmed or unchecked games are not automatically errors. Season rows also
+show their own Errors % and failed-game counts, using each season's denominator.
+The thin health bar uses cyan for complete records and
 lime for the confirmed subset; it never represents worker checking-sweep progress.
 Confirmed means quality checks passed; complete means required source records
 are present, using the full population for both. Keep unknown values distinct
-from known zero. Use restrained cyan border/glow treatments scoped to these
+from known zero. Reserve a compact two-line activity area beneath the metrics.
+Show an actual checking worker and current game, or explicit waiting/paused state;
+show automatic repair game/status or last activity separately. Worker host/PID
+may be inspected through the existing detail tooltip. Monitoring's waiting label
+never says up to date. Reference gaps explain that their maintenance pathway is
+required. Enabled scopes below either 100% continue checking and attempt supported
+source repairs with bounded retries; healthy scopes wait for routine checks.
+Use restrained cyan border/glow treatments scoped to these
 reference-driven cards, preserving the app's existing navigation and logo.
 
 Expanded source cards use
@@ -70,7 +82,8 @@ padding inside expanded blocks on desktop, retaining every existing value and ac
 
 The Tier 1 panel occupies one normal health-grid column, matching the width of
 the other panels. Stack its six source cards vertically at every viewport size.
-Keep collapsed cards roughly 65–75px high with compact type, icons, controls,
+Keep collapsed cards compact, allowing the reserved two-line activity area in
+addition to the original roughly 65–75px summary, with small type, icons, controls,
 metric strips and gaps so all six items can be scanned together. Mobile panel
 and item horizontal padding is zero, including expanded metadata and season lists;
 remove mobile item side borders and rounding so each item fills its container.

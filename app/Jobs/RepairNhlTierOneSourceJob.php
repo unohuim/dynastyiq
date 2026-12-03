@@ -10,7 +10,7 @@ use Illuminate\Foundation\Queue\Queueable;
 use Illuminate\Queue\Middleware\WithoutOverlapping;
 use Throwable;
 
-/** Explicit source-only recovery uses canonical importers and the shared game lock. */
+/** Source-only recovery uses canonical importers and the shared game lock. */
 class RepairNhlTierOneSourceJob implements ShouldQueue
 {
     use Queueable;
@@ -19,6 +19,7 @@ class RepairNhlTierOneSourceJob implements ShouldQueue
     public int $tries = 0;
     public int $maxExceptions = 1;
     public bool $failOnTimeout = true;
+    public ?int $monitorId = null;
 
     /** Keep repair identity immutable across retries and overlapping requests. */
     public function __construct(
@@ -27,7 +28,9 @@ class RepairNhlTierOneSourceJob implements ShouldQueue
         public int $gameId,
         public string $source,
         public string $repairId,
+        ?int $monitorId = null,
     ) {
+        $this->monitorId = $monitorId;
         $this->onQueue('games-processing');
         $this->afterCommit = true;
     }
@@ -35,10 +38,15 @@ class RepairNhlTierOneSourceJob implements ShouldQueue
     /** Use exactly the same exclusion key as canonical imports and live PBP. */
     public function middleware(): array
     {
-        return [(new WithoutOverlapping('nhl-game-import:'.$this->gameId))->shared()->releaseAfter(5)->expireAfter(720)];
+        $locks = [(new WithoutOverlapping('nhl-game-import:'.$this->gameId))->shared()->releaseAfter(5)->expireAfter(720)];
+        if ($this->monitorId !== null) {
+            $locks[] = (new WithoutOverlapping('nhl-tier-one-auto-repair:'.$this->source))->shared()->releaseAfter(5)->expireAfter(720);
+        }
+
+        return $locks;
     }
 
-    /** Only an explicitly admitted source repair may invoke an importer. */
+    /** Only an admitted manual or enabled-monitor repair may invoke an importer. */
     public function handle(NhlTierOneHealth $health): void
     {
         $health->performRepair($this->season, $this->gameType, $this->gameId, $this->source, $this->repairId);

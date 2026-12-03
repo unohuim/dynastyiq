@@ -3,6 +3,7 @@
 declare(strict_types=1);
 
 use App\Jobs\MonitorNhlTierOneSourceJob;
+use App\Jobs\RepairNhlTierOneSourceJob;
 use App\Models\NhlTierOneSourceMonitor;
 use App\Models\Role;
 use App\Models\User;
@@ -221,10 +222,177 @@ it('uses the full game population for a partially completed source scan', functi
 
 it('reports monitoring with no executing worker after catching up', function (): void {
     ($this->game)();
-    $row = ($this->play)();
+    $row = ($this->play)('schedule');
     ($this->check)($row);
-    $summary = $this->monitoring->summary(['20262027'])['pbp'];
+    $summary = $this->monitoring->summary(['20262027'])['schedule'];
     expect($summary['status'])->toBe('monitoring')->and($summary['workers'])->toBe(0)->and($summary['enabled'])->toBeTrue();
+});
+
+describe('continuous source recovery', function (): void {
+    it('immediately admits another check when a full pass still has gaps', function (): void {
+        ($this->game)();
+        $row = ($this->play)();
+        ($this->check)($row);
+        expect($row->fresh()->status)->toBe('queued')->and($row->fresh()->next_check_at->isFuture())->toBeFalse();
+        Bus::assertDispatchedTimes(MonitorNhlTierOneSourceJob::class, 2);
+    });
+
+    it('continues later scan pages promptly even after an earlier full scan', function (): void {
+        foreach (range(1, 11) as $offset) {
+            ($this->game)(2026020000 + $offset);
+        }
+        $row = ($this->play)('schedule');
+        $row->update(['last_full_checked_at' => now()->subDay()]);
+        expect(($this->check)($row))->toBeTrue()->and($row->fresh()->processed)->toBe(10);
+    });
+
+    it('admits a canonical repair after publishing missing source evidence', function (): void {
+        ($this->game)();
+        $row = ($this->play)();
+        ($this->check)($row);
+        Bus::assertDispatched(RepairNhlTierOneSourceJob::class, fn ($job): bool => $job->source === 'pbp'
+            && $job->gameId === 2026020001 && $job->queue === 'games-processing' && $job->monitorId === $row->id);
+        $state = $this->health->cache()->get('nhl-tier-one-repair:2026020001');
+        expect($state['monitor_id'])->toBe($row->id)->and($state['status'])->toBe('queued');
+        ($this->read)()->assertJsonPath('monitors.pbp.automatic_repair.game_id', 2026020001)
+            ->assertJsonPath('monitors.pbp.automatic_repair.status', 'queued');
+    });
+
+    it('keeps healthy sources waiting without automatically repairing them', function (): void {
+        ($this->game)();
+        $row = ($this->play)('schedule');
+        ($this->check)($row);
+        expect($row->fresh()->status)->toBe('monitoring');
+        Bus::assertDispatchedTimes(MonitorNhlTierOneSourceJob::class, 1);
+        Bus::assertNotDispatched(RepairNhlTierOneSourceJob::class);
+    });
+
+    it('does not automatically import canonical player or arena references', function (): void {
+        ($this->game)();
+        foreach (['players', 'arenas'] as $source) {
+            $row = ($this->play)($source);
+            ($this->check)($row);
+            expect($row->fresh()->status)->toBe('queued');
+        }
+        Bus::assertNotDispatched(RepairNhlTierOneSourceJob::class);
+    });
+
+    it('coalesces repeated automatic repair admissions for the same source', function (): void {
+        ($this->game)();
+        $row = ($this->play)();
+        ($this->check)($row);
+        $this->health->queueAutomaticRepair((int) $row->id, [2026020001]);
+        $this->health->queueAutomaticRepair((int) $row->id, [2026020001]);
+        Bus::assertDispatchedTimes(RepairNhlTierOneSourceJob::class, 1);
+    });
+
+    it('limits automatic repairs to one active game per source', function (): void {
+        ($this->game)(2026020001);
+        ($this->game)(2026020002);
+        $row = ($this->play)();
+        ($this->check)($row);
+        $this->health->queueAutomaticRepair((int) $row->id, [2026020002]);
+        Bus::assertDispatchedTimes(RepairNhlTierOneSourceJob::class, 1);
+    });
+
+    it('respects the cooldown before repairing the same failed game again', function (): void {
+        ($this->game)();
+        $row = ($this->play)();
+        ($this->check)($row);
+        $state = $this->health->cache()->get('nhl-tier-one-repair:2026020001');
+        $this->health->repairFailed(2026020001, $state['id']);
+        $this->health->queueAutomaticRepair((int) $row->id, [2026020001]);
+        Bus::assertDispatchedTimes(RepairNhlTierOneSourceJob::class, 1);
+        $this->travel(16)->minutes();
+        $this->health->queueAutomaticRepair((int) $row->id, [2026020001]);
+        Bus::assertDispatchedTimes(RepairNhlTierOneSourceJob::class, 2);
+    });
+
+    it('skips automatic admission when an existing import owns the game', function (): void {
+        ($this->game)();
+        DB::table('nhl_import_progress')->insert(['game_id' => '2026020001', 'import_type' => 'pbp',
+            'season_id' => '20262027', 'game_date' => '2026-12-01', 'game_type' => 2,
+            'status' => 'running', 'created_at' => now(), 'updated_at' => now()]);
+        $row = ($this->play)();
+        ($this->check)($row);
+        Bus::assertNotDispatched(RepairNhlTierOneSourceJob::class);
+    });
+
+    it('cancels queued automatic repair before importing when monitoring is paused', function (): void {
+        ($this->game)();
+        $row = ($this->play)();
+        ($this->check)($row);
+        $state = $this->health->cache()->get('nhl-tier-one-repair:2026020001');
+        $this->monitoring->setEnabled('pbp', ['20262027'], 2, false);
+        $this->mock(\App\Services\ImportNHLPlayByPlay::class)->shouldNotReceive('import');
+        $this->health->performRepair('20262027', 2, 2026020001, 'pbp', $state['id']);
+        expect($this->health->cache()->get('nhl-tier-one-repair:2026020001')['status'])->toBe('cancelled');
+        Http::assertNothingSent();
+    });
+
+    it('does not queue repair when Pause arrives during a checking page', function (): void {
+        ($this->game)();
+        $row = ($this->play)();
+        $this->health->onCheck = function (): void { $this->monitoring->setEnabled('pbp', ['20262027'], 2, false); };
+        ($this->check)($row);
+        Bus::assertNotDispatched(RepairNhlTierOneSourceJob::class);
+        expect($row->fresh()->status)->toBe('paused');
+    });
+
+    it('rotates unfinished work across seasons instead of monopolizing the first season', function (): void {
+        ($this->game)(2025020001, 'OFF', '20252026');
+        ($this->game)(2026020001);
+        $row = ($this->play)('pbp', ['20252026', '20262027']);
+        ($this->check)($row);
+        $next = NhlTierOneSourceMonitor::where('source', 'pbp')->whereNotNull('lease_token')->firstOrFail();
+        expect($next->season_id)->toBe('20262027');
+    });
+
+    it('serializes automatic repairs by source as well as by game', function (): void {
+        $automatic = new RepairNhlTierOneSourceJob('20262027', 2, 2026020001, 'pbp', 'repair-id', 1);
+        $manual = new RepairNhlTierOneSourceJob('20262027', 2, 2026020001, 'pbp', 'repair-id');
+        expect($automatic->middleware())->toHaveCount(2)->and($manual->middleware())->toHaveCount(1);
+    });
+
+    it('does not expose internal automatic repair monitor identity in HTTP', function (): void {
+        ($this->game)();
+        $row = ($this->play)();
+        ($this->check)($row);
+        $response = ($this->read)()->assertOk();
+        expect($response->json('monitors.pbp.automatic_repair'))->not->toHaveKey('monitor_id');
+        expect($response->json('games.0.repair'))->not->toHaveKey('monitor_id');
+    });
+
+    it('does not show another seasons automatic repair outside its requested scope', function (): void {
+        ($this->game)();
+        $row = ($this->play)();
+        ($this->check)($row);
+        expect($this->monitoring->summary(['20252026'])['pbp']['automatic_repair'])->toBeNull();
+    });
+
+    it('rechecks repaired evidence without shrinking the full season denominator', function (): void {
+        foreach (range(1, 11) as $offset) {
+            ($this->game)(2026020000 + $offset);
+        }
+        $row = ($this->play)();
+        ($this->check)($row);
+        $state = $this->health->cache()->get('nhl-tier-one-repair:2026020001');
+        $this->mock(\App\Services\ImportNHLPlayByPlay::class)->shouldReceive('import')->once()
+            ->with(2026020001)->andReturnUsing(function (): int {
+                DB::table('play_by_plays')->insert(['nhl_game_id' => 2026020001, 'nhl_event_id' => '1',
+                    'period' => 3, 'period_type' => 'REG', 'type_desc_key' => 'game-end', 'updated_at' => now()]);
+                DB::table('nhl_pbp_processing_states')->insert(['nhl_game_id' => 2026020001,
+                    'pending_version' => 1, 'processed_version' => 1,
+                    'pending_payload' => json_encode(['plays' => [['eventId' => 1]]], JSON_THROW_ON_ERROR)]);
+
+                return 1;
+            });
+        $this->health->performRepair('20262027', 2, 2026020001, 'pbp', $state['id']);
+        ($this->read)()->assertJsonPath('summary.total', 11)
+            ->assertJsonPath('summary.sources.pbp.pass', 1)->assertJsonPath('summary.sources.pbp.confirmed_pct', 9);
+        expect($this->health->cache()->get('nhl-tier-one-repair:2026020001')['status'])->toBe('completed');
+        Http::assertNothingSent();
+    });
 });
 
 it('shows the actual source worker and current game while checking', function (): void {

@@ -398,4 +398,61 @@ describe('Tier 1 source accordion', () => {
         await nextTick();
         expect(scroll).toHaveBeenLastCalledWith({ left: 0, top: 400, behavior: 'instant' });
     });
+
+    it('shows failed-game percentage separately from unconfirmed games', async () => {
+        await mount();
+        expect(root.querySelector('[data-metric="errors"]').textContent).toBe('20%');
+        expect(root.querySelector('[data-metric="errors"]').parentElement.textContent).toContain('20 games');
+    });
+
+    it('opens the source findings when its failure percentage is pressed', async () => {
+        const { inspections, expand } = await mount();
+        root.querySelector('[data-metric="errors"]').click();
+        expect(inspections).toEqual(['pbp']);
+        expect(expand.getAttribute('aria-expanded')).toBe('false');
+    });
+
+    it('shows errors as unknown for an unassessed source', async () => {
+        await mount({ health: { total: 100, assessed: 0, fail: 0 } });
+        expect(root.querySelector('[data-metric="errors"]').textContent).toBe('—');
+        expect(root.querySelector('[data-metric="errors"]').disabled).toBe(true);
+    });
+
+    it('shows zero errors when checked games have no failures', async () => {
+        await mount({ health: { total: 100, assessed: 10, fail: 0 } });
+        expect(root.querySelector('[data-metric="errors"]').textContent).toBe('0%');
+    });
+
+    it('uses each seasons own denominator for its error percentage', async () => {
+        await mount();
+        expect(root.querySelector('[data-source-season="20262027"] [data-season-errors]').textContent).toContain('50%');
+        expect(root.querySelector('[data-source-season="20252026"] [data-season-errors]').textContent).toContain('33.3%');
+    });
+
+    it('shows the executing worker and current game in reserved activity space', async () => {
+        await mount({ monitor: { status: 'checking', enabled: true, workers: 1, current_game_id: 2026020001,
+            current_game_date: '2026-12-01', worker_host: 'test-worker', worker_pid: 42 } });
+        const activity = root.querySelector('[data-worker-activity]');
+        expect(activity.classList.contains('h-8')).toBe(true);
+        expect(activity.textContent).toContain('1 worker checking');
+        expect(activity.textContent).toContain('2026020001');
+        expect(activity.querySelector('p').title).toBe('test-worker / 42');
+    });
+
+    it('does not claim an executing worker when work is queued', async () => {
+        await mount({ monitor: { status: 'queued', enabled: true, workers: 0 } });
+        expect(root.querySelector('[data-worker-activity]').textContent).toContain('Waiting for a worker');
+        expect(root.querySelector('[data-worker-activity]').textContent).not.toContain('1 worker');
+    });
+
+    it('shows automatic repair status and game independently of the checker', async () => {
+        await mount({ monitor: { status: 'checking', enabled: true, workers: 1,
+            automatic_repair: { game_id: 2026020002, status: 'running' } } });
+        expect(root.querySelector('[data-worker-activity]').textContent).toContain('Repair running · 2026020002');
+    });
+
+    it('identifies reference findings that need their maintenance pathway', async () => {
+        await mount({ source: 'arenas', name: 'Arena references', monitor: { enabled: true, status: 'queued' } });
+        expect(root.querySelector('[data-worker-activity]').textContent).toContain('Reference maintenance required');
+    });
 });

@@ -92,9 +92,9 @@ The existing authorization and lifecycle middleware are retained.
 
 | File | Explicit `it(...)` declarations |
 | --- | ---: |
-| `tests/Feature/NhlTierOneMonitoringTest.php` | 54 |
+| `tests/Feature/NhlTierOneMonitoringTest.php` | 70 |
 | `resources/js/components/TierOneMonitorControl.test.js` | 35 |
-| `resources/js/components/TierOneSourceAccordion.test.js` | 42 |
+| `resources/js/components/TierOneSourceAccordion.test.js` | 51 |
 
 ## Accordion follow-up
 
@@ -212,6 +212,63 @@ Endpoint × verb auth/scope: not applicable; no endpoint or permission changes.
 Frontend checklist: deterministic DOM order asserted, no network/clock dependencies,
 no new global state. The modified suite retains 42 `it(...)` cases. Tests/builds
 were not run. No migration is required.
+
+## Continuous recovery and visible errors
+
+Files changed in this follow-up:
+
+- `app/Services/NhlTierOneMonitoring.php`
+- `app/Services/NhlTierOneHealth.php`
+- `app/Jobs/RepairNhlTierOneSourceJob.php`
+- `resources/js/admin/tier-one-monitor.js`
+- `resources/js/components/TierOneSourceAccordion.vue`
+- `resources/js/components/TierOneSourceAccordion.test.js`
+- `resources/js/components/TierOneMonitorControl.test.js`
+- `resources/js/components/TierOneMonitorControl.vue` (Play/Pause descriptions disclose recovery behavior)
+- `tests/Feature/NhlTierOneMonitoringTest.php`
+- `docs/architecture/imports/NhlTierOneSourceMonitoring.yaml`
+- `docs/architecture/imports/NhlTierOneSourceHealth.yaml`
+- `docs/architecture/admin/NhlSatWorkspace.yaml`
+- `docs/ENUMS.md`, `docs/UI_DESIGN.md`, `docs/ARCHITECTURE_INVENTORY.md`, this report.
+
+This follow-up supersedes the original checks-only behavior: Play now authorizes
+bounded source repair admission as well as continuous checks. Actual provider work
+still runs in the existing repair job under game/source locks. Player/arena
+references remain in their canonical maintenance pathways. No new migration,
+worker configuration, production operation or partner API change is included.
+The complete test files are the review artifacts.
+
+| Minimum coverage | Authored tests | Status |
+| --- | --- | --- |
+| Continuous unfinished work and prompt later pages | immediately admits another check when a full pass still has gaps; continues later scan pages promptly even after an earlier full scan | COVERED |
+| Healthy scope waits; failed references remain visible | keeps healthy sources waiting without automatically repairing them; does not automatically import canonical player or arena references | COVERED |
+| Canonical repair and read contract | admits a canonical repair after publishing missing source evidence; rechecks repaired evidence without shrinking the full season denominator | COVERED |
+| Duplicate, source concurrency and cooldown | coalesces repeated automatic repair admissions for the same source; limits automatic repairs to one active game per source; serializes automatic repairs by source as well as by game; respects the cooldown before repairing the same failed game again | COVERED |
+| Pause, active imports and seasonal fairness | skips automatic admission when an existing import owns the game; cancels queued automatic repair before importing when monitoring is paused; does not queue repair when Pause arrives during a checking page; rotates unfinished work across seasons instead of monopolizing the first season | COVERED |
+| Private metadata and scope | does not expose internal automatic repair monitor identity in HTTP; does not show another seasons automatic repair outside its requested scope | COVERED |
+| Errors separated from unknown/unconfirmed | shows failed-game percentage separately from unconfirmed games; shows errors as unknown for an unassessed source; shows zero errors when checked games have no failures; uses each seasons own denominator for its error percentage | COVERED |
+| Actionable failures and truthful activity | opens the source findings when its failure percentage is pressed; shows the executing worker and current game in reserved activity space; does not claim an executing worker when work is queued; shows automatic repair status and game independently of the checker; identifies reference findings that need their maintenance pathway | COVERED |
+
+Requirements checklist:
+
+1. SATISFIED in authored code: Errors % and failed-game counts are independently visible and source failures open findings.
+2. SATISFIED in authored code: enabled incomplete/unconfirmed scopes keep checking; known healthy/empty scopes retain routine monitoring.
+3. SATISFIED in authored code: supported source recovery reuses canonical jobs, with deduplication, source/game locks and per-game cooldown.
+4. SATISFIED in authored code: Pause prevents queued automatic imports from starting; current claimed work retains its existing finish semantics.
+5. SATISFIED in authored code: actual checker, waiting, repair status and reference-maintenance needs remain distinct; percentages retain full population counts.
+6. SATISFIED in authored code: no production operations or tests/builds were run and no new migration is required.
+
+Endpoint × verb authorization/scope: the existing PUT/GET super-admin matrix above
+remains applicable, with its action → persisted monitor → GET tests retained.
+Manual POST repair retains explicit confirmation; its existing feature coverage
+in `tests/Feature/NhlTierOneHealthTest.php` remains unchanged. Automatic admission
+has no new HTTP endpoint and requires an enabled, matching source/season/type
+monitor at admission and execution. Frontend state/DOM coverage is deterministic,
+uses no remote calls and adds no application-global state. Backend tests freeze
+time, block stray HTTP and assert fake queue dispatch; provider effects are mocked.
+Current per-file counts: backend 70, accordion 51, controls 35. All exceed 20.
+These are authored cases, not passing results. Only source review and diff checks
+were performed; no tests, build, lint or operational commands were executed.
 
 ## Human-run checks
 

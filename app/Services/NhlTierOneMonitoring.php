@@ -12,7 +12,7 @@ use Illuminate\Support\Facades\Schema;
 use Illuminate\Support\Str;
 use Throwable;
 
-/** Run independently controlled, bounded source checks without importing or repairing data. */
+/** Check source evidence continuously and admit bounded repairs through existing import jobs. */
 class NhlTierOneMonitoring
 {
     private const PAGE_SIZE = 10;
@@ -73,7 +73,9 @@ class NhlTierOneMonitoring
                     }
                     $row = NhlTierOneSourceMonitor::query()->where('source', $source)->where('is_enabled', true)
                         ->where(fn ($query) => $query->whereNull('next_check_at')->orWhere('next_check_at', '<=', now()))
-                        ->orderBy('next_check_at')->orderBy('id')->lockForUpdate()->first();
+                        ->orderBy('next_check_at')
+                        ->orderByRaw('CASE WHEN last_checked_at IS NULL THEN 0 ELSE 1 END')
+                        ->orderBy('last_checked_at')->orderBy('id')->lockForUpdate()->first();
                     if ($row === null) {
                         return null;
                     }
@@ -148,7 +150,8 @@ class NhlTierOneMonitoring
                     $rows[$game->nhl_game_id] = app(NhlTierOneHealth::class)->assessGame($game, onlySource: $monitor->source);
                 }
 
-                return DB::transaction(function () use ($monitor, $token, $pending, $games, $rows): bool {
+                $published = false;
+                $continue = DB::transaction(function () use ($monitor, $token, $pending, $games, $rows, &$published): bool {
                     $row = NhlTierOneSourceMonitor::query()->whereKey($monitor->id)->lockForUpdate()->firstOrFail();
                     if ($row->lease_token !== $token) {
                         return false;
@@ -171,17 +174,35 @@ class NhlTierOneMonitoring
                             $row->fill(['scan_through_id' => 0, 'last_full_checked_at' => now()]);
                         }
                     }
-                    $continue = $row->is_enabled && ($remaining !== []
-                        || ($row->last_full_checked_at === null && ($more || $pending !== [])));
-                    $row->fill(['status' => ! $row->is_enabled ? 'paused' : ($continue ? 'queued' : 'monitoring'),
+                    $saved = app(NhlTierOneHealth::class)->cache()->get(app(NhlTierOneHealth::class)->key($row->season_id, (int) $row->game_type));
+                    $source = $saved['summary']['sources'][$row->source] ?? [];
+                    $needsWork = (int) ($source['total'] ?? 0) > 0
+                        && ((int) ($source['complete'] ?? 0) < (int) $source['total']
+                            || (int) ($source['pass'] ?? 0) < (int) $source['total']);
+                    $continue = $row->is_enabled && ($remaining !== [] || $more);
+                    $due = $row->is_enabled && ($continue || $needsWork);
+                    $row->fill(['status' => ! $row->is_enabled ? 'paused' : ($due ? 'queued' : 'monitoring'),
                         'last_checked_at' => $games->isNotEmpty() ? now() : $row->last_checked_at,
-                        'next_check_at' => $continue ? now() : now()->addMinute(), 'last_error' => null, 'failure_count' => 0,
+                        'next_check_at' => $due ? now() : now()->addMinute(), 'last_error' => null, 'failure_count' => 0,
                         'lease_token' => $continue ? $token : null,
                         'lease_expires_at' => $continue ? now()->addSeconds(self::LEASE_SECONDS) : null,
                         ...$this->clearWorker()])->save();
+                    $published = true;
 
                     return $continue;
                 }, 3);
+
+                if (! $published) {
+                    return false;
+                }
+                // Provider work remains in the canonical repair job, outside checking transactions.
+                app(NhlTierOneHealth::class)->queueAutomaticRepair((int) $monitor->id, array_keys($rows));
+                if (! $continue) {
+                    // A finished scan yields the source to another due season before scanning again.
+                    $this->dispatchDue([$monitor->source]);
+                }
+
+                return $continue;
             });
     }
 
@@ -250,6 +271,11 @@ class NhlTierOneMonitoring
                 || (in_array($row->status, ['checking', 'pausing'], true) && ! $row->lease_expires_at?->isFuture() && $row->is_enabled));
             $error = $group->firstWhere('status', 'error');
             $status = $worker?->status ?? ($queued ? 'queued' : ($error ? 'error' : ($enabled ? 'monitoring' : 'paused')));
+            $repairGame = app(NhlTierOneHealth::class)->cache()->get('nhl-tier-one-auto-repair:'.$source);
+            $repair = $repairGame === null ? null : app(NhlTierOneHealth::class)->cache()->get('nhl-tier-one-repair:'.$repairGame);
+            if ($repair !== null && ($repair['source'] !== $source || ! $group->contains('id', $repair['monitor_id'] ?? null))) {
+                $repair = null;
+            }
             $sources[$source] = ['available' => $available, 'enabled' => $enabled,
                 'all_enabled' => count($seasons) > 0 && $group->where('is_enabled', true)->count() === count(array_unique($seasons)),
                 'status' => $status, 'workers' => $worker === null ? 0 : 1,
@@ -260,6 +286,8 @@ class NhlTierOneMonitoring
                 'current_game_id' => $worker?->current_game_id, 'current_game_date' => $worker?->current_game_date?->toDateString(),
                 'worker_host' => $worker?->worker_host, 'worker_pid' => $worker?->worker_pid,
                 'heartbeat_at' => $worker?->heartbeat_at?->toIso8601String(), 'error' => $error?->last_error,
+                'automatic_repair' => $repair === null ? null : array_intersect_key($repair,
+                    array_flip(['game_id', 'source', 'status', 'updated_at', 'message', 'error'])),
                 'by_season' => collect(array_unique($seasons))->mapWithKeys(fn ($season): array => [
                     (string) $season => $this->seasonSummary($group->firstWhere('season_id', (string) $season), $available),
                 ])->all()];

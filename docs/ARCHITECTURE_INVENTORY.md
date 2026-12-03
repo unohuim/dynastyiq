@@ -12,11 +12,13 @@ Each Tier 1 source also supports persistent Play/Pause monitoring. Operational
 rows keep source/season checkpoints and leases; statistical findings remain in
 the shared source cache. Existing ingestion workers check independent bounded
 pages and recover abandoned deliveries. Import notifications request exact-game
-rechecks; bounded minute sweeps catch other changes. The shared card and source
-drawer reuse one Vue control without automatic source repair.
+rechecks; unfinished scopes continue promptly and healthy scopes retain minute checks.
+Enabled monitors admit bounded source-only repair jobs for schedule/PBP/boxscores/shifts,
+with source concurrency guards, per-game cooldown and pause-aware admission.
+Canonical player/arena reference maintenance remains separate.
 The Pregame sources use reference-driven command cards, expanded status hubs and
 read-only season health rows. Quality-confirmed and record-complete percentages
-are distinct; detailed scan/worker counters stay in the source findings manager.
+are distinct, alongside failed-quality percentages and actual checker/repair activity.
 Visual authority is recorded in `docs/UI_DESIGN.md`.
 Authority: `imports/NhlTierOneSourceMonitoring.yaml`.
 

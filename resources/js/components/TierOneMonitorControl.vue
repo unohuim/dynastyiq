@@ -19,12 +19,12 @@ const buttonClass = computed(() => `inline-flex shrink-0 items-center justify-ce
             </span>
             <button type="button" :class="[buttonClass, command ? 'border-cyan-300/70 bg-gradient-to-b from-cyan-400/15 to-[#06121f] text-cyan-300 shadow-[0_0_12px_rgba(0,207,255,0.18),inset_0_0_8px_rgba(0,207,255,0.1)] hover:bg-cyan-400/20' : view.enabled ? 'border-emerald-500/40 bg-emerald-500/10 text-emerald-300' : 'border-slate-600 text-slate-300 hover:bg-slate-700']"
                 :aria-label="`Play ${name} monitoring`" :aria-pressed="view.enabled" :disabled="busy || !view.canPlay"
-                title="Keep checking this source until paused" @click="emit('toggle', true)">
+                :title="['players', 'arenas'].includes(source) ? 'Keep checking until paused; reference repairs use their maintenance tools' : source === 'schedule' ? 'Keep checking and repair schedule metadata for affected game dates until paused' : 'Keep checking and automatically repair this source until paused'" @click="emit('toggle', true)">
                 <svg aria-hidden="true" viewBox="0 0 20 20" class="size-3" fill="currentColor"><path d="m6 3 11 7-11 7V3Z" /></svg>
             </button>
             <button type="button" :class="[buttonClass, command ? 'border-sky-200/40 bg-gradient-to-b from-sky-200/10 to-[#06121f] text-slate-100 shadow-[inset_0_1px_0_rgba(186,230,253,0.15)] hover:border-cyan-300/70' : 'border-slate-600 text-slate-300 hover:bg-slate-700']"
                 :aria-label="`Pause ${name} monitoring`" :disabled="busy || !view.canPause"
-                title="Finish the claimed batch, save progress and pause" @click="emit('toggle', false)">
+                title="Finish claimed work, save progress, cancel unstarted automatic repairs and pause" @click="emit('toggle', false)">
                 <svg aria-hidden="true" viewBox="0 0 20 20" class="size-3" fill="currentColor"><path d="M5 3h4v14H5zM12 3h4v14h-4z" /></svg>
             </button>
         </div>

@@ -1,6 +1,6 @@
 /** Build a stable, page-local source-control presentation without timers or global state. */
 export function tierOneMonitorView(monitor = {}) {
-    const labels = { queued: 'Queued', checking: 'Checking', monitoring: 'Monitoring — up to date',
+    const labels = { queued: 'Queued', checking: 'Checking', monitoring: 'Monitoring — waiting',
         pausing: 'Pausing', paused: 'Paused', error: 'Error — retry scheduled' };
     const status = Object.hasOwn(labels, monitor.status) ? monitor.status : 'paused';
     const total = Math.max(0, Number(monitor.total) || 0);

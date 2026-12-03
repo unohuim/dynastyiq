@@ -44,6 +44,13 @@ const bounded = value => value == null ? null : Math.min(100, Math.max(0, Number
 const complete = computed(() => bounded(props.health.coverage_pct));
 const confirmed = computed(() => bounded(props.health.confirmed_pct));
 const circumference = 2 * Math.PI * 48;
+const errorPercent = health => Number(health.total) > 0 && Number(health.assessed) > 0
+    ? Math.floor(1000 * Number(health.fail ?? 0) / Number(health.total)) / 10 : null;
+const repair = computed(() => props.monitor.automatic_repair);
+const workerActivity = computed(() => view.value.executing
+    ? `1 worker checking · ${view.value.game || 'Starting batch'}`
+    : view.value.status === 'queued' ? 'Waiting for a worker'
+        : view.value.status === 'monitoring' ? 'Waiting for the next check' : view.value.label);
 const descriptions = { schedule: 'Game dates, teams and official results.', pbp: 'Game events and results in sequence.',
     boxscore: 'Official player and team game totals.', shifts: 'Recorded player shifts and ice time.',
     players: 'Player identities referenced by imported games.', arenas: 'Date-effective arena locations and references.' };
@@ -72,14 +79,21 @@ const seasonLabel = season => `${season.slice(0, 4)}–${season.slice(6)}`;
                 <svg data-disclosure-caret aria-hidden="true" viewBox="0 0 20 20" class="size-3 transition-transform duration-300 ease-out motion-reduce:transition-none" :class="open ? 'rotate-180' : ''" fill="none" stroke="currentColor" stroke-width="1.8"><path d="m4 7 6 6 6-6" /></svg>
             </button>
             </div>
-            <dl class="grid grid-cols-3 divide-x divide-sky-200/25 rounded-none border border-sky-200/15 bg-gradient-to-b from-[#0d1d2b] to-[#05101a] py-0.5 text-center shadow-[inset_0_1px_0_rgba(186,230,253,0.05)] sm:rounded">
+            <dl class="grid grid-cols-4 divide-x divide-sky-200/25 rounded-none border border-sky-200/15 bg-gradient-to-b from-[#0d1d2b] to-[#05101a] py-0.5 text-center shadow-[inset_0_1px_0_rgba(186,230,253,0.05)] sm:rounded">
                 <div class="flex min-w-0 flex-col px-0 sm:px-0.5" :title="`${number(health.pass)} of ${number(health.total)} games pass quality checks`"><dt class="order-2 text-[8px] leading-tight text-sky-100/80">Confirmed</dt><dd data-metric="confirmed" class="order-1 text-xs font-bold leading-tight text-[#8cf51f]">{{ percent(health.confirmed_pct) }}</dd></div>
                 <div class="flex min-w-0 flex-col px-0 sm:px-0.5" :title="`${number(health.complete)} of ${number(health.total)} games have complete source records`"><dt class="order-2 text-[8px] leading-tight text-sky-100/80">Complete</dt><dd data-metric="complete" class="order-1 text-xs font-bold leading-tight text-white">{{ percent(health.coverage_pct) }}</dd></div>
                 <div class="flex min-w-0 flex-col px-0 sm:px-0.5"><dt class="order-2 text-[8px] leading-tight text-sky-100/80">Total games</dt><dd data-metric="total" class="order-1 text-xs font-bold leading-tight text-white">{{ number(health.total) }}</dd></div>
+                <div class="flex min-w-0 flex-col px-0 sm:px-0.5"><dt class="order-2 text-[8px] leading-tight text-sky-100/80">Errors</dt><dd class="order-1"><button type="button" data-metric="errors" class="text-xs font-bold leading-tight disabled:cursor-default" :class="Number(health.fail) > 0 ? 'text-red-300 underline decoration-dotted underline-offset-2' : 'text-slate-300'" :disabled="!Number(health.fail)" :aria-label="`Inspect ${name} quality failures: ${number(health.fail)} games`" @click="emit('inspect')">{{ percent(errorPercent(health)) }}</button><span class="block text-[8px] leading-tight text-slate-400">{{ number(health.fail) }} games</span></dd></div>
             </dl>
             <div class="relative h-0.5 overflow-hidden rounded-full bg-cyan-950/70" role="progressbar" :aria-label="`${name} records complete`" :aria-valuenow="complete ?? undefined" aria-valuemin="0" aria-valuemax="100">
                 <span aria-hidden="true" data-complete-bar class="absolute inset-y-0 left-0 rounded-full bg-cyan-400 transition-[width] duration-300 ease-out motion-reduce:transition-none" :style="{ width: `${complete ?? 0}%` }" />
                 <span aria-hidden="true" data-confirmed-bar class="absolute inset-y-0 left-0 rounded-full bg-[#8cf51f] transition-[width] duration-300 ease-out motion-reduce:transition-none" :style="{ width: `${Math.min(confirmed ?? 0, complete ?? 0)}%` }" />
+            </div>
+            <div data-worker-activity class="h-8 overflow-y-auto text-[8px] leading-4 text-slate-400">
+                <p :title="monitor.worker_host ? `${monitor.worker_host} / ${monitor.worker_pid}` : undefined">{{ workerActivity }}</p>
+                <p v-if="repair">Repair {{ repair.status }} · {{ repair.game_id }}</p>
+                <p v-else-if="view.enabled && ['players', 'arenas'].includes(source) && (Number(health.fail) > 0 || Number(health.missing) > 0 || Number(health.partial) > 0)">Reference maintenance required · Inspect source findings</p>
+                <p v-else>Last activity {{ time(monitor.heartbeat_at ?? monitor.last_checked_at) }}</p>
             </div>
         </header>
         <div :id="contentId" :aria-hidden="!open" :inert="!open" class="grid transition-[grid-template-rows,opacity] duration-300 ease-out motion-reduce:transition-none" :class="open ? 'grid-rows-[1fr] opacity-100' : 'grid-rows-[0fr] opacity-0'" @transitionend="settleScroll">
@@ -99,10 +113,11 @@ const seasonLabel = season => `${season.slice(0, 4)}–${season.slice(6)}`;
                         <div class="flex min-w-0 flex-col items-center px-0 sm:px-1"><svg aria-hidden="true" viewBox="0 0 24 24" class="mb-1 size-3.5 text-slate-100" fill="none" stroke="currentColor" stroke-width="1.7"><circle cx="12" cy="12" r="9" /><path d="M12 6v6l4 3" /></svg><dt class="order-2 mt-0.5 text-[8px] text-sky-100/75">Last checked</dt><dd class="order-1 text-[9px] font-semibold leading-snug text-white">{{ time(monitor.last_checked_at ?? health.last_checked_at) }}</dd></div>
                     </dl>
                     <div class="space-y-0 rounded-none border-0 border-sky-200/25 bg-[#020c15]/50 px-0 py-1 sm:space-y-1 sm:rounded-lg sm:border sm:px-1">
-                        <article v-for="row in rows" :key="row.season" :data-source-season="row.season" class="grid grid-cols-[1.2fr_1fr_1fr] items-center divide-x divide-sky-200/30 rounded-none border-b border-sky-200/25 bg-gradient-to-br from-[#102331] to-[#030e17] py-1.5 sm:rounded-md sm:border">
+                        <article v-for="row in rows" :key="row.season" :data-source-season="row.season" class="grid grid-cols-[1.2fr_1fr_1fr_1fr] items-center divide-x divide-sky-200/30 rounded-none border-b border-sky-200/25 bg-gradient-to-br from-[#102331] to-[#030e17] py-1.5 sm:rounded-md sm:border">
                             <div class="flex min-w-0 items-center gap-1 pl-1.5 pr-0 sm:px-1"><TierOneSourceIcon source="schedule" class="size-3.5 shrink-0 text-white" /><div><h4 class="text-[10px] font-semibold leading-tight text-white">{{ seasonLabel(row.season) }}</h4><p class="mt-0.5 text-[8px] leading-tight text-sky-100/75">{{ number(row.health.total) }} games</p></div></div>
                             <dl class="flex flex-col text-center"><dt class="order-2 text-[8px] leading-tight text-sky-100/75">Confirmed</dt><dd data-season-confirmed class="order-1 text-xs font-bold leading-tight text-[#8cf51f]">{{ percent(row.health.confirmed_pct) }}</dd></dl>
                             <dl class="flex flex-col text-center"><dt class="order-2 text-[8px] leading-tight text-sky-100/75">Complete</dt><dd data-season-complete class="order-1 text-xs font-bold leading-tight text-cyan-200">{{ percent(row.health.coverage_pct) }}</dd></dl>
+                            <dl class="flex flex-col text-center"><dt class="order-2 text-[8px] leading-tight text-sky-100/75">Errors</dt><dd data-season-errors class="order-1 text-xs font-bold leading-tight" :class="Number(row.health.fail) > 0 ? 'text-red-300' : 'text-slate-300'">{{ percent(errorPercent(row.health)) }}<span class="block text-[8px] font-normal text-slate-400">{{ number(row.health.fail) }} games</span></dd></dl>
                         </article>
                     </div>
                     <p v-if="!rows.length" class="text-[9px]">Season details are not available yet.</p>

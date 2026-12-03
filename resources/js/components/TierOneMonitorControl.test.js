@@ -39,6 +39,7 @@ describe('independent source monitor controls', () => {
 
     it('emits Play for only its own source component', async () => {
         const { play, events } = await mount();
+        expect(play.title).toContain('automatically repair this source');
         play.click();
         expect(events).toEqual([true]);
     });
@@ -87,7 +88,7 @@ describe('independent source monitor controls', () => {
 
     it('does not show worker ownership for idle monitoring', async () => {
         await mount({ status: 'monitoring', enabled: true, workers: 0, worker_host: 'stale-host', worker_pid: 123 });
-        expect(root.textContent).toContain('Monitoring — up to date');
+        expect(root.textContent).toContain('Monitoring — waiting');
         expect(root.textContent).not.toContain('stale-host');
     });
 
