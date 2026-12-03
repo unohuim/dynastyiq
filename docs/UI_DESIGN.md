@@ -1,5 +1,10 @@
 # UI_DESIGN.md - Canonical UI Direction & Constraints
 
+The SAT Models registry keeps Predict → Run Season Games accessible without
+performing a Test-season readiness scan while rendering or refreshing model rows.
+The explicitly opened Season Games workflow displays prerequisites and retains
+server-side run admission. A menu link does not certify that the model is ready.
+
 On mobile (below 640px), every top-level Pregame health layer is an independent,
 initially collapsed accordion. Its compact header retains the layer name, current
 status, Complete %, Confirmed % and Errors %. Keep source/fact controls, individual

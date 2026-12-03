@@ -16,7 +16,6 @@ class NhlSatModelPresentation
     {
         $pregame = NhlPregameContextRun::latestForModel($model->id);
         $schedule = ScheduledProcess::query()->where('key', ScheduledProcessManager::pregameContextKey($model->id))->first();
-        $readiness = app(NhlSeasonGameEvaluation::class)->readiness($model);
         $locked = in_array($pregame?->status, ['queued', 'running', 'pausing', 'paused'], true);
         $running = $model->status === 'running';
         $action = static fn (string $group, string $label, string $route, array $data = [], bool $enabled = true, ?string $reason = null, bool $link = false): array => [
@@ -32,7 +31,7 @@ class NhlSatModelPresentation
             $action('Profiles', 'View Profiles', 'admin.nhl-sat-models.profiles', link: true),
             $action('Profiles', 'Build Offensive Skaters', 'admin.nhl-sat-models.profiles.build', ['profile_type' => 'skater_offense'], ! $running),
             $action('Profiles', 'Build Goalies', 'admin.nhl-sat-models.profiles.build', ['profile_type' => 'goalie_faced'], ! $running),
-            $action('Predict', 'Run Season Games', 'admin.nhl-sat-models.season-games', enabled: $readiness['ready'], reason: implode(' ', $readiness['reasons']), link: true),
+            $action('Predict', 'Run Season Games', 'admin.nhl-sat-models.season-games', link: true),
             $action('Predict', 'Season Game Results', 'admin.nhl-sat-models.season-games', link: true),
             $action('Predict', 'Training Drift', 'admin.nhl-sat-models.profiles.training-drift', enabled: $states['drift']['can_view_training_drift'], link: true),
             $action('Predict', 'Bucket Stability', 'admin.nhl-sat-models.profiles.bucket-stability', enabled: $states['stability']['can_view_bucket_stability'], link: true),

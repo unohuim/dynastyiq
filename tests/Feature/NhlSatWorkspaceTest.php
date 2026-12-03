@@ -29,7 +29,7 @@ beforeEach(function (): void {
     config(['cache.default' => 'array', 'cache.stores.redis.driver' => 'array', 'nhl-pregame.health_cache_store' => 'array', 'nhl-pregame.workspace_model_name' => 'Sep2026', 'nhl-pregame.league_concurrency' => 4, 'nhl-pregame.context_concurrency' => 2]);
     Cache::flush();
     $this->mock(\App\Services\PlatformState::class)->shouldReceive('seeded')->andReturn(true);
-    $this->mock(NhlSeasonGameEvaluation::class)->shouldReceive('readiness')->andReturn(['ready' => false, 'reasons' => ['Build profiles first.']]);
+    $this->mock(NhlSeasonGameEvaluation::class)->shouldNotReceive('readiness');
     $this->admin = User::factory()->create();
     $role = Role::firstOrCreate(['slug' => 'super-admin'], ['name' => 'Super Admin', 'level' => 99]);
     $this->admin->roles()->attach($role->id, ['organization_id' => null]);
@@ -248,6 +248,28 @@ it('blocks ordinary members from every workspace endpoint', function (string $me
 it('serves the shared Vue shell and structured model actions to super admins', function (): void {
     $this->actingAs($this->admin)->get('/admin/nhl-sat-models')->assertOk()->assertInertia(fn (Assert $page) => $page
         ->component('Admin/SatModels/Index')->has('models', 2)->has('shell')->missing('row_html'));
+});
+
+it('opens the model registry with accessible season links without checking season readiness', function (): void {
+    $this->pilot->update(['status' => 'draft']);
+    $this->actingAs($this->admin)->get('/admin/nhl-sat-models')->assertOk()->assertInertia(fn (Assert $page) => $page
+        ->component('Admin/SatModels/Index')->where('models', function ($models): bool {
+            $actions = collect($models)->flatMap(fn ($model) => $model['actions'])
+                ->where('label', 'Run Season Games');
+
+            return $actions->count() === 2 && $actions->every(fn ($action): bool => $action['enabled'] === true
+                && $action['link'] === true && $action['reason'] === null
+                && str_ends_with($action['url'], '/season-games'));
+        }));
+    Bus::assertNothingDispatched();
+});
+
+it('refreshes model rows without inspecting historical season readiness', function (): void {
+    $this->actingAs($this->admin)->withHeaders(['X-Inertia' => 'true',
+        'X-Inertia-Partial-Component' => 'Admin/SatModels/Index', 'X-Inertia-Partial-Data' => 'models'])
+        ->get('/admin/nhl-sat-models')->assertOk()->assertJsonCount(2, 'props.models')
+        ->assertJsonMissingPath('props.pregame')->assertJsonMissingPath('props.pregameActivity');
+    Bus::assertNothingDispatched();
 });
 
 it('keeps the selected pilot independent of the newest production model', function (): void {

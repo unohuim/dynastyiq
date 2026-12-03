@@ -390,14 +390,15 @@ it('publishes team player and goalie snapshots and reads them without replaying 
         ->assertJsonPath('teams.away.players.1.goalie.prediction.goalie_adjustment', 'neutral');
 });
 
-it('keeps the season menu disabled until readiness succeeds while preserving access to results', function (bool $ready): void {
+it('keeps legacy season links accessible without automatically checking readiness', function (bool $ready): void {
     if (! $ready) {
         $this->model->update(['status' => 'draft']);
     }
-    $this->service->readiness($this->model, true);
+    $this->mock(NhlSeasonGameEvaluation::class)->shouldNotReceive('readiness');
     $html = view('admin.nhl-sat-models._model-row', ['run' => $this->model, 'pregameBuild' => null])->render();
     expect($html)->toContain('Season Game Results')
-        ->and($html)->toContain($ready ? '>Run Season Games</a>' : '>Run Season Games</span>');
+        ->and($html)->toContain('>Run Season Games</a>')
+        ->and($html)->not->toContain('>Run Season Games</span>');
 })->with([true, false]);
 
 it('makes older saved runs reachable through paginated history', function (): void {
