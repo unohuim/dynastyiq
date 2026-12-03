@@ -1,0 +1,489 @@
+<?php
+
+declare(strict_types=1);
+
+namespace App\Services;
+
+use App\Jobs\CheckNhlTierTwoFactsJob;
+use App\Jobs\RepairNhlTierTwoFactsJob;
+use App\Models\NhlTierTwoFactMonitor;
+use Illuminate\Contracts\Cache\Repository;
+use Illuminate\Support\Facades\Cache;
+use Illuminate\Support\Facades\DB;
+use Illuminate\Support\Facades\Schema;
+use Illuminate\Support\Str;
+
+/** Own prepared Tier 2 health, bounded monitoring and canonical derived-data recovery. */
+class NhlTierTwoFactHealth
+{
+    public const TYPES = NhlTierTwoFactAudit::TYPES;
+
+    /** Shared app/worker evidence is independent of each host's default cache. */
+    public function cache(): Repository
+    {
+        return Cache::store('database');
+    }
+
+    /** Permit deployment reads before the operational migration has been applied. */
+    public function available(): bool
+    {
+        return Schema::hasTable('nhl_tier_two_fact_monitors');
+    }
+
+    /** Retain a stable publication identity across checks and repairs. */
+    public function key(string $season, int $type): string
+    {
+        return 'nhl-tier-two-health:'.$season.':'.$type;
+    }
+
+    /** Persist an explicit control request for only the server-validated scopes. */
+    public function setEnabled(string $fact, array $seasons, int $type, bool $enabled): void
+    {
+        abort_unless($this->available(), 409, 'Run the Tier 2 fact-monitor migration before using Play/Pause.');
+        abort_unless(in_array($fact, self::TYPES, true), 422, 'Choose a Tier 2 dataset.');
+        sort($seasons);
+        DB::transaction(function () use ($fact, $seasons, $type, $enabled): void {
+            foreach (array_unique($seasons) as $season) {
+                $row = NhlTierTwoFactMonitor::firstOrCreate(['fact_type' => $fact, 'season_id' => $season, 'game_type' => $type]);
+                $row = NhlTierTwoFactMonitor::whereKey($row->id)->lockForUpdate()->firstOrFail();
+                $leased = $row->lease_token !== null && $row->lease_expires_at?->isFuture();
+                $executing = $leased && in_array($row->status, ['checking', 'pausing'], true);
+                $row->fill(['is_enabled' => $enabled, 'status' => $enabled ? ($executing ? 'checking' : 'queued') : ($executing ? 'pausing' : 'paused'),
+                    'next_check_at' => now(), 'last_error' => null, 'failure_count' => 0]);
+                if (! $leased || (! $enabled && ! $executing)) {
+                    $row->fill(['lease_token' => null, 'lease_expires_at' => null, ...$this->clearWorker()]);
+                }
+                $row->save();
+            }
+        }, 3);
+        if ($enabled) {
+            DB::afterCommit(fn () => $this->dispatchDue([$fact]));
+        }
+    }
+
+    /** Admit one checker per dataset across seasons; leases recover abandoned deliveries. */
+    public function dispatchDue(array $types = self::TYPES): void
+    {
+        if (! $this->available()) {
+            return;
+        }
+        $this->cache()->lock('nhl-tier-two-dispatch', 30)->get(function () use ($types): void {
+            foreach ($types as $fact) {
+                $claim = DB::transaction(function () use ($fact): ?array {
+                    if (NhlTierTwoFactMonitor::where('fact_type', $fact)->whereNotNull('lease_token')->where('lease_expires_at', '>', now())->exists()) {
+                        return null;
+                    }
+                    $row = NhlTierTwoFactMonitor::where('fact_type', $fact)->where('is_enabled', true)
+                        ->where(fn ($query) => $query->whereNull('next_check_at')->orWhere('next_check_at', '<=', now()))
+                        ->orderBy('next_check_at')->orderByRaw('CASE WHEN last_checked_at IS NULL THEN 0 ELSE 1 END')
+                        ->orderBy('last_checked_at')->orderBy('id')->lockForUpdate()->first();
+                    if ($row === null) {
+                        return null;
+                    }
+                    $token = (string) Str::uuid();
+                    $row->fill(['status' => 'queued', 'lease_token' => $token, 'lease_expires_at' => now()->addMinutes(3), ...$this->clearWorker()])->save();
+
+                    return [(int) $row->id, $token];
+                }, 3);
+                if ($claim !== null) {
+                    try {
+                        CheckNhlTierTwoFactsJob::dispatch(...$claim);
+                    } catch (\Throwable $error) {
+                        $this->failed($claim[0], $claim[1], 'Unable to queue the Tier 2 check.');
+                        report($error);
+                    }
+                }
+            }
+        });
+    }
+
+    /** Check one game, commit its evidence, and yield before the next game. */
+    public function work(int $id, string $token): bool
+    {
+        if (! $this->available()) {
+            return false;
+        }
+        $monitor = NhlTierTwoFactMonitor::find($id);
+        if ($monitor === null) {
+            return false;
+        }
+
+        $result = $this->cache()->lock('nhl-tier-two-work:'.$monitor->fact_type, 120)->get(function () use ($id, $token): bool {
+            $row = DB::transaction(function () use ($id, $token): ?NhlTierTwoFactMonitor {
+                $row = NhlTierTwoFactMonitor::whereKey($id)->lockForUpdate()->first();
+                if ($row === null || $row->lease_token !== $token) {
+                    return null;
+                }
+                if (! $row->is_enabled) {
+                    $row->fill(['status' => 'paused', 'lease_token' => null, 'lease_expires_at' => null, ...$this->clearWorker()])->save();
+
+                    return null;
+                }
+                $row->fill(['status' => 'checking', 'heartbeat_at' => now(), 'worker_host' => gethostname() ?: 'unknown',
+                    'worker_pid' => getmypid(), 'lease_expires_at' => now()->addMinutes(3)])->save();
+
+                return $row;
+            }, 3);
+            if ($row === null) {
+                return false;
+            }
+            $pending = array_slice($row->pending_games ?? [], 0, 1, true);
+            if ($pending === [] && $row->scan_through_id === 0) {
+                $row->fill(['cursor' => 0, 'processed' => 0, 'scan_through_id' => (int) $this->games($row)->max('nhl_game_id'),
+                    'total' => $this->games($row)->count()])->save();
+            }
+            $query = $this->games($row);
+            $pending !== [] ? $query->whereIn('nhl_game_id', array_keys($pending))
+                : $query->where('nhl_game_id', '>', $row->cursor)->where('nhl_game_id', '<=', $row->scan_through_id);
+            $game = $query->orderBy('nhl_game_id')->first();
+            $finding = null;
+            if ($game !== null) {
+                NhlTierTwoFactMonitor::whereKey($id)->where('lease_token', $token)->update([
+                    'current_game_id' => $game->nhl_game_id, 'current_game_date' => $game->game_date, 'heartbeat_at' => now()]);
+                $finding = app(NhlTierTwoFactAudit::class)->assess((int) $game->nhl_game_id, $row->fact_type);
+            }
+            $committed = false;
+            $continue = DB::transaction(function () use ($id, $token, $row, $pending, $game, $finding, &$committed): bool {
+                $fresh = NhlTierTwoFactMonitor::whereKey($id)->lockForUpdate()->firstOrFail();
+                if ($fresh->lease_token !== $token) {
+                    return false;
+                }
+                if ($finding !== null) {
+                    $this->publish($row->season_id, (int) $row->game_type, $row->fact_type, $finding);
+                }
+                $remaining = $fresh->pending_games ?? [];
+                foreach ($pending as $gameId => $version) {
+                    if (($remaining[$gameId] ?? null) === $version) {
+                        unset($remaining[$gameId]);
+                    }
+                }
+                $fresh->pending_games = $remaining;
+                $fresh->total = $this->games($fresh)->count();
+                if ($pending === []) {
+                    $fresh->cursor = (int) ($game->nhl_game_id ?? $fresh->scan_through_id);
+                    $fresh->processed += (int) ($game !== null);
+                }
+                $more = $this->games($fresh)->where('nhl_game_id', '>', $fresh->cursor)->where('nhl_game_id', '<=', $fresh->scan_through_id)->exists();
+                if (! $more && $remaining === []) {
+                    $fresh->scan_through_id = 0;
+                }
+                $saved = $this->cache()->get($this->key($fresh->season_id, (int) $fresh->game_type), []);
+                $summary = $this->summarize($saved['rows'] ?? [], (int) $fresh->total, $fresh->fact_type);
+                $needsWork = $fresh->total > 0 && ($summary['complete'] < $fresh->total || $summary['pass'] < $fresh->total);
+                $continue = $fresh->is_enabled && ($more || $remaining !== []);
+                $due = $fresh->is_enabled && ($continue || $needsWork);
+                $fresh->fill(['status' => ! $fresh->is_enabled ? 'paused' : ($due ? 'queued' : 'monitoring'),
+                    'last_checked_at' => $finding === null ? $fresh->last_checked_at : now(), 'next_check_at' => $due ? now() : now()->addMinute(),
+                    'lease_token' => $continue ? $token : null, 'lease_expires_at' => $continue ? now()->addMinutes(3) : null,
+                    'last_error' => null, 'failure_count' => 0, ...$this->clearWorker()])->save();
+                $committed = true;
+
+                return $continue;
+            }, 3);
+            if (! $committed) {
+                return false;
+            }
+            if ($finding !== null && $finding['repairable'] && NhlTierTwoFactMonitor::find($id)?->is_enabled) {
+                $this->admitRepair($row->season_id, (int) $row->game_type, $row->fact_type, $finding['game_id'], $finding['checked_at'], $id);
+            }
+            if (! $continue) {
+                $this->dispatchDue([$row->fact_type]);
+            }
+
+            return $continue;
+        });
+
+        return $result === null || (bool) $result;
+    }
+
+    /** Failure callbacks are fenced and retain every committed game finding. */
+    public function failed(int $id, string $token, string $message): void
+    {
+        if (! $this->available()) {
+            return;
+        }
+        DB::transaction(function () use ($id, $token, $message): void {
+            $row = NhlTierTwoFactMonitor::whereKey($id)->lockForUpdate()->first();
+            if ($row === null || $row->lease_token !== $token) {
+                return;
+            }
+            $count = min(10, (int) $row->failure_count + 1);
+            $row->fill(['status' => $row->is_enabled ? 'error' : 'paused', 'failure_count' => $count,
+                'last_error' => mb_substr($message, 0, 1000), 'next_check_at' => now()->addSeconds(min(900, 30 * (2 ** $count))),
+                'lease_token' => null, 'lease_expires_at' => null, ...$this->clearWorker()])->save();
+        }, 3);
+    }
+
+    /** Merge only the checked dataset, retaining newer repair findings and the other datasets. */
+    public function publish(string $season, int $type, string $fact, array $finding): void
+    {
+        $key = $this->key($season, $type);
+        $this->cache()->lock($key.':lock', 30)->block(5, function () use ($key, $fact, $finding): void {
+            $saved = $this->cache()->get($key, ['rows' => []]);
+            $prior = $saved['rows'][$finding['game_id']][$fact] ?? null;
+            if ($prior === null || $prior['checked_at'] <= $finding['checked_at']) {
+                $saved['rows'][$finding['game_id']][$fact] = $finding;
+                $this->cache()->forever($key, $saved);
+            }
+        });
+    }
+
+    /** Aggregate published findings only; unknown populations never become zero or 100%. */
+    public function inventorySummary(?array $inventory): array
+    {
+        $rows = $seasons = [];
+        foreach ($inventory ?? [] as $season => $ids) {
+            $saved = $this->cache()->get($this->key((string) $season, 2), []);
+            $selected = array_intersect_key($saved['rows'] ?? [], array_flip($ids));
+            $rows += $selected;
+            $seasons[] = ['season' => (string) $season, 'total' => count($ids), 'facts' => array_combine(self::TYPES,
+                array_map(fn ($fact): array => $this->summarize($selected, count($ids), $fact), self::TYPES))];
+        }
+        $total = $inventory === null ? null : array_sum(array_map('count', $inventory));
+        $facts = array_combine(self::TYPES, array_map(fn ($fact): array => $this->summarize($rows, $total, $fact), self::TYPES));
+        $complete = count(array_filter($rows, fn ($row): bool => count(array_filter($row,
+            fn ($finding): bool => $finding['coverage'] === 'complete')) === count(self::TYPES)));
+
+        return ['available' => $this->available(), 'message' => ! $this->available() ? 'Migration required before Tier 2 monitoring can start.'
+            : ($inventory === null ? 'Prepare the shared health inventory before checking Tier 2.' : null),
+            'total' => $total, 'complete_games' => $total === null ? null : $complete,
+            'latest_assessed_at' => collect($facts)->pluck('last_checked_at')->filter()->max(),
+            'facts' => $facts, 'seasons' => $seasons, 'monitors' => $this->monitors(array_map('strval', array_keys($inventory ?? [])), 2)];
+    }
+
+    /** Paginated inspector reads use cached findings and never build or validate facts. */
+    public function payload(string $season, int $type, string $fact, string $filter, int $page, array $ids): array
+    {
+        $saved = $this->cache()->get($this->key($season, $type), []);
+        $rows = collect(array_intersect_key($saved['rows'] ?? [], array_flip($ids)))
+            ->map(fn ($row) => $row[$fact] ?? null)->filter()->sortByDesc('game_id');
+        $rows = $rows->filter(fn ($row): bool => match ($filter) {
+            'quality' => $row['quality'] === 'fail', 'missing', 'partial' => $row['coverage'] === $filter,
+            'unchecked' => $row['quality'] === 'unchecked', 'all' => true,
+            default => $row['coverage'] !== 'complete' || $row['quality'] !== 'pass',
+        })->values();
+        $last = max(1, (int) ceil($rows->count() / 20));
+        $page = min($last, max(1, $page));
+        $games = $rows->forPage($page, 20)->map(fn ($row): array => [...$row,
+            'repair' => $this->cache()->get($this->repairKey((int) $row['game_id'], $fact))])->values()->all();
+        foreach ($games as &$row) {
+            if ($row['repair'] !== null) {
+                unset($row['repair']['monitor_id']);
+            }
+        }
+        unset($row);
+
+        return ['games' => $games, 'page' => $page, 'last_page' => $last, 'total' => $rows->count(),
+            'summary' => $this->summarize(array_intersect_key($saved['rows'] ?? [], array_flip($ids)), count($ids), $fact)];
+    }
+
+    /** Known source changes coalesce rechecks without enabling any paused dataset. */
+    public function gameChanged(int $gameId): void
+    {
+        if (! $this->available()) {
+            return;
+        }
+        DB::afterCommit(function () use ($gameId): void {
+            try {
+                $this->markChanged($gameId);
+            } catch (\Throwable $error) {
+                // The periodic scan recovers missed notifications without failing the source import.
+                report($error);
+            }
+        });
+    }
+
+    /** Retain change versions independently of the source import's success callback. */
+    private function markChanged(int $gameId): void
+    {
+        $game = DB::table('nhl_games')->where('nhl_game_id', $gameId)->first();
+        if ($game === null || ! in_array($game->game_state, ['OFF', 'FINAL'], true)) {
+            return;
+        }
+        DB::transaction(function () use ($game, $gameId): void {
+            foreach (NhlTierTwoFactMonitor::where('season_id', $game->season_id)->where('game_type', $game->game_type)
+                ->where('is_enabled', true)->orderBy('id')->lockForUpdate()->get() as $row) {
+                $pending = $row->pending_games ?? [];
+                $pending[$gameId] = (string) Str::uuid();
+                $row->fill(['pending_games' => $pending, 'next_check_at' => now()]);
+                if ($row->lease_token === null) {
+                    $row->status = 'queued';
+                }
+                $row->save();
+            }
+        }, 3);
+    }
+
+    /** Admit one repair per dataset, coalescing shared on-ice graph repairs and retaining retry cooldown. */
+    public function admitRepair(string $season, int $type, string $fact, int $gameId, string $checkedAt, ?int $monitorId = null): ?array
+    {
+        $key = $this->repairKey($gameId, $fact);
+
+        return $this->cache()->lock('nhl-tier-two-repair-admit:'.$fact, 15)->block(3,
+            function () use ($key, $season, $type, $fact, $gameId, $checkedAt, $monitorId): ?array {
+                $finding = $this->cache()->get($this->key($season, $type))['rows'][$gameId][$fact] ?? null;
+                if ($finding === null || $finding['checked_at'] !== $checkedAt || ! $finding['repairable']) {
+                    abort_if($monitorId === null, 409, 'The finding changed or a Tier 1 prerequisite needs repair. Refresh the findings.');
+
+                    return null;
+                }
+                $prior = $this->cache()->get($key);
+                if (($prior['updated_at'] ?? '') > now()->subMinutes(15)->toIso8601String()) {
+                    return array_diff_key($prior, ['monitor_id' => true]);
+                }
+                if ($monitorId !== null) {
+                    $monitor = NhlTierTwoFactMonitor::find($monitorId);
+                    if ($monitor === null || ! $monitor->is_enabled || $monitor->fact_type !== $fact
+                        || $monitor->season_id !== $season || (int) $monitor->game_type !== $type) {
+                        return null;
+                    }
+                    $slot = $this->cache()->get('nhl-tier-two-repair-slot:'.$fact);
+                    $active = $slot ? $this->cache()->get($slot) : null;
+                    if (in_array($active['status'] ?? null, ['queued', 'running'], true)
+                        && $active['updated_at'] > now()->subMinutes(15)->toIso8601String()) {
+                        return null;
+                    }
+                }
+                if ($this->importBusy($gameId)) {
+                    abort_if($monitorId === null, 409, 'This game has an active import. Its facts will be rechecked afterward.');
+
+                    return null;
+                }
+                $state = ['id' => (string) Str::uuid(), 'game_id' => $gameId, 'fact_type' => $fact, 'status' => 'queued',
+                    'updated_at' => now()->toIso8601String(), 'monitor_id' => $monitorId, 'error' => null];
+                $this->cache()->put($key, $state, now()->addDays(2));
+                $this->cache()->put('nhl-tier-two-repair-slot:'.$fact, $key, now()->addMinutes(20));
+                try {
+                    RepairNhlTierTwoFactsJob::dispatch($season, $type, $gameId, $fact, $state['id']);
+                } catch (\Throwable $error) {
+                    $this->repairFailed($gameId, $fact, $state['id'], 'Unable to queue the fact repair.');
+                    throw $error;
+                }
+
+                return array_diff_key($state, ['monitor_id' => true]);
+            });
+    }
+
+    /** Run existing builders for one game and verify their outputs before publishing health. */
+    public function performRepair(string $season, int $type, int $gameId, string $fact, string $id): void
+    {
+        $key = $this->repairKey($gameId, $fact);
+        $state = $this->cache()->get($key);
+        if (($state['id'] ?? null) !== $id || ! in_array($state['status'], ['queued', 'running'], true)) {
+            return;
+        }
+        if ($state['monitor_id'] !== null && ! NhlTierTwoFactMonitor::whereKey($state['monitor_id'])->where('is_enabled', true)->exists()) {
+            $this->cache()->put($key, [...$state, 'status' => 'cancelled', 'updated_at' => now()->toIso8601String()], now()->addDays(2));
+
+            return;
+        }
+        $game = DB::table('nhl_games')->where('nhl_game_id', $gameId)->where('season_id', $season)->where('game_type', $type)->first();
+        if ($game === null || $this->importBusy($gameId)) {
+            throw new \DomainException('The game is unavailable or an existing import owns it.');
+        }
+        $before = app(NhlTierTwoFactAudit::class)->assess($gameId, $fact);
+        if ($before['blocked']) {
+            $this->publish($season, $type, $fact, $before);
+            throw new \DomainException('Repair the listed Tier 1 prerequisites before rebuilding derived facts.');
+        }
+        $this->cache()->put($key, [...$state, 'status' => 'running', 'updated_at' => now()->toIso8601String()], now()->addDays(2));
+        if ($before['coverage'] !== 'complete' || $before['quality'] !== 'pass') {
+            if ($fact === 'shot_facts') {
+                app(BuildNhlShotAttemptFacts::class)->buildForGame($gameId);
+            } else {
+                if ($fact === 'game_summaries') {
+                    app(SumNHLPlayByPlay::class)->summarize($gameId);
+                }
+                app(NhlGameImportRebuilder::class)->rebuildOnIce($gameId);
+            }
+        }
+        if (($this->cache()->get($key)['id'] ?? null) !== $id) {
+            return;
+        }
+        foreach ($fact === 'shot_facts' ? ['shot_facts'] : ['game_summaries', 'units', 'on_ice'] as $recheck) {
+            $this->publish($season, $type, $recheck, app(NhlTierTwoFactAudit::class)->assess($gameId, $recheck));
+        }
+        $this->cache()->put($key, [...$state, 'status' => 'completed', 'updated_at' => now()->toIso8601String(),
+            'message' => 'Derived facts rebuilt and rechecked. Remaining findings stay visible.'], now()->addDays(2));
+    }
+
+    /** Preserve failed repair evidence and its retry cooldown without inventing success. */
+    public function repairFailed(int $gameId, string $fact, string $id, string $message): void
+    {
+        $key = $this->repairKey($gameId, $fact);
+        $state = $this->cache()->get($key);
+        if (($state['id'] ?? null) === $id && ! in_array($state['status'], ['completed', 'cancelled'], true)) {
+            $this->cache()->put($key, [...$state, 'status' => 'failed', 'error' => mb_substr($message, 0, 1000),
+                'updated_at' => now()->toIso8601String()], now()->addDays(2));
+        }
+    }
+
+    /** Describe actual execution independently of settings and saved quality. */
+    private function monitors(array $seasons, int $type): array
+    {
+        $rows = $this->available() ? NhlTierTwoFactMonitor::whereIn('season_id', $seasons)->where('game_type', $type)->get() : collect();
+        $result = [];
+        foreach (self::TYPES as $fact) {
+            $group = $rows->where('fact_type', $fact);
+            $worker = $group->first(fn ($row): bool => in_array($row->status, ['checking', 'pausing'], true) && $row->lease_expires_at?->isFuture());
+            $enabled = $group->where('is_enabled', true)->isNotEmpty();
+            $error = $group->firstWhere('status', 'error');
+            $slot = $this->cache()->get('nhl-tier-two-repair-slot:'.$fact);
+            $repair = $slot ? $this->cache()->get($slot) : null;
+            if ($repair !== null && ! $group->contains('id', $repair['monitor_id'] ?? null)) {
+                $repair = null;
+            }
+            $result[$fact] = ['available' => $this->available(), 'enabled' => $enabled,
+                'all_enabled' => count($seasons) > 0 && $group->where('is_enabled', true)->count() === count($seasons),
+                'status' => $worker?->status ?? ($group->where('is_enabled', true)->contains(fn ($row): bool => in_array($row->status, ['queued', 'checking', 'pausing'], true))
+                    ? 'queued' : ($error ? 'error' : ($enabled ? 'monitoring' : 'paused'))),
+                'workers' => $worker ? 1 : 0, 'current_game_id' => $worker?->current_game_id,
+                'current_game_date' => $worker?->current_game_date?->toDateString(), 'worker_host' => $worker?->worker_host,
+                'worker_pid' => $worker?->worker_pid, 'heartbeat_at' => $worker?->heartbeat_at?->toIso8601String(),
+                'last_checked_at' => $group->max('last_checked_at')?->toIso8601String(), 'error' => $error?->last_error,
+                'automatic_repair' => $repair === null ? null : array_diff_key($repair, ['id' => true, 'monitor_id' => true])];
+        }
+
+        return $result;
+    }
+
+    /** Summaries use the whole eligible population, including unassessed games. */
+    private function summarize(array $rows, ?int $total, string $fact): array
+    {
+        $findings = collect($rows)->map(fn ($row) => $row[$fact] ?? null)->filter();
+        $complete = $findings->where('coverage', 'complete')->count();
+        $pass = $findings->where('quality', 'pass')->count();
+        $pct = fn (int $count): ?float => $total && $findings->isNotEmpty() ? floor(1000 * $count / $total) / 10 : null;
+
+        return ['total' => $total, 'assessed' => $findings->count(), 'complete' => $complete, 'pass' => $pass,
+            'fail' => $findings->where('quality', 'fail')->count(), 'missing' => $findings->where('coverage', 'missing')->count(),
+            'partial' => $findings->where('coverage', 'partial')->count(), 'unchecked' => $findings->where('quality', 'unchecked')->count(),
+            'unassessed' => $total === null ? null : max(0, $total - $findings->count()),
+            'coverage_pct' => $pct($complete), 'confirmed_pct' => $pct($pass),
+            'latest_date' => $findings->where('coverage', '<>', 'missing')->max('date'), 'last_checked_at' => $findings->max('checked_at')];
+    }
+
+    /** Group related graph repairs so separate cards cannot rebuild the same game concurrently. */
+    private function repairKey(int $gameId, string $fact): string
+    {
+        return 'nhl-tier-two-repair:'.$gameId.':'.($fact === 'shot_facts' ? 'shots' : 'on-ice');
+    }
+
+    /** Preserve active canonical import ownership. */
+    private function importBusy(int $gameId): bool
+    {
+        return DB::table('nhl_import_progress')->where('game_id', (string) $gameId)->where('status', 'running')->exists();
+    }
+
+    /** Completed stored games define monitoring scope independently of SAT model roles. */
+    private function games(NhlTierTwoFactMonitor $row): \Illuminate\Database\Query\Builder
+    {
+        return DB::table('nhl_games')->where('season_id', $row->season_id)->where('game_type', $row->game_type)->whereIn('game_state', ['FINAL', 'OFF']);
+    }
+
+    /** Clear execution ownership between actual worker claims. */
+    private function clearWorker(): array
+    {
+        return ['worker_host' => null, 'worker_pid' => null, 'heartbeat_at' => null, 'current_game_id' => null, 'current_game_date' => null];
+    }
+}

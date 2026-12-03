@@ -6,7 +6,9 @@ import { tierOneMonitorView } from '../admin/tier-one-monitor';
 
 const props = defineProps({ source: { type: String, required: true }, name: { type: String, required: true },
     health: { type: Object, default: () => ({}) }, monitor: { type: Object, default: () => ({}) },
-    seasons: { type: Array, default: () => [] }, busy: { type: Boolean, default: false } });
+    seasons: { type: Array, default: () => [] }, busy: { type: Boolean, default: false },
+    description: { type: String, default: '' }, icon: { type: String, default: '' },
+    seasonKey: { type: String, default: 'sources' }, findingsLabel: { type: String, default: 'Inspect source findings' } });
 const emit = defineEmits(['toggle', 'inspect']);
 const open = ref(false);
 const header = ref(null);
@@ -57,7 +59,7 @@ const descriptions = { schedule: 'Game dates, teams and official results.', pbp:
     boxscore: 'Official player and team game totals.', shifts: 'Recorded player shifts and ice time.',
     players: 'Player identities referenced by imported games.', arenas: 'Date-effective arena locations and references.' };
 const rows = computed(() => [...props.seasons].sort((a, b) => String(b.season).localeCompare(String(a.season)))
-    .map(season => ({ season: String(season.season), health: { total: season.total, ...(season.sources?.[props.source] ?? {}) } })));
+    .map(season => ({ season: String(season.season), health: { total: season.total, ...(season[props.seasonKey]?.[props.source] ?? {}) } })));
 const seasonLabel = season => `${season.slice(0, 4)}–${season.slice(6)}`;
 </script>
 
@@ -69,7 +71,7 @@ const seasonLabel = season => `${season.slice(0, 4)}–${season.slice(6)}`;
             <button type="button" :aria-expanded="open" :aria-controls="contentId" :aria-label="`${open ? 'Collapse' : 'Expand'} ${name} seasons`"
                 class="flex min-w-0 flex-1 items-center gap-1.5 rounded text-left focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-cyan-300"
                 @click="toggleDetails">
-                <span class="flex size-6 shrink-0 items-center justify-center rounded-md border border-sky-200/30 bg-gradient-to-b from-sky-200/15 to-cyan-950/20 text-slate-100 shadow-[inset_0_1px_0_rgba(186,230,253,0.15)]"><TierOneSourceIcon :source="source" class="size-4" /></span>
+                <span class="flex size-6 shrink-0 items-center justify-center rounded-md border border-sky-200/30 bg-gradient-to-b from-sky-200/15 to-cyan-950/20 text-slate-100 shadow-[inset_0_1px_0_rgba(186,230,253,0.15)]"><TierOneSourceIcon :source="icon || source" class="size-4" /></span>
                 <span class="min-w-0"><span class="block text-[11px] font-semibold leading-tight text-white">{{ name }}</span>
                     <span class="mt-0.5 flex items-center gap-1 text-[8px] leading-tight" :class="view.status === 'error' ? 'text-red-300' : view.enabled ? 'text-teal-200' : 'text-slate-400'">
                         <span aria-hidden="true" class="size-1.5 shrink-0 rounded-full" :class="view.enabled ? 'bg-teal-300 shadow-[0_0_7px_rgba(45,212,191,0.5)]' : 'bg-slate-500'" /><span data-source-status class="truncate" :title="statusTitle">{{ statusText }}</span>
@@ -83,7 +85,7 @@ const seasonLabel = season => `${season.slice(0, 4)}–${season.slice(6)}`;
             </div>
             <dl class="grid grid-cols-4 divide-x divide-sky-200/25 rounded-none border border-sky-200/15 bg-gradient-to-b from-[#0d1d2b] to-[#05101a] py-0.5 text-center shadow-[inset_0_1px_0_rgba(186,230,253,0.05)] sm:rounded">
                 <div class="flex min-w-0 flex-col px-0 sm:px-0.5" :title="`${number(health.pass)} of ${number(health.total)} games pass quality checks`"><dt class="order-2 text-[8px] leading-tight text-sky-100/80">Confirmed</dt><dd data-metric="confirmed" class="order-1 text-xs font-bold leading-tight text-[#8cf51f]">{{ percent(health.confirmed_pct) }}</dd></div>
-                <div class="flex min-w-0 flex-col px-0 sm:px-0.5" :title="`${number(health.complete)} of ${number(health.total)} games have complete source records`"><dt class="order-2 text-[8px] leading-tight text-sky-100/80">Complete</dt><dd data-metric="complete" class="order-1 text-xs font-bold leading-tight text-white">{{ percent(health.coverage_pct) }}</dd></div>
+                <div class="flex min-w-0 flex-col px-0 sm:px-0.5" :title="`${number(health.complete)} of ${number(health.total)} games have complete records`"><dt class="order-2 text-[8px] leading-tight text-sky-100/80">Complete</dt><dd data-metric="complete" class="order-1 text-xs font-bold leading-tight text-white">{{ percent(health.coverage_pct) }}</dd></div>
                 <div class="flex min-w-0 flex-col px-0 sm:px-0.5"><dt class="order-2 text-[8px] leading-tight text-sky-100/80">Total games</dt><dd data-metric="total" class="order-1 text-xs font-bold leading-tight text-white">{{ number(health.total) }}</dd></div>
                 <div class="flex min-w-0 flex-col px-0 sm:px-0.5"><dt class="order-2 text-[8px] leading-tight text-sky-100/80">Errors</dt><dd class="order-1"><button type="button" data-metric="errors" class="text-xs font-bold leading-tight disabled:cursor-default" :class="Number(health.fail) > 0 ? 'text-red-300 underline decoration-dotted underline-offset-2' : 'text-slate-300'" :disabled="!Number(health.fail)" :aria-label="`Inspect ${name} quality failures: ${number(health.fail)} games`" @click="emit('inspect')">{{ percent(errorPercent(health)) }}</button><span class="block text-[8px] leading-tight text-slate-400">{{ number(health.fail) }} games</span></dd></div>
             </dl>
@@ -95,7 +97,7 @@ const seasonLabel = season => `${season.slice(0, 4)}–${season.slice(6)}`;
         <div :id="contentId" :aria-hidden="!open" :inert="!open" class="grid transition-[grid-template-rows,opacity] duration-300 ease-out motion-reduce:transition-none" :class="open ? 'grid-rows-[1fr] opacity-100' : 'grid-rows-[0fr] opacity-0'" @transitionend="settleScroll">
             <div class="min-h-0 overflow-hidden">
                 <div class="space-y-1.5 pt-2">
-                    <p class="text-[9px] leading-snug text-sky-100/70">{{ descriptions[source] }} Confirmed means quality checks passed.</p>
+                    <p class="text-[9px] leading-snug text-sky-100/70">{{ description || descriptions[source] }} Confirmed means quality checks passed.</p>
                     <div data-source-activity class="text-[9px] leading-snug text-slate-400">
                         <p v-if="repair">Repair {{ repair.status }} · {{ repair.game_id }}</p>
                         <p v-if="view.enabled && ['players', 'arenas'].includes(source) && (Number(health.fail) > 0 || Number(health.missing) > 0 || Number(health.partial) > 0)">Reference maintenance required · Inspect source findings</p>
@@ -123,7 +125,7 @@ const seasonLabel = season => `${season.slice(0, 4)}–${season.slice(6)}`;
                     </div>
                     <p v-if="!rows.length" class="text-[9px]">Season details are not available yet.</p>
                     <div data-source-feedback class="h-8 overflow-y-auto text-[9px] leading-tight"><p v-if="monitor.error" class="text-red-300">{{ monitor.error }}</p></div>
-                    <button type="button" class="rounded-md border border-cyan-300/20 px-1.5 py-1 text-[9px] text-cyan-200 transition-colors duration-150 hover:bg-cyan-400/10 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-cyan-300 disabled:opacity-40 motion-reduce:transition-none" :disabled="!rows.length" @click="emit('inspect')">Inspect source findings</button>
+                    <button type="button" class="rounded-md border border-cyan-300/20 px-1.5 py-1 text-[9px] text-cyan-200 transition-colors duration-150 hover:bg-cyan-400/10 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-cyan-300 disabled:opacity-40 motion-reduce:transition-none" :disabled="!rows.length" @click="emit('inspect')">{{ findingsLabel }}</button>
                 </div>
             </div>
         </div>

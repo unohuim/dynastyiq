@@ -1,5 +1,25 @@
 # UI_DESIGN.md - Canonical UI Direction & Constraints
 
+The Pregame health grid includes a new peer **Tier 2 – Summarized Facts** directly
+after Tier 1, at the same normal card width. Keep the existing Calculation inputs,
+Calculated values and Stored pregame cards distinct. Tier 2 lists Shot-attempt
+facts, Game summaries, Strength / on-ice summaries, and Shift units & event links.
+Reuse Tier 1's compact collapsed headers, metrics, icons, progress bar, independent
+Play/Pause, mobile square/flush treatment, 6px season-label inset and disclosure
+scroll restoration. Checking context stays under the title; nothing is inserted
+below the progress bar in a collapsed item. Show Complete %, Confirmed %, Errors %
+and game counts. Expanded seasons remain newest first, with no season controls.
+Fact descriptions identify the stored dataset; IPP remains a stored on-ice statistic
+whose value is verified, not a separate source or standalone health dataset.
+Inspection uses the existing slide-over with season and findings filters, bounded
+game evidence, clear Tier 1 blockers and a confirmed targeted rebuild action.
+Explain what failed and which prerequisite/action addresses it. Keep ambiguous
+evidence unconfirmed and avoid a rebuild button when no supported repair can
+establish it. Missing schema shows a migration-required explanation and disables
+controls. Existing content remains visible during quiet partial updates; active
+Tier 2 work uses the existing five-second workspace polling cadence. The existing
+desktop/mobile app shell and prediction/model workflows stay unchanged.
+
 Game Imports includes peer Imports and Sources sections inside its existing Vue
 admin shell. Sources is model-independent Tier 1 ingestion health. Keep existing
 import controls in place. The compact graphite source table shows saved coverage

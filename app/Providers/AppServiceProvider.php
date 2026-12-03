@@ -81,6 +81,12 @@ class AppServiceProvider extends ServiceProvider
         });
         Event::listen(\App\Events\SatImported::class, function ($event): void {
             app(\App\Services\NhlTierOneMonitoring::class)->gameChanged($event->nhlGameId);
+            app(\App\Services\NhlTierTwoFactHealth::class)->gameChanged($event->nhlGameId);
+        });
+        Event::listen(\App\Events\NhlGameImportStatusUpdated::class, function ($event): void {
+            if ($event->reason === 'stage-completed' && $event->gameId !== null) {
+                app(\App\Services\NhlTierTwoFactHealth::class)->gameChanged($event->gameId);
+            }
         });
         foreach (['saved', 'deleted'] as $action) {
             Event::listen('eloquent.'.$action.': '.\App\Models\NhlGameValidation::class, function ($validation): void {

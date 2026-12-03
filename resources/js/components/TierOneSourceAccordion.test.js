@@ -472,4 +472,14 @@ describe('Tier 1 source accordion', () => {
         expect(root.querySelector('header [data-source-status]').textContent).toBe('Error — retry scheduled');
         expect(root.querySelector('header').textContent).not.toContain('Repair completed');
     });
+
+    it('reuses the compact card with Tier 2 fact descriptions and season metrics', async () => {
+        await mount({ source: 'shot_facts', name: 'Shot-attempt facts', description: 'Derived attempt classifications.',
+            icon: 'pbp', seasonKey: 'facts', findingsLabel: 'Inspect fact findings',
+            seasons: [{ season: '20262027', total: 20, facts: { shot_facts: { confirmed_pct: 75, coverage_pct: 90, total: 20 } } }] });
+        expect(root.textContent).toContain('Derived attempt classifications.');
+        expect(root.querySelector('[data-season-confirmed]').textContent).toBe('75%');
+        expect(root.querySelector('[data-season-complete]').textContent).toBe('90%');
+        expect([...root.querySelectorAll('button')].some(button => button.textContent === 'Inspect fact findings')).toBe(true);
+    });
 });

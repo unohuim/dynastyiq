@@ -1,0 +1,47 @@
+name: NHL Tier Two Summarized Fact Health
+type: Global Derived Game Fact Assessment And Maintenance
+location:
+  - app/Services/NhlTierTwoFactAudit.php
+  - app/Services/NhlTierTwoFactHealth.php
+  - app/Models/NhlTierTwoFactMonitor.php
+  - app/Jobs/CheckNhlTierTwoFactsJob.php
+  - app/Jobs/RepairNhlTierTwoFactsJob.php
+  - app/Http/Controllers/Admin/NhlTierTwoFactHealthController.php
+  - resources/js/components/TierTwoFactFindings.vue
+  - resources/js/pages/Admin/SatModels/Index.vue
+  - database/migrations/2026_12_03_000001_create_nhl_tier_two_fact_monitors_table.php
+purpose: Verify processed game records independently of raw ingestion and pregame aggregates, with durable controls and actionable recovery.
+when_to_use:
+  - Checking shot facts, game summaries, strength/on-ice summaries and shift-unit/event graphs.
+  - Maintaining those datasets from the shared Pregame inventory without rebuilding model context.
+when_not_to_use:
+  - Certifying expected-goal model ratings, league references, pregame context or prediction accuracy.
+  - Replacing Tier One ingestion checks or importing missing raw sources.
+rules:
+  - Existing Tier One health explicitly excludes derived facts and cannot certify these datasets. Reuse its prepared-evidence and bounded-job patterns, not its source namespace or settings rows. A separate global operational table owns dataset/season/type controls, cursor and lease state; statistical values remain in their existing tables. Cached findings contain bounded discrepancies and counts, not copied event populations. No SAT model or tenant owns this global NHL fact layer.
+  - Retain the shared workspace's super-admin and lifecycle middleware. The server validates dataset, inventory season and repair game identity. Reads return prepared evidence only, never audits, builds, imports or job dispatch. Scope is completed stored regular-season games from the existing shared inventory; this does not prove discovery of every NHL game.
+  - Audit one game and dataset per delivery on games-processing, separately from repair jobs. PostgreSQL audits started outside an existing transaction use a repeatable-read game snapshot and the check-start timestamp; a concurrent correction cannot produce a mixed source/derived population. Existing outer transactions retain their isolation. Checks invoke no builder, provider or mutating summary validator.
+  - Shot verification compares distinct active non-shootout event identities, attempt/SOG/goal flags, shooter, goalie, team, strength, time, geometry and current fact version. Legitimate verified zero-attempt games require no fabricated fact rows. Withdrawn, duplicate, extra and obsolete rows remain findings.
+  - Game-summary verification checks official participants and game-time team identity, individual PBP goals/assists/points/SOG/SAT and the existing read-only boxscore comparator. Preserve canonical goalie, shootout and documented comparison semantics. Official participants absent from saved summaries are incomplete; absent official evidence is unknown.
+  - Unit checks verify interval arithmetic, raw-shift coverage for canonical unit members, distinct valid event links, shooting/opposing strength and event participants under start/stoppage/interior boundary rules. Unresolvable boundary participants remain unconfirmed. Strength/on-ice checks additionally reconstruct distinct player and unit event populations, exposure and stored IPP. Check required player/unit strength rows and all-strength unit summaries, obsolete rows and overlapping exposure. On-ice totals are never treated as individual scoring totals. The current auditor does not certify every enrichment column or model rating.
+  - Required Tier One source findings remain prerequisites. Missing or unverified source evidence blocks automatic derived recovery and prevents a quality pass. Report source blockers separately from derived discrepancies. Do not substitute zeros for unknown participants or certify an output because its job completed.
+  - Explicit Play remains enabled until Pause. One checker per dataset across seasons uses fenced leases, one-game checkpoints and coalesced source-change versions. Continue incomplete or non-passing scopes promptly; routine checks for empty/healthy scopes occur at minute intervals. Pause prevents unclaimed work and lets the claimed game finish. Queued/waiting states report zero executing workers. Expired claims recover without discarding committed findings; old delivery/failure tokens cannot overwrite new work.
+  - Manual repairs require confirmation and the exact published game check timestamp. Enabled monitoring can admit repair automatically only when required sources are verified. Reuse BuildNhlShotAttemptFacts for attempts, SumNHLPlayByPlay for individual-summary repair and NhlGameImportRebuilder.rebuildOnIce for the related derived graph. Preserve canonical reconciliation, verification and committed importer side effects. Do not invoke raw PBP/boxscore/shift imports, season-wide Full runs or pregame rebuilds.
+  - Repair admission coalesces related graph work per game, limits automatic in-flight work per dataset and retains a fifteen-minute same-game cooldown. Execution shares the canonical game-import lock and a dataset repair lock. Recheck eligible completed-game scope and enabled automatic controls before building. Active imports remain authoritative. Source blockers, unchanged outputs and failed repairs remain visible; completion never implies a quality pass. Recheck and merge affected datasets after repair, preserving other findings and the full inventory denominator.
+  - Import-stage and SAT-import notifications coalesce exact-game rechecks for enabled scopes after commit. Notification failures cannot make a successful source import fail; periodic scans recover missed notifications. Missing schema disables controls with a migration requirement while reads remain available. Defaults are paused, no OS workers are provisioned and no production operations happen during deployment reads.
+  - The Tier Two card reuses the existing compact health presentation through additive description/icon/season-key/findings-label props. Tier One behavior remains compatible. UI authority stays in UI_DESIGN.md; lifecycle values and response fields stay in ENUMS.md. Inspection remains inside the shared Pregame drawer, with independently paginated findings and guarded late responses.
+public_interface:
+  - GET /admin/nhl-game-imports/facts
+  - PUT /admin/nhl-game-imports/facts/monitor
+  - POST /admin/nhl-game-imports/facts/repair
+  - NhlTierTwoFactAudit.assess
+  - NhlTierTwoFactHealth.setEnabled
+  - NhlTierTwoFactHealth.work
+  - NhlTierTwoFactHealth.inventorySummary
+  - NhlTierTwoFactHealth.admitRepair
+  - NhlTierTwoFactHealth.gameChanged
+example_usage: |
+  An operator presses Play on Strength / on-ice summaries in Pregame.
+  One-game checks publish discrepancies while other datasets continue independently.
+  A missing verified output can enter the canonical on-ice rebuild and is rechecked;
+  a missing raw shift source instead links the operator to Tier One maintenance.

@@ -1,5 +1,18 @@
 # Database Schema Inventory (DB_SCHEMA)
 
+## Tier 2 summarized-fact monitoring controls
+
+Migration `2026_12_03_000001_create_nhl_tier_two_fact_monitors_table.php` adds
+`nhl_tier_two_fact_monitors`, a global NHL operational table unique on fact type,
+season ID and game type. It stores paused-by-default enabled/status controls,
+scan cursor/upper bound, processed/total counts, pending game change versions,
+check/due timestamps, fenced execution lease, worker host/PID, current game/date,
+heartbeat and retry/error metadata. Due-time and fact/lease indexes support bounded
+admission. There is no model/tenant owner or copy of statistical facts. Existing
+game and strength summaries remain authoritative statistical storage; prepared
+Tier 2 findings live in shared database cache. Rollback removes only the new
+operational table and leaves source, summarized and pregame data intact.
+
 ## Tier 1 source monitoring controls
 
 Migration `2026_12_02_000001_create_nhl_tier_one_source_monitors_table.php` adds

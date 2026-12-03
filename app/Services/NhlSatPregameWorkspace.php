@@ -142,6 +142,12 @@ class NhlSatPregameWorkspace
             report($error);
             $payload['tier_one'] = ['available' => false, 'message' => 'Tier 1 health is temporarily unavailable. Shared Pregame figures remain available.'];
         }
+        try {
+            $payload['tier_two'] = app(NhlTierTwoFactHealth::class)->inventorySummary($inventory ?? null);
+        } catch (\Throwable $error) {
+            report($error);
+            $payload['tier_two'] = ['available' => false, 'message' => 'Tier 2 health is temporarily unavailable. Existing Pregame figures remain available.'];
+        }
         unset($payload['tier_one_inventory']);
 
         return $payload;

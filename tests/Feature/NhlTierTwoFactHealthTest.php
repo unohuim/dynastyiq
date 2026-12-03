@@ -1,0 +1,567 @@
+<?php
+
+declare(strict_types=1);
+
+use App\Jobs\CheckNhlTierTwoFactsJob;
+use App\Jobs\RepairNhlTierTwoFactsJob;
+use App\Models\NhlTierTwoFactMonitor;
+use App\Models\Player;
+use App\Models\Role;
+use App\Models\User;
+use App\Services\NhlSatPregameWorkspace;
+use App\Services\NhlTierOneHealth;
+use App\Services\NhlTierTwoFactAudit;
+use App\Services\NhlTierTwoFactHealth;
+use App\Services\ResolveNhlUnit;
+use Illuminate\Contracts\Cache\Repository;
+use Illuminate\Support\Facades\Bus;
+use Illuminate\Support\Facades\Cache;
+use Illuminate\Support\Facades\DB;
+use Illuminate\Support\Facades\Http;
+use Illuminate\Support\Str;
+
+beforeEach(function (): void {
+    $this->travelTo(\Carbon\CarbonImmutable::parse('2026-12-03T12:00:00Z'));
+    Http::preventStrayRequests();
+    Bus::fake();
+    config(['cache.default' => 'array']);
+    Cache::store('array')->flush();
+    $sequence = 0;
+    Str::createUuidsUsing(function () use (&$sequence) {
+        return \Ramsey\Uuid\Uuid::fromString(sprintf('22222222-2222-4222-8222-%012d', ++$sequence));
+    });
+    DB::partialMock()->shouldReceive('afterCommit')->andReturnUsing(fn (callable $callback) => $callback());
+    $this->mock(\App\Services\PlatformState::class)->shouldReceive('seeded')->andReturn(true);
+    $this->blocked = false;
+    $this->mock(NhlTierOneHealth::class)->shouldReceive('assessGame')->andReturnUsing(function ($game, $ignoreRepairId = null, $onlySource = null): array {
+        return ['sources' => [$onlySource => ['coverage' => $this->blocked ? 'missing' : 'complete',
+            'quality' => $this->blocked ? 'unchecked' : 'pass', 'issues' => [], 'unchecked' => $this->blocked ? ['Source unavailable.'] : []]]];
+    });
+    $this->health = new class extends NhlTierTwoFactHealth
+    {
+        /** Isolate prepared publications and locks from real infrastructure. */
+        public function cache(): Repository
+        {
+            return Cache::store('array');
+        }
+    };
+    $this->app->instance(NhlTierTwoFactHealth::class, $this->health);
+    $this->inventory = ['20262027' => [2026020001]];
+    $this->mock(NhlSatPregameWorkspace::class)->shouldReceive('tierOneInventory')->andReturnUsing(fn () => $this->inventory);
+    $this->admin = User::factory()->create();
+    $role = Role::firstOrCreate(['slug' => 'super-admin'], ['name' => 'Super Admin', 'level' => 99]);
+    $this->admin->roles()->attach($role->id, ['organization_id' => null]);
+    $this->base = '/admin/nhl-game-imports/facts';
+    $this->scope = ['season' => '20262027', 'fact_type' => 'shot_facts'];
+    $this->game = function (int $id = 2026020001, string $state = 'FINAL'): void {
+        DB::table('nhl_games')->insert(['nhl_game_id' => $id, 'season_id' => '20262027', 'game_type' => 2,
+            'game_date' => '2026-12-01', 'game_dow' => 'Tue', 'game_month' => 'Dec', 'start_time_utc' => '2026-12-01 23:00:00',
+            'game_state' => $state, 'home_team_id' => 1, 'away_team_id' => 2, 'home_team_abbrev' => 'BOS', 'away_team_abbrev' => 'TOR',
+            'home_team_score' => 0, 'away_team_score' => 0, 'home_team_sog' => 0, 'away_team_sog' => 0,
+            'created_at' => now(), 'updated_at' => now()]);
+    };
+    $this->shot = function (bool $withFact = true): int {
+        ($this->game)();
+        $event = DB::table('play_by_plays')->insertGetId(['nhl_game_id' => 2026020001, 'nhl_event_id' => '1',
+            'type_desc_key' => 'shot-on-goal', 'shooting_player_id' => 101, 'goalie_in_net_player_id' => 201,
+            'event_owner_team_id' => 1, 'strength' => 'EV', 'period' => 1, 'period_type' => 'REG',
+            'seconds_in_game' => 30, 'shot_distance' => 10, 'shot_angle' => 20, 'created_at' => now(), 'updated_at' => now()]);
+        if ($withFact) {
+            DB::table('nhl_shot_attempts_facts')->insert(['play_by_play_id' => $event, 'nhl_game_id' => 2026020001,
+                'nhl_event_id' => '1', 'attempt_result' => 'saved', 'fact_version' => 'shot_attempt_facts_v2',
+                'team_id' => 1, 'shooter_player_id' => 101, 'goalie_player_id' => 201, 'strength' => 'EV',
+                'seconds_in_game' => 30, 'shot_distance' => 10, 'shot_angle' => 20,
+                'is_shot_attempt' => true, 'is_shot_on_goal' => true, 'is_unblocked_attempt' => true, 'is_goal' => false,
+                'created_at' => now(), 'updated_at' => now()]);
+        }
+
+        return $event;
+    };
+    $this->graph = function (): array {
+        $event = ($this->shot)();
+        $players = $units = [];
+        foreach ([101 => [1, 'BOS'], 201 => [2, 'TOR']] as $id => [$team, $abbrev]) {
+            $player = Player::withoutEvents(fn () => Player::create(['nhl_id' => $id, 'first_name' => 'Test', 'last_name' => 'Player'.$id,
+                'pos_type' => 'F', 'position' => 'C']));
+            $players[$id] = $player;
+            $unit = app(ResolveNhlUnit::class)->resolve('F', [$id], $abbrev);
+            $units[$id] = $unit;
+            DB::table('nhl_shifts')->insert(['nhl_game_id' => 2026020001, 'nhl_player_id' => $id, 'shift_number' => 1,
+                'period' => 1, 'start_time' => '00:00', 'end_time' => '01:00', 'shift_start_seconds' => 0,
+                'shift_end_seconds' => 60, 'shift_duration_seconds' => 60, 'team_abbrev' => $abbrev,
+                'team_name' => 'Team', 'first_name' => 'Test', 'last_name' => 'Player', 'updated_at' => now()]);
+            $shift = DB::table('nhl_unit_shifts')->insertGetId(['nhl_game_id' => 2026020001, 'unit_id' => $unit->id,
+                'team_id' => $team, 'team_abbrev' => $abbrev, 'period' => 1, 'start_time' => '00:00', 'end_time' => '01:00',
+                'start_game_seconds' => 0, 'end_game_seconds' => 60, 'seconds' => 60]);
+            DB::table('event_unit_shifts')->insert(['event_id' => $event, 'unit_shift_id' => $shift]);
+            $counts = $team === 1 ? ['sf' => 1, 'satf' => 1, 'ff' => 1] : ['sa' => 1, 'sata' => 1, 'fa' => 1];
+            DB::table('nhl_player_game_strength_summaries')->insert(['nhl_game_id' => 2026020001,
+                'player_id' => $player->id, 'nhl_player_id' => $id, 'team_id' => $team, 'strength' => 'EV', 'toi' => 60, 'shifts' => 1, ...$counts]);
+            DB::table('nhl_unit_game_strength_summaries')->insert(['nhl_game_id' => 2026020001,
+                'unit_id' => $unit->id, 'team_id' => $team, 'strength' => 'EV', 'toi' => 60, 'shifts' => 1, ...$counts]);
+            DB::table('nhl_unit_game_summaries')->insert(['nhl_game_id' => 2026020001, 'unit_id' => $unit->id,
+                'team_id' => $team, 'toi' => 60, 'shifts' => 1, ...$counts]);
+        }
+
+        return [$event, $players, $units];
+    };
+    $this->read = fn (array $extra = []) => $this->actingAs($this->admin)->getJson($this->base.'?'.http_build_query([...$this->scope, 'filter' => 'all', ...$extra]));
+    $this->play = function (string $fact = 'shot_facts'): NhlTierTwoFactMonitor {
+        $this->health->setEnabled($fact, ['20262027'], 2, true);
+
+        return NhlTierTwoFactMonitor::where('fact_type', $fact)->whereNotNull('lease_token')->firstOrFail();
+    };
+    $this->work = fn ($row) => $this->health->work((int) $row->id, $row->lease_token);
+});
+
+afterEach(function (): void {
+    Str::createUuidsNormally();
+});
+
+it('blocks guest fact reads', function (): void {
+    $this->getJson($this->base.'?'.http_build_query($this->scope))->assertUnauthorized();
+});
+
+it('blocks guest monitor writes', function (): void {
+    $this->putJson($this->base.'/monitor', [...$this->scope, 'enabled' => true])->assertUnauthorized();
+});
+
+it('blocks guest fact repairs', function (): void {
+    $this->postJson($this->base.'/repair', $this->scope)->assertUnauthorized();
+});
+
+it('blocks non-admin fact reads', function (): void {
+    $this->actingAs(User::factory()->create())->getJson($this->base.'?'.http_build_query($this->scope))->assertForbidden();
+});
+
+it('blocks non-admin monitor writes', function (): void {
+    $this->actingAs(User::factory()->create())->putJson($this->base.'/monitor', [...$this->scope, 'enabled' => true])->assertForbidden();
+});
+
+it('blocks non-admin fact repairs', function (): void {
+    $this->actingAs(User::factory()->create())->postJson($this->base.'/repair', $this->scope)->assertForbidden();
+});
+
+it('persists an admin Play request and exposes the resulting checked facts through HTTP', function (): void {
+    ($this->shot)();
+    $this->actingAs($this->admin)->putJson($this->base.'/monitor', [...$this->scope, 'enabled' => true])->assertOk()
+        ->assertJsonPath('tier_two.monitors.shot_facts.status', 'queued');
+    $this->assertDatabaseHas('nhl_tier_two_fact_monitors', ['fact_type' => 'shot_facts', 'is_enabled' => true]);
+    $row = NhlTierTwoFactMonitor::firstOrFail();
+    ($this->work)($row);
+    ($this->read)()->assertOk()->assertJsonPath('summary.confirmed_pct', 100)->assertJsonPath('games.0.quality', 'pass');
+    Http::assertNothingSent();
+});
+
+it('rejects datasets outside the Tier 2 registry', function (): void {
+    $this->actingAs($this->admin)->putJson($this->base.'/monitor', [...$this->scope, 'fact_type' => 'pregame', 'enabled' => true])->assertUnprocessable();
+});
+
+it('rejects a season outside the shared inventory', function (): void {
+    $this->actingAs($this->admin)->putJson($this->base.'/monitor', [...$this->scope, 'season' => '20252026', 'enabled' => true])->assertConflict();
+});
+
+it('requires the enabled boolean', function (): void {
+    $this->actingAs($this->admin)->putJson($this->base.'/monitor', $this->scope)->assertUnprocessable();
+});
+
+it('disables controls with a migration message before the schema exists', function (): void {
+    $this->partialMock(NhlTierTwoFactHealth::class)->shouldReceive('available')->andReturn(false);
+    $this->actingAs($this->admin)->putJson($this->base.'/monitor', [...$this->scope, 'enabled' => true])->assertConflict();
+});
+
+it('does not dispatch or create monitor settings from a read', function (): void {
+    ($this->read)()->assertOk()->assertJsonPath('summary.confirmed_pct', null);
+    $this->assertDatabaseCount('nhl_tier_two_fact_monitors', 0);
+    Bus::assertNothingDispatched();
+});
+
+it('admits at most one checker per dataset after repeated Play', function (): void {
+    ($this->play)();
+    ($this->play)();
+    $this->health->dispatchDue();
+    Bus::assertDispatchedTimes(CheckNhlTierTwoFactsJob::class, 1);
+});
+
+it('checks one game per delivery and retains the cursor for continuation', function (): void {
+    ($this->shot)();
+    ($this->game)(2026020002);
+    $row = ($this->play)();
+    expect(($this->work)($row))->toBeTrue()->and($row->fresh()->processed)->toBe(1)
+        ->and($row->fresh()->cursor)->toBe(2026020001);
+});
+
+it('leaves a queued paused monitor without checking any game', function (): void {
+    ($this->shot)();
+    $row = ($this->play)();
+    $this->health->setEnabled('shot_facts', ['20262027'], 2, false);
+    expect(($this->work)($row))->toBeFalse()->and($row->fresh()->status)->toBe('paused');
+    ($this->read)()->assertJsonPath('summary.assessed', 0);
+});
+
+it('keeps healthy checked scopes in routine monitoring', function (): void {
+    ($this->shot)();
+    $row = ($this->play)();
+    ($this->work)($row);
+    expect($row->fresh()->status)->toBe('monitoring')->and($row->fresh()->next_check_at->isFuture())->toBeTrue();
+    Bus::assertNotDispatched(RepairNhlTierTwoFactsJob::class);
+});
+
+it('continues incomplete scopes and dispatches the canonical repair job', function (): void {
+    ($this->shot)(false);
+    $row = ($this->play)();
+    ($this->work)($row);
+    expect($row->fresh()->status)->toBe('queued');
+    Bus::assertDispatched(RepairNhlTierTwoFactsJob::class, fn ($job): bool => $job->gameId === 2026020001 && $job->queue === 'games-processing');
+});
+
+it('retains failed check progress and retries only after backoff', function (): void {
+    $row = ($this->play)();
+    $this->health->failed((int) $row->id, $row->lease_token, 'Fixture failure');
+    expect($row->fresh()->last_error)->toBe('Fixture failure')->and($row->fresh()->status)->toBe('error');
+    $this->health->dispatchDue();
+    Bus::assertDispatchedTimes(CheckNhlTierTwoFactsJob::class, 1);
+    $this->travel(61)->seconds();
+    $this->health->dispatchDue();
+    Bus::assertDispatchedTimes(CheckNhlTierTwoFactsJob::class, 2);
+});
+
+it('fences superseded checking deliveries and failure callbacks', function (): void {
+    ($this->shot)();
+    $row = ($this->play)();
+    $token = $row->lease_token;
+    $row->update(['lease_expires_at' => now()->subSecond()]);
+    $this->health->dispatchDue();
+    expect($this->health->work((int) $row->id, $token))->toBeFalse();
+    $this->health->failed((int) $row->id, $token, 'Old failure');
+    expect($row->fresh()->last_error)->toBeNull()->and($row->fresh()->processed)->toBe(0);
+});
+
+it('does not check upcoming or live games', function (): void {
+    ($this->game)(2026020001, 'LIVE');
+    $row = ($this->play)();
+    ($this->work)($row);
+    expect($row->fresh()->processed)->toBe(0);
+});
+
+it('preserves the full denominator when only one game has been checked', function (): void {
+    ($this->shot)();
+    $this->inventory['20262027'][] = 2026020002;
+    $row = ($this->play)();
+    ($this->work)($row);
+    ($this->read)()->assertJsonPath('summary.total', 2)->assertJsonPath('summary.confirmed_pct', 50);
+});
+
+it('rejects unconfirmed manual repair requests', function (): void {
+    $this->actingAs($this->admin)->postJson($this->base.'/repair', [...$this->scope, 'game_id' => 2026020001,
+        'checked_at' => now()->toIso8601String(), 'confirmed' => false])->assertUnprocessable();
+});
+
+it('rejects repair games outside the shared inventory', function (): void {
+    $this->actingAs($this->admin)->postJson($this->base.'/repair', [...$this->scope, 'game_id' => 2026020999,
+        'checked_at' => now()->toIso8601String(), 'confirmed' => true])->assertUnprocessable();
+});
+
+it('rejects a stale finding instead of repairing a different revision of the evidence', function (): void {
+    ($this->shot)(false);
+    $finding = app(NhlTierTwoFactAudit::class)->assess(2026020001, 'shot_facts');
+    $this->health->publish('20262027', 2, 'shot_facts', $finding);
+    $this->actingAs($this->admin)->postJson($this->base.'/repair', [...$this->scope, 'game_id' => 2026020001,
+        'checked_at' => now()->subDay()->toIso8601String(), 'confirmed' => true])->assertConflict();
+});
+
+it('admits an explicitly confirmed admin repair and exposes it on a later read', function (): void {
+    ($this->shot)(false);
+    $finding = app(NhlTierTwoFactAudit::class)->assess(2026020001, 'shot_facts');
+    $this->health->publish('20262027', 2, 'shot_facts', $finding);
+    $this->actingAs($this->admin)->postJson($this->base.'/repair', [...$this->scope, 'game_id' => 2026020001,
+        'checked_at' => $finding['checked_at'], 'confirmed' => true])->assertAccepted();
+    ($this->read)()->assertJsonPath('games.0.repair.status', 'queued');
+    Bus::assertDispatchedTimes(RepairNhlTierTwoFactsJob::class, 1);
+});
+
+it('cancels an automatic repair when its monitor has been paused before execution', function (): void {
+    ($this->shot)(false);
+    $row = ($this->play)();
+    ($this->work)($row);
+    $state = $this->health->cache()->get('nhl-tier-two-repair:2026020001:shots');
+    $this->health->setEnabled('shot_facts', ['20262027'], 2, false);
+    $this->health->performRepair('20262027', 2, 2026020001, 'shot_facts', $state['id']);
+    ($this->read)()->assertJsonPath('games.0.repair.status', 'cancelled');
+    Http::assertNothingSent();
+});
+
+it('coalesces a failed repair during its cooldown', function (): void {
+    ($this->shot)(false);
+    $row = ($this->play)();
+    ($this->work)($row);
+    $state = $this->health->cache()->get('nhl-tier-two-repair:2026020001:shots');
+    $this->health->repairFailed(2026020001, 'shot_facts', $state['id'], 'Fixture repair failure');
+    $finding = app(NhlTierTwoFactAudit::class)->assess(2026020001, 'shot_facts');
+    $this->health->admitRepair('20262027', 2, 'shot_facts', 2026020001, $finding['checked_at'], (int) $row->id);
+    Bus::assertDispatchedTimes(RepairNhlTierTwoFactsJob::class, 1);
+});
+
+it('executes an admitted shot repair once and publishes its verified result through HTTP', function (): void {
+    $event = ($this->shot)(false);
+    $finding = app(NhlTierTwoFactAudit::class)->assess(2026020001, 'shot_facts');
+    $this->health->publish('20262027', 2, 'shot_facts', $finding);
+    $response = $this->actingAs($this->admin)->postJson($this->base.'/repair', [...$this->scope,
+        'game_id' => 2026020001, 'checked_at' => $finding['checked_at'], 'confirmed' => true])->assertAccepted();
+    $this->mock(\App\Services\BuildNhlShotAttemptFacts::class)->shouldReceive('buildForGame')->once()
+        ->with(2026020001)->andReturnUsing(function () use ($event): int {
+            DB::table('nhl_shot_attempts_facts')->insert(['play_by_play_id' => $event, 'nhl_game_id' => 2026020001,
+                'nhl_event_id' => '1', 'attempt_result' => 'saved', 'fact_version' => 'shot_attempt_facts_v2',
+                'team_id' => 1, 'shooter_player_id' => 101, 'goalie_player_id' => 201, 'strength' => 'EV',
+                'seconds_in_game' => 30, 'shot_distance' => 10, 'shot_angle' => 20,
+                'is_shot_attempt' => true, 'is_shot_on_goal' => true, 'is_unblocked_attempt' => true, 'is_goal' => false]);
+
+            return 1;
+        });
+    $id = $response->json('repair.id');
+    $this->health->performRepair('20262027', 2, 2026020001, 'shot_facts', $id);
+    $this->health->performRepair('20262027', 2, 2026020001, 'shot_facts', $id);
+    $this->assertDatabaseHas('nhl_shot_attempts_facts', ['play_by_play_id' => $event, 'shooter_player_id' => 101]);
+    ($this->read)()->assertJsonPath('summary.confirmed_pct', 100)->assertJsonPath('games.0.repair.status', 'completed');
+    Http::assertNothingSent();
+});
+
+it('does not admit a repair while an existing import owns the game', function (): void {
+    ($this->shot)(false);
+    DB::table('nhl_import_progress')->insert(['game_id' => '2026020001', 'season_id' => '20262027',
+        'game_date' => '2026-12-01', 'import_type' => 'pbp', 'status' => 'running']);
+    $row = ($this->play)();
+    ($this->work)($row);
+    Bus::assertNotDispatched(RepairNhlTierTwoFactsJob::class);
+});
+
+it('does not publish a game after its worker claim was superseded during the audit', function (): void {
+    ($this->shot)();
+    $row = ($this->play)();
+    $audit = new NhlTierTwoFactAudit();
+    $this->mock(NhlTierTwoFactAudit::class)->shouldReceive('assess')->once()->andReturnUsing(function () use ($row, $audit): array {
+        $result = $audit->assess(2026020001, 'shot_facts');
+        $row->update(['lease_token' => '22222222-2222-4222-8222-999999999999']);
+
+        return $result;
+    });
+    expect(($this->work)($row))->toBeFalse();
+    ($this->read)()->assertJsonPath('summary.assessed', 0);
+});
+
+it('publishes source blockers without queuing derived repairs', function (): void {
+    ($this->shot)(false);
+    $this->blocked = true;
+    $row = ($this->play)();
+    ($this->work)($row);
+    ($this->read)()->assertJsonPath('games.0.blocked', true)->assertJsonPath('games.0.repairable', false);
+    Bus::assertNotDispatched(RepairNhlTierTwoFactsJob::class);
+});
+
+it('does not expose execution tokens or internal repair monitor IDs', function (): void {
+    ($this->shot)(false);
+    $row = ($this->play)();
+    ($this->work)($row);
+    $summary = $this->health->inventorySummary($this->inventory);
+    expect($summary['monitors']['shot_facts'])->not->toHaveKey('lease_token');
+    expect(($this->read)()->json('games.0.repair'))->not->toHaveKey('monitor_id');
+});
+
+it('coalesces source change notifications for enabled datasets only', function (): void {
+    ($this->shot)();
+    $row = ($this->play)();
+    $this->health->gameChanged(2026020001);
+    $this->health->gameChanged(2026020001);
+    expect($row->fresh()->pending_games)->toHaveCount(1);
+    $this->health->setEnabled('shot_facts', ['20262027'], 2, false);
+    $prior = $row->fresh()->pending_games;
+    $this->health->gameChanged(2026020001);
+    expect($row->fresh()->pending_games)->toBe($prior);
+});
+
+it('passes matching shot identity classification and geometry', function (): void {
+    ($this->shot)();
+    expect(app(NhlTierTwoFactAudit::class)->assess(2026020001, 'shot_facts')['quality'])->toBe('pass');
+});
+
+it('marks a missing expected shot fact as incomplete', function (): void {
+    ($this->shot)(false);
+    $result = app(NhlTierTwoFactAudit::class)->assess(2026020001, 'shot_facts');
+    expect($result['coverage'])->toBe('missing')->and($result['quality'])->toBe('fail')->and($result['repairable'])->toBeTrue();
+});
+
+it('detects withdrawn events retained in shot facts', function (): void {
+    $event = ($this->shot)();
+    DB::table('play_by_plays')->where('id', $event)->update(['withdrawn_at' => now()]);
+    expect(app(NhlTierTwoFactAudit::class)->assess(2026020001, 'shot_facts')['quality'])->toBe('fail');
+});
+
+it('detects a shot assigned to the wrong strength', function (): void {
+    ($this->shot)();
+    DB::table('nhl_shot_attempts_facts')->update(['strength' => 'PP']);
+    expect(implode(' ', app(NhlTierTwoFactAudit::class)->assess(2026020001, 'shot_facts')['issues']))->toContain('strength');
+});
+
+it('detects incorrect shot geometry', function (): void {
+    ($this->shot)();
+    DB::table('nhl_shot_attempts_facts')->update(['shot_distance' => 50]);
+    expect(implode(' ', app(NhlTierTwoFactAudit::class)->assess(2026020001, 'shot_facts')['issues']))->toContain('shot_distance');
+});
+
+it('detects an obsolete shot fact version', function (): void {
+    ($this->shot)();
+    DB::table('nhl_shot_attempts_facts')->update(['fact_version' => 'shot_attempt_facts_v1']);
+    expect(implode(' ', app(NhlTierTwoFactAudit::class)->assess(2026020001, 'shot_facts')['issues']))->toContain('obsolete');
+});
+
+it('does not confirm otherwise matching facts while required sources are unverified', function (): void {
+    ($this->shot)();
+    $this->blocked = true;
+    $result = app(NhlTierTwoFactAudit::class)->assess(2026020001, 'shot_facts');
+    expect($result['coverage'])->toBe('complete')->and($result['quality'])->toBe('unchecked');
+});
+
+it('passes event links and exposure backed by raw shift intervals', function (): void {
+    ($this->graph)();
+    expect(app(NhlTierTwoFactAudit::class)->assess(2026020001, 'units')['quality'])->toBe('pass');
+});
+
+it('detects a raw participant missing from event links', function (): void {
+    ($this->graph)();
+    DB::table('event_unit_shifts')->delete();
+    $result = app(NhlTierTwoFactAudit::class)->assess(2026020001, 'units');
+    expect($result['coverage'])->toBe('partial')->and(implode(' ', $result['issues']))->toContain('missing an on-ice link');
+});
+
+it('detects incorrect unit duration arithmetic', function (): void {
+    ($this->graph)();
+    DB::table('nhl_unit_shifts')->update(['seconds' => 70]);
+    expect(implode(' ', app(NhlTierTwoFactAudit::class)->assess(2026020001, 'units')['issues']))->toContain('interval arithmetic');
+});
+
+it('detects a unit player outside raw shift coverage', function (): void {
+    ($this->graph)();
+    DB::table('nhl_shifts')->where('nhl_player_id', 101)->update(['shift_end_seconds' => 20]);
+    expect(implode(' ', app(NhlTierTwoFactAudit::class)->assess(2026020001, 'units')['issues']))->toContain('raw shift coverage');
+});
+
+it('passes correct stored player and unit on-ice summaries', function (): void {
+    ($this->graph)();
+    expect(app(NhlTierTwoFactAudit::class)->assess(2026020001, 'on_ice')['quality'])->toBe('pass');
+});
+
+it('detects a missing strength summary for a participating player', function (): void {
+    ($this->graph)();
+    DB::table('nhl_player_game_strength_summaries')->where('nhl_player_id', 101)->delete();
+    expect(app(NhlTierTwoFactAudit::class)->assess(2026020001, 'on_ice')['coverage'])->toBe('partial');
+});
+
+it('detects incorrect on-ice shot attempts', function (): void {
+    ($this->graph)();
+    DB::table('nhl_player_game_strength_summaries')->where('nhl_player_id', 101)->update(['satf' => 3]);
+    expect(implode(' ', app(NhlTierTwoFactAudit::class)->assess(2026020001, 'on_ice')['issues']))->toContain('satf');
+});
+
+it('validates stored IPP rather than treating it only as an informational label', function (): void {
+    ($this->graph)();
+    DB::table('nhl_player_game_strength_summaries')->where('nhl_player_id', 101)->update(['ipp' => 1.33]);
+    expect(implode(' ', app(NhlTierTwoFactAudit::class)->assess(2026020001, 'on_ice')['issues']))->toContain('incorrect stored IPP');
+});
+
+it('accepts stored IPP from the same distinct goal and on-ice participation population', function (): void {
+    [$event, $players, $units] = ($this->graph)();
+    DB::table('play_by_plays')->where('id', $event)->update(['type_desc_key' => 'goal', 'scoring_player_id' => 101, 'shot_type' => 'wrist']);
+    DB::table('nhl_player_game_strength_summaries')->where('nhl_player_id', 101)
+        ->update(['gf' => 1, 'individual_g' => 1, 'individual_pts' => 1, 'ipp' => 1]);
+    DB::table('nhl_player_game_strength_summaries')->where('nhl_player_id', 201)->update(['ga' => 1]);
+    foreach (['nhl_unit_game_strength_summaries', 'nhl_unit_game_summaries'] as $table) {
+        DB::table($table)->where('unit_id', $units[101]->id)->update(['gf' => 1]);
+        DB::table($table)->where('unit_id', $units[201]->id)->update(['ga' => 1]);
+    }
+    expect(app(NhlTierTwoFactAudit::class)->assess(2026020001, 'on_ice')['quality'])->toBe('pass');
+});
+
+it('detects corrupted unit strength counts even when player summaries match', function (): void {
+    ($this->graph)();
+    DB::table('nhl_unit_game_strength_summaries')->update(['gf' => 9]);
+    expect(implode(' ', app(NhlTierTwoFactAudit::class)->assess(2026020001, 'on_ice')['issues']))->toContain('gf differs');
+});
+
+it('detects missing all-strength unit summaries', function (): void {
+    ($this->graph)();
+    DB::table('nhl_unit_game_summaries')->delete();
+    expect(app(NhlTierTwoFactAudit::class)->assess(2026020001, 'on_ice')['coverage'])->toBe('partial');
+});
+
+it('detects missing game summaries for official participants', function (): void {
+    ($this->graph)();
+    DB::table('nhl_boxscores')->insert(['nhl_game_id' => 2026020001, 'nhl_player_id' => 101,
+        'nhl_team_id' => 1, 'position' => 'C', 'toi_seconds' => 60, 'sog' => 1]);
+    $result = app(NhlTierTwoFactAudit::class)->assess(2026020001, 'game_summaries');
+    expect($result['coverage'])->toBe('missing')->and(implode(' ', $result['issues']))->toContain('no game summary');
+});
+
+it('compares individual game scoring with PBP instead of on-ice goals', function (): void {
+    ($this->graph)();
+    DB::table('nhl_boxscores')->insert(['nhl_game_id' => 2026020001, 'nhl_player_id' => 101,
+        'nhl_team_id' => 1, 'position' => 'C', 'toi_seconds' => 60, 'sog' => 1]);
+    DB::table('nhl_game_summaries')->insert(['nhl_game_id' => 2026020001, 'nhl_player_id' => 101,
+        'nhl_team_id' => 1, 'toi' => 60, 'g' => 2, 'pts' => 2, 'sog' => 1, 'sat' => 1]);
+    expect(implode(' ', app(NhlTierTwoFactAudit::class)->assess(2026020001, 'game_summaries')['issues']))->toContain('g differs');
+});
+
+it('does not require a game summary for a zero-exposure backup goalie', function (): void {
+    ($this->graph)();
+    DB::table('nhl_boxscores')->insert([
+        ['nhl_game_id' => 2026020001, 'nhl_player_id' => 101, 'nhl_team_id' => 1, 'position' => 'C', 'toi_seconds' => 60, 'sog' => 1],
+        ['nhl_game_id' => 2026020001, 'nhl_player_id' => 201, 'nhl_team_id' => 2, 'position' => 'G', 'toi_seconds' => 0, 'sog' => 0],
+    ]);
+    DB::table('nhl_game_summaries')->insert(['nhl_game_id' => 2026020001, 'nhl_player_id' => 101,
+        'nhl_team_id' => 1, 'toi' => 60, 'sog' => 1, 'sat' => 1, 'evsog' => 1, 'evsat' => 1]);
+    $result = app(NhlTierTwoFactAudit::class)->assess(2026020001, 'game_summaries');
+    expect($result['coverage'])->toBe('complete')->and($result['quality'])->toBe('pass');
+});
+
+it('detects mismatched strength between shot events and unit exposure', function (): void {
+    ($this->graph)();
+    DB::table('nhl_units')->where('team_abbrev', 'BOS')->update(['unit_type' => 'PP']);
+    DB::table('nhl_units')->where('team_abbrev', 'TOR')->update(['unit_type' => 'PK']);
+    expect(implode(' ', app(NhlTierTwoFactAudit::class)->assess(2026020001, 'units')['issues']))->toContain('unit exposure');
+});
+
+it('requires goalie exposure to split at team power-play boundaries', function (): void {
+    ($this->graph)();
+    Player::withoutEvents(fn () => Player::create(['nhl_id' => 301, 'first_name' => 'Test', 'last_name' => 'Goalie',
+        'pos_type' => 'G', 'position' => 'G', 'is_goalie' => true]));
+    $goalie = app(ResolveNhlUnit::class)->resolve('G', [301], 'BOS');
+    $powerPlay = app(ResolveNhlUnit::class)->resolve('PP', [101], 'BOS');
+    DB::table('nhl_shifts')->insert(['nhl_game_id' => 2026020001, 'nhl_player_id' => 301, 'shift_number' => 1,
+        'period' => 1, 'start_time' => '00:00', 'end_time' => '01:00', 'shift_start_seconds' => 0,
+        'shift_end_seconds' => 60, 'shift_duration_seconds' => 60, 'team_abbrev' => 'BOS',
+        'team_name' => 'Team', 'first_name' => 'Test', 'last_name' => 'Goalie']);
+    foreach ([[$goalie->id, 0, 60], [$powerPlay->id, 20, 40]] as [$unitId, $from, $to]) {
+        DB::table('nhl_unit_shifts')->insert(['nhl_game_id' => 2026020001, 'unit_id' => $unitId,
+            'team_id' => 1, 'team_abbrev' => 'BOS', 'period' => 1, 'start_time' => '00:00', 'end_time' => '01:00',
+            'start_game_seconds' => $from, 'end_game_seconds' => $to, 'seconds' => $to - $from]);
+    }
+    $result = app(NhlTierTwoFactAudit::class)->assess(2026020001, 'on_ice');
+    expect(implode(' ', $result['issues']))->toContain('301:PP has no on-ice summary');
+});
+
+it('allows a verified game with zero eligible attempts without requiring a fact row', function (): void {
+    $event = ($this->shot)(false);
+    DB::table('play_by_plays')->where('id', $event)->update(['type_desc_key' => 'game-end']);
+    $result = app(NhlTierTwoFactAudit::class)->assess(2026020001, 'shot_facts');
+    expect($result['coverage'])->toBe('complete')->and($result['quality'])->toBe('pass')->and($result['records'])->toBe(0);
+});
+
+it('keeps later dataset publications independent and rejects older replacements', function (): void {
+    ($this->shot)();
+    $finding = app(NhlTierTwoFactAudit::class)->assess(2026020001, 'shot_facts');
+    $this->health->publish('20262027', 2, 'shot_facts', $finding);
+    $old = [...$finding, 'checked_at' => now()->subDay()->toIso8601String(), 'quality' => 'fail'];
+    $this->health->publish('20262027', 2, 'shot_facts', $old);
+    $summary = $this->health->inventorySummary($this->inventory);
+    expect($summary['facts']['shot_facts']['confirmed_pct'])->toBe(100.0)
+        ->and($summary['facts']['on_ice']['confirmed_pct'])->toBeNull();
+});
