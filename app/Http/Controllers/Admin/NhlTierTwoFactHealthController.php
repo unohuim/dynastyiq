@@ -18,11 +18,14 @@ class NhlTierTwoFactHealthController extends Controller
     public function index(Request $request, NhlTierTwoFactHealth $health): JsonResponse
     {
         $input = $request->validate([...$this->rules(), 'filter' => ['sometimes', Rule::in(['all', 'issues', 'missing', 'partial', 'quality', 'unchecked'])],
-            'page' => ['sometimes', 'integer', 'min:1']]);
+            'page' => ['sometimes', 'integer', 'min:1'], 'game_id' => ['sometimes', 'integer', 'min:1']]);
         $inventory = $this->inventory($input['season']);
+        $gameId = isset($input['game_id']) ? (int) $input['game_id'] : null;
+        abort_if($gameId !== null && ! in_array($gameId, array_map('intval', $inventory[$input['season']]), true),
+            422, 'Choose a game in this shared season inventory.');
 
         return response()->json($health->payload($input['season'], 2, $input['fact_type'], $input['filter'] ?? 'issues',
-            (int) ($input['page'] ?? 1), $inventory[$input['season']]));
+            (int) ($input['page'] ?? 1), $inventory[$input['season']], $gameId));
     }
 
     /** Play/Pause controls the chosen dataset across exactly the displayed inventory seasons. */

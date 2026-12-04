@@ -1,14 +1,16 @@
 <script setup>
 import { computed, reactive, ref } from 'vue';
 import TierOneSourceAccordion from './TierOneSourceAccordion.vue';
+import { blockerFindings, errorFindings, findingTargets } from '../admin/pregame-findings';
 
 const props = defineProps({ health: { type: Object, default: () => ({}) }, goals: { type: Object, default: () => ({}) },
     busy: { type: Boolean, default: false }, checkedAt: { type: String, default: null }, pilotId: { type: Number, default: null },
     confirmation: { type: Number, default: null }, activityAvailable: { type: Boolean, default: true } });
-const emit = defineEmits(['allocate', 'play', 'pause', 'refresh', 'repair', 'inspect', 'facts']);
+const emit = defineEmits(['allocate', 'play', 'pause', 'refresh', 'repair', 'inspect', 'facts', 'navigate']);
 const familiesOpen = reactive({});
 const familiesVisited = reactive({});
 const filters = reactive({});
+const findingsOpen = reactive({});
 const areaCards = new Map();
 const showOnlyIssues = ref(false);
 const names = { players: 'Skaters', teams: 'Teams', goalies: 'Goalies', league: 'League averages', rankings: 'Rankings & comparisons', travel: 'Travel & rest' };
@@ -46,16 +48,19 @@ function toggleFamily(area, family) {
     familiesVisited[key] = true;
     familiesOpen[key] = !familiesOpen[key];
 }
-function inspectAreaIssues(area) {
+function inspectAreaIssues(area, kind = 'errors') {
     areaCards.get(area.key)?.expand();
+    findingsOpen[area.key] = kind;
     showOnlyIssues.value = true;
     filters[area.key] = { window: '*', strength: '*' };
-    for (const family of area.families ?? []) {
-        if (family.fail > 0) {
-            familiesVisited[familyKey(area, family)] = true;
-            familiesOpen[familyKey(area, family)] = true;
-        }
-    }
+}
+const findingsFor = area => findingsOpen[area.key] === 'blockers' ? blockerFindings(area) : errorFindings(area);
+const blockerCount = area => Math.max(Number(area.goal.counts?.blocked ?? 0) + Number(area.goal.counts?.failed ?? 0), blockerFindings(area).length);
+function followFinding(finding, target = null, area = null) {
+    const destination = target ?? findingTargets(finding)[0];
+    if (destination) emit('navigate', { ...destination, origin: { game_id: finding.game_id, player_id: finding.player_id,
+        metric: finding.metric, window: finding.window, strength: finding.strength, area }, detail: finding.cause ?? finding.detail });
+    else if (finding.operational && finding.game_id) emit('navigate', { tier: 2, dataset: '', game_id: finding.game_id, detail: finding.cause, origin: { area, game_id: finding.game_id } });
 }
 const repairAllowed = sample => props.pilotId === sample.source_model_id && !sample.unsupported
     && !['blocked', 'unknown'].includes(sample.dependency?.state)
@@ -86,16 +91,29 @@ const repairAllowed = sample => props.pilotId === sample.source_model_id && !sam
         <div v-for="area in areas" :key="area.key" :data-hygiene-area="area.key">
             <TierOneSourceAccordion :source="area.key" :name="area.name" :icon="area.key === 'league' ? 'arenas' : area.key === 'travel' ? 'schedule' : 'players'"
                 :ref="component => component ? areaCards.set(area.key, component) : areaCards.delete(area.key)"
-                :health="healthFor(area)" :monitor="monitorFor(area)" :busy="busy" count-label="Value checks" count-unit="checks"
-                @toggle="emit('allocate', { area: area.key, limit: $event ? Math.max(1, area.goal.worker_limit || 1) : 0 })" @inspect="inspectAreaIssues(area)">
+                :health="healthFor(area)" :monitor="monitorFor(area)" :busy="busy" count-label="Blockers" count-unit="checks"
+                :count-value="blockerCount(area)" count-interactive
+                @toggle="emit('allocate', { area: area.key, limit: $event ? Math.max(1, area.goal.worker_limit || 1) : 0 })" @inspect="inspectAreaIssues(area, $event)">
                 <div class="space-y-2 pt-2">
+                    <section v-if="findingsOpen[area.key]" data-hygiene-findings class="border-y border-sky-300/20 px-1.5 py-1 sm:px-0" :aria-label="`${area.name} ${findingsOpen[area.key]}`">
+                        <div class="flex items-center justify-between"><strong class="text-[10px] text-slate-100">{{ findingsOpen[area.key] === 'blockers' ? 'Blockers' : 'Errors' }} · {{ findingsFor(area).length }} saved findings</strong><button type="button" class="text-sky-300" @click="delete findingsOpen[area.key]">Close findings</button></div>
+                        <div class="max-h-56 overflow-y-auto">
+                            <article v-for="(finding, index) in findingsFor(area)" :key="index" class="border-b border-slate-800 py-1">
+                                <button v-if="findingTargets(finding).length || finding.operational && finding.game_id" type="button" data-hygiene-finding class="w-full text-left text-sky-200 underline decoration-dotted underline-offset-2 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-sky-300" @click="followFinding(finding, null, area.key)">{{ finding.date }} · {{ finding.game_id }} · {{ finding.cause }}<span v-if="finding.player_id"> · Player {{ finding.player_id }}</span><span v-if="finding.metric"> · {{ finding.metric }} · {{ finding.window }} · {{ finding.strength }}</span></button>
+                                <p v-else class="text-red-200">{{ finding.date }} · {{ finding.game_id }} · {{ finding.cause }}<span v-if="finding.metric"> · {{ finding.metric }}</span></p>
+                                <button v-for="target in findingTargets(finding).slice(1)" :key="`${target.tier}:${target.dataset}:${target.game_id}`" type="button" class="mr-2 text-sky-300" @click="followFinding(finding, target, area.key)">Tier {{ target.tier }} · {{ target.dataset }} · {{ target.game_id }}</button>
+                                <button v-if="!finding.operational && repairAllowed(finding)" type="button" :disabled="busy" class="text-sky-300 disabled:opacity-40" @click="emit('repair', finding)">{{ confirmation === finding.game_id ? 'Confirm repair this game' : 'Repair this game' }}</button>
+                            </article>
+                        </div>
+                        <p class="text-[8px] text-slate-500">Saved examples; repeated value checks can share one cause.<span v-if="area.goal.blockers_truncated"> First 50 task blockers shown.</span></p>
+                        <p v-if="!findingsFor(area).length" class="text-slate-400">No matching individual findings are saved in this assessment yet.</p>
+                    </section>
                     <label class="flex items-center gap-2 px-1.5 text-slate-300 sm:px-0">Worker allocation<input type="number" min="0" max="25" :aria-label="`${area.name} hygiene workers`" :value="area.goal.worker_limit" :disabled="busy || goals.available === false"
                         class="w-12 rounded border-slate-600 bg-[#101d29] px-1 py-0.5 text-[10px] text-white" @change="emit('allocate', { area: area.key, limit: Number($event.target.value) })" /></label>
                     <button type="button" class="px-1.5 text-sky-300 sm:px-0" @click="emit('inspect', area.key)">Inspect worker tasks</button>
                     <div class="h-16 overflow-y-auto">
                         <p class="px-1.5 text-slate-400 sm:px-0">{{ activityAvailable ? area.goal.workers?.length ?? 0 : '—' }} workers executing · {{ number(area.goal.remaining) }} tasks remaining · {{ area.goal.state }}</p>
                         <p v-for="worker in activityAvailable ? area.goal.workers ?? [] : []" :key="worker.task_id ?? worker.job_id" class="px-1.5 text-cyan-200 sm:px-0">{{ worker.game_date }} · {{ worker.game_id ?? 'League references' }} · {{ worker.server }} / {{ worker.pid }}<span v-if="worker.work_progress"> · {{ worker.work_progress.label }}</span></p>
-                        <p v-for="blocker in area.goal.blockers ?? []" :key="blocker.id" class="px-1.5 text-red-300 sm:px-0">{{ blocker.game_date }} · {{ blocker.nhl_game_id ?? 'Date task' }} · {{ blocker.last_error }}</p>
                     </div>
                     <p v-if="area.not_captured?.length" class="px-1.5 text-amber-200 sm:px-0">Not captured: {{ area.not_captured.join('; ') }}. These require builder support; a repair cannot create them yet.</p>
                     <div class="h-8 overflow-y-auto"><p v-if="area.goal.last_error" class="px-1.5 text-red-300 sm:px-0">{{ area.goal.last_error }}</p><p v-else-if="area.goal.state === 'waiting'" class="px-1.5 text-amber-200 sm:px-0">{{ area.key === 'rankings' ? 'Requires the game’s entity metrics and matching league references. Check those allocations.' : 'Requires same-game team context. Check the Teams allocation.' }}</p></div>
@@ -115,7 +133,7 @@ const repairAllowed = sample => props.pilotId === sample.source_model_id && !sam
                             <div v-for="cell in cellsFor(area, family)" :key="`${cell.window}:${cell.strength}`" data-hygiene-cell class="border-t border-slate-800 px-1.5 py-1.5 sm:px-0">
                                 <div class="flex flex-wrap gap-x-2"><strong class="text-slate-200">{{ cell.window }} · {{ cell.strength }}</strong><span>{{ number(cell.present) }}/{{ number(cell.total) }} present</span><span v-if="cell.calculation_checked != null" class="text-slate-400">{{ number(cell.calculation_checked) }} calculation checked</span><span class="text-lime-300">{{ pct(cell.pass, cell.total) }} confirmed</span><span class="text-red-300">{{ cell.fail }} errors</span><span class="text-amber-200">{{ cell.unknown }} unconfirmed · {{ cell.blocked }} source-blocked</span></div>
                                 <div v-for="(sample, index) in cell.samples ?? []" :key="index" class="mt-1 text-slate-400"><p>{{ sample.date }} · {{ sample.game_id }} · {{ sample.player_id ? `Player ${sample.player_id}` : `Team ${sample.team_id}` }} · {{ sample.metric }} · {{ sample.cause }}</p>
-                                    <p v-for="source in sample.dependency?.sources ?? []" :key="`${source.tier}:${source.dataset}:${source.game_id}`" data-hygiene-dependency class="text-amber-200">Tier {{ source.tier }} · {{ source.dataset }} · {{ source.game_id }} · {{ source.state === 'paused' ? 'Waiting — press Play on this source' : source.state === 'repairing' ? 'Repairing — verification follows' : source.state === 'queued' ? 'Priority check requested by Tier 3' : source.state === 'awaiting_verification' ? 'Repair finished — awaiting verification' : source.state }}</p>
+                                    <button v-for="source in sample.dependency?.sources ?? []" :key="`${source.tier}:${source.dataset}:${source.game_id}`" type="button" data-hygiene-dependency class="block text-left text-sky-200 underline decoration-dotted underline-offset-2" @click="followFinding(sample, source, area.key)">Tier {{ source.tier }} · {{ source.dataset }} · {{ source.game_id }} · {{ source.state === 'paused' ? 'Waiting — press Play on this source' : source.state === 'repairing' ? 'Repairing — verification follows' : source.state === 'queued' ? 'Priority check requested by Tier 3' : source.state === 'awaiting_verification' ? 'Repair finished — awaiting verification' : source.state }}</button>
                                     <button v-if="repairAllowed(sample)" type="button" :disabled="busy" class="mt-0.5 text-sky-300 disabled:opacity-40" @click="emit('repair', sample)">{{ confirmation === sample.game_id ? 'Confirm repair this game' : 'Repair this game' }}</button>
                                     <p v-else class="text-amber-200">{{ sample.unsupported ? 'Builder support is required before this value can be created.' : sample.source_model_id !== pilotId ? 'Supplemental source: use its source maintenance.' : sample.dependency?.state === 'unknown' ? 'Dependency proof pending; existing values are retained.' : sample.cause === 'Quality proof unavailable' ? 'No supported quality proof is stored for this value.' : 'Repair the underlying Tier 1/2 source evidence first.' }}</p>
                                 </div>

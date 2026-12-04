@@ -5,8 +5,8 @@ import Workspace from './Index.vue';
 
 const mocks = vi.hoisted(() => ({ post: vi.fn(), put: vi.fn(), patch: vi.fn(), get: vi.fn(), reload: vi.fn(), navigate: vi.fn(), notify: vi.fn() }));
 vi.mock('axios', () => ({ default: { post: mocks.post, put: mocks.put, patch: mocks.patch, get: mocks.get } }));
-vi.mock('../SourceHealth.vue', () => ({ default: { props: ['initialSource', 'initialSeason', 'scopeSeasons', 'workspace'],
-    emits: ['changed'], template: '<section data-tier-one-detail :data-source="initialSource" :data-season="initialSeason" :data-workspace="workspace"><button @click="$emit(\'changed\')">Refresh ingestion summary</button></section>' } }));
+vi.mock('../SourceHealth.vue', () => ({ default: { props: ['initialSource', 'initialSeason', 'initialGameId', 'scopeSeasons', 'workspace'],
+    emits: ['changed'], template: '<section data-tier-one-detail :data-source="initialSource" :data-season="initialSeason" :data-game="initialGameId" :data-workspace="workspace"><button @click="$emit(\'changed\')">Refresh ingestion summary</button></section>' } }));
 vi.mock('@inertiajs/vue3', () => ({ Head: { render: () => null }, Link: { props: ['href'], template: '<a :href="href"><slot /></a>' }, router: { reload: mocks.reload, get: mocks.navigate } }));
 vi.mock('reka-ui', async () => {
     const { h } = await import('vue');
@@ -1200,6 +1200,43 @@ it('keeps the hygiene tier compact without its former descriptive paragraph', ()
     expect(layer.textContent).not.toContain('Historical inputs, calculated values and saved pregame metrics');
     expect(layer.querySelector('[data-hygiene-summary-complete]').textContent).toBe('80%');
     expect(layer.querySelector('p.min-h-10')).toBeNull();
+});
+
+it('follows a blocker to its exact fact card and raw source while preserving the historical game trail', async () => {
+    const goals = { available: true, areas: [{ key: 'players', enrolled: true, worker_limit: 1, workers: [], counts: { blocked: 1 },
+        blockers: [{ id: 1, nhl_game_id: 2022020120, game_date: '2022-10-27', last_error: 'Shot strength lacks matching player exposure in this historical game.' }] }] };
+    mocks.get.mockResolvedValue({ data: { games: [{ game_id: 2022020120, date: '2022-10-27', coverage: 'partial', quality: 'unchecked', records: 0,
+        issues: [], unchecked: [], issue_count: 0, blocked: true, prerequisites: [{ tier: 1, dataset: 'shifts', game_id: 2022020120, detail: 'Missing raw shifts' }] }], total: 1, page: 1, last_page: 1 } });
+    mount({ pregame: pregame({ tier_one: ingestion({ seasons: [{ season: '20222023', total: 1 }] }),
+        tier_two: { available: true, seasons: [{ season: '20222023', total: 1 }], facts: {} }, workstream_goals: goals }),
+        pregameActivity: { source_id: 1, workstream_goals: goals } });
+    host.querySelector('[data-metric="blockers"]').click(); await settle();
+    expect(mocks.get.mock.calls.some(([url]) => url === '/admin/nhl-game-imports/facts')).toBe(false);
+    host.querySelector('[data-hygiene-finding]').click(); await settle();
+    expect(mocks.get).toHaveBeenCalledWith('/admin/nhl-game-imports/facts', expect.objectContaining({ params: expect.objectContaining({ game_id: 2022020120, season: '20222023', fact_type: 'on_ice', filter: 'all' }) }));
+    const destination = host.querySelector('[data-health-layer="facts"] [data-ingestion-source="on_ice"]');
+    expect(destination.hasAttribute('data-finding-highlight')).toBe(true);
+    expect(destination.querySelector('[aria-label="Collapse Strength / on-ice summaries details"]')).not.toBeNull();
+    host.querySelector('[data-fact-prerequisite]').click(); await settle();
+    expect(host.querySelector('[data-tier-one-detail]').getAttribute('data-source')).toBe('shifts');
+    expect(host.querySelector('[data-tier-one-detail]').getAttribute('data-game')).toBe('2022020120');
+    expect(host.querySelector('[data-tier-one-detail]').getAttribute('data-season')).toBe('20222023');
+    expect(host.querySelector('[aria-label="Finding trail"]').textContent).toContain('Tier 2');
+    expect(host.querySelector('[aria-label="Finding trail"]').textContent).toContain('Tier 1');
+    expect(mocks.post).not.toHaveBeenCalled();
+    await click('Tier 3 finding');
+    expect(host.querySelector('[data-hygiene-findings]')).not.toBeNull();
+});
+
+it('asks the operator to choose a dataset when the saved blocker has no diagnosis', async () => {
+    const goals = { available: true, areas: [{ key: 'players', enrolled: true, worker_limit: 1, workers: [], counts: { blocked: 1 },
+        blockers: [{ id: 1, nhl_game_id: 2022020120, last_error: 'A source or prerequisite task needs repair for this game.' }] }] };
+    mount({ pregame: pregame({ tier_two: { available: true, seasons: [{ season: '20222023', total: 1 }], facts: {} }, workstream_goals: goals }),
+        pregameActivity: { source_id: 1, workstream_goals: goals } });
+    host.querySelector('[data-metric="blockers"]').click(); await settle();
+    host.querySelector('[data-hygiene-finding]').click(); await settle();
+    expect(host.textContent).toContain('Choose the dataset for game 2022020120');
+    expect(mocks.get.mock.calls.some(([url]) => url === '/admin/nhl-game-imports/facts')).toBe(false);
 });
 it('pauses hygiene by assigning zero slots to every area', async () => {
     mount({ pregame: pregame({ goals_url: `${base}/pregame/goals` }) }); await click('Pause all');

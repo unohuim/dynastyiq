@@ -1,5 +1,5 @@
 <script setup>
-import { computed, h, inject, onBeforeUnmount, onMounted, reactive, ref, watch } from 'vue';
+import { computed, h, inject, nextTick, onBeforeUnmount, onMounted, reactive, ref, watch } from 'vue';
 import { Head, Link, router } from '@inertiajs/vue3';
 import axios from 'axios';
 import SourceHealth from '../SourceHealth.vue';
@@ -8,6 +8,7 @@ import TierOneSourceIcon from '../../../components/TierOneSourceIcon.vue';
 import TierTwoFactFindings from '../../../components/TierTwoFactFindings.vue';
 import TierThreePregameHygiene from '../../../components/TierThreePregameHygiene.vue';
 import { tierOneMonitorBody } from '../../../admin/tier-one-monitor';
+import { findingSeason } from '../../../admin/pregame-findings';
 import { DialogRoot, DialogPortal, DialogOverlay, DialogContent, DialogTitle, DialogDescription } from 'reka-ui';
 
 const props = defineProps({ models: { type: Array, default: () => [] }, pagination: { type: Array, default: () => [] },
@@ -86,6 +87,12 @@ const dataHealth = computed(() => pregame.value?.data_health ?? {});
 const dataCompleteness = computed(() => dataHealth.value.layers?.stored ?? dataHealth.value.completeness ?? {});
 const healthLayer = ref('stored');
 const tierOneSource = ref('');
+const sourceFocusedGameId = ref(null);
+const factFocusedGameId = ref(null);
+const findingTrail = ref([]);
+const highlightedFinding = ref(null);
+const sourceCards = new Map();
+const factCards = new Map();
 const tierOneBusy = reactive({});
 const tierOne = computed(() => pregame.value?.tier_one ?? {});
 const tierTwo = computed(() => pregame.value?.tier_two ?? {});
@@ -122,29 +129,34 @@ async function toggleFact(row, enabled) {
         if (!disposed) notify({ type: 'error', message: error.response?.data?.message ?? 'Unable to change fact monitoring.' });
     } finally { factBusy[row.key] = false; }
 }
-function openTierTwo(key = 'shot_facts') {
+function openTierTwo(key = 'shot_facts', gameId = null) {
+    factRequest++;
     openPanel('tier-two'); factSelection.value = key;
-    factSeason.value = factSeasons.value.find(season => {
+    factFocusedGameId.value = gameId;
+    factSeason.value = gameId ? findingSeason(gameId) : factSeasons.value.find(season => {
         const value = tierTwo.value.seasons?.find(row => String(row.season) === season)?.facts?.[key];
         return !value || value.confirmed_pct !== 100 || value.coverage_pct !== 100;
     }) ?? factSeasons.value[0] ?? '';
-    factFilter.value = 'issues'; factPage.value = 1; factData.value = null; factConfirmation.value = null;
+    factFilter.value = gameId ? 'all' : 'issues'; factPage.value = 1; factData.value = null; factConfirmation.value = null;
+    factLoading.value = false; factError.value = '';
+    if (!gameId) { findingTrail.value = []; highlightedFinding.value = null; }
     loadFactFindings();
 }
 async function loadFactFindings() {
-    if (panel.value !== 'tier-two' || !factSeason.value || disposed) return;
+    if (panel.value !== 'tier-two' || !factSeason.value || !factSelection.value || disposed) return;
     const identity = ++factRequest;
     factLoading.value = true; factError.value = '';
     try {
         const { data } = await axios.get(factEndpoint, { ...requestOptions, params: { season: factSeason.value,
-            fact_type: factSelection.value, filter: factFilter.value, page: factPage.value }, timeout: 15000 });
+            fact_type: factSelection.value, filter: factFilter.value, page: factPage.value,
+            ...(factFocusedGameId.value ? { game_id: factFocusedGameId.value } : {}) }, timeout: 15000 });
         if (!disposed && identity === factRequest && panel.value === 'tier-two') factData.value = data;
     } catch (error) {
         if (!disposed && identity === factRequest && !factData.value) factError.value = error.response?.data?.message ?? 'Unable to load saved fact findings.';
     } finally { if (identity === factRequest) factLoading.value = false; }
 }
 function selectFactQuery(value) {
-    if (value.season) factSeason.value = value.season;
+    if (value.season) { factSeason.value = value.season; factFocusedGameId.value = null; clearFindingTrail(); }
     if (value.filter) factFilter.value = value.filter;
     factPage.value = 1; factData.value = null; factConfirmation.value = null; loadFactFindings();
 }
@@ -182,6 +194,7 @@ async function toggleTierOne(row, enabled) {
 }
 const tierOneSeasons = computed(() => (tierOne.value.seasons ?? []).map(season => String(season.season)).sort());
 const tierOneInitialSeason = computed(() => {
+    if (sourceFocusedGameId.value) return findingSeason(sourceFocusedGameId.value);
     const seasons = [...(tierOne.value.seasons ?? [])].sort((left, right) => String(left.season).localeCompare(String(right.season)));
     const affected = seasons.find(season => tierOneSource.value
         ? Number(season.sources?.[tierOneSource.value]?.fail ?? 0) + Number(season.sources?.[tierOneSource.value]?.unchecked ?? 0) + Number(season.sources?.[tierOneSource.value]?.missing ?? 0) + Number(season.sources?.[tierOneSource.value]?.partial ?? 0) > 0
@@ -494,7 +507,38 @@ const sharedRunningWorkers = computed(() => {
     return new Set(sources.flatMap(source => source.workers.filter(worker => worker.state === 'running').map(worker => `${worker.server}:${worker.pid}`))).size;
 });
 function openHealthFindings() { const first = hasDataGaps.value ? 'stored' : healthLayers.value.find(layer => layer.key === 'sources' ? tierOneNeedsAttention.value : layer.key === 'facts' ? factRows.value.some(row => row.confirmed_pct !== 100 || row.coverage_pct !== 100) : layer.data.fail > 0 || layer.data.unknown > 0)?.key ?? 'stored'; if (first === 'sources') openTierOne(); else if (first === 'facts') openTierTwo(); else openDataIssues('all', first === 'hygiene' ? 'calculated' : first); }
-function openTierOne(source = '') { openPanel('tier-one'); tierOneSource.value = source; }
+function openTierOne(source = '', gameId = null) {
+    openPanel('tier-one'); tierOneSource.value = source; sourceFocusedGameId.value = gameId;
+    if (!gameId) { findingTrail.value = []; highlightedFinding.value = null; }
+}
+async function navigateFinding(target, trailIndex = null) {
+    if (!target?.game_id || !findingSeason(target.game_id) || ![1, 2].includes(Number(target.tier))) return;
+    const valid = Number(target.tier) === 1 ? !target.dataset || Object.hasOwn(tierOneNames, target.dataset)
+        : !target.dataset || factDefinitions.some(row => row.key === target.dataset);
+    if (!valid) return;
+    const destination = { ...target, tier: Number(target.tier), game_id: Number(target.game_id), origin: target.origin ?? findingTrail.value[0]?.origin };
+    if (trailIndex != null) findingTrail.value = findingTrail.value.slice(0, trailIndex + 1);
+    else if (!findingTrail.value.some(item => item.tier === destination.tier && item.dataset === destination.dataset && item.game_id === destination.game_id)) findingTrail.value.push(destination);
+    highlightedFinding.value = destination;
+    const tierKey = destination.tier === 1 ? 'sources' : 'facts';
+    expandedTiers[tierKey] = true;
+    if (destination.tier === 1) openTierOne(destination.dataset, destination.game_id);
+    else openTierTwo(destination.dataset, destination.game_id);
+    await nextTick();
+    const card = (destination.tier === 1 ? sourceCards : factCards).get(destination.dataset);
+    await card?.expand();
+    const node = card?.$el ?? document.querySelector(`[data-health-layer="${tierKey}"]`);
+    node?.scrollIntoView?.({ block: 'start', behavior: window.matchMedia?.('(prefers-reduced-motion: reduce)').matches ? 'instant' : 'smooth' });
+}
+function clearFindingTrail() { findingTrail.value = []; highlightedFinding.value = null; }
+function clearFactFocus() { factFocusedGameId.value = null; clearFindingTrail(); factFilter.value = 'issues'; factPage.value = 1; loadFactFindings(); }
+async function returnToFinding() {
+    const origin = findingTrail.value[0]?.origin;
+    closePanel(); expandedTiers.hygiene = true;
+    await nextTick();
+    const node = origin?.area ? document.querySelector(`[data-hygiene-area="${origin.area}"]`) : document.querySelector('[data-health-layer="hygiene"]');
+    node?.scrollIntoView?.({ block: 'start', behavior: window.matchMedia?.('(prefers-reduced-motion: reduce)').matches ? 'instant' : 'smooth' });
+}
 function openDataIssues(status = 'all', layer = 'stored') { openPanel('repair'); completenessFilter.value = status; healthLayer.value = layer; }
 function repairSample(sample, sourceId) {
     const key = `${sample.game_id}:${sourceId}`;
@@ -739,6 +783,8 @@ const panelTitle = computed(() => ({ create: 'Create Model', actions: panelModel
                                     </div>
                                     <div class="mt-2 grid items-start gap-1.5" aria-label="Tier 1 ingestion items">
                                         <TierOneSourceAccordion v-for="row in tierOneRows" :key="row.key" :source="row.key" :name="row.name"
+                                            :ref="component => component ? sourceCards.set(row.key, component) : sourceCards.delete(row.key)"
+                                            :highlighted="highlightedFinding?.tier === 1 && highlightedFinding.dataset === row.key"
                                             :health="row" :monitor="tierOne.monitors?.[row.key] ?? {}" :seasons="tierOne.seasons ?? []"
                                             :busy="Boolean(tierOneBusy[row.key]) || !tierOneSeasons.length"
                                             @toggle="toggleTierOne(row, $event)" @inspect="openTierOne(row.key)" />
@@ -750,6 +796,8 @@ const panelTitle = computed(() => ({ create: 'Create Model', actions: panelModel
                                     <div class="mt-2 flex justify-between border-y border-sky-200/25 py-1.5 text-[9px] text-sky-100/75"><span>{{ number(tierTwo.complete_games) }} / {{ number(tierTwo.total) }} games complete</span><span>Last checked {{ tierTwo.latest_assessed_at ? time(tierTwo.latest_assessed_at) : 'Not checked' }}</span></div>
                                     <div class="mt-2 grid items-start gap-1.5" aria-label="Tier 2 summarized fact items">
                                         <TierOneSourceAccordion v-for="row in factRows" :key="row.key" :source="row.key" :name="row.name"
+                                            :ref="component => component ? factCards.set(row.key, component) : factCards.delete(row.key)"
+                                            :highlighted="highlightedFinding?.tier === 2 && highlightedFinding.dataset === row.key"
                                             :health="row" :monitor="tierTwo.monitors?.[row.key] ?? { available: false }" :seasons="tierTwo.seasons ?? []"
                                             :description="row.description" :icon="row.icon" season-key="facts" findings-label="Inspect fact findings"
                                             :busy="Boolean(factBusy[row.key]) || !factSeasons.length || tierTwo.available !== true"
@@ -763,7 +811,7 @@ const panelTitle = computed(() => ({ create: 'Create Model', actions: panelModel
                                         :activity-available="!activityUnavailable && lastActivity?.source_id === pilot?.id && managedGoals"
                                         :checked-at="pregame.health_snapshot?.checked_at" :pilot-id="pilot?.id" :confirmation="hygieneConfirmation"
                                         @allocate="allocateHygiene" @play="playHygiene" @pause="pauseHygiene" @inspect="inspectHygiene" @repair="repairHygiene"
-                                        @facts="openTierTwo('game_summaries')"
+                                        @facts="openTierTwo('game_summaries')" @navigate="navigateFinding"
                                         @refresh="mutate('post', pregame.health_snapshot.refresh_url)" />
                                 </template>
                                 <template v-else>
@@ -856,12 +904,14 @@ const panelTitle = computed(() => ({ create: 'Create Model', actions: panelModel
             <Transition enter-active-class="transition-transform duration-500 ease-out motion-reduce:transition-none" leave-active-class="transition-transform duration-300 ease-in motion-reduce:transition-none" enter-from-class="translate-x-full" leave-to-class="translate-x-full"><DialogContent :id="panel === 'repair' ? 'sat-pregame-issues-panel' : undefined" class="fixed inset-y-0 right-0 z-[61] flex w-full max-w-xl flex-col border-l border-slate-700 bg-[#171d23] text-slate-100 shadow-xl focus:outline-none" @escape-key-down="event => { if (busy) event.preventDefault(); }" @interact-outside="event => { if (busy) event.preventDefault(); }">
                 <header class="flex items-start justify-between gap-4 border-b border-slate-800 p-5"><div><DialogTitle class="text-lg font-semibold">{{ panelTitle }}</DialogTitle><DialogDescription class="mt-1 text-xs text-slate-400">{{ panelModel ? panelModel.name : pilot ? 'Shared Pregame facts · source-aware maintenance' : 'SAT Models HQ' }}</DialogDescription></div><button type="button" :disabled="busy" aria-label="Close panel" class="rounded-md px-2 py-1 text-slate-400 disabled:opacity-40" @click="closePanel">✕</button></header>
                 <div class="min-h-0 flex-1 space-y-5 overflow-y-auto p-5 pb-24 sm:pb-5"><p v-if="failure" role="alert" class="rounded-lg border border-red-500/30 bg-red-500/10 p-3 text-xs text-red-200">{{ failure }}</p>
-                    <SourceHealth v-if="panel === 'tier-one' && tierOneSeasons.length" :key="tierOneSource" :initial-source="tierOneSource" :initial-season="tierOneInitialSeason" :scope-seasons="tierOneSeasons" :workspace="true" @changed="loadHealth" />
-                    <TierTwoFactFindings v-if="panel === 'tier-two'" :name="factDefinitions.find(row => row.key === factSelection)?.name ?? 'Summarized facts'"
+                    <nav v-if="['tier-one', 'tier-two'].includes(panel) && findingTrail.length" aria-label="Finding trail" class="mb-3 flex flex-wrap gap-2 text-[10px] text-sky-200"><button type="button" class="underline" @click="returnToFinding">Tier 3 finding</button><button v-for="(target, index) in findingTrail" :key="`${target.tier}:${target.dataset}:${target.game_id}`" type="button" class="underline" @click="navigateFinding(target, index)">Tier {{ target.tier }} · {{ target.dataset || 'Choose dataset' }} · {{ target.game_id }}</button></nav>
+                    <SourceHealth v-if="panel === 'tier-one' && tierOneSeasons.length" :key="`${tierOneSource}:${sourceFocusedGameId}`" :initial-source="tierOneSource" :initial-game-id="sourceFocusedGameId" :initial-season="tierOneInitialSeason" :scope-seasons="tierOneSeasons" :workspace="true" @changed="loadHealth" @context-change="clearFindingTrail" />
+                    <div v-if="panel === 'tier-two' && !factSelection" class="mb-3 flex flex-wrap gap-2 text-xs"><span>Choose the dataset for game {{ factFocusedGameId }}:</span><button v-for="row in factDefinitions" :key="row.key" type="button" class="text-sky-300 underline" @click="navigateFinding({ tier: 2, dataset: row.key, game_id: factFocusedGameId })">{{ row.name }}</button></div>
+                    <TierTwoFactFindings v-if="panel === 'tier-two' && factSelection" :name="factDefinitions.find(row => row.key === factSelection)?.name ?? 'Summarized facts'"
                         :seasons="factSeasons" :season="factSeason" :filter="factFilter" :data="factData" :loading="factLoading"
-                        :error="factError" :busy="factRepairBusy" :confirmation="factConfirmation"
+                        :error="factError" :busy="factRepairBusy" :confirmation="factConfirmation" :focused-game-id="factFocusedGameId"
                         @select="selectFactQuery" @page="factPage = $event; loadFactFindings()" @repair="repairFact"
-                        @cancel="factConfirmation = null" @sources="openTierOne()" @retry="loadFactFindings" />
+                        @cancel="factConfirmation = null" @sources="navigateFinding" @clear-focus="clearFactFocus" @retry="loadFactFindings" />
                     <form v-if="panel === 'create'" class="space-y-4" @submit.prevent="saveModel"><label class="block text-xs">Name<input v-model="createForm.name" required maxlength="160" class="mt-1 w-full rounded-lg border-slate-700 bg-[#10151b] text-sm" /></label><label class="block text-xs">Version<input v-model="createForm.model_version" required class="mt-1 w-full rounded-lg border-slate-700 bg-[#10151b] text-sm" /></label><fieldset><legend class="mb-2 text-xs">Training seasons</legend><label v-for="season in seasonOptions" :key="season" class="mr-4 inline-flex items-center gap-2 py-2 text-xs"><input v-model="createForm.train_season_ids" type="checkbox" :value="season" class="rounded border-slate-700 bg-[#10151b] text-sky-500" />{{ season }}</label></fieldset><label v-for="[key,title] in [['test_season_id','Test season'],['projection_season_id','Projection season']]" :key="key" class="block text-xs">{{ title }}<input v-model="createForm[key]" pattern="[0-9]{8}" placeholder="20252026" class="mt-1 w-full rounded-lg border-slate-700 bg-[#10151b] text-sm" /></label><label class="block text-xs">Notes<textarea v-model="createForm.notes" rows="3" class="mt-1 w-full rounded-lg border-slate-700 bg-[#10151b] text-sm" /></label><button type="submit" :disabled="busy" class="rounded-lg bg-sky-600 px-4 py-2 text-sm disabled:opacity-40">{{ busy ? 'Saving…' : 'Create Model' }}</button></form>
                     <template v-if="panel === 'actions'"><p v-if="confirmation" class="rounded-lg border border-amber-500/30 p-3 text-xs text-amber-200">{{ confirmation }} will recalculate this model’s selected scope. Press the same action again to confirm.</p><section v-for="group in [...new Set(panelModel.actions.map(action => action.group))]" :key="group"><h3 class="mb-2 text-[10px] font-semibold uppercase tracking-wide text-slate-500">{{ group }}</h3><div class="divide-y divide-slate-800"><template v-for="action in panelModel.actions.filter(item => item.group === group)" :key="action.label"><a v-if="action.link && action.enabled" :href="actionHref(action)" class="block rounded-md px-3 py-2.5 text-xs text-slate-200 hover:bg-slate-800">{{ action.label }} ↗</a><button v-else type="button" :disabled="busy || !action.enabled" :title="action.reason || (!action.enabled ? 'Required inputs or an idle build are needed.' : '')" class="block w-full rounded-md px-3 py-2.5 text-left text-xs text-slate-200 hover:bg-slate-800 disabled:opacity-30" @click="modelAction(action)">{{ action.label }}</button></template></div></section></template>
                     <template v-if="panel === 'automation'"><p v-if="loading" role="status" class="text-sm text-slate-400">Loading settings…</p><form v-else-if="!failure" class="space-y-5" @submit.prevent="mutate('put', panelModel.automation?.settings_url ?? `${base}/${panelModel.id}/context/auto-sync`, { ...settings })"><label class="flex items-center justify-between text-sm">Include Update Pregame<input v-model="settings.include_update_pregame" type="checkbox" class="rounded border-slate-700 bg-[#10151b] text-sky-500" /></label><label class="block text-xs">Frequency (hours)<input v-model.number="settings.frequency_hours" type="number" min="1" max="168" required class="mt-1 w-full rounded-lg border-slate-700 bg-[#10151b] text-sm" /></label><label class="block text-xs">Start time · America/Toronto<input v-model="settings.start_time" type="time" required class="mt-1 w-full rounded-lg border-slate-700 bg-[#10151b] text-sm" /></label><p class="text-xs text-slate-400">Update fills missing Test context, or prediction-season context when there is no Test season. Train remains an input.</p><button type="submit" :disabled="busy" class="rounded-lg bg-sky-600 px-4 py-2 text-sm disabled:opacity-40">Save settings</button><button v-if="panelModel.automation" type="button" :disabled="busy" class="ml-3 text-xs text-sky-300" @click="toggleAutomation(panelModel)">{{ panelModel.automation.enabled ? 'Disable automation' : 'Enable automation' }}</button></form></template>

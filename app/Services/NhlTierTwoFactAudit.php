@@ -37,12 +37,14 @@ class NhlTierTwoFactAudit
         if ($game === null || ! in_array($game->game_state, ['FINAL', 'OFF'], true)) {
             throw new \DomainException('Tier 2 checks require a completed stored game.');
         }
-        $issues = $unknown = $blocked = [];
+        $issues = $unknown = $blocked = $prerequisites = [];
         $required = $type === 'shot_facts' ? ['schedule', 'pbp'] : ['schedule', 'pbp', 'boxscore', 'shifts', 'players'];
         foreach ($required as $source) {
             $finding = app(NhlTierOneHealth::class)->assessGame($game, onlySource: $source)['sources'][$source];
             if ($finding['coverage'] !== 'complete' || $finding['quality'] !== 'pass') {
                 $blocked[] = 'Tier 1 '.$source.': '.implode('; ', [...$finding['issues'], ...$finding['unchecked']]);
+                $prerequisites[] = ['tier' => 1, 'dataset' => $source, 'game_id' => $gameId,
+                    'detail' => implode('; ', [...$finding['issues'], ...$finding['unchecked']])];
             }
         }
         $plays = DB::table('play_by_plays')->where('nhl_game_id', $gameId)->whereNull('withdrawn_at')
@@ -64,7 +66,7 @@ class NhlTierTwoFactAudit
             'quality' => $issues !== [] ? 'fail' : ($unknown !== [] || ! $complete ? 'unchecked' : 'pass'),
             'records' => $records, 'issue_count' => count($issues), 'issues' => array_slice(array_values(array_unique($issues)), 0, 30),
             'unchecked' => array_slice(array_values(array_unique($unknown)), 0, 20),
-            'blocked' => $blocked !== [], 'repairable' => $blocked === [] && (! $complete || $issues !== []),
+            'blocked' => $blocked !== [], 'prerequisites' => $prerequisites, 'repairable' => $blocked === [] && (! $complete || $issues !== []),
             'check_version' => 1];
     }
 

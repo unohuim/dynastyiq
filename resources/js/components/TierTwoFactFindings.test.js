@@ -27,6 +27,25 @@ async function mount(extra = {}) {
 
 afterEach(() => { app?.unmount(); root?.remove(); app = null; root = null; });
 
+it('keeps the selected historical game visible while inspecting facts', async () => {
+    await mount({ focusedGameId: 2026020001 });
+    expect(root.querySelector('[data-fact-focus]').textContent).toContain('2026020001');
+    expect(root.querySelector('[data-focused-game]')).not.toBeNull();
+});
+
+it('emits the exact prerequisite source and game instead of an unscoped source inspection', async () => {
+    const received = [];
+    const { props } = await mount({ onSources: value => received.push(value) });
+    props.data.games[0].prerequisites = [{ tier: 1, dataset: 'shifts', game_id: 2026020001, detail: 'Missing shifts' }];
+    await nextTick(); root.querySelector('[data-fact-prerequisite]').click();
+    expect(received).toEqual([{ tier: 1, dataset: 'shifts', game_id: 2026020001, detail: 'Missing shifts' }]);
+});
+
+it('keeps missing saved findings explicit for a focused game', async () => {
+    await mount({ focusedGameId: 2026020001, data: { games: [], total: 0, page: 1, last_page: 1 } });
+    expect(root.textContent).toContain('No saved finding matches game 2026020001');
+});
+
 describe('Tier 2 saved fact findings', () => {
     it('identifies the selected dataset', async () => {
         await mount();

@@ -9,7 +9,9 @@ const props = defineProps({ source: { type: String, required: true }, name: { ty
     seasons: { type: Array, default: () => [] }, busy: { type: Boolean, default: false },
     description: { type: String, default: '' }, icon: { type: String, default: '' },
     seasonKey: { type: String, default: 'sources' }, findingsLabel: { type: String, default: 'Inspect source findings' },
-    countLabel: { type: String, default: 'Total games' }, countUnit: { type: String, default: 'games' } });
+    countLabel: { type: String, default: 'Total games' }, countUnit: { type: String, default: 'games' },
+    countValue: { type: Number, default: null }, countInteractive: { type: Boolean, default: false },
+    highlighted: { type: Boolean, default: false } });
 const emit = defineEmits(['toggle', 'inspect']);
 const open = ref(false);
 const header = ref(null);
@@ -67,7 +69,8 @@ const seasonLabel = season => `${season.slice(0, 4)}–${season.slice(6)}`;
 
 <template>
     <section :data-ingestion-source="source" class="overflow-hidden rounded-none border-y bg-gradient-to-br from-[#112332] via-[#071522] to-[#030d16] px-0 py-1 transition-[border-color,box-shadow] duration-200 motion-reduce:transition-none sm:rounded-lg sm:border sm:px-2"
-        :class="open || view.executing ? 'border-cyan-300/75 shadow-[0_0_18px_rgba(0,191,255,0.16),inset_0_0_12px_rgba(0,191,255,0.05)]' : 'border-sky-200/30 shadow-[inset_0_1px_0_rgba(186,230,253,0.1)]'">
+        :data-finding-highlight="highlighted || undefined"
+        :class="highlighted ? 'border-sky-300 ring-2 ring-sky-400/70' : open || view.executing ? 'border-cyan-300/75 shadow-[0_0_18px_rgba(0,191,255,0.16),inset_0_0_12px_rgba(0,191,255,0.05)]' : 'border-sky-200/30 shadow-[inset_0_1px_0_rgba(186,230,253,0.1)]'">
         <header ref="header" class="space-y-1">
             <div class="flex items-center gap-1.5">
             <button type="button" :aria-expanded="open" :aria-controls="contentId" :aria-label="`${open ? 'Collapse' : 'Expand'} ${name} seasons`"
@@ -88,8 +91,8 @@ const seasonLabel = season => `${season.slice(0, 4)}–${season.slice(6)}`;
             <dl class="grid grid-cols-4 divide-x divide-sky-200/25 rounded-none border border-sky-200/15 bg-gradient-to-b from-[#0d1d2b] to-[#05101a] py-0.5 text-center shadow-[inset_0_1px_0_rgba(186,230,253,0.05)] sm:rounded">
                 <div class="flex min-w-0 flex-col px-0 sm:px-0.5" :title="`${number(health.pass)} of ${number(health.total)} ${countUnit} pass quality checks`"><dt class="order-2 text-[8px] leading-tight text-sky-100/80">Confirmed</dt><dd data-metric="confirmed" class="order-1 text-xs font-bold leading-tight text-[#8cf51f]">{{ percent(health.confirmed_pct) }}</dd></div>
                 <div class="flex min-w-0 flex-col px-0 sm:px-0.5" :title="`${number(health.complete)} of ${number(health.total)} games have complete records`"><dt class="order-2 text-[8px] leading-tight text-sky-100/80">Complete</dt><dd data-metric="complete" class="order-1 text-xs font-bold leading-tight text-white">{{ percent(health.coverage_pct) }}</dd></div>
-                <div class="flex min-w-0 flex-col px-0 sm:px-0.5"><dt class="order-2 text-[8px] leading-tight text-sky-100/80">{{ countLabel }}</dt><dd data-metric="total" class="order-1 text-xs font-bold leading-tight text-white">{{ number(health.total) }}</dd></div>
-                <div class="flex min-w-0 flex-col px-0 sm:px-0.5"><dt class="order-2 text-[8px] leading-tight text-sky-100/80">Errors</dt><dd class="order-1"><button type="button" data-metric="errors" class="text-xs font-bold leading-tight disabled:cursor-default" :class="Number(health.fail) > 0 ? 'text-red-300 underline decoration-dotted underline-offset-2' : 'text-slate-300'" :disabled="!Number(health.fail)" :aria-label="`Inspect ${name} quality failures: ${number(health.fail)} ${countUnit}`" @click="emit('inspect')">{{ percent(errorPercent(health)) }}</button><span class="block text-[8px] leading-tight text-slate-400">{{ number(health.fail) }} {{ countUnit }}</span></dd></div>
+                <div class="flex min-w-0 flex-col px-0 sm:px-0.5"><dt class="order-2 text-[8px] leading-tight text-sky-100/80">{{ countLabel }}</dt><dd data-metric="total" class="order-1 text-xs font-bold leading-tight text-white"><button v-if="countInteractive" type="button" data-metric="blockers" :aria-label="`Inspect ${name} blockers`" :disabled="!countValue" class="underline decoration-dotted underline-offset-2 disabled:cursor-default disabled:no-underline" @click="emit('inspect', 'blockers')">{{ number(countValue) }}</button><template v-else>{{ number(health.total) }}</template></dd></div>
+                <div class="flex min-w-0 flex-col px-0 sm:px-0.5"><dt class="order-2 text-[8px] leading-tight text-sky-100/80">Errors</dt><dd class="order-1"><button type="button" data-metric="errors" class="text-xs font-bold leading-tight disabled:cursor-default" :class="Number(health.fail) > 0 ? 'text-red-300 underline decoration-dotted underline-offset-2' : 'text-slate-300'" :disabled="!Number(health.fail)" :aria-label="`Inspect ${name} quality failures: ${number(health.fail)} ${countUnit}`" @click="emit('inspect', 'errors')"><span data-error-percentage>{{ percent(errorPercent(health)) }}</span><span class="block text-[8px] font-normal leading-tight text-slate-400">{{ number(health.fail) }} {{ countUnit }}</span></button></dd></div>
             </dl>
             <div class="relative h-0.5 overflow-hidden rounded-full bg-cyan-950/70" role="progressbar" :aria-label="`${name} records complete`" :aria-valuenow="complete ?? undefined" aria-valuemin="0" aria-valuemax="100">
                 <span aria-hidden="true" data-complete-bar class="absolute inset-y-0 left-0 rounded-full bg-cyan-400 transition-[width] duration-300 ease-out motion-reduce:transition-none" :style="{ width: `${complete ?? 0}%` }" />

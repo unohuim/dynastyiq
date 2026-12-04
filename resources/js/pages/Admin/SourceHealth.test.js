@@ -43,6 +43,19 @@ it('loads only the current season and regular game type by default', async () =>
     expect(fetcher.mock.calls[0][0]).toContain('season=20262027');
     expect(fetcher.mock.calls[0][0]).toContain('game_type=2');
 });
+
+it('requests the exact selected source game with all saved findings', async () => {
+    await mount({ initialSeason: '20262027', initialSource: 'pbp', initialGameId: 2026020001 });
+    expect(fetcher.mock.calls[0][0]).toContain('game_id=2026020001');
+    expect(fetcher.mock.calls[0][0]).toContain('filter=all');
+    expect(document.querySelector('[data-source-focus]').textContent).toContain('2026020001');
+});
+
+it('clears the focused game when the operator chooses another season', async () => {
+    await mount({ initialSeason: '20262027', initialGameId: 2026020001 });
+    await select('Source season', '20252026');
+    expect(fetcher.mock.calls.at(-1)[0]).not.toContain('game_id=');
+});
 it('does not start an assessment merely by opening Sources', async () => {
     await mount(); expect(fetcher.mock.calls.every(([, options]) => !options?.method)).toBe(true);
 });

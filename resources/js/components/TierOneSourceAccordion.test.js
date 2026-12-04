@@ -5,6 +5,27 @@ import TierOneSourceAccordion from './TierOneSourceAccordion.vue';
 let app;
 let root;
 
+it('uses the supplied blocker count instead of the metric population for an opted in card', async () => {
+    const inspections = [];
+    await mount({ countLabel: 'Blockers', countValue: 4, countInteractive: true, onInspect: kind => inspections.push(kind) });
+    expect(root.querySelector('[data-metric="blockers"]').textContent).toBe('4');
+    root.querySelector('[data-metric="blockers"]').click();
+    expect(inspections).toEqual(['blockers']);
+});
+
+it('makes the failed check count part of the error inspection button', async () => {
+    const inspections = [];
+    await mount({ onInspect: kind => inspections.push(kind) });
+    root.querySelector('[data-metric="errors"] span:last-child').click();
+    expect(inspections).toEqual(['errors']);
+});
+
+it('highlights a destination card without changing its source identity or controls', async () => {
+    await mount({ highlighted: true });
+    expect(root.querySelector('[data-finding-highlight]')).not.toBeNull();
+    expect(root.querySelector('[data-ingestion-source]').getAttribute('data-ingestion-source')).toBe('pbp');
+});
+
 function scrollEnvironment({ mobile = true, reduced = false } = {}) {
     vi.stubGlobal('matchMedia', vi.fn(query => ({ matches: query.includes('max-width') ? mobile : reduced })));
     vi.stubGlobal('scrollY', 700);
@@ -407,7 +428,7 @@ describe('Tier 1 source accordion', () => {
 
     it('shows failed-game percentage separately from unconfirmed games', async () => {
         await mount();
-        expect(root.querySelector('[data-metric="errors"]').textContent).toBe('20%');
+        expect(root.querySelector('[data-error-percentage]').textContent).toBe('20%');
         expect(root.querySelector('[data-metric="errors"]').parentElement.textContent).toContain('20 games');
     });
 
@@ -420,13 +441,13 @@ describe('Tier 1 source accordion', () => {
 
     it('shows errors as unknown for an unassessed source', async () => {
         await mount({ health: { total: 100, assessed: 0, fail: 0 } });
-        expect(root.querySelector('[data-metric="errors"]').textContent).toBe('—');
+        expect(root.querySelector('[data-error-percentage]').textContent).toBe('—');
         expect(root.querySelector('[data-metric="errors"]').disabled).toBe(true);
     });
 
     it('shows zero errors when checked games have no failures', async () => {
         await mount({ health: { total: 100, assessed: 10, fail: 0 } });
-        expect(root.querySelector('[data-metric="errors"]').textContent).toBe('0%');
+        expect(root.querySelector('[data-error-percentage]').textContent).toBe('0%');
     });
 
     it('uses each seasons own denominator for its error percentage', async () => {

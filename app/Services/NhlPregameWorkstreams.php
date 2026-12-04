@@ -863,9 +863,16 @@ class NhlPregameWorkstreams
             }
             $blockers = $goal === null ? collect() : DB::table(self::TASKS.' as task')
                 ->join('nhl_pregame_context_run_days as day', 'day.id', '=', 'task.run_day_id')
+                ->leftJoin('nhl_pregame_context_run_games as work', fn ($join) => $join->on('work.run_id', '=', 'task.run_id')->on('work.nhl_game_id', '=', 'task.nhl_game_id'))
                 ->where('task.goal_id', $goal->id)->where('task.run_id', $goal->run_id)
                 ->whereIn('task.state', ['blocked', 'failed'])->orderBy('task.id')->limit(51)
-                ->get(['task.id', 'task.nhl_game_id', 'task.last_error', 'day.game_date']);
+                ->get(['task.id', 'task.nhl_game_id', 'task.last_error', 'task.state', 'day.game_date', 'work.readiness'])
+                ->map(function ($task): object {
+                    $task->diagnoses = data_get(json_decode($task->readiness ?? '{}', true), 'source_diagnostics', []);
+                    unset($task->readiness);
+
+                    return $task;
+                });
             $areas[] = ['key' => $area, 'name' => $name, 'goal' => 'Keep '.strtolower($name).' context complete for this model’s Train and Test seasons.',
                 'worker_limit' => (int) ($goal->worker_limit ?? 1), 'enrolled' => $goal !== null,
                 'state' => $state, 'outdated' => $goal?->dirty_from !== null,

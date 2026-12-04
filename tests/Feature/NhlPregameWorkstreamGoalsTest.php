@@ -128,6 +128,17 @@ it('persists six area allocations and exposes them through authorized HTTP', fun
     Bus::assertDispatched(CoordinateNhlPregameWorkstreamsJob::class);
 });
 
+it('exposes the saved source diagnosis with a blocked task for root cause navigation', function (): void {
+    ($this->game)(); $run = ($this->start)();
+    $task = ($this->task)('players');
+    DB::table('nhl_pregame_workstream_tasks')->where('id', $task->id)->update(['state' => 'blocked', 'last_error' => 'Prerequisite repair required']);
+    DB::table('nhl_pregame_context_run_games')->where('run_id', $run->id)->update(['readiness' => json_encode([
+        'source_diagnostics' => [['code' => 'missing_shifts', 'detail' => 'Player shifts are missing.']],
+    ], JSON_THROW_ON_ERROR)]);
+    ($this->read)()->assertOk()->assertJsonPath('props.pregame.workstream_goals.areas.0.blockers.0.state', 'blocked')
+        ->assertJsonPath('props.pregame.workstream_goals.areas.0.blockers.0.diagnoses.0.code', 'missing_shifts');
+});
+
 it('requires all area limits', function (): void {
     $this->actingAs($this->admin)->putJson('/admin/nhl-sat-models/pregame/goals', ['areas' => ['players' => 2]])->assertUnprocessable();
     expect(DB::table('nhl_pregame_workstream_goals')->count())->toBe(0);

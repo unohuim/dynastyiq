@@ -121,13 +121,14 @@ class NhlTierOneHealth
     }
 
     /** Serve prepared values and bounded details; GET never initiates assessment or imports. */
-    public function payload(string $season, int $type, ?string $source, string $filter, int $page, ?array $gameIds = null): array
+    public function payload(string $season, int $type, ?string $source, string $filter, int $page, ?array $gameIds = null, ?int $focusedGameId = null): array
     {
         $key = $this->key($season, $type);
         $saved = $this->cache()->get($key);
         $state = $this->publicState($this->cache()->get($key.':state', []));
         $scopeRows = $gameIds === null ? ($saved['rows'] ?? []) : array_intersect_key($saved['rows'] ?? [], array_flip($gameIds));
-        $rows = collect($scopeRows)->filter(function ($game) use ($source, $filter): bool {
+        $rows = collect($scopeRows)->filter(fn ($game): bool => $focusedGameId === null || (int) $game['game_id'] === $focusedGameId)
+            ->filter(function ($game) use ($source, $filter): bool {
             $sources = $source === null ? $game['sources'] : array_intersect_key($game['sources'], [$source => true]);
             if ($sources === []) {
                 return false;
@@ -161,7 +162,7 @@ class NhlTierOneHealth
             'summary' => $saved === null ? null : $this->summarize($scopeRows, $gameIds === null
                 ? max(count($scopeRows), (int) ($saved['summary']['total'] ?? 0)) : count($gameIds)),
             'inventory_total' => $gameIds === null ? null : count($gameIds), 'assessed_games' => count($scopeRows),
-            'assessment' => $state, 'games' => $games,
+            'assessment' => $state, 'games' => $games, 'focused_game_id' => $focusedGameId,
             'monitors' => app(NhlTierOneMonitoring::class)->summary([$season], $type),
             'page' => $page, 'last_page' => max(1, (int) ceil($rows->count() / 20)), 'total' => $rows->count(),
             'seasons' => DB::table('nhl_games')->distinct()->orderByDesc('season_id')->pluck('season_id')->all()];

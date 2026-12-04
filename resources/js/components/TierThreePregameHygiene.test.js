@@ -51,6 +51,7 @@ async function mount(extra = {}) {
     ] }, pilotId: 1, busy: false, confirmation: null,
     onPlay: () => events.push(['play']), onPause: () => events.push(['pause']), onRefresh: () => events.push(['refresh']),
     onAllocate: value => events.push(['allocate', value]), onRepair: value => events.push(['repair', value.game_id]),
+    onNavigate: value => events.push(['navigate', value]),
     ...extra });
     app = createApp({ render: () => h(Hygiene, props) }); app.mount(root); await nextTick();
     const button = text => [...root.querySelectorAll('button')].find(node => node.getAttribute('aria-label') === text || node.textContent.trim() === text);
@@ -84,18 +85,19 @@ it('does not describe a source blocker as a scheduled retry', async () => {
     const { props } = await mount(); props.goals.areas[0].state = 'blocked'; await nextTick();
     expect(root.querySelector('[data-hygiene-area="players"] [data-source-status]').textContent).toBe('Blocked — inspect findings');
 });
-it('opens the affected area and metric failures when its error percentage is pressed', async () => {
+it('opens error findings without navigating to another tier when its error percentage is pressed', async () => {
     await mount(); root.querySelector('[data-hygiene-area="players"] [data-metric="errors"]').click(); await nextTick();
     expect(root.querySelector('[aria-label="Collapse Skaters details"]').getAttribute('aria-expanded')).toBe('true');
-    expect(root.querySelector('[data-hygiene-family] button').getAttribute('aria-expanded')).toBe('true');
-    expect(root.querySelector('[data-hygiene-cell]')).not.toBeNull();
+    expect(root.querySelector('[data-hygiene-findings]').textContent).toContain('Errors');
+    expect(root.querySelector('[data-hygiene-family] button').getAttribute('aria-expanded')).toBe('false');
 });
 
 it('shows six independent area headers', async () => {
     await mount(); expect(root.querySelectorAll('[data-hygiene-area]')).toHaveLength(6);
 });
-it('shows required value checks instead of claiming game counts', async () => {
-    await mount(); expect(root.querySelector('[data-hygiene-area="players"] header').textContent).toContain('Value checks');
+it('replaces the value check population with an actionable blocker count', async () => {
+    await mount(); expect(root.querySelector('[data-hygiene-area="players"] header').textContent).toContain('Blockers');
+    expect(root.querySelector('[data-hygiene-area="players"] header').textContent).not.toContain('Value checks');
 });
 it('uses the shared default collapsed area disclosure', async () => {
     const { button } = await mount(); expect(button('Expand Skaters details').getAttribute('aria-expanded')).toBe('false');
@@ -110,7 +112,7 @@ it('shows captured coverage separately from quality', async () => {
     expect(header.querySelector('[data-metric="confirmed"]').textContent).toBe('50%');
 });
 it('reports error checks as their own percentage', async () => {
-    await mount(); expect(root.querySelector('[data-hygiene-area="players"] [data-metric="errors"]').textContent).toBe('20%');
+    await mount(); expect(root.querySelector('[data-hygiene-area="players"] [data-error-percentage]').textContent).toBe('20%');
 });
 it('emits play all only when explicitly pressed', async () => {
     const { events, button } = await mount(); expect(events).toEqual([]); button('Play all').click(); expect(events).toEqual([['play']]);
@@ -240,4 +242,38 @@ it('removes operational and confirmation prose from the summary', async () => {
     expect(root.textContent).not.toContain('Allocations share existing projections workers');
     expect(root.textContent).not.toContain('Workers maintain Sep2026');
     expect(root.querySelector('[data-hygiene-summary] p')).toBeNull();
+});
+
+it('shows operational blockers even when the calculated value error percentage is zero', async () => {
+    const { props } = await mount();
+    props.goals.areas[0].counts = { blocked: 4, failed: 0 };
+    props.health.areas[0].fail = 0; await nextTick();
+    expect(root.querySelector('[data-metric="blockers"]').textContent).toBe('4');
+    expect(root.querySelector('[data-metric="errors"]').disabled).toBe(true);
+});
+
+it('shows individual blockers only after their count is selected', async () => {
+    const { props } = await mount();
+    props.goals.areas[0].blockers = [{ id: 1, nhl_game_id: 2022020120, game_date: '2022-10-27', last_error: 'Shot strength lacks matching player exposure in this historical game.' }];
+    await nextTick(); expect(root.querySelector('[data-hygiene-findings]')).toBeNull();
+    root.querySelector('[data-metric="blockers"]').click(); await nextTick();
+    expect(root.querySelector('[data-hygiene-findings]').textContent).toContain('2022020120');
+});
+
+it('navigates only after an individual blocker is selected and retains its game and area', async () => {
+    const { props, events } = await mount();
+    props.goals.areas[0].blockers = [{ id: 1, nhl_game_id: 2022020120, last_error: 'Shot strength lacks matching player exposure in this historical game.' }];
+    await nextTick(); root.querySelector('[data-metric="blockers"]').click(); await nextTick();
+    expect(events).toEqual([]);
+    root.querySelector('[data-hygiene-finding]').click();
+    expect(events[0][0]).toBe('navigate');
+    expect(events[0][1]).toMatchObject({ tier: 2, dataset: 'on_ice', game_id: 2022020120, origin: { area: 'players' } });
+});
+
+it('does not guess a dataset for a generic operational prerequisite', async () => {
+    const { props, events } = await mount();
+    props.goals.areas[0].blockers = [{ id: 1, nhl_game_id: 2022020120, last_error: 'A source or prerequisite task needs repair for this game.' }];
+    await nextTick(); root.querySelector('[data-metric="blockers"]').click(); await nextTick();
+    root.querySelector('[data-hygiene-finding]').click();
+    expect(events[0][1]).toMatchObject({ tier: 2, dataset: '', game_id: 2022020120 });
 });

@@ -9,6 +9,7 @@ use App\Services\NhlTierOneHealth;
 use App\Services\NhlTierOneMonitoring;
 use Illuminate\Http\JsonResponse;
 use Illuminate\Http\Request;
+use Illuminate\Support\Facades\DB;
 use Illuminate\Validation\Rule;
 
 /** Super-admin Tier 1 inspection and explicitly confirmed source repair. */
@@ -44,11 +45,19 @@ class NhlSourceHealthController extends Controller
             'workspace' => ['sometimes', 'boolean'],
             'source' => ['nullable', Rule::in(NhlTierOneHealth::SOURCES)],
             'filter' => ['sometimes', Rule::in(['all', 'issues', 'missing', 'partial', 'quality', 'unchecked'])],
-            'page' => ['sometimes', 'integer', 'min:1']]);
+            'page' => ['sometimes', 'integer', 'min:1'], 'game_id' => ['sometimes', 'integer', 'min:1']]);
+        $ids = $request->boolean('workspace') ? $this->workspaceIds($input['season'], (int) $input['game_type']) : null;
+        $gameId = isset($input['game_id']) ? (int) $input['game_id'] : null;
+        if ($gameId !== null) {
+            $inScope = $ids === null ? DB::table('nhl_games')->where('nhl_game_id', $gameId)
+                ->where('season_id', $input['season'])->where('game_type', $input['game_type'])->whereIn('game_state', ['OFF', 'FINAL'])->exists()
+                : in_array($gameId, array_map('intval', $ids), true);
+            abort_unless($inScope, 422, 'Choose a completed game in this season inventory.');
+        }
 
         return response()->json($health->payload($input['season'], (int) $input['game_type'],
             $input['source'] ?? null, $input['filter'] ?? 'issues', (int) ($input['page'] ?? 1),
-            $request->boolean('workspace') ? $this->workspaceIds($input['season'], (int) $input['game_type']) : null));
+            $ids, $gameId));
     }
 
     /** Start or resume the selected assessment; this does not import any source. */

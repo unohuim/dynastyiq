@@ -185,7 +185,7 @@ class NhlPregameHygiene
                 $blocked => 'Historical source facts are incomplete',
                 default => 'Quality proof unavailable',
             };
-            $cell['samples'][] = [...$detail, 'cause' => $cause];
+            $cell['samples'][] = [...$detail, 'cause' => $cause, 'quality' => $quality];
             usort($cell['samples'], fn ($a, $b): int => (int) ($a['unsupported'] ?? false) <=> (int) ($b['unsupported'] ?? false));
             $cell['samples'] = array_slice($cell['samples'], 0, 3);
         }

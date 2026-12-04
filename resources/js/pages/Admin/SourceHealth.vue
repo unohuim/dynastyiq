@@ -4,15 +4,16 @@ import TierOneMonitorControl from '../../components/TierOneMonitorControl.vue';
 import { tierOneMonitorBody } from '../../admin/tier-one-monitor';
 
 const props = defineProps({ initialSeason: { type: String, default: null }, initialSource: { type: String, default: '' },
-    scopeSeasons: { type: Array, default: () => [] }, workspace: { type: Boolean, default: false } });
-const emit = defineEmits(['changed']);
+    initialGameId: { type: Number, default: null }, scopeSeasons: { type: Array, default: () => [] }, workspace: { type: Boolean, default: false } });
+const emit = defineEmits(['changed', 'context-change']);
 const notify = inject('notify', () => {});
 const endpoint = '/admin/nhl-game-imports/sources';
 const year = new Date().getMonth() >= 6 ? new Date().getFullYear() : new Date().getFullYear() - 1;
 const season = ref(props.initialSeason ?? props.scopeSeasons[0] ?? `${year}${year + 1}`);
 const gameType = ref(2);
 const source = ref(props.initialSource);
-const filter = ref('issues');
+const filter = ref(props.initialGameId ? 'all' : 'issues');
+const focusedGameId = ref(props.initialGameId);
 const page = ref(1);
 const data = ref(null);
 const error = ref('');
@@ -73,6 +74,7 @@ async function load(quiet = false) {
     const query = new URLSearchParams({ season: season.value, game_type: String(gameType.value), filter: filter.value, page: String(page.value) });
     if (props.workspace) query.set('workspace', '1');
     if (source.value) query.set('source', source.value);
+    if (focusedGameId.value) query.set('game_id', String(focusedGameId.value));
     try {
         const result = await request(`${endpoint}?${query}`, { signal: controller.signal });
         if (disposed || own !== sequence) return;
@@ -115,8 +117,8 @@ async function repair(game, key) {
     } catch (failure) { confirmation.value = null; error.value = failure.message; }
     finally { busy.value = false; }
 }
-function selectSource(key, state = 'issues') { source.value = key; filter.value = state; page.value = 1; load(); }
-watch([season, gameType], () => { data.value = null; page.value = 1; confirmation.value = null; initialLoading.value = true; load(); });
+function selectSource(key, state = 'issues') { if (source.value !== key) emit('context-change'); source.value = key; filter.value = state; page.value = 1; load(); }
+watch([season, gameType], () => { focusedGameId.value = null; emit('context-change'); data.value = null; page.value = 1; confirmation.value = null; initialLoading.value = true; load(); });
 watch([source, filter], () => { page.value = 1; confirmation.value = null; });
 onMounted(() => {
     load();
@@ -136,6 +138,7 @@ onBeforeUnmount(() => { disposed = true; sequence++; clearInterval(timer); contr
                 <button v-if="data?.assessment?.status === 'failed' || data?.assessment?.stalled" type="button" :class="buttonClass" :disabled="busy" @click="assess(true)">{{ confirmation === 'restart' ? 'Confirm new assessment' : 'Start new assessment' }}</button>
             </div>
         </div>
+        <div v-if="focusedGameId" data-source-focus class="mt-2 flex items-center justify-between gap-2 rounded border border-sky-300/40 px-2 py-1 text-[10px] text-sky-200"><span>Game {{ focusedGameId }}</span><button type="button" class="underline" @click="focusedGameId = null; emit('context-change'); page = 1; load()">All games</button></div>
         <p v-if="error" role="alert" class="mt-3 text-xs text-red-300">{{ error }} <button type="button" :class="buttonClass" @click="load()">Retry</button></p>
         <p v-if="confirmation === 'restart'" class="mt-2 text-xs text-amber-200">Start a new check using the current game selection? Only the unfinished assessment checkpoint is replaced. Published figures remain visible. <button type="button" :class="buttonClass" @click="confirmation = null">Cancel</button></p>
         <p v-if="initialLoading && !data" role="status" class="min-h-24 py-6 text-xs text-slate-400">Loading the last source assessment…</p>
@@ -169,7 +172,7 @@ onBeforeUnmount(() => { disposed = true; sequence++; clearInterval(timer); contr
                 <article v-for="game in data.games" :key="game.game_id" class="rounded border border-slate-700 p-3 text-xs">
                     <h4 class="font-semibold">{{ game.date }} · {{ game.away }} @ {{ game.home }} · {{ game.game_id }}</h4><p class="mt-1 text-[10px] text-slate-500">Checked {{ time(game.checked_at) }}</p>
                     <p v-if="game.repair" class="mt-2 text-sky-200">{{ names[game.repair.source] }} repair · {{ label(game.repair.status) }} · {{ time(game.repair.updated_at) }}<span v-if="game.repair.error" class="block text-red-300">{{ game.repair.error }}</span><span v-if="game.repair.message" class="block">{{ game.repair.message }}</span></p>
-                    <div v-for="(finding, key) in game.sources" :key="key" class="mt-2 border-t border-slate-700 pt-2">
+                    <div v-for="(finding, key) in game.sources" :key="key" :data-source-root="key" class="mt-2 border-t border-slate-700 pt-2" :class="game.game_id === focusedGameId && key === source ? 'border-sky-300 ring-1 ring-inset ring-sky-400/40' : ''">
                         <p>{{ names[key] }} · {{ label(finding.coverage) }} · Quality {{ label(finding.quality) }} · {{ finding.records }} records</p>
                         <p v-for="issue in finding.issues" :key="issue" class="mt-1 text-red-200">{{ issue }}</p><p v-for="issue in finding.unchecked" :key="issue" class="mt-1 text-amber-200">{{ issue }}</p>
                         <p v-if="finding.provider" class="mt-1 text-[10px] text-slate-400">Provider check: {{ label(finding.provider.status) }} · {{ time(finding.provider.checked_at) }}<span v-if="finding.provider.reason"> · {{ finding.provider.reason }}</span>. Provider availability is separate from saved-data coverage.</p>

@@ -8,6 +8,9 @@ controls using existing context, goal and task storage. It exposes bounded error
 examples, unsupported dimensions, newest-first admission and protected retries.
 Shared health reads remain prepared-only; production prediction sources retain
 their ownership. Existing input/calculated/stored diagnostic keys remain compatible.
+Saved blockers/errors can now be followed through focused Tier Two and Tier One
+inspectors to the owning game/source, retaining the finding trail and existing
+explicit repair controls without triggering jobs during navigation.
 
 Tier 2 Summarized Facts is a separate global health/maintenance layer for shot
 facts, individual game summaries, strength/on-ice summaries and unit/event graphs.

@@ -259,11 +259,12 @@ class NhlTierTwoFactHealth
     }
 
     /** Paginated inspector reads use cached findings and never build or validate facts. */
-    public function payload(string $season, int $type, string $fact, string $filter, int $page, array $ids): array
+    public function payload(string $season, int $type, string $fact, string $filter, int $page, array $ids, ?int $focusedGameId = null): array
     {
         $saved = $this->cache()->get($this->key($season, $type), []);
         $rows = collect(array_intersect_key($saved['rows'] ?? [], array_flip($ids)))
             ->map(fn ($row) => $row[$fact] ?? null)->filter()->sortByDesc('game_id');
+        $rows = $rows->filter(fn ($row): bool => $focusedGameId === null || (int) $row['game_id'] === $focusedGameId);
         $rows = $rows->filter(fn ($row): bool => match ($filter) {
             'quality' => $row['quality'] === 'fail', 'missing', 'partial' => $row['coverage'] === $filter,
             'unchecked' => $row['quality'] === 'unchecked', 'all' => true,
@@ -274,14 +275,28 @@ class NhlTierTwoFactHealth
         $games = $rows->forPage($page, 20)->map(fn ($row): array => [...$row,
             'repair' => $this->cache()->get($this->repairKey((int) $row['game_id'], $fact))])->values()->all();
         foreach ($games as &$row) {
+            $row['prerequisites'] ??= $this->legacyPrerequisites($row);
             if ($row['repair'] !== null) {
                 unset($row['repair']['monitor_id']);
             }
         }
         unset($row);
 
-        return ['games' => $games, 'page' => $page, 'last_page' => $last, 'total' => $rows->count(),
+        return ['games' => $games, 'page' => $page, 'last_page' => $last, 'total' => $rows->count(), 'focused_game_id' => $focusedGameId,
             'summary' => $this->summarize(array_intersect_key($saved['rows'] ?? [], array_flip($ids)), count($ids), $fact)];
+    }
+
+    /** Older prepared findings used this exact source-key prefix; unknown prose is never guessed. */
+    private function legacyPrerequisites(array $row): array
+    {
+        $sources = [];
+        foreach ($row['unchecked'] ?? [] as $message) {
+            if (preg_match('/^Tier 1 (schedule|pbp|boxscore|shifts|players|arenas): (.*)$/s', $message, $match)) {
+                $sources[$match[1]] = ['tier' => 1, 'dataset' => $match[1], 'game_id' => (int) $row['game_id'], 'detail' => $match[2]];
+            }
+        }
+
+        return array_values($sources);
     }
 
     /** Known source changes coalesce rechecks without enabling any paused dataset. */

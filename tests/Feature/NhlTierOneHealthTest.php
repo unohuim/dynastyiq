@@ -107,6 +107,42 @@ beforeEach(function (): void {
     };
 });
 
+it('focuses saved source findings on the requested game without reducing the season summary', function (): void {
+    ($this->game)(); ($this->game)(2026020002);
+    ($this->sourceSnapshot)('20262027', [2026020001 => ($this->sourceRow)(2026020001), 2026020002 => ($this->sourceRow)(2026020002)]);
+    ($this->get)(['game_id' => 2026020001, 'filter' => 'all'])->assertOk()->assertJsonCount(1, 'games')
+        ->assertJsonPath('games.0.game_id', 2026020001)->assertJsonPath('focused_game_id', 2026020001)->assertJsonPath('summary.total', 2);
+    Bus::assertNothingDispatched();
+});
+
+it('rejects a source focus outside the selected season', function (): void {
+    ($this->get)(['game_id' => 2025020001])->assertUnprocessable();
+});
+
+it('rejects a same season focused source game outside the shared workspace inventory', function (): void {
+    ($this->game)(); ($this->game)(2026020002);
+    ($this->workspaceScope)(['20262027' => [2026020001]]);
+    ($this->get)(['game_id' => 2026020002, 'workspace' => true])->assertUnprocessable();
+});
+
+it('rejects malformed focused source game identities', function (): void {
+    ($this->get)(['game_id' => 'invalid'])->assertUnprocessable()->assertJsonValidationErrors(['game_id']);
+});
+
+it('does not allow guests to read focused source game findings', function (): void {
+    $this->getJson($this->base.'?'.http_build_query([...$this->scope, 'game_id' => 2026020001]))->assertUnauthorized();
+});
+
+it('does not allow ordinary members to read focused source game findings', function (): void {
+    $this->actingAs(User::factory()->create())->getJson($this->base.'?'.http_build_query([...$this->scope, 'game_id' => 2026020001]))->assertForbidden();
+});
+
+it('does not substitute another source game when a focused finding has not been assessed', function (): void {
+    ($this->game)();
+    ($this->get)(['game_id' => 2026020001, 'filter' => 'all'])->assertOk()->assertJsonCount(0, 'games')->assertJsonPath('focused_game_id', 2026020001);
+    Bus::assertNothingDispatched();
+});
+
 afterEach(function (): void {
     Http::assertNothingSent();
     DB::disableQueryLog();

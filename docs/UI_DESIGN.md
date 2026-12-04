@@ -7,7 +7,13 @@ preserving the existing stored-data headline and compatible diagnostic layers.
 Inside Tier 3, use compact collapsed Skaters, Teams, Goalies, League averages,
 Rankings & comparisons and Travel & rest cards. Reuse Tier 1's density, Play/Pause,
 health strip, quiet updates and mobile square/flush disclosure treatment. Label
-its population Value checks, not games. Keep all activity inside expanded details.
+the third header metric Blockers instead of the statistical value-check population.
+Blockers and Errors are separate clickable counts: the first click opens the
+matching saved findings inside the area, without navigating or dumping all task
+messages by default. Error percentages retain their metric-check denominator.
+The blocker count is the larger known unresolved-task total or deduplicated saved
+source-blocker sample count; bounded examples must not imply an exhaustive list.
+Keep all activity inside expanded details.
 Expanded areas show editable allocations, actual started worker identity, metric
 families, window and strength filters, error/unconfirmed/source-blocked counts and
 bounded specific game/player samples. Family disclosures use standard accessible
@@ -24,6 +30,16 @@ Errors %, checked/eligible games, worker count and an actionable participant-iss
 count. Use the individual rows' small typography and colours. Remove explanatory
 paragraphs and the Tier 3 subtitle; retain unknown numbers as em dashes instead of
 inventing percentages during assessment. Detailed findings remain inside rows.
+
+Selecting an individual finding expands and highlights its owning Tier 2 dataset
+and opens that game's saved findings. Use the actual historical source game when
+recorded. Tier 2 prerequisite findings link to their exact Tier 1 source and game.
+Preserve a clickable finding trail back to the original Tier 3 area; opening or
+returning through that trail performs no imports or repairs. Unknown ownership
+offers dataset selection rather than guessing. Plain calculation errors retain
+their existing Tier 3 repair action. Unknown/unassessed target games stay explicit,
+never silently replaced with another game or season. Operator scope changes clear
+the old trail. Existing repair confirmations and authorization remain mandatory.
 
 The SAT Models registry keeps Predict → Run Season Games accessible without
 performing a Test-season readiness scan while rendering or refreshing model rows.

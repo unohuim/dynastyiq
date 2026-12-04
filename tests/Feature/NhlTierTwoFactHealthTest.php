@@ -33,7 +33,9 @@ beforeEach(function (): void {
     DB::partialMock()->shouldReceive('afterCommit')->andReturnUsing(fn (callable $callback) => $callback());
     $this->mock(\App\Services\PlatformState::class)->shouldReceive('seeded')->andReturn(true);
     $this->blocked = false;
-    $this->mock(NhlTierOneHealth::class)->shouldReceive('assessGame')->andReturnUsing(function ($game, $ignoreRepairId = null, $onlySource = null): array {
+    $tierOne = $this->mock(NhlTierOneHealth::class);
+    $tierOne->shouldReceive('cache')->andReturn(Cache::store('array'));
+    $tierOne->shouldReceive('assessGame')->andReturnUsing(function ($game, $ignoreRepairId = null, $onlySource = null): array {
         return ['sources' => [$onlySource => ['coverage' => $this->blocked ? 'missing' : 'complete',
             'quality' => $this->blocked ? 'unchecked' : 'pass', 'issues' => [], 'unchecked' => $this->blocked ? ['Source unavailable.'] : []]]];
     });
@@ -116,6 +118,56 @@ beforeEach(function (): void {
 
 afterEach(function (): void {
     Str::createUuidsNormally();
+});
+
+it('retains a focused game after an authorized checker action without changing the season denominator', function (): void {
+    ($this->shot)();
+    $this->actingAs($this->admin)->putJson($this->base.'/monitor', [...$this->scope, 'enabled' => true])->assertOk();
+    $this->assertDatabaseHas('nhl_tier_two_fact_monitors', ['fact_type' => 'shot_facts', 'is_enabled' => true]);
+    ($this->work)(NhlTierTwoFactMonitor::firstOrFail());
+    ($this->read)(['game_id' => 2026020001])->assertOk()->assertJsonPath('focused_game_id', 2026020001)
+        ->assertJsonCount(1, 'games')->assertJsonPath('games.0.game_id', 2026020001)->assertJsonPath('summary.total', 1);
+});
+
+it('rejects focused fact games outside the shared season inventory', function (): void {
+    ($this->read)(['game_id' => 2025020001])->assertUnprocessable();
+});
+
+it('rejects same season focused fact games outside the shared inventory', function (): void {
+    ($this->read)(['game_id' => 2026020002])->assertUnprocessable();
+});
+
+it('validates focused fact game identities before reading findings', function (): void {
+    ($this->read)(['game_id' => 'invalid'])->assertUnprocessable()->assertJsonValidationErrors(['game_id']);
+});
+
+it('does not allow guests to read focused fact findings', function (): void {
+    $this->getJson($this->base.'?'.http_build_query([...$this->scope, 'game_id' => 2026020001]))->assertUnauthorized();
+});
+
+it('does not allow ordinary members to read focused fact findings', function (): void {
+    $this->actingAs(User::factory()->create())->getJson($this->base.'?'.http_build_query([...$this->scope, 'game_id' => 2026020001]))->assertForbidden();
+});
+
+it('returns an empty focused result rather than substituting a different game', function (): void {
+    ($this->read)(['game_id' => 2026020001])->assertOk()->assertJsonCount(0, 'games')->assertJsonPath('focused_game_id', 2026020001);
+    Bus::assertNothingDispatched();
+});
+
+it('provides exact source links for previously saved prerequisite findings', function (): void {
+    $finding = ['game_id' => 2026020001, 'date' => '2026-12-01', 'away' => 'TOR', 'home' => 'BOS',
+        'coverage' => 'partial', 'quality' => 'unchecked', 'checked_at' => now()->toIso8601String(), 'records' => 1,
+        'issues' => [], 'unchecked' => ['Tier 1 shifts: Missing raw shifts.'], 'blocked' => true, 'repairable' => false];
+    $this->health->publish('20262027', 2, 'shot_facts', $finding);
+    ($this->read)(['game_id' => 2026020001])->assertOk()->assertJsonPath('games.0.prerequisites.0.dataset', 'shifts')
+        ->assertJsonPath('games.0.prerequisites.0.game_id', 2026020001);
+});
+
+it('does not invent a source link from unstructured uncertainty', function (): void {
+    $this->health->publish('20262027', 2, 'shot_facts', ['game_id' => 2026020001, 'date' => '2026-12-01', 'away' => 'TOR', 'home' => 'BOS',
+        'coverage' => 'partial', 'quality' => 'unchecked', 'checked_at' => now()->toIso8601String(), 'records' => 1,
+        'issues' => [], 'unchecked' => ['Historical evidence is ambiguous.'], 'blocked' => true, 'repairable' => false]);
+    ($this->read)(['game_id' => 2026020001])->assertOk()->assertJsonCount(0, 'games.0.prerequisites');
 });
 
 it('blocks guest fact reads', function (): void {
