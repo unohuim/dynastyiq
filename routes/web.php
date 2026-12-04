@@ -376,6 +376,7 @@ Route::middleware(GlobalFreshInstallGuard::class)->group(function () {
                 Route::prefix('nhl-game-imports/facts')->name('admin.nhl-game-imports.facts.')
                     ->controller(\App\Http\Controllers\Admin\NhlTierTwoFactHealthController::class)->group(function () {
                         Route::get('/', 'index')->name('index');
+                        Route::get('/event', 'event')->name('event');
                         Route::put('/monitor', 'monitor')->name('monitor');
                         Route::post('/repair', 'repair')->name('repair');
                     });

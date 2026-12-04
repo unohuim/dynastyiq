@@ -149,8 +149,12 @@ async function loadFactFindings() {
     try {
         const { data } = await axios.get(factEndpoint, { ...requestOptions, params: { season: factSeason.value,
             fact_type: factSelection.value, filter: factFilter.value, page: factPage.value,
-            ...(factFocusedGameId.value ? { game_id: factFocusedGameId.value } : {}) }, timeout: 15000 });
-        if (!disposed && identity === factRequest && panel.value === 'tier-two') factData.value = data;
+            ...(factFocusedGameId.value ? { game_id: factFocusedGameId.value } : {}),
+            ...(findingTrail.value[0]?.origin?.player_id ? { player_id: findingTrail.value[0].origin.player_id } : {}) }, timeout: 15000 });
+        if (!disposed && identity === factRequest && panel.value === 'tier-two') {
+            factData.value = data;
+            if (findingTrail.value[0]?.game_id === data.focus?.game_id) findingTrail.value[0].context = data.focus;
+        }
     } catch (error) {
         if (!disposed && identity === factRequest && !factData.value) factError.value = error.response?.data?.message ?? 'Unable to load saved fact findings.';
     } finally { if (identity === factRequest) factLoading.value = false; }
@@ -702,6 +706,16 @@ async function inspect() {
 }
 function saveModel() { mutate('post', base, { ...createForm, test_season_id: createForm.test_season_id || null, projection_season_id: createForm.projection_season_id || null }, () => { panel.value = null; }); }
 const panelTitle = computed(() => ({ create: 'Create Model', actions: panelModel.value?.name ?? 'Model actions', automation: 'Automatic Pregame Updates', workers: 'Worker allocation', area: selectedArea.value?.name ?? 'Area details', repair: 'Pregame issues', 'tier-one': 'Tier 1 – External Ingestion', 'tier-two': 'Tier 2 – Summarized Facts', maintenance: 'Maintenance options', inspector: 'Context inspector', definitions: 'Metric definitions', history: 'Maintenance history' }[panel.value] ?? 'Pregame'));
+const findingHeading = computed(() => ['tier-one', 'tier-two'].includes(panel.value) ? findingTrail.value[0]?.detail : null);
+const findingDescription = computed(() => {
+    const root = findingTrail.value[0];
+    if (!root) return '';
+    const context = root.context ?? {};
+    const playerId = root.origin?.player_id;
+    return [context.player_name || (playerId ? `Player ${playerId}` : ''),
+        context.away && context.home ? `${context.away} @ ${context.home}` : '',
+        context.date || root.origin?.date, `Game ${root.game_id}`].filter(Boolean).join(' · ');
+});
 </script>
 
 <template>
@@ -902,12 +916,13 @@ const panelTitle = computed(() => ({ create: 'Create Model', actions: panelModel
         <DialogRoot :open="panel !== null" @update:open="value => { if (!value) closePanel(); }"><DialogPortal>
             <Transition enter-active-class="transition-opacity duration-200" leave-active-class="transition-opacity duration-150" enter-from-class="opacity-0" leave-to-class="opacity-0"><DialogOverlay class="fixed inset-0 z-[60] bg-black/70 motion-reduce:transition-none" /></Transition>
             <Transition enter-active-class="transition-transform duration-500 ease-out motion-reduce:transition-none" leave-active-class="transition-transform duration-300 ease-in motion-reduce:transition-none" enter-from-class="translate-x-full" leave-to-class="translate-x-full"><DialogContent :id="panel === 'repair' ? 'sat-pregame-issues-panel' : undefined" class="fixed inset-y-0 right-0 z-[61] flex w-full max-w-xl flex-col border-l border-slate-700 bg-[#171d23] text-slate-100 shadow-xl focus:outline-none" @escape-key-down="event => { if (busy) event.preventDefault(); }" @interact-outside="event => { if (busy) event.preventDefault(); }">
-                <header class="flex items-start justify-between gap-4 border-b border-slate-800 p-5"><div><DialogTitle class="text-lg font-semibold">{{ panelTitle }}</DialogTitle><DialogDescription class="mt-1 text-xs text-slate-400">{{ panelModel ? panelModel.name : pilot ? 'Shared Pregame facts · source-aware maintenance' : 'SAT Models HQ' }}</DialogDescription></div><button type="button" :disabled="busy" aria-label="Close panel" class="rounded-md px-2 py-1 text-slate-400 disabled:opacity-40" @click="closePanel">✕</button></header>
+                <header class="flex items-start justify-between gap-4 border-b border-slate-800 p-5"><div><DialogTitle :data-finding-heading="findingHeading ? '' : undefined" class="text-lg font-semibold">{{ findingHeading || panelTitle }}</DialogTitle><DialogDescription :data-finding-context="findingHeading ? '' : undefined" class="mt-1 text-xs text-slate-400">{{ findingHeading ? findingDescription : panelModel ? panelModel.name : pilot ? 'Shared Pregame facts · source-aware maintenance' : 'SAT Models HQ' }}</DialogDescription><p v-if="findingHeading" class="mt-2 text-[10px] text-slate-500">{{ panelTitle }}</p></div><button type="button" :disabled="busy" aria-label="Close panel" class="rounded-md px-2 py-1 text-slate-400 disabled:opacity-40" @click="closePanel">✕</button></header>
                 <div class="min-h-0 flex-1 space-y-5 overflow-y-auto p-5 pb-24 sm:pb-5"><p v-if="failure" role="alert" class="rounded-lg border border-red-500/30 bg-red-500/10 p-3 text-xs text-red-200">{{ failure }}</p>
                     <nav v-if="['tier-one', 'tier-two'].includes(panel) && findingTrail.length" aria-label="Finding trail" class="mb-3 flex flex-wrap gap-2 text-[10px] text-sky-200"><button type="button" class="underline" @click="returnToFinding">Tier 3 finding</button><button v-for="(target, index) in findingTrail" :key="`${target.tier}:${target.dataset}:${target.game_id}`" type="button" class="underline" @click="navigateFinding(target, index)">Tier {{ target.tier }} · {{ target.dataset || 'Choose dataset' }} · {{ target.game_id }}</button></nav>
                     <SourceHealth v-if="panel === 'tier-one' && tierOneSeasons.length" :key="`${tierOneSource}:${sourceFocusedGameId}`" :initial-source="tierOneSource" :initial-game-id="sourceFocusedGameId" :initial-season="tierOneInitialSeason" :scope-seasons="tierOneSeasons" :workspace="true" @changed="loadHealth" @context-change="clearFindingTrail" />
                     <div v-if="panel === 'tier-two' && !factSelection" class="mb-3 flex flex-wrap gap-2 text-xs"><span>Choose the dataset for game {{ factFocusedGameId }}:</span><button v-for="row in factDefinitions" :key="row.key" type="button" class="text-sky-300 underline" @click="navigateFinding({ tier: 2, dataset: row.key, game_id: factFocusedGameId })">{{ row.name }}</button></div>
                     <TierTwoFactFindings v-if="panel === 'tier-two' && factSelection" :name="factDefinitions.find(row => row.key === factSelection)?.name ?? 'Summarized facts'"
+                        :fact-type="factSelection"
                         :seasons="factSeasons" :season="factSeason" :filter="factFilter" :data="factData" :loading="factLoading"
                         :error="factError" :busy="factRepairBusy" :confirmation="factConfirmation" :focused-game-id="factFocusedGameId"
                         @select="selectFactQuery" @page="factPage = $event; loadFactFindings()" @repair="repairFact"

@@ -1214,6 +1214,8 @@ it('follows a blocker to its exact fact card and raw source while preserving the
     expect(mocks.get.mock.calls.some(([url]) => url === '/admin/nhl-game-imports/facts')).toBe(false);
     host.querySelector('[data-hygiene-finding]').click(); await settle();
     expect(mocks.get).toHaveBeenCalledWith('/admin/nhl-game-imports/facts', expect.objectContaining({ params: expect.objectContaining({ game_id: 2022020120, season: '20222023', fact_type: 'on_ice', filter: 'all' }) }));
+    expect(host.querySelector('[data-finding-heading]').textContent).toBe('Shot strength lacks matching player exposure in this historical game.');
+    expect(host.querySelector('[data-finding-context]').textContent).toContain('2022-10-27');
     const destination = host.querySelector('[data-health-layer="facts"] [data-ingestion-source="on_ice"]');
     expect(destination.hasAttribute('data-finding-highlight')).toBe(true);
     expect(destination.querySelector('[aria-label="Collapse Strength / on-ice summaries details"]')).not.toBeNull();
@@ -1223,9 +1225,26 @@ it('follows a blocker to its exact fact card and raw source while preserving the
     expect(host.querySelector('[data-tier-one-detail]').getAttribute('data-season')).toBe('20222023');
     expect(host.querySelector('[aria-label="Finding trail"]').textContent).toContain('Tier 2');
     expect(host.querySelector('[aria-label="Finding trail"]').textContent).toContain('Tier 1');
+    expect(host.querySelector('[data-finding-heading]').textContent).toBe('Shot strength lacks matching player exposure in this historical game.');
     expect(mocks.post).not.toHaveBeenCalled();
     await click('Tier 3 finding');
     expect(host.querySelector('[data-hygiene-findings]')).not.toBeNull();
+});
+
+it('puts the identified player and historical matchup immediately under the clicked blocker', async () => {
+    const detail = 'Player 101 has missing EV exposure.';
+    const goals = { available: true, areas: [{ key: 'players', enrolled: true, worker_limit: 1, workers: [], counts: { blocked: 1 },
+        blockers: [{ id: 1, nhl_game_id: 2022020120, game_date: '2022-10-27', last_error: detail,
+            diagnoses: [{ code: 'strength_exposure', detail }] }] }] };
+    mocks.get.mockResolvedValue({ data: { focus: { game_id: 2022020120, player_id: 101, player_name: 'Test Skater',
+        away: 'WPG', home: 'LAK', date: '2022-10-27' }, games: [], total: 0, page: 1, last_page: 1 } });
+    mount({ pregame: pregame({ tier_two: { available: true, seasons: [{ season: '20222023', total: 1 }], facts: {} }, workstream_goals: goals }),
+        pregameActivity: { source_id: 1, workstream_goals: goals } });
+    host.querySelector('[data-metric="blockers"]').click(); await settle();
+    host.querySelector('[data-hygiene-finding]').click(); await settle();
+    expect(mocks.get).toHaveBeenCalledWith('/admin/nhl-game-imports/facts', expect.objectContaining({ params: expect.objectContaining({ player_id: 101 }) }));
+    expect(host.querySelector('[data-finding-heading]').textContent).toBe(detail);
+    expect(host.querySelector('[data-finding-context]').textContent).toContain('Test Skater · WPG @ LAK · 2022-10-27');
 });
 
 it('asks the operator to choose a dataset when the saved blocker has no diagnosis', async () => {

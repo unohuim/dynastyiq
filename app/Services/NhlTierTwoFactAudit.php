@@ -12,6 +12,152 @@ class NhlTierTwoFactAudit
 {
     public const TYPES = ['shot_facts', 'game_summaries', 'on_ice', 'units'];
 
+    /** Read one event's current stored evidence; never rerun an audit or mutate its publication. */
+    public function eventEvidence(int $gameId, int $eventId): array
+    {
+        $ownTransaction = DB::transactionLevel() === 0;
+
+        return DB::transaction(function () use ($gameId, $eventId, $ownTransaction): array {
+            if ($ownTransaction && DB::connection()->getDriverName() === 'pgsql') {
+                DB::statement('SET TRANSACTION ISOLATION LEVEL REPEATABLE READ');
+            }
+            $game = DB::table('nhl_games')->where('nhl_game_id', $gameId)->first();
+            abort_unless($game, 404, 'The stored game is unavailable.');
+            $plays = DB::table('play_by_plays')->where('nhl_game_id', $gameId)
+                ->orderBy('seconds_in_game')->orderBy('sort_order')->orderBy('id')->get();
+            $matching = $plays->where('nhl_event_id', (string) $eventId);
+            abort_if($matching->isEmpty(), 404, 'The stored event is unavailable for this game.');
+            abort_if($matching->count() !== 1, 409, 'Multiple stored events have this NHL event ID; resolve their identity before comparing units.');
+            $event = $matching->first();
+            $units = DB::table('nhl_unit_shifts as us')->join('nhl_units as u', 'u.id', '=', 'us.unit_id')
+                ->where('us.nhl_game_id', $gameId)->get(['us.*', 'u.unit_type'])->keyBy('id');
+            $links = DB::table('event_unit_shifts')->where('event_id', $event->id)->orderBy('unit_shift_id')->get()->groupBy('unit_shift_id');
+            $linked = $units->only($links->keys()->all());
+            $members = DB::table('nhl_unit_players as up')->join('players as p', 'p.id', '=', 'up.player_id')
+                ->whereIn('up.unit_id', $linked->pluck('unit_id')->unique())
+                ->orderBy('p.nhl_id')
+                ->get(['up.unit_id', 'p.nhl_id', 'p.first_name', 'p.last_name'])->groupBy('unit_id');
+            $second = $event->seconds_in_game === null ? null : (int) $event->seconds_in_game;
+            $starts = $linked->pluck('start_game_seconds')->map(fn ($value) => (int) $value);
+            $ends = $linked->pluck('end_game_seconds')->map(fn ($value) => (int) $value);
+            $from = min($second ?? PHP_INT_MAX, $starts->min() ?? PHP_INT_MAX);
+            $to = max($second ?? 0, $ends->max() ?? 0);
+            $hasClock = $second !== null || $linked->isNotEmpty();
+            $nearby = $plays->filter(function ($play) use ($from, $to, $hasClock): bool {
+                if ($play->withdrawn_at !== null) {
+                    return false;
+                }
+                if ($play->type_desc_key === 'penalty') {
+                    return ! $hasClock || $play->seconds_in_game === null
+                        || ((int) $play->seconds_in_game <= $to + 120
+                            && (int) $play->seconds_in_game + max(0, (int) $play->duration) * 60 >= $from - 120);
+                }
+
+                // Include goals and manpower transitions throughout potentially overlapping penalties,
+                // not only the last two minutes before the selected shift.
+                return $hasClock && $play->seconds_in_game !== null
+                    && (int) $play->seconds_in_game >= $from - 120 && (int) $play->seconds_in_game <= $to + 120;
+            });
+            $penaltyStart = $nearby->where('type_desc_key', 'penalty')->whereNotNull('seconds_in_game')->min('seconds_in_game');
+            if ($hasClock && $penaltyStart !== null) {
+                $nearby = $plays->filter(fn ($play) => $play->withdrawn_at === null
+                    && (($play->seconds_in_game !== null && (int) $play->seconds_in_game >= min($from - 120, (int) $penaltyStart)
+                            && (int) $play->seconds_in_game <= $to + 120)
+                        || ($play->type_desc_key === 'penalty' && $play->seconds_in_game === null)));
+            }
+            $roles = ['shooting_player_id', 'scoring_player_id', 'goalie_in_net_player_id', 'blocking_player_id',
+                'committed_by_player_id', 'drawn_by_player_id', 'hitting_player_id', 'hittee_player_id'];
+            $playerIds = $nearby->concat([$event])->flatMap(fn ($play) => collect($roles)->map(fn ($role) => $play->{$role}))->filter()->unique();
+            $players = DB::table('players')->whereIn('nhl_id', $playerIds)->get(['nhl_id', 'first_name', 'last_name'])->keyBy('nhl_id');
+            $person = fn ($id) => ['nhl_player_id' => (int) $id, 'name' => isset($players[$id])
+                ? trim($players[$id]->first_name.' '.$players[$id]->last_name) : null];
+            $describe = function ($play) use ($roles, $person, $game): array {
+                $code = (string) $play->situation_code;
+
+                return ['event_id' => (int) $play->nhl_event_id, 'type' => $play->type_desc_key,
+                    'description' => $play->desc_key, 'team_id' => $play->event_owner_team_id === null ? null : (int) $play->event_owner_team_id,
+                    'team' => (int) $play->event_owner_team_id === (int) $game->home_team_id ? $game->home_team_abbrev
+                        : ((int) $play->event_owner_team_id === (int) $game->away_team_id ? $game->away_team_abbrev : null),
+                    'clock' => $this->evidenceClock($play->period, $play->seconds_in_game, $play->time_in_period, $play->time_remaining, $game),
+                    'strength' => $play->strength, 'situation_code' => $code ?: null,
+                    'manpower' => preg_match('/^[01][0-6][0-6][01]$/', $code)
+                        ? ['away_skaters' => (int) $code[1], 'home_skaters' => (int) $code[2],
+                            'away_goalie' => $code[0] === '1', 'home_goalie' => $code[3] === '1'] : null,
+                    'participants' => collect($roles)->filter(fn ($role) => $play->{$role} !== null)
+                        ->mapWithKeys(fn ($role) => [$role => $person($play->{$role})])->all(),
+                    'duration_minutes' => $play->duration === null ? null : (int) $play->duration,
+                    'penalty_type' => $play->penalty_type_code, 'sort_order' => $play->sort_order,
+                    'withdrawn_at' => $play->withdrawn_at];
+            };
+            $raw = DB::table('nhl_shifts')->where('nhl_game_id', $gameId)
+                ->whereIn('nhl_player_id', $members->flatten(1)->pluck('nhl_id')->unique())
+                ->orderBy('shift_start_seconds')->get();
+            $unitEvidence = $links->map(function ($rows, $id) use ($units, $members, $raw, $event, $second, $game): array {
+                $unit = $units[$id] ?? null;
+                if (! $unit) {
+                    return ['unit_shift_id' => (int) $id, 'available' => false, 'link_count' => $rows->count()];
+                }
+                $comparisonSecond = $second === (int) $unit->end_game_seconds ? max(0, $second - 1) : $second;
+                $strength = $comparisonSecond === null ? null : $this->strength($unit, $comparisonSecond, $units);
+                $sameTeam = $event->event_owner_team_id !== null && $unit->team_id !== null
+                    ? (int) $event->event_owner_team_id === (int) $unit->team_id : null;
+                $expected = $sameTeam === null ? null : ($sameTeam ? $event->strength
+                    : (['EV' => 'EV', 'PP' => 'PK', 'PK' => 'PP'][$event->strength] ?? null));
+                $inside = $second === null ? null : $second >= (int) $unit->start_game_seconds && $second <= (int) $unit->end_game_seconds;
+
+                return ['unit_shift_id' => (int) $id, 'unit_id' => (int) $unit->unit_id, 'available' => true,
+                    'team' => $unit->team_abbrev, 'unit_type' => $unit->unit_type, 'link_count' => $rows->count(),
+                    'start' => $this->evidenceClock($unit->period, $unit->start_game_seconds, $unit->start_time, null, $game),
+                    'end' => $this->evidenceClock($unit->period, $unit->end_game_seconds, $unit->end_time, null, $game),
+                    'duration_seconds' => (int) $unit->seconds, 'event_inside_shift' => $inside,
+                    'event_offset_seconds' => $second === null ? null : $second - (int) $unit->start_game_seconds,
+                    'comparison_second' => $comparisonSecond, 'uses_prior_second' => $comparisonSecond !== $second,
+                    'strength_intervals' => $unit->unit_type === 'G' && $comparisonSecond !== null
+                        ? $units->filter(fn ($other) => (int) $other->team_id === (int) $unit->team_id
+                            && in_array($other->unit_type, ['PP', 'PK'], true)
+                            && $other->start_game_seconds <= $comparisonSecond && $other->end_game_seconds > $comparisonSecond)
+                            ->map(fn ($other) => ['unit_shift_id' => (int) $other->id, 'strength' => $other->unit_type,
+                                'start' => $this->evidenceClock($other->period, $other->start_game_seconds, $other->start_time, null, $game),
+                                'end' => $this->evidenceClock($other->period, $other->end_game_seconds, $other->end_time, null, $game)])->values()->all() : [],
+                    'event_strength_for_team' => $expected, 'unit_strength' => $strength,
+                    'strength_agrees' => $strength !== null && in_array($expected, ['EV', 'PP', 'PK'], true) ? $strength === $expected : null,
+                    'members' => ($members[$unit->unit_id] ?? collect())->map(function ($player) use ($raw, $unit, $game): array {
+                        return ['nhl_player_id' => (int) $player->nhl_id, 'name' => trim($player->first_name.' '.$player->last_name),
+                            'shifts' => $raw->filter(fn ($shift) => (int) $shift->nhl_player_id === (int) $player->nhl_id
+                                && $shift->team_abbrev === $unit->team_abbrev
+                                && $shift->shift_start_seconds <= $unit->end_game_seconds && $shift->shift_end_seconds >= $unit->start_game_seconds)
+                                ->map(fn ($shift) => ['start' => $this->evidenceClock($shift->period, $shift->shift_start_seconds, $shift->start_time, null, $game),
+                                    'end' => $this->evidenceClock($shift->period, $shift->shift_end_seconds, $shift->end_time, null, $game)])->values()->all()];
+                    })->values()->all()];
+            })->values()->all();
+
+            return ['game' => ['game_id' => $gameId, 'date' => $game->game_date, 'away' => $game->away_team_abbrev, 'home' => $game->home_team_abbrev],
+                'read_at' => now()->toIso8601String(), 'event' => $describe($event), 'units' => $unitEvidence,
+                'timeline' => $nearby->unique('id')->map(fn ($play) => [...$describe($play),
+                    'nominal_penalty_end_seconds' => $play->type_desc_key === 'penalty' && $play->seconds_in_game !== null && $play->duration !== null
+                        ? (int) $play->seconds_in_game + (int) $play->duration * 60 : null,
+                    'nominal_penalty_end' => $play->type_desc_key === 'penalty' && $play->seconds_in_game !== null && $play->duration !== null
+                        ? $this->evidenceClock((int) $game->game_type === 3
+                            ? intdiv((int) $play->seconds_in_game + (int) $play->duration * 60, 1200) + 1
+                            : min(4, intdiv((int) $play->seconds_in_game + (int) $play->duration * 60, 1200) + 1),
+                            (int) $play->seconds_in_game + (int) $play->duration * 60, null, null, $game) : null])->values()->all()];
+        });
+    }
+
+    /** Prefer recorded clocks; derive missing regulation/OT clocks only when the period is known. */
+    private function evidenceClock($period, $seconds, ?string $elapsed, ?string $remaining, object $game): array
+    {
+        $period = $period === null ? null : (int) $period;
+        $seconds = $seconds === null ? null : (int) $seconds;
+        $length = ($period !== null && $period <= 3) || (int) $game->game_type === 3 ? 1200 : 300;
+        $local = $period !== null && $seconds !== null ? $seconds - ($period - 1) * 1200 : null;
+        $format = fn (int $value) => sprintf('%02d:%02d', intdiv($value, 60), $value % 60);
+        $derived = $local !== null && $period > 0 && ($period <= 4 || (int) $game->game_type === 3) && $local >= 0 && $local <= $length;
+
+        return ['period' => $period, 'seconds_in_game' => $seconds, 'elapsed' => $elapsed ?? ($derived ? $format($local) : null),
+            'remaining' => $remaining ?? ($derived ? $format($length - $local) : null)];
+    }
+
     /** Inspect one completed game and one dataset, without invoking builders or providers. */
     public function assess(int $gameId, string $type): array
     {

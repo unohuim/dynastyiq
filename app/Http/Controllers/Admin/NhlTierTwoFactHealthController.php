@@ -6,26 +6,51 @@ namespace App\Http\Controllers\Admin;
 
 use App\Http\Controllers\Controller;
 use App\Services\NhlSatPregameWorkspace;
+use App\Services\NhlTierTwoFactAudit;
 use App\Services\NhlTierTwoFactHealth;
 use Illuminate\Http\JsonResponse;
 use Illuminate\Http\Request;
+use Illuminate\Support\Facades\DB;
 use Illuminate\Validation\Rule;
 
 /** Existing super-admin middleware protects shared summarized-fact maintenance. */
 class NhlTierTwoFactHealthController extends Controller
 {
+    /** Inspect stored event evidence on demand without auditing or repairing the game. */
+    public function event(Request $request, NhlTierTwoFactAudit $audit): JsonResponse
+    {
+        $input = $request->validate([...$this->rules(), 'game_id' => ['required', 'integer', 'min:1'],
+            'event_id' => ['required', 'integer', 'min:0']]);
+        $inventory = $this->inventory($input['season']);
+        abort_unless(in_array((int) $input['game_id'], array_map('intval', $inventory[$input['season']]), true),
+            422, 'Choose a game in this shared season inventory.');
+
+        return response()->json($audit->eventEvidence((int) $input['game_id'], (int) $input['event_id']));
+    }
+
     /** Read only published evidence within the displayed shared game inventory. */
     public function index(Request $request, NhlTierTwoFactHealth $health): JsonResponse
     {
         $input = $request->validate([...$this->rules(), 'filter' => ['sometimes', Rule::in(['all', 'issues', 'missing', 'partial', 'quality', 'unchecked'])],
-            'page' => ['sometimes', 'integer', 'min:1'], 'game_id' => ['sometimes', 'integer', 'min:1']]);
+            'page' => ['sometimes', 'integer', 'min:1'], 'game_id' => ['sometimes', 'integer', 'min:1'],
+            'player_id' => ['sometimes', 'integer', 'min:1']]);
         $inventory = $this->inventory($input['season']);
         $gameId = isset($input['game_id']) ? (int) $input['game_id'] : null;
         abort_if($gameId !== null && ! in_array($gameId, array_map('intval', $inventory[$input['season']]), true),
             422, 'Choose a game in this shared season inventory.');
 
-        return response()->json($health->payload($input['season'], 2, $input['fact_type'], $input['filter'] ?? 'issues',
-            (int) ($input['page'] ?? 1), $inventory[$input['season']], $gameId));
+        $payload = $health->payload($input['season'], 2, $input['fact_type'], $input['filter'] ?? 'issues',
+            (int) ($input['page'] ?? 1), $inventory[$input['season']], $gameId);
+        if ($gameId !== null) {
+            $game = DB::table('nhl_games')->where('nhl_game_id', $gameId)->first();
+            $player = isset($input['player_id']) ? DB::table('players')->where('nhl_id', $input['player_id'])->first(['nhl_id', 'first_name', 'last_name']) : null;
+            $payload['focus'] = ['game_id' => $gameId, 'date' => $game?->game_date,
+                'away' => $game?->away_team_abbrev, 'home' => $game?->home_team_abbrev,
+                'player_id' => isset($input['player_id']) ? (int) $input['player_id'] : null,
+                'player_name' => $player ? trim($player->first_name.' '.$player->last_name) : null];
+        }
+
+        return response()->json($payload);
     }
 
     /** Play/Pause controls the chosen dataset across exactly the displayed inventory seasons. */

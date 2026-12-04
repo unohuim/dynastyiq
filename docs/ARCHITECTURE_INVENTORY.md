@@ -11,6 +11,11 @@ their ownership. Existing input/calculated/stored diagnostic keys remain compati
 Saved blockers/errors can now be followed through focused Tier Two and Tier One
 inspectors to the owning game/source, retaining the finding trail and existing
 explicit repair controls without triggering jobs during navigation.
+Event findings open an on-demand, read-only comparison inside the same drawer:
+event clocks/manpower, linked units and raw shifts, plus surrounding penalties and
+plays. The original issue stays prominent; current evidence is timestamped and
+scheduled penalty expiry is explicitly calculated. The existing fact controller
+and auditor own `/admin/nhl-game-imports/facts/event` under shared-inventory scope.
 
 Tier 2 Summarized Facts is a separate global health/maintenance layer for shot
 facts, individual game summaries, strength/on-ice summaries and unit/event graphs.

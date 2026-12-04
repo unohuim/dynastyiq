@@ -41,6 +41,21 @@ their existing Tier 3 repair action. Unknown/unassessed target games stay explic
 never silently replaced with another game or season. Operator scope changes clear
 the old trail. Existing repair confirmations and authorization remain mandatory.
 
+Finding inspection puts the clicked explanation first in the drawer heading,
+with the identified player, historical matchup, date and NHL game ID immediately
+below it. Dataset labels and navigation are secondary. Event findings are clickable:
+open an evidence view inside the same drawer and preserve a Back to findings action
+with keyboard focus restoration. Show the recorded event clock, manpower and
+participants beside every linked unit's players, team-perspective strength,
+interval and individual raw shifts. Highlight disagreements, duplicate links,
+outside-interval events and exact-end boundary interpretation. Include surrounding
+plays and overlapping scheduled penalties with their clocks, participants and
+durations. Label scheduled penalty expiry as calculated, not confirmed active
+manpower. Evidence is loaded only on selection, identifies its read timestamp,
+and may show a correction newer than the saved finding. Missing evidence stays
+explicit; selection never changes data or starts repair work. Late responses cannot
+replace a different scope or a dismissed inspection.
+
 The SAT Models registry keeps Predict → Run Season Games accessible without
 performing a Test-season readiness scan while rendering or refreshing model rows.
 The explicitly opened Season Games workflow displays prerequisites and retains

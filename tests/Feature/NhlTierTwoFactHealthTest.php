@@ -108,6 +108,9 @@ beforeEach(function (): void {
         return [$event, $players, $units];
     };
     $this->read = fn (array $extra = []) => $this->actingAs($this->admin)->getJson($this->base.'?'.http_build_query([...$this->scope, 'filter' => 'all', ...$extra]));
+    $this->eventUrl = fn (array $extra = []) => $this->base.'/event?'.http_build_query([
+        ...$this->scope, 'game_id' => 2026020001, 'event_id' => 1, ...$extra]);
+    $this->eventRead = fn (array $extra = []) => $this->actingAs($this->admin)->getJson(($this->eventUrl)($extra));
     $this->play = function (string $fact = 'shot_facts'): NhlTierTwoFactMonitor {
         $this->health->setEnabled($fact, ['20262027'], 2, true);
 
@@ -168,6 +171,200 @@ it('does not invent a source link from unstructured uncertainty', function (): v
         'coverage' => 'partial', 'quality' => 'unchecked', 'checked_at' => now()->toIso8601String(), 'records' => 1,
         'issues' => [], 'unchecked' => ['Historical evidence is ambiguous.'], 'blocked' => true, 'repairable' => false]);
     ($this->read)(['game_id' => 2026020001])->assertOk()->assertJsonCount(0, 'games.0.prerequisites');
+});
+
+it('blocks guest event evidence reads', function (): void {
+    $this->getJson(($this->eventUrl)())->assertUnauthorized();
+});
+
+it('blocks ordinary members from event evidence', function (): void {
+    $this->actingAs(User::factory()->create())->getJson(($this->eventUrl)())->assertForbidden();
+});
+
+it('rejects event evidence outside the shared game inventory', function (): void {
+    ($this->eventRead)(['game_id' => 2026020002])->assertUnprocessable();
+});
+
+it('rejects event evidence from a season outside the shared inventory', function (): void {
+    ($this->eventRead)(['season' => '20252026'])->assertConflict();
+});
+
+it('validates event evidence identities and dataset keys', function (): void {
+    ($this->eventRead)(['event_id' => 'invalid', 'fact_type' => 'invented'])->assertUnprocessable()
+        ->assertJsonValidationErrors(['event_id', 'fact_type']);
+});
+
+it('does not substitute a different event when the requested NHL event is missing', function (): void {
+    ($this->shot)();
+    ($this->eventRead)(['event_id' => 75])->assertNotFound();
+});
+
+it('reads exact event unit and raw shift evidence after a checker action without dispatching repairs', function (): void {
+    [$event] = ($this->graph)();
+    $monitor = ($this->play)('on_ice');
+    $this->assertDatabaseHas('nhl_tier_two_fact_monitors', ['id' => $monitor->id, 'is_enabled' => true]);
+    ($this->work)($monitor);
+    Bus::fake();
+    ($this->eventRead)()->assertOk()->assertJsonPath('event.event_id', 1)
+        ->assertJsonPath('game.away', 'TOR')->assertJsonCount(2, 'units')
+        ->assertJsonPath('units.0.members.0.nhl_player_id', 101)
+        ->assertJsonPath('units.0.members.0.shifts.0.start.elapsed', '00:00');
+    $this->assertDatabaseHas('event_unit_shifts', ['event_id' => $event]);
+    Bus::assertNothingDispatched();
+});
+
+it('compares event strength from each linked unit teams perspective', function (): void {
+    [$event] = ($this->graph)();
+    DB::table('play_by_plays')->where('id', $event)->update(['strength' => 'PP']);
+    ($this->eventRead)()->assertOk()->assertJsonPath('units.0.event_strength_for_team', 'PP')
+        ->assertJsonPath('units.0.unit_strength', 'EV')->assertJsonPath('units.0.strength_agrees', false)
+        ->assertJsonPath('units.1.event_strength_for_team', 'PK');
+});
+
+it('exposes recorded event clock and manpower without replacing the provider values', function (): void {
+    $event = ($this->shot)();
+    DB::table('play_by_plays')->where('id', $event)->update(['time_in_period' => '00:30', 'time_remaining' => '19:30', 'situation_code' => '1541']);
+    ($this->eventRead)()->assertOk()->assertJsonPath('event.clock.remaining', '19:30')
+        ->assertJsonPath('event.manpower.away_skaters', 5)->assertJsonPath('event.manpower.home_skaters', 4);
+});
+
+it('explains the preceding second used at an exact shift end', function (): void {
+    [$event] = ($this->graph)();
+    DB::table('play_by_plays')->where('id', $event)->update(['seconds_in_game' => 60]);
+    ($this->eventRead)()->assertOk()->assertJsonPath('units.0.uses_prior_second', true)
+        ->assertJsonPath('units.0.comparison_second', 59)->assertJsonPath('units.0.event_offset_seconds', 60);
+});
+
+it('keeps out of shift links visible rather than dropping conflicting evidence', function (): void {
+    [$event] = ($this->graph)();
+    DB::table('play_by_plays')->where('id', $event)->update(['seconds_in_game' => 90]);
+    ($this->eventRead)()->assertOk()->assertJsonPath('units.0.event_inside_shift', false);
+});
+
+it('shows raw shift absence for named unit members', function (): void {
+    ($this->graph)();
+    DB::table('nhl_shifts')->where('nhl_player_id', 101)->delete();
+    ($this->eventRead)()->assertOk()->assertJsonPath('units.0.members.0.name', 'Test Player101')
+        ->assertJsonCount(0, 'units.0.members.0.shifts');
+});
+
+it('retains unknown player identities without inventing a name', function (): void {
+    ($this->shot)();
+    ($this->eventRead)()->assertOk()->assertJsonPath('event.participants.shooting_player_id.nhl_player_id', 101)
+        ->assertJsonPath('event.participants.shooting_player_id.name', null);
+});
+
+it('shows withdrawn selected events while excluding withdrawn surrounding penalties', function (): void {
+    $event = ($this->shot)();
+    DB::table('play_by_plays')->where('id', $event)->update(['withdrawn_at' => now()]);
+    DB::table('play_by_plays')->insert(['nhl_game_id' => 2026020001, 'nhl_event_id' => '2', 'type_desc_key' => 'penalty',
+        'seconds_in_game' => 20, 'duration' => 2, 'withdrawn_at' => now()]);
+    ($this->eventRead)()->assertOk()->assertJsonCount(0, 'timeline')->assertJsonPath('event.event_id', 1);
+});
+
+it('exposes penalty clocks duration and scheduled expiry without claiming active penalties', function (): void {
+    ($this->graph)();
+    DB::table('play_by_plays')->insert(['nhl_game_id' => 2026020001, 'nhl_event_id' => '75', 'type_desc_key' => 'penalty',
+        'period' => 1, 'seconds_in_game' => 20, 'duration' => 2, 'penalty_type_code' => 'MIN', 'desc_key' => 'tripping',
+        'committed_by_player_id' => 101, 'drawn_by_player_id' => 201, 'sort_order' => 2]);
+    $response = ($this->eventRead)()->assertOk();
+    $penalty = collect($response->json('timeline'))->firstWhere('event_id', 75);
+    expect($penalty)->toMatchArray(['duration_minutes' => 2, 'penalty_type' => 'MIN', 'nominal_penalty_end_seconds' => 140]);
+    expect($penalty['clock']['remaining'])->toBe('19:40');
+    expect($penalty['nominal_penalty_end']['elapsed'])->toBe('02:20');
+    expect($penalty)->not->toHaveKey('active');
+});
+
+it('includes earlier long penalties and intervening goals relevant to the shift', function (): void {
+    [$event] = ($this->graph)();
+    DB::table('play_by_plays')->where('id', $event)->update(['seconds_in_game' => 500]);
+    DB::table('nhl_unit_shifts')->update(['start_game_seconds' => 480, 'end_game_seconds' => 540]);
+    DB::table('play_by_plays')->insert([
+        ['nhl_game_id' => 2026020001, 'nhl_event_id' => '2', 'type_desc_key' => 'penalty', 'seconds_in_game' => 100, 'duration' => 10],
+        ['nhl_game_id' => 2026020001, 'nhl_event_id' => '3', 'type_desc_key' => 'goal', 'seconds_in_game' => 200, 'duration' => null],
+    ]);
+    $ids = ($this->eventRead)()->assertOk()->json('timeline.*.event_id');
+    expect($ids)->toBe([2, 3, 1]);
+});
+
+it('preserves provider event order when a penalty and shot share a clock', function (): void {
+    $event = ($this->shot)();
+    DB::table('play_by_plays')->where('id', $event)->update(['sort_order' => 2]);
+    DB::table('play_by_plays')->insert(['nhl_game_id' => 2026020001, 'nhl_event_id' => '75', 'type_desc_key' => 'penalty',
+        'seconds_in_game' => 30, 'sort_order' => 1, 'duration' => 2]);
+    expect(($this->eventRead)()->assertOk()->json('timeline.*.event_id'))->toBe([75, 1]);
+});
+
+it('does not fetch a matching event id from a different game', function (): void {
+    ($this->shot)();
+    ($this->game)(2026020002);
+    DB::table('play_by_plays')->insert(['nhl_game_id' => 2026020002, 'nhl_event_id' => '75', 'type_desc_key' => 'goal']);
+    ($this->eventRead)(['event_id' => 75])->assertNotFound();
+});
+
+it('keeps unknown event timing and strength comparisons unavailable', function (): void {
+    [$event] = ($this->graph)();
+    DB::table('play_by_plays')->where('id', $event)->update(['seconds_in_game' => null]);
+    ($this->eventRead)()->assertOk()->assertJsonPath('units.0.strength_agrees', null)
+        ->assertJsonPath('units.0.event_inside_shift', null)->assertJsonPath('event.clock.remaining', null);
+});
+
+it('shows that a corrected unit now agrees without rewriting the saved finding', function (): void {
+    ($this->graph)();
+    ($this->eventRead)()->assertOk()->assertJsonPath('units.0.strength_agrees', true);
+    expect(NhlTierTwoFactMonitor::count())->toBe(0);
+    Bus::assertNothingDispatched();
+});
+
+it('derives regular season overtime clocks using a five minute period', function (): void {
+    $event = ($this->shot)();
+    DB::table('play_by_plays')->where('id', $event)->update(['period' => 4, 'seconds_in_game' => 3630]);
+    ($this->eventRead)()->assertOk()->assertJsonPath('event.clock.elapsed', '00:30')->assertJsonPath('event.clock.remaining', '04:30');
+});
+
+it('supplies canonical player identity and matchup above focused findings', function (): void {
+    ($this->graph)();
+    ($this->read)(['game_id' => 2026020001, 'player_id' => 101])->assertOk()
+        ->assertJsonPath('focus.player_name', 'Test Player101')->assertJsonPath('focus.away', 'TOR')
+        ->assertJsonPath('focus.date', '2026-12-01');
+});
+
+it('keeps missing focused player names explicit', function (): void {
+    ($this->shot)();
+    ($this->read)(['game_id' => 2026020001, 'player_id' => 999])->assertOk()->assertJsonPath('focus.player_name', null)
+        ->assertJsonPath('focus.player_id', 999);
+});
+
+it('exposes the team manpower intervals used to classify linked goalie exposure', function (): void {
+    [, , $units] = ($this->graph)();
+    DB::table('nhl_units')->where('id', $units[201]->id)->update(['unit_type' => 'G']);
+    $pk = app(ResolveNhlUnit::class)->resolve('PK', [201], 'TOR');
+    DB::table('nhl_unit_shifts')->insert(['nhl_game_id' => 2026020001, 'unit_id' => $pk->id,
+        'team_id' => 2, 'team_abbrev' => 'TOR', 'period' => 1, 'start_time' => '00:00', 'end_time' => '01:00',
+        'start_game_seconds' => 0, 'end_game_seconds' => 60, 'seconds' => 60]);
+    ($this->eventRead)()->assertOk()->assertJsonPath('units.1.unit_strength', 'PK')
+        ->assertJsonPath('units.1.strength_intervals.0.strength', 'PK')
+        ->assertJsonPath('units.1.strength_intervals.0.start.elapsed', '00:00');
+});
+
+it('leaves unknown manpower unavailable instead of interpreting an invalid situation code', function (): void {
+    $event = ($this->shot)();
+    DB::table('play_by_plays')->where('id', $event)->update(['situation_code' => 'bad']);
+    ($this->eventRead)()->assertOk()->assertJsonPath('event.manpower', null);
+});
+
+it('returns empty unit evidence when the selected event has no links', function (): void {
+    ($this->shot)();
+    ($this->eventRead)()->assertOk()->assertJsonCount(0, 'units');
+});
+
+it('retains untimed penalties without manufacturing their expiry', function (): void {
+    ($this->shot)();
+    DB::table('play_by_plays')->insert(['nhl_game_id' => 2026020001, 'nhl_event_id' => '2',
+        'type_desc_key' => 'penalty', 'duration' => 2]);
+    $row = collect(($this->eventRead)()->assertOk()->json('timeline'))->firstWhere('event_id', 2);
+    expect($row['clock']['remaining'])->toBeNull();
+    expect($row['nominal_penalty_end'])->toBeNull();
 });
 
 it('blocks guest fact reads', function (): void {

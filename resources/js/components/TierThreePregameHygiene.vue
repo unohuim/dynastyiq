@@ -58,9 +58,11 @@ const findingsFor = area => findingsOpen[area.key] === 'blockers' ? blockerFindi
 const blockerCount = area => Math.max(Number(area.goal.counts?.blocked ?? 0) + Number(area.goal.counts?.failed ?? 0), blockerFindings(area).length);
 function followFinding(finding, target = null, area = null) {
     const destination = target ?? findingTargets(finding)[0];
-    if (destination) emit('navigate', { ...destination, origin: { game_id: finding.game_id, player_id: finding.player_id,
-        metric: finding.metric, window: finding.window, strength: finding.strength, area }, detail: finding.cause ?? finding.detail });
-    else if (finding.operational && finding.game_id) emit('navigate', { tier: 2, dataset: '', game_id: finding.game_id, detail: finding.cause, origin: { area, game_id: finding.game_id } });
+    const namedPlayer = finding.player_id ?? /^Player (\d+)\b/.exec(finding.detail ?? finding.cause ?? '')?.[1];
+    const origin = { game_id: finding.game_id, player_id: namedPlayer ? Number(namedPlayer) : undefined,
+        metric: finding.metric, window: finding.window, strength: finding.strength, date: finding.date, area };
+    if (destination) emit('navigate', { ...destination, origin, detail: finding.detail ?? finding.cause });
+    else if (finding.operational && finding.game_id) emit('navigate', { tier: 2, dataset: '', game_id: finding.game_id, detail: finding.detail ?? finding.cause, origin });
 }
 const repairAllowed = sample => props.pilotId === sample.source_model_id && !sample.unsupported
     && !['blocked', 'unknown'].includes(sample.dependency?.state)

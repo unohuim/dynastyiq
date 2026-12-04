@@ -1,6 +1,10 @@
-import { afterEach, describe, expect, it } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { createApp, h, nextTick, reactive } from 'vue';
 import TierTwoFactFindings from './TierTwoFactFindings.vue';
+
+const requests = vi.hoisted(() => ({ get: vi.fn() }));
+vi.mock('axios', () => ({ default: requests }));
+beforeEach(() => { requests.get.mockReset(); });
 
 let app;
 let root;
@@ -26,6 +30,170 @@ async function mount(extra = {}) {
 }
 
 afterEach(() => { app?.unmount(); root?.remove(); app = null; root = null; });
+
+const settle = async () => { for (let i = 0; i < 8; i++) await Promise.resolve(); await nextTick(); };
+const eventFixture = () => {
+    const clock = { period: 1, elapsed: '02:00', remaining: '18:00', seconds_in_game: 120 };
+    return { read_at: '2026-12-04T12:00:00Z', game: { game_id: 2026020001, away: 'TOR', home: 'BOS', date: '2026-12-01' },
+        event: { event_id: 75, team: 'TOR', type: 'shot-on-goal', clock, strength: 'PP', situation_code: '1541',
+            manpower: { away_skaters: 5, home_skaters: 4, away_goalie: true, home_goalie: true },
+            participants: { shooting_player_id: { nhl_player_id: 101, name: 'Test Shooter' } } },
+        units: [{ unit_id: 3, unit_shift_id: 8, team: 'TOR', available: true, unit_type: 'F', link_count: 1,
+            start: { ...clock, elapsed: '01:30', remaining: '18:30' }, end: { ...clock, elapsed: '02:30', remaining: '17:30' },
+            duration_seconds: 60, event_offset_seconds: 30, event_inside_shift: true, uses_prior_second: false,
+            event_strength_for_team: 'PP', unit_strength: 'EV', strength_agrees: false,
+            members: [{ nhl_player_id: 101, name: 'Test Shooter', shifts: [{ start: clock, end: clock }] }] }],
+        timeline: [{ event_id: 32, type: 'penalty', team: 'BOS', clock, strength: 'PK', penalty_type: 'MIN',
+            description: 'tripping', duration_minutes: 2, nominal_penalty_end: { ...clock, elapsed: '04:00', remaining: '16:00' },
+            participants: { committed_by_player_id: { nhl_player_id: 202, name: 'Test Defender' } } }] };
+};
+async function eventMount(value = eventFixture()) {
+    requests.get.mockResolvedValue({ data: value });
+    const mounted = await mount({ factType: 'on_ice' });
+    mounted.props.data.games[0].issues = ['Event 75 disagrees with EV unit exposure.'];
+    await nextTick();
+    const open = async () => { root.querySelector('[data-event-finding]').click(); await settle(); };
+    return { ...mounted, open };
+}
+
+it('does not load event evidence until its finding is selected', async () => {
+    await eventMount(); expect(requests.get).not.toHaveBeenCalled();
+});
+
+it('requests the exact NHL event and game inside the selected season', async () => {
+    const { open } = await eventMount(); await open();
+    expect(requests.get).toHaveBeenCalledWith('/admin/nhl-game-imports/facts/event', { params: {
+        season: '20262027', fact_type: 'on_ice', game_id: 2026020001, event_id: 75,
+    } });
+});
+
+it('keeps the clicked discrepancy above its event evidence', async () => {
+    const { open } = await eventMount(); await open();
+    expect(root.querySelector('h3').textContent).toBe('Event 75 disagrees with EV unit exposure.');
+});
+
+it('shows the event clock and its elapsed time together', async () => {
+    const { open } = await eventMount(); await open();
+    expect(root.querySelector('[data-selected-event]').textContent).toContain('P1 · 18:00 remaining (02:00 elapsed)');
+});
+
+it('names the event participants and recorded manpower', async () => {
+    const { open } = await eventMount(); await open();
+    expect(root.querySelector('[data-selected-event]').textContent).toContain('Test Shooter');
+    expect(root.textContent).toContain('TOR 5 vs BOS 4 skaters');
+});
+
+it('places both conflicting strengths next to each other', async () => {
+    const { open } = await eventMount(); await open();
+    expect(root.querySelector('[data-event-unit]').textContent).toContain('Event from TOR’s perspective: PP · Unit exposure: EV');
+    expect(root.querySelector('[data-event-unit]').textContent).toContain('Disagrees');
+});
+
+it('shows unit intervals and the events position within its shift', async () => {
+    const { open } = await eventMount(); await open();
+    expect(root.textContent).toContain('18:30 remaining (01:30 elapsed)');
+    expect(root.textContent).toContain('60s duration · 30s from shift start');
+});
+
+it('shows individual raw shifts for the unit members', async () => {
+    const { open } = await eventMount(); await open();
+    expect(root.textContent).toContain('Raw shift: P1');
+    expect(root.textContent).toContain('NHL 101');
+});
+
+it('shows penalty participants clock and duration', async () => {
+    const { open } = await eventMount(); await open();
+    const penalty = root.querySelector('[data-timeline-event="32"]');
+    expect(penalty.textContent).toContain('Test Defender');
+    expect(penalty.textContent).toContain('tripping · MIN · 2 min');
+});
+
+it('labels scheduled expiry as calculated rather than confirmed', async () => {
+    const { open } = await eventMount(); await open();
+    expect(root.textContent).toContain('Scheduled expiry (calculated): P1 · 16:00 remaining');
+    expect(root.textContent).toContain('not a confirmed penalty end');
+});
+
+it('explains unit classification at the end of a shift', async () => {
+    const value = eventFixture(); value.units[0].uses_prior_second = true; value.units[0].comparison_second = 149;
+    const { open } = await eventMount(value); await open();
+    expect(root.textContent).toContain('preceding second (149 game seconds)');
+});
+
+it('identifies a corrected disagreement without changing its original description', async () => {
+    const value = eventFixture(); value.units[0].strength_agrees = true; value.units[0].unit_strength = 'PP';
+    const { open } = await eventMount(value); await open();
+    expect(root.textContent).toContain('Agrees now');
+    expect(root.querySelector('h3').textContent).toContain('disagrees with EV');
+});
+
+it('shows unavailable linked units rather than hiding their links', async () => {
+    const value = eventFixture(); value.units = [{ unit_shift_id: 9, available: false, link_count: 1 }];
+    const { open } = await eventMount(value); await open();
+    expect(root.textContent).toContain('Linked unit is missing from this game.');
+});
+
+it('shows missing raw shift evidence explicitly', async () => {
+    const value = eventFixture(); value.units[0].members[0].shifts = [];
+    const { open } = await eventMount(value); await open();
+    expect(root.textContent).toContain('No matching raw shift stored.');
+});
+
+it('warns about links whose event clock is outside the shift', async () => {
+    const value = eventFixture(); value.units[0].event_inside_shift = false;
+    const { open } = await eventMount(value); await open();
+    expect(root.textContent).toContain('Event clock falls outside this unit’s shift.');
+});
+
+it('returns to the existing findings and restores keyboard focus', async () => {
+    const { open, button, events } = await eventMount(); await open();
+    button('← Back to findings').click(); await settle();
+    expect(root.querySelector('[aria-label="Event evidence"]')).toBeNull();
+    expect(document.activeElement).toBe(root.querySelector('[data-event-finding]'));
+    expect(events).toEqual([]); expect(requests.get).toHaveBeenCalledTimes(1);
+});
+
+it('lets the operator return while event evidence is still loading', async () => {
+    const { button } = await eventMount(); let resolve;
+    requests.get.mockImplementation(() => new Promise(done => { resolve = done; }));
+    root.querySelector('[data-event-finding]').click(); await nextTick();
+    expect(root.querySelector('[role="status"]').textContent).toContain('Loading event');
+    button('← Back to findings').click(); await settle();
+    resolve({ data: eventFixture() }); await settle();
+    expect(root.querySelector('[data-selected-event]')).toBeNull();
+});
+
+it('discards late evidence after the operator changes season', async () => {
+    const { props } = await eventMount(); let resolve;
+    requests.get.mockImplementation(() => new Promise(done => { resolve = done; }));
+    root.querySelector('[data-event-finding]').click(); await nextTick();
+    props.season = '20252026'; await nextTick(); resolve({ data: eventFixture() }); await settle();
+    expect(root.querySelector('[aria-label="Event evidence"]')).toBeNull();
+});
+
+it('offers a scoped retry when event evidence cannot be loaded', async () => {
+    const { open, button } = await eventMount(); requests.get.mockRejectedValueOnce({ response: { data: { message: 'Event unavailable.' } } });
+    await open(); expect(root.querySelector('[role="alert"]').textContent).toContain('Event unavailable.');
+    button('Retry event').click(); await settle();
+    expect(root.querySelector('[data-selected-event]')).not.toBeNull();
+});
+
+it('never guesses an event id from a player discrepancy', async () => {
+    const { props } = await eventMount(); props.data.games[0].issues = ['Player 75 has no strength summary.']; await nextTick();
+    expect(root.querySelector('[data-event-finding]')).toBeNull();
+    expect(requests.get).not.toHaveBeenCalled();
+});
+
+it('opens event evidence from unchecked findings too', async () => {
+    const { props, open } = await eventMount(); props.data.games[0].issues = [];
+    props.data.games[0].unchecked = ['Event 75 has ambiguous unit participation.']; await nextTick(); await open();
+    expect(root.querySelector('h3').textContent).toContain('ambiguous unit participation');
+});
+
+it('keeps withdrawn status visible on the selected event', async () => {
+    const value = eventFixture(); value.event.withdrawn_at = '2026-12-04T11:00:00Z';
+    const { open } = await eventMount(value); await open(); expect(root.textContent).toContain('Withdrawn event');
+});
 
 it('keeps the selected historical game visible while inspecting facts', async () => {
     await mount({ focusedGameId: 2026020001 });
