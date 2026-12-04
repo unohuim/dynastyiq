@@ -124,39 +124,47 @@ class NhlPregameSourceRepairs
                     ->whereColumn('strength.nhl_game_id', 'fact.nhl_game_id')->whereColumn('strength.nhl_player_id', 'fact.shooter_player_id')
                     ->whereRaw("strength.strength = CASE WHEN UPPER(fact.strength) IN ('EV', 'PP', 'PK') THEN UPPER(fact.strength) ELSE UPPER(fact.strength_bucket) END")
                     ->where('strength.toi', '>', 0))
-                    ->orWhereRaw("LENGTH(play.situation_code) = 4
-                        AND SUBSTR(play.situation_code, 2, 1) BETWEEN '3' AND '6'
-                        AND SUBSTR(play.situation_code, 3, 1) BETWEEN '3' AND '6'
-                        AND UPPER(fact.strength) <> CASE
-                            WHEN SUBSTR(play.situation_code, 2, 1) = SUBSTR(play.situation_code, 3, 1)
-                                OR (SUBSTR(play.situation_code, 2, 1) > '4' AND SUBSTR(play.situation_code, 3, 1) > '4') THEN 'EV'
-                            WHEN (fact.team_id = (SELECT home_team_id FROM nhl_games WHERE nhl_game_id = fact.nhl_game_id)
-                                AND SUBSTR(play.situation_code, 3, 1) > SUBSTR(play.situation_code, 2, 1))
-                                OR (fact.team_id = (SELECT away_team_id FROM nhl_games WHERE nhl_game_id = fact.nhl_game_id)
-                                AND SUBSTR(play.situation_code, 2, 1) > SUBSTR(play.situation_code, 3, 1)) THEN 'PP'
-                            ELSE 'PK' END"))
+                    ->orWhereColumn('fact.strength', '<>', 'play.strength')
+                    ->orWhere('play.metadata->penalty_state->quality', 'unknown'))
+                ->orderBy('fact.nhl_game_id')
                 ->get(['fact.nhl_game_id', 'fact.shooter_player_id', 'fact.strength', 'fact.team_id', 'play.id as event_id', 'play.nhl_event_id', 'play.situation_code', 'play.metadata', 'player.is_goalie', 'player.pos_type', 'player.full_name']);
+            $sourceTimeline = null;
+            $sourceGameId = null;
             foreach ($badStrength as $row) {
                 $game = $batch->firstWhere('nhl_game_id', $row->nhl_game_id);
-                $expected = app(ImportNHLPlayByPlay::class)->determineStrength($row->situation_code, (int) $row->team_id, (int) $game->home_team_id, (int) $game->away_team_id);
+                if ($sourceGameId !== (int) $row->nhl_game_id) {
+                    $sourceGameId = (int) $row->nhl_game_id;
+                    $sourceTimeline = NhlPenaltyTimeline::inspectGame($sourceGameId);
+                }
+                $state = $sourceTimeline?->forEvent((int) $row->event_id);
+                $expected = ($state['quality'] ?? null) === 'pass' ? ($state['teams'][(int) $row->team_id] ?? null) : null;
                 $penaltyShot = app(NhlPbpEventNormalizer::class)->isPenaltyShotAttempt($row);
                 if ($penaltyShot) {
                     // Penalty shots deliberately have no normal event-unit participation.
+                    continue;
+                }
+                if ($expected === null) {
+                    $add((int) $row->nhl_game_id, 'shot_strength', 'Penalty history does not confirm this attempt’s strength.',
+                        ['player_id' => (int) $row->shooter_player_id, 'player_name' => $row->full_name,
+                            'event_id' => (int) $row->event_id, 'nhl_event_id' => $row->nhl_event_id,
+                            'stored_strength' => $row->strength, 'issues' => $state['issues'] ?? ['penalty_history_unconfirmed']]);
                     continue;
                 }
                 $exposure = (int) ($exposureByPlayer->get($row->nhl_game_id.':'.$row->shooter_player_id.':'.strtoupper((string) $row->strength))?->toi ?? 0);
                 if ($exposure > 0 && $expected === strtoupper((string) $row->strength)) {
                     continue;
                 }
-                $code = preg_match('/^[01][3-6][3-6][01]$/', (string) $row->situation_code) && $expected !== strtoupper((string) $row->strength) ? 'shot_strength'
+                $code = $expected !== strtoupper((string) $row->strength) ? 'shot_strength'
                     : (($row->is_goalie || $row->pos_type === 'G') ? 'goalie_strength' : 'strength_mismatch');
                 $add((int) $row->nhl_game_id, $code, match ($code) {
-                    'shot_strength' => 'Stored shot strength disagrees with skater-only manpower.',
+                    'shot_strength' => 'Stored shot strength disagrees with the penalty timeline.',
                     'goalie_strength' => 'A goalie attempt has no matching goalie exposure at that strength.',
                     default => 'Shot strength lacks matching player exposure; source timing needs verification.',
                 }, ['player_id' => (int) $row->shooter_player_id, 'player_name' => $row->full_name, 'event_id' => (int) $row->event_id,
                     'nhl_event_id' => $row->nhl_event_id === null ? null : (int) $row->nhl_event_id, 'situation_code' => $row->situation_code,
-                    'stored_strength' => $row->strength, 'manpower_strength' => $expected, 'matching_exposure_seconds' => $exposure,
+                    'stored_strength' => $row->strength, 'penalty_strength' => $expected,
+                    'manpower_strength' => app(NhlPbpEventNormalizer::class)->manpowerStrength($row->situation_code, (int) $row->team_id,
+                        (int) $game->home_team_id, (int) $game->away_team_id), 'matching_exposure_seconds' => $exposure,
                     'available_strength_seconds' => $exposureByAppearance->get($row->nhl_game_id.':'.$row->shooter_player_id, collect())->pluck('toi', 'strength')->all()]);
             }
         }

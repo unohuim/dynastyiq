@@ -13,6 +13,7 @@ location:
   - app/Jobs/ScanDuplicateNhlPlayByPlayRepairJob.php
   - app/Services/ImportNHLPlayByPlay.php
   - app/Services/NhlPbpEventNormalizer.php
+  - app/Services/NhlPenaltyTimeline.php
   - app/Services/NhlDuplicatePlayByPlayRepair.php
   - app/Services/NhlGameImportEligibility.php
   - app/Services/NhlGameImportRebuilder.php
@@ -128,7 +129,7 @@ rules:
   - Skater plus/minus must be calculated from eligible linked goal events after event-unit links exist.
   - Plus/minus calculations must count even-strength and shorthanded goals, exclude power-play goals, exclude shootout goals, exclude penalty-shot goals, and deduplicate a player once per goal event.
   - Persisted player-game plus/minus must reconcile to official boxscore values when available because exact goal-time shift boundaries can be provider-ambiguous.
-  - EV/PP/PK event strength compares skaters only from provider situation digits two and three. Goalie presence is separate empty-net metadata; six versus five skaters remains EV, and unequal skater counts are special teams only when the smaller side has at most four skaters. Same-clock penalty-shot manpower resolution remains authoritative for penalty-shot attempts.
+  - EV/PP/PK event strength uses the game-local authority in NhlPenaltyTimeline.yaml. Raw provider situation digits retain away-goalie, away-skater, home-skater and home-goalie evidence. Initial numerical fallback counts all on-ice players and does not override unconfirmed penalty history. Same-clock penalty-shot situation resolution remains authoritative for penalty-shot attempts; penalty shots do not enter normal event-unit participation.
   - Goalie strength exposure splits the original goalie unit interval at that team's PP/PK skater-unit boundaries without changing unit identity or inventing time. Linked events and goal participation use those same nonoverlapping fragments; total goalie ice time is conserved and even one-second valid intervals remain included. Recalculated strength summaries atomically remove obsolete strength keys only for the selected game.
   - Goalie event assignment uses NhlPbpEventNormalizer's shared exposure-second policy in summaries, audits and inspection. Stoppage-ending raw goalie links belong before their endpoint; starting replacement goalies cannot inherit the preceding goal. At an internal manpower boundary, use the preceding team state only when unique same-team skater evidence agrees with the event's team-perspective strength and valid recorded manpower also agrees. Subsequent faceoffs use the new state at the same clock. Preserve recorded event times and goalie exposure durations; do not shift ordinary events or settle conflicting skater strengths by majority vote. PHP and SQL counterparts must retain the same goalie decisions, and event counts must select one nonoverlapping fragment.
   - Strength-aware on-ice summaries are naturally identified by game plus unit or player plus strength.

@@ -61,6 +61,7 @@ class NhlGameImportRebuilder
             DB::table('nhl_unit_shifts')->where('nhl_game_id', $gameId)->delete();
 
             app(MakeNhlGameShiftUnits::class)->make($gameId);
+            app(BuildNhlShotAttemptFacts::class)->buildForGame($gameId);
             if (! DB::table('nhl_unit_shifts')->where('nhl_game_id', $gameId)->exists()) {
                 throw new \DomainException('Stored shifts could not produce on-ice units.');
             }

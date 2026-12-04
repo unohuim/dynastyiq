@@ -24,6 +24,7 @@ class SumNHLPlayByPlay
     public function summarize(int $nhlGameId, bool $reconcileGoalies = true): int
     {
         try {
+            NhlPenaltyTimeline::reconcileGame($nhlGameId);
             $plays = PlayByPlay::where('nhl_game_id', $nhlGameId)->get();
 
             // Home/Away map (needed for empty-net detection via situationCode)

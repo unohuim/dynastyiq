@@ -420,6 +420,24 @@ it('keeps player scope when retrying an evidence request', async () => {
     expect(requests.get.mock.calls.at(-1)[1].params.player_id).toBe(101);
 });
 
+it('shows penalty strength separately from equal skater counts after a goalie pull', async () => {
+    const value = eventFixture(); value.event.team_id = 2; value.event.strength = 'PK';
+    value.event.manpower = { away_skaters: 5, home_skaters: 5, away_goalie: false, home_goalie: true };
+    value.event.penalty_state = { teams: { 1: 'PP', 2: 'PK' }, quality: 'pass', issues: [] };
+    const { open } = await eventMount(value); await open();
+    const event = root.querySelector('[data-selected-event]');
+    expect(event.textContent).toContain('Penalty timeline: PK');
+    expect(event.textContent).toContain('TOR 5 vs BOS 5 skaters');
+    expect(event.textContent).toContain('TOR net empty');
+});
+
+it('does not present unconfirmed penalty reconstruction as verified strength', async () => {
+    const value = eventFixture(); value.event.team_id = 2;
+    value.event.penalty_state = { teams: { 1: 'PP', 2: 'PK' }, quality: 'unknown', issues: ['penalty_history_unconfirmed'] };
+    const { open } = await eventMount(value); await open();
+    expect(root.querySelector('[data-selected-event]').textContent).toContain('Evidence needs review');
+});
+
 it('keeps the selected historical game visible while inspecting facts', async () => {
     await mount({ focusedGameId: 2026020001 });
     expect(root.querySelector('[data-fact-focus]').textContent).toContain('2026020001');

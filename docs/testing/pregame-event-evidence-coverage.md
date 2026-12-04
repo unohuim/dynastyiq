@@ -115,11 +115,11 @@ and lifecycle middleware are retained. No write endpoint or partner API changes.
 
 | Changed test file | `it(...)` declarations |
 | --- | ---: |
-| `tests/Feature/NhlTierTwoFactHealthTest.php` | 111 |
+| `tests/Feature/NhlTierTwoFactHealthTest.php` | 117 |
 | `tests/Feature/NhlStrengthOnIceStatsTest.php` | 87 |
 | `tests/Unit/NhlEventExposureClockTest.php` | 24 |
 | `resources/js/admin/pregame-findings.test.js` | 28 |
-| `resources/js/components/TierTwoFactFindings.test.js` | 78 |
+| `resources/js/components/TierTwoFactFindings.test.js` | 80 |
 | `resources/js/pages/Admin/SatModels/Index.test.js` | 194 |
 
 No tests, CI, builds, migrations, queues, imports or production operations were

@@ -18,38 +18,10 @@ class ImportNHLPlayByPlay
         return ((int)$minutes * 60) + (int)$seconds;
     }
 
-    /** Resolve event-owner strength using canonical provider manpower semantics. */
+    /** Initial numerical evidence; the complete penalty timeline reconciles strength after import. */
     public function determineStrength(?string $situationCode, ?int $eventOwnerTeamId, ?int $homeTeamId, ?int $awayTeamId): string
     {
-        if (!$situationCode || !$eventOwnerTeamId || !$homeTeamId || !$awayTeamId) {
-            return 'EV';
-        }
-
-        if (! preg_match('/^[01][3-6][3-6][01]$/', $situationCode)
-            || ! in_array($eventOwnerTeamId, [$homeTeamId, $awayTeamId], true)) {
-            return 'EV';
-        }
-
-        $isHomeTeam = $eventOwnerTeamId === $homeTeamId;
-
-        // Provider digits are away goalie, away skaters, home skaters, home goalie.
-        // Match unit construction: pulling a goalie does not create a power play.
-        $awayPlayers = (int) $situationCode[1];
-        $homePlayers = (int) $situationCode[2];
-        if (min($awayPlayers, $homePlayers) > 4) {
-            return 'EV';
-        }
-
-        $teamPlayers = $isHomeTeam ? $homePlayers : $awayPlayers;
-        $oppPlayers = $isHomeTeam ? $awayPlayers : $homePlayers;
-
-        if ($teamPlayers > $oppPlayers) {
-            return 'PP';
-        }
-        if ($teamPlayers < $oppPlayers) {
-            return 'PK';
-        }
-        return 'EV';
+        return app(NhlPbpEventNormalizer::class)->manpowerStrength($situationCode, $eventOwnerTeamId, $homeTeamId, $awayTeamId) ?? 'EV';
     }
 
     /**
@@ -375,6 +347,7 @@ class ImportNHLPlayByPlay
 
                 $playCount++;
             }
+            NhlPenaltyTimeline::reconcileGame($gameId);
 
         } catch (\Throwable $e) {
 

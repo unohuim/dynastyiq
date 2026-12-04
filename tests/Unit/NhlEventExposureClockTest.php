@@ -118,7 +118,7 @@ it('requires valid recorded manpower to agree before applying a boundary interpr
     expect($this->normalizer->exposureSecond($event, $this->goalie, $this->units, 1, 2))->toBe(90);
 });
 
-it('uses skater counts rather than goalie presence when validating the shared event state', function (): void {
+it('validates numerical manpower separately from a pulled goalie', function (): void {
     $event = ($this->event)(['situation_code' => '0451']);
     expect($this->normalizer->exposureSecond($event, $this->goalie, $this->units, 1, 2))->toBe(89);
 });

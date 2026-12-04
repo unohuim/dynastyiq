@@ -32,6 +32,7 @@ class MakeNhlGameShiftUnits
         if ($shifts->isEmpty()) {
             return 0;
         }
+        $penalties = NhlPenaltyTimeline::reconcileGame($gameId);
 
         $playerNhlIds = $shifts->pluck('nhl_player_id')->unique()->filter()->all();
         $players = Player::whereIn('nhl_id', $playerNhlIds)->get()->keyBy('nhl_id');
@@ -52,6 +53,7 @@ class MakeNhlGameShiftUnits
                 $allTimes->push($boundary);
             }
         }
+        $allTimes = $allTimes->merge(array_filter($penalties?->boundaries() ?? [], fn ($second) => $second <= $lastTime));
         $timeline = $allTimes->unique()->sort()->values();
 
         $teamKeys = array_keys($eventsByTeam);
@@ -133,6 +135,12 @@ class MakeNhlGameShiftUnits
 
                 $adv = $teamSkaters - $oppSkaters;
                 $isSpecialTeams = ($adv !== 0) && (min($teamSkaters, $oppSkaters) <= 4);
+                $teamId = $team === $game->home_team_abbrev ? (int) $game->home_team_id : (int) $game->away_team_id;
+                $penaltyStrength = $penalties?->at($teamId, (int) $time);
+                if ($penaltyStrength !== null) {
+                    $isSpecialTeams = $penaltyStrength !== 'EV';
+                    $adv = $penaltyStrength === 'PP' ? 1 : ($penaltyStrength === 'PK' ? -1 : 0);
+                }
 
                 if ($isSpecialTeams && $adv > 0) {
                     // PP for $team (combine F+D). Close F/D units.

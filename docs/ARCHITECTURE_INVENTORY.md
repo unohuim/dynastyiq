@@ -1,5 +1,16 @@
 # Architecture Inventory
 
+## Penalty-based strength
+
+Canonical authority: `docs/architecture/imports/NhlPenaltyTimeline.yaml`.
+`app/Services/NhlPenaltyTimeline.php` reconstructs one game's penalty clocks and
+separates EV/PP/PK from physical manpower and goalie pulls. Imports, shot facts,
+units, HTML corrections and summaries share it; audits/inspection use read-only
+construction. Public methods include `forEvent`, `at`, `boundaries`, `inspectGame`
+and processing-only `reconcileGame`/`persist`. Existing derived strength/metadata
+fields carry versioned evidence; there is no new statistical table or scheduler.
+Example: a penalized team pulling its goalie retains PK at five skaters versus five.
+
 ## Pregame Hygiene
 
 Canonical authority: `docs/architecture/stats/NhlPregameHygiene.yaml`.

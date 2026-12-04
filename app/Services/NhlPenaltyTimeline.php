@@ -1,0 +1,316 @@
+<?php
+
+declare(strict_types=1);
+
+namespace App\Services;
+
+use Illuminate\Support\Collection;
+use Illuminate\Support\Facades\DB;
+
+/** Game-local penalty clocks, independent of goalie substitutions and raw skater counts. */
+class NhlPenaltyTimeline
+{
+    public const VERSION = 'penalty_state_v1';
+
+    private array $active = [];
+    private array $waiting = [];
+    private array $events = [];
+    private array $frames = [];
+    private array $issues = [];
+    private int $sequence = 0;
+    private readonly NhlPbpEventNormalizer $normalizer;
+
+    /** Process active, non-shootout events in provider order, preserving their stored identities. */
+    public function __construct(private readonly Collection $plays, private readonly int $homeId, private readonly int $awayId)
+    {
+        $this->normalizer = new NhlPbpEventNormalizer();
+        $ordered = $plays->filter(fn ($play) => ($play->withdrawn_at ?? null) === null && ($play->period_type ?? null) !== 'SO')
+            ->sortBy([['seconds_in_game', 'asc'], ['sort_order', 'asc'], ['id', 'asc']]);
+        $groups = $ordered->where('type_desc_key', 'penalty')->groupBy(fn ($play) => ($play->period ?? 0).':'.($play->seconds_in_game ?? 'unknown'));
+        if ($ordered->isEmpty() || $homeId <= 0 || $awayId <= 0 || $homeId === $awayId) {
+            $this->issues['penalty_history_unconfirmed'] = true;
+        }
+        $first = $ordered->first();
+        if ($first && $first->type_desc_key !== 'penalty' && (int) $first->seconds_in_game > 0
+            && (in_array($first->strength ?? null, ['PP', 'PK'], true)
+                || in_array($this->normalizer->manpowerStrength($first->situation_code ?? null, $homeId, $homeId, $awayId), ['PP', 'PK'], true))) {
+            $this->issues['penalty_history_unconfirmed'] = true;
+        }
+        $this->frame(0);
+        foreach ($ordered as $play) {
+            if ($play->seconds_in_game === null) {
+                $this->issues['missing_event_clock'] = true;
+                continue;
+            }
+            $second = (int) $play->seconds_in_game;
+            $this->advance($second);
+            $state = $this->state();
+            $this->events[(int) $play->id] = $this->eventState($play, $state);
+            if ($play->type_desc_key === 'goal' && $this->events[(int) $play->id]['quality'] === 'pass'
+                && ! $this->normalizer->isPenaltyShotAttempt($play)) {
+                $owner = (int) $play->event_owner_team_id;
+                $opponent = $owner === $this->homeId ? $this->awayId : $this->homeId;
+                if (in_array($owner, [$this->homeId, $this->awayId], true) && ($state[$owner] ?? null) === 'PP') {
+                    $minor = collect($this->active[$opponent] ?? [])->filter(fn ($penalty) => $penalty['minor'])
+                        ->sortBy([['end', 'asc'], ['order', 'asc']])->keys()->first();
+                    if ($minor !== null) {
+                        $this->finish($opponent, $minor, $second);
+                        $this->startWaiting($opponent, $second);
+                    }
+                }
+            }
+            if ($play->type_desc_key === 'penalty') {
+                $group = $groups->get(($play->period ?? 0).':'.$second, collect());
+                // Apply the stoppage's assessments together, after its final penalty record.
+                if ((int) $group->last()->id === (int) $play->id) {
+                    $this->assess($group, $second);
+                }
+            }
+            $this->frame($second);
+        }
+        $this->advance(max((int) $ordered->max('seconds_in_game'), 3600));
+    }
+
+    /** Load/reconcile only one game's derived strength fields through the canonical processing paths. */
+    public static function reconcileGame(int $gameId): ?self
+    {
+        $timeline = self::inspectGame($gameId);
+        $timeline?->persist($gameId);
+
+        return $timeline;
+    }
+
+    /** Inspect stored evidence without updating rows, cache, jobs or controls. */
+    public static function inspectGame(int $gameId): ?self
+    {
+        $game = DB::table('nhl_games')->where('nhl_game_id', $gameId)->first();
+        if (! $game) {
+            return null;
+        }
+        $plays = DB::table('play_by_plays')->where('nhl_game_id', $gameId)->whereNull('withdrawn_at')->get();
+
+        return new self($plays, (int) $game->home_team_id, (int) $game->away_team_id);
+    }
+
+    /** Persist changed derived fields in batches; retain provider metadata and event clocks verbatim. */
+    public function persist(int $gameId): void
+    {
+        if ($this->plays->contains(fn ($play) => (int) ($play->nhl_game_id ?? 0) !== $gameId)) {
+            throw new \DomainException('Penalty state may only update its own game.');
+        }
+        $rows = [];
+        foreach ($this->plays as $play) {
+            $state = $this->events[(int) $play->id] ?? null;
+            if (! $state || $this->normalizer->isPenaltyShotAttempt($play)) {
+                continue;
+            }
+            $strength = $state['quality'] === 'pass' ? ($state['teams'][(int) $play->event_owner_team_id] ?? 'EV') : $play->strength;
+            $metadata = $this->metadata($play);
+            $marker = ['version' => self::VERSION, 'quality' => $state['quality'], 'issues' => $state['issues']];
+            if ($play->strength === $strength && ($metadata['penalty_state'] ?? null) === $marker) {
+                continue;
+            }
+            $metadata['penalty_state'] = $marker;
+            $rows[] = ['id' => $play->id, 'nhl_game_id' => $gameId, 'nhl_event_id' => $play->nhl_event_id,
+                'strength' => $strength, 'metadata' => json_encode($metadata), 'created_at' => $play->created_at, 'updated_at' => now()];
+        }
+        foreach (array_chunk($rows, 200) as $chunk) {
+            DB::table('play_by_plays')->upsert($chunk, ['id'], ['strength', 'metadata', 'updated_at']);
+        }
+    }
+
+    /** Return event-before-termination evidence; unknown inputs never become a fabricated EV decision. */
+    public function forEvent(int $playId): ?array
+    {
+        return $this->events[$playId] ?? null;
+    }
+
+    /** Strength for exposure immediately after all changes at a clock, including goal termination. */
+    public function at(int $teamId, int $second): ?string
+    {
+        $frame = null;
+        foreach ($this->frames as $time => $value) {
+            if ($time > $second) {
+                break;
+            }
+            $frame = $value;
+        }
+
+        return $frame && $frame['quality'] === 'pass' ? ($frame['teams'][$teamId] ?? null) : null;
+    }
+
+    /** Include penalty starts, releases and expirations in shift segmentation. */
+    public function boundaries(): array
+    {
+        return array_map('intval', array_keys($this->frames));
+    }
+
+    /** Human-readable evidence gaps; machine issue keys remain stable in the metadata. */
+    public static function describeIssues(array $issues): string
+    {
+        $labels = ['missing_event_clock' => 'An event clock is missing',
+            'unsupported_penalty_assessment' => 'A penalty duration or team needs review',
+            'complex_coincidental_penalties' => 'Coincidental minor/major timing needs review',
+            'penalty_start_order_unconfirmed' => 'Simultaneous queued penalty start order needs review',
+            'penalty_state_manpower_disagreement' => 'Penalty clocks and recorded on-ice players disagree',
+            'penalty_history_unconfirmed' => 'Earlier penalty history is unconfirmed'];
+
+        return implode('; ', array_map(fn ($issue) => $labels[$issue] ?? 'Penalty evidence needs review', $issues));
+    }
+
+    /** Advance queued and successive penalty segments without dropping elapsed exposure. */
+    private function advance(int $second): void
+    {
+        while (true) {
+            $next = collect($this->active)->flatMap(fn ($rows) => array_values($rows))->min('end');
+            if ($next === null || $next > $second) {
+                return;
+            }
+            foreach ([$this->homeId, $this->awayId] as $team) {
+                foreach ($this->active[$team] ?? [] as $key => $penalty) {
+                    if ($penalty['end'] <= $next) {
+                        $this->finish($team, $key, (int) $next);
+                    }
+                }
+                $this->startWaiting($team, (int) $next);
+            }
+            $this->frame((int) $next);
+        }
+    }
+
+    /** A goal ends one minor segment; majors continue and double minors retain their next segment. */
+    private function finish(int $team, int|string $key, int $second): void
+    {
+        $penalty = $this->active[$team][$key];
+        unset($this->active[$team][$key]);
+        if ($penalty['remaining']) {
+            $segment = array_shift($penalty['remaining']);
+            $penalty['end'] = $second + $segment['seconds'];
+            $penalty['minor'] = $segment['minor'];
+            $this->active[$team][$key] = $penalty;
+        }
+    }
+
+    /** The third penalty clock waits until one of the two running clocks releases a slot. */
+    private function startWaiting(int $team, int $second): void
+    {
+        while (count($this->active[$team] ?? []) < 2 && ! empty($this->waiting[$team])) {
+            $penalty = array_shift($this->waiting[$team]);
+            $segment = array_shift($penalty['remaining']);
+            $penalty['end'] = $second + $segment['seconds'];
+            $penalty['minor'] = $segment['minor'];
+            $this->active[$team][$penalty['order']] = $penalty;
+        }
+    }
+
+    /** Match coincidental segments first; keep the single-minor-each full-strength exception on both clocks. */
+    private function assess(Collection $group, int $second): void
+    {
+        $segments = [];
+        foreach ($group as $play) {
+            $team = (int) $play->event_owner_team_id;
+            $minutes = (int) ($play->duration ?? 0);
+            $type = strtoupper((string) ($play->penalty_type_code ?? ''));
+            if (in_array($type, ['MIS', 'GAM', 'GM', 'PS'], true) || $minutes === 0 || $this->normalizer->isPenaltyShotAttempt($play)) {
+                continue;
+            }
+            if (! in_array($team, [$this->homeId, $this->awayId], true) || ! in_array($minutes, [2, 4, 5], true)) {
+                $this->issues['unsupported_penalty_assessment'] = true;
+                continue;
+            }
+            $key = $play->committed_by_player_id ?? ('event-'.$play->id);
+            for ($index = 0; $index < ($minutes === 4 ? 2 : 1); $index++) {
+                $segments[$team][] = ['seconds' => $minutes === 5 ? 300 : 120, 'minor' => $minutes !== 5, 'player' => $key];
+            }
+        }
+        $home = $segments[$this->homeId] ?? [];
+        $away = $segments[$this->awayId] ?? [];
+        $singlePair = count($home) === 1 && count($away) === 1 && $home[0]['minor'] && $away[0]['minor']
+            && (int) ($group->first()->period ?? 1) <= 3
+            && empty($this->active[$this->homeId]) && empty($this->active[$this->awayId]);
+        if (! $singlePair) {
+            foreach ([false, true] as $minor) {
+                foreach ($home as $hi => $h) {
+                    if ($h['minor'] !== $minor) {
+                        continue;
+                    }
+                    foreach ($away as $ai => $a) {
+                        if ($a['minor'] === $minor) {
+                            unset($home[$hi], $away[$ai]);
+                            break;
+                        }
+                    }
+                }
+            }
+        }
+        if (($home && $away) && collect([...$home, ...$away])->pluck('minor')->unique()->count() > 1) {
+            $this->issues['complex_coincidental_penalties'] = true;
+        }
+        foreach ([$this->homeId => $home, $this->awayId => $away] as $team => $rows) {
+            $byPlayer = collect($rows)->sortBy('minor')->groupBy('player');
+            if ($byPlayer->count() > 1 && count($this->active[$team] ?? []) + $byPlayer->count() > 2) {
+                $this->issues['penalty_start_order_unconfirmed'] = true;
+            }
+            foreach ($byPlayer as $parts) {
+                $existing = collect($this->active[$team] ?? [])->search(fn ($penalty) => $penalty['player'] === $parts->first()['player']);
+                if ($existing !== false) {
+                    $this->active[$team][$existing]['remaining'] = [...$this->active[$team][$existing]['remaining'], ...$parts->values()->all()];
+                } else {
+                    $this->waiting[$team][] = ['order' => ++$this->sequence, 'player' => $parts->first()['player'], 'remaining' => $parts->values()->all()];
+                }
+            }
+            $this->startWaiting((int) $team, $second);
+        }
+    }
+
+    /** Relative penalty clocks determine strength; goalie substitutions do not enter this calculation. */
+    private function state(): array
+    {
+        $home = count($this->active[$this->homeId] ?? []);
+        $away = count($this->active[$this->awayId] ?? []);
+
+        return [$this->homeId => $home === $away ? 'EV' : ($home < $away ? 'PP' : 'PK'),
+            $this->awayId => $home === $away ? 'EV' : ($away < $home ? 'PP' : 'PK')];
+    }
+
+    /** Validate total on-ice players separately; equal skaters with one net empty can still be PK. */
+    private function eventState(object $play, array $state): array
+    {
+        if ($this->normalizer->isPenaltyShotAttempt($play)) {
+            return ['teams' => $state, 'quality' => $this->issues ? 'unknown' : 'pass', 'issues' => array_keys($this->issues)];
+        }
+        $owner = (int) ($play->event_owner_team_id ?? 0);
+        $recorded = $this->normalizer->manpowerStrength($play->situation_code ?? null, $this->homeId, $this->homeId, $this->awayId);
+        if ($recorded !== null) {
+            if ($recorded !== $state[$this->homeId] && ! in_array($play->type_desc_key, ['penalty', 'stoppage', 'period-end', 'game-end'], true)) {
+                $this->issues['penalty_state_manpower_disagreement'] = true;
+            } elseif ($recorded === $state[$this->homeId] && $play->type_desc_key === 'faceoff') {
+                unset($this->issues['penalty_state_manpower_disagreement'], $this->issues['penalty_history_unconfirmed']);
+            }
+        } elseif (in_array($owner, [$this->homeId, $this->awayId], true)
+            && in_array($play->strength ?? null, ['PP', 'PK'], true) && $state[$owner] === 'EV') {
+            $this->issues['penalty_history_unconfirmed'] = true;
+        }
+
+        return ['teams' => $state, 'quality' => $this->issues ? 'unknown' : 'pass', 'issues' => array_keys($this->issues)];
+    }
+
+    /** Save post-event frames in chronological order, without copying event populations into storage. */
+    private function frame(int $second): void
+    {
+        $value = ['teams' => $this->state(), 'quality' => $this->issues ? 'unknown' : 'pass'];
+        if (end($this->frames) === $value && ! isset($this->frames[$second])) {
+            return;
+        }
+        $this->frames[$second] = $value;
+        ksort($this->frames, SORT_NUMERIC);
+    }
+
+    /** Preserve the complete imported provider evidence when adding a small derived marker. */
+    private function metadata(object $play): array
+    {
+        $metadata = $play->metadata ?? [];
+
+        return is_string($metadata) ? (json_decode($metadata, true) ?: []) : (is_array($metadata) ? $metadata : []);
+    }
+}

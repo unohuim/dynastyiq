@@ -66,6 +66,9 @@ Label this explanation as likely. Inspection uses the shared canonical boundary
 decision; it does not rewrite saved summaries or mark a stale finding repaired.
 Show the recorded event clock, manpower and
 participants beside every linked unit's players, team-perspective strength,
+and the reconstructed penalty strength as a separately labelled value. Mark
+uncertain penalty evidence as needing review; never imply that equal skater counts
+or a completed build verify penalty strength. Retain
 interval and individual raw shifts. Highlight disagreements, duplicate links,
 outside-interval events and exact-end boundary interpretation. Include surrounding
 plays and overlapping scheduled penalties with their clocks, participants and

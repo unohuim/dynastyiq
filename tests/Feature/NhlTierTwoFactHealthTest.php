@@ -396,6 +396,63 @@ it('records both event identities in newly prepared source diagnostics', functio
     expect($finding['evidence'][0])->toMatchArray(['player_id' => 101, 'event_id' => $event, 'nhl_event_id' => 75]);
 });
 
+it('reconciles a penalized extra attacker attempt into PK shot facts while preserving raw manpower', function (): void {
+    [$event] = ($this->graph)();
+    DB::table('play_by_plays')->where('id', $event)->update(['situation_code' => '1550', 'strength' => 'EV']);
+    DB::table('play_by_plays')->insert(['nhl_game_id' => 2026020001, 'nhl_event_id' => '900', 'period' => 1,
+        'seconds_in_game' => 18, 'type_desc_key' => 'penalty', 'event_owner_team_id' => 1, 'duration' => 2,
+        'penalty_type_code' => 'MIN', 'committed_by_player_id' => 101]);
+    app(\App\Services\BuildNhlShotAttemptFacts::class)->buildForGame(2026020001, false);
+    $this->assertDatabaseHas('play_by_plays', ['id' => $event, 'strength' => 'PK', 'situation_code' => '1550']);
+    $this->assertDatabaseHas('nhl_shot_attempts_facts', ['play_by_play_id' => $event, 'strength' => 'PK', 'situation_code' => '1550']);
+    ($this->eventRead)(['player_id' => 101])->assertOk()->assertJsonPath('player.attempt_strength', 'PK')
+        ->assertJsonPath('event.penalty_state.teams.1', 'PK')->assertJsonPath('event.penalty_state.quality', 'pass');
+});
+
+it('segments skater units at penalty changes even when a goalie pull restores equal skaters', function (): void {
+    [$event] = ($this->graph)();
+    DB::table('play_by_plays')->where('id', $event)->update(['situation_code' => '1550', 'strength' => 'EV']);
+    DB::table('play_by_plays')->insert(['nhl_game_id' => 2026020001, 'nhl_event_id' => '900', 'period' => 1,
+        'seconds_in_game' => 18, 'type_desc_key' => 'penalty', 'event_owner_team_id' => 1, 'duration' => 2, 'penalty_type_code' => 'MIN']);
+    app(\App\Services\MakeNhlGameShiftUnits::class)->make(2026020001);
+    expect(DB::table('nhl_unit_shifts as s')->join('nhl_units as u', 'u.id', '=', 's.unit_id')
+        ->where('s.nhl_game_id', 2026020001)->where('s.team_id', 1)->where('u.unit_type', 'PK')
+        ->where('s.start_game_seconds', 18)->where('s.end_game_seconds', 60)->exists())->toBeTrue();
+});
+
+it('keeps unresolved source strength and records uncertainty rather than manufacturing EV', function (): void {
+    $event = ($this->shot)();
+    DB::table('play_by_plays')->where('id', $event)->update(['strength' => 'PP', 'situation_code' => '1451']);
+    \App\Services\NhlPenaltyTimeline::reconcileGame(2026020001);
+    $row = DB::table('play_by_plays')->where('id', $event)->first();
+    expect($row->strength)->toBe('PP');
+    expect(json_decode($row->metadata, true)['penalty_state']['quality'])->toBe('unknown');
+});
+
+it('does not rewrite unchanged reconciled strength metadata on a second pass', function (): void {
+    $event = ($this->shot)();
+    \App\Services\NhlPenaltyTimeline::reconcileGame(2026020001);
+    $first = DB::table('play_by_plays')->where('id', $event)->value('updated_at');
+    $this->travelTo(\Carbon\CarbonImmutable::parse('2026-12-03T13:00:00Z'));
+    \App\Services\NhlPenaltyTimeline::reconcileGame(2026020001);
+    expect(DB::table('play_by_plays')->where('id', $event)->value('updated_at'))->toBe($first);
+});
+
+it('keeps timeline inspection read only even when it finds an incorrect stored strength', function (): void {
+    $event = ($this->shot)();
+    $before = DB::table('play_by_plays')->where('id', $event)->first();
+    \App\Services\NhlPenaltyTimeline::inspectGame(2026020001);
+    $after = DB::table('play_by_plays')->where('id', $event)->first();
+    expect($after->metadata)->toBe($before->metadata)->and($after->updated_at)->toBe($before->updated_at);
+    Bus::assertNothingDispatched();
+});
+
+it('rejects cross game penalty timeline persistence', function (): void {
+    ($this->shot)();
+    $timeline = \App\Services\NhlPenaltyTimeline::inspectGame(2026020001);
+    expect(fn () => $timeline->persist(2026020002))->toThrow(\DomainException::class);
+});
+
 it('does not substitute another player when the selected exposure player has no current conflict', function (): void {
     ($this->graph)();
     DB::table('nhl_game_summaries')->insert(['nhl_game_id' => 2026020001, 'nhl_player_id' => 101, 'nhl_team_id' => 1, 'toi' => 60]);

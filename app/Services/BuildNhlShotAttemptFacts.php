@@ -37,6 +37,18 @@ class BuildNhlShotAttemptFacts
             ->orderBy('sort_order')
             ->orderBy('id')
             ->get();
+        $penalties = new NhlPenaltyTimeline($plays, (int) $game->home_team_id, (int) $game->away_team_id);
+        $penalties->persist($gameId);
+        foreach ($plays as $play) {
+            $state = $penalties->forEvent((int) $play->id);
+            if ($state && ! $this->isPenaltyShotAttempt($play)) {
+                if ($state['quality'] === 'pass') {
+                    $play->strength = $state['teams'][(int) $play->event_owner_team_id] ?? 'EV';
+                }
+                $play->metadata = [...($play->metadata ?? []), 'penalty_state' => [
+                    'version' => NhlPenaltyTimeline::VERSION, 'quality' => $state['quality'], 'issues' => $state['issues']]];
+            }
+        }
         $playerProfiles = $this->playerProfilesForPlays($plays);
 
         $rows = [];
@@ -221,6 +233,7 @@ class BuildNhlShotAttemptFacts
                 'previous_team_shot_seconds_delta' => $previousShotDelta,
                 'rush_reason' => $rushContext['reason'],
                 'source' => self::FACT_VERSION,
+                'penalty_state' => data_get($play->metadata, 'penalty_state'),
             ]),
             'created_at' => $now,
             'updated_at' => $now,

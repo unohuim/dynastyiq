@@ -128,6 +128,7 @@ onBeforeUnmount(() => { requestVersion++; emit('event-context', null); });
                     <p>{{ clock(evidence.event.clock) }}</p>
                     <p>{{ participants(evidence.event) }}</p>
                     <p>Recorded strength {{ evidence.event.strength ?? '—' }} · {{ manpower(evidence.event) }}</p>
+                    <p v-if="evidence.event.penalty_state" class="text-[10px] text-slate-400">Penalty timeline: {{ evidence.event.penalty_state.teams?.[evidence.event.team_id] ?? '—' }}<span v-if="evidence.event.penalty_state.quality !== 'pass'" class="text-amber-200"> · Evidence needs review</span></p>
                     <p v-if="evidence.event.withdrawn_at" class="text-amber-200">Withdrawn event · {{ evidence.event.withdrawn_at }}</p>
                 </article>
                 <section aria-label="Key event context" class="space-y-1">

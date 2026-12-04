@@ -75,6 +75,14 @@ class NhlTierTwoFactAudit
             abort_if($matching->isEmpty(), 404, 'The stored event is unavailable for this game.');
             abort_if($matching->count() !== 1, 409, 'Multiple stored events have this NHL event ID; resolve their identity before comparing units.');
             $event = $matching->first();
+            $penaltyTimeline = new NhlPenaltyTimeline($plays, (int) $game->home_team_id, (int) $game->away_team_id);
+            $eventState = $penaltyTimeline->forEvent((int) $event->id);
+            $comparisonEvent = clone $event;
+            if (($eventState['quality'] ?? null) === 'pass') {
+                $comparisonEvent->strength = $eventState['teams'][(int) $event->event_owner_team_id] ?? $event->strength;
+            }
+            $comparisonEvent->metadata = ['penalty_state' => ['version' => NhlPenaltyTimeline::VERSION,
+                'quality' => $eventState['quality'] ?? 'unknown']];
             $units = DB::table('nhl_unit_shifts as us')->join('nhl_units as u', 'u.id', '=', 'us.unit_id')
                 ->where('us.nhl_game_id', $gameId)->get(['us.*', 'u.unit_type'])->keyBy('id');
             $links = DB::table('event_unit_shifts')->where('event_id', $event->id)->orderBy('unit_shift_id')->get()->groupBy('unit_shift_id');
@@ -141,7 +149,7 @@ class NhlTierTwoFactAudit
             $players = DB::table('players')->whereIn('nhl_id', $playerIds)->get(['nhl_id', 'first_name', 'last_name'])->keyBy('nhl_id');
             $person = fn ($id) => ['nhl_player_id' => (int) $id, 'name' => isset($players[$id])
                 ? trim($players[$id]->first_name.' '.$players[$id]->last_name) : null];
-            $describe = function ($play) use ($roles, $person, $game): array {
+            $describe = function ($play) use ($roles, $person, $game, $penaltyTimeline): array {
                 $code = (string) $play->situation_code;
 
                 return ['event_id' => (int) $play->nhl_event_id, 'type' => $play->type_desc_key,
@@ -157,24 +165,24 @@ class NhlTierTwoFactAudit
                         ->mapWithKeys(fn ($role) => [$role => $person($play->{$role})])->all(),
                     'duration_minutes' => $play->duration === null ? null : (int) $play->duration,
                     'penalty_type' => $play->penalty_type_code, 'sort_order' => $play->sort_order,
-                    'withdrawn_at' => $play->withdrawn_at];
+                    'withdrawn_at' => $play->withdrawn_at, 'penalty_state' => $penaltyTimeline->forEvent((int) $play->id)];
             };
             $raw = DB::table('nhl_shifts')->where('nhl_game_id', $gameId)
                 ->whereIn('nhl_player_id', $members->flatten(1)->pluck('nhl_id')->unique())
                 ->orderBy('shift_start_seconds')->get();
             $normalizer = app(NhlPbpEventNormalizer::class);
-            $unitEvidence = $links->map(function ($rows, $id) use ($units, $members, $raw, $event, $second, $game, $normalizer): array {
+            $unitEvidence = $links->map(function ($rows, $id) use ($units, $members, $raw, $event, $comparisonEvent, $second, $game, $normalizer): array {
                 $unit = $units[$id] ?? null;
                 if (! $unit) {
                     return ['unit_shift_id' => (int) $id, 'available' => false, 'link_count' => $rows->count()];
                 }
-                $comparisonSecond = $second === null ? null : $normalizer->exposureSecond($event, $unit, $units,
+                $comparisonSecond = $second === null ? null : $normalizer->exposureSecond($comparisonEvent, $unit, $units,
                     (int) $game->home_team_id, (int) $game->away_team_id);
                 $strength = $comparisonSecond === null ? null : $this->strength($unit, $comparisonSecond, $units);
                 $sameTeam = $event->event_owner_team_id !== null && $unit->team_id !== null
                     ? (int) $event->event_owner_team_id === (int) $unit->team_id : null;
-                $expected = $sameTeam === null ? null : ($sameTeam ? $event->strength
-                    : (['EV' => 'EV', 'PP' => 'PK', 'PK' => 'PP'][$event->strength] ?? null));
+                $expected = $sameTeam === null ? null : ($sameTeam ? $comparisonEvent->strength
+                    : (['EV' => 'EV', 'PP' => 'PK', 'PK' => 'PP'][$comparisonEvent->strength] ?? null));
                 $inside = $second === null ? null : $second >= (int) $unit->start_game_seconds && $second <= (int) $unit->end_game_seconds;
                 $consensus = $unit->unit_type === 'G' && $comparisonSecond !== null
                     ? $normalizer->teamStrengthAt($units, (int) $unit->team_id, $comparisonSecond) : $strength;
@@ -270,6 +278,24 @@ class NhlTierTwoFactAudit
         $plays = DB::table('play_by_plays')->where('nhl_game_id', $gameId)->whereNull('withdrawn_at')
             ->where(fn ($query) => $query->whereNull('period_type')->orWhere('period_type', '<>', 'SO'))
             ->orderBy('seconds_in_game')->orderBy('id')->get();
+        $penalties = new NhlPenaltyTimeline($plays, (int) $game->home_team_id, (int) $game->away_team_id);
+        foreach ($plays as $play) {
+            $state = $penalties->forEvent((int) $play->id);
+            if (! $state || app(NhlPbpEventNormalizer::class)->isPenaltyShotAttempt($play)) {
+                continue;
+            }
+            if ($state['quality'] !== 'pass') {
+                $unknown[] = NhlPenaltyTimeline::describeIssues($state['issues']).'.';
+                continue;
+            }
+            $expected = $state['teams'][(int) $play->event_owner_team_id] ?? null;
+            if ($expected !== null && $play->strength !== $expected) {
+                $issues[] = 'Event '.$play->nhl_event_id.' stored strength disagrees with the penalty timeline.';
+                $play->strength = $expected;
+            }
+            $metadata = is_string($play->metadata) ? (json_decode($play->metadata, true) ?: []) : ($play->metadata ?? []);
+            $play->metadata = [...$metadata, 'penalty_state' => ['version' => NhlPenaltyTimeline::VERSION, 'quality' => 'pass']];
+        }
         [$records, $complete] = match ($type) {
             'shot_facts' => $this->shots($gameId, $plays, $issues),
             'game_summaries' => $this->summaries($gameId, $plays, $issues, $unknown),

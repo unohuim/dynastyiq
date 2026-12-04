@@ -1,0 +1,39 @@
+name: NHL Penalty Timeline
+type: Game Local Derived Strength Authority
+location:
+  - app/Services/NhlPenaltyTimeline.php
+  - app/Services/ImportNHLPlayByPlay.php
+  - app/Services/BuildNhlShotAttemptFacts.php
+  - app/Services/MakeNhlGameShiftUnits.php
+  - app/Services/ConnectEventsToUnitShifts.php
+  - app/Services/SumNHLPlayByPlay.php
+  - app/Services/NhlTierTwoFactAudit.php
+  - app/Services/NhlPregameSourceRepairs.php
+purpose: Separate penalty-based EV/PP/PK strength from physical skater counts and goalie substitutions throughout canonical game processing.
+when_to_use:
+  - Importing or rebuilding stored game events, shot facts and strength-aware exposure.
+  - Inspecting or auditing those same stored sources without changing them.
+when_not_to_use:
+  - Running predictions or changing SAT model formulas.
+  - Treating incomplete or conflicting penalty evidence as verified strength.
+rules:
+  - Reconstruct one game from active non-shootout events in clock and provider sequence order. Penalties become active only after their assessment records; event state precedes goal termination, while exposure at the same clock uses the resulting state. Do not rewrite provider clocks, situation codes or raw metadata.
+  - Running minors can end on an opposing power-play goal; double minors retain consecutive minor segments and majors do not end on goals. Shorthanded goals and penalty-shot goals do not release the running minor. Penalty time carries across periods; a third clock waits for an active slot. Same-player additional segments remain consecutive rather than occupying another on-ice penalty slot.
+  - Match coincidental major and minor segments at a stoppage, preserving the regulation single-minor-each full-strength exception on both clocks. Misconduct and zero-duration waived penalties do not create a manpower advantage. Complex opposing minor/major combinations, indeterminate simultaneous queued starts, unsupported durations, invalid teams and missing clock evidence remain explicitly unconfirmed rather than guessed.
+  - EV/PP/PK follows relative running penalty clocks, independently of goalie substitutions. Numerical on-ice evidence counts skaters plus goalie presence and is a separate validation, never the sole strength authority. A normal delayed-call six-on-five remains EV; a penalized team replacing its goalie can remain PK with five skaters against five. Disagreement remains unconfirmed; a consistent later faceoff may resolve transient numerical/history uncertainty, but not unsupported rule cases.
+  - Processing entrypoints may reconcile the existing derived PBP strength and a small versioned metadata marker in bounded batches. Preserve raw provider evidence and existing timestamps on no-op reconciliation; reject cross-game persistence. Unknown reconstruction retains the saved strength and records its uncertainty rather than fabricating EV. No new statistical table, shared mutable cache, queue or prediction process is introduced.
+  - PBP import and individual summarization reconcile strength before consumers read it. Shot-fact builds share the same game timeline and retain its evidence. Unit builders include penalty boundaries and preserve physical player/goalie intervals; HTML corrections use the same event-specific team strength. Scoped on-ice rebuilding also refreshes shot facts through their existing builder and its committed SAT-import side effects.
+  - Health and inspection use read-only construction or inspectGame, never reconciliation or persistence. Stored disagreements and unknown rule/source evidence cannot pass verification. Processing completion does not certify source completeness; Tier One remains responsible for imported source coverage and validity.
+public_interface:
+  - NhlPenaltyTimeline.__construct
+  - NhlPenaltyTimeline.forEvent
+  - NhlPenaltyTimeline.at
+  - NhlPenaltyTimeline.boundaries
+  - NhlPenaltyTimeline.inspectGame
+  - NhlPenaltyTimeline.reconcileGame
+  - NhlPenaltyTimeline.persist
+  - NhlPenaltyTimeline.describeIssues
+example_usage: |
+  Build one timeline from a game's stored plays.
+  Classify a penalized team's extra-attacker attempt as PK even when both teams have five skaters.
+  Split exposure at penalty starts, terminations and expirations while retaining the original raw shifts.

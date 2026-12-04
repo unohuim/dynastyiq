@@ -2196,12 +2196,15 @@ it('writes goalie decisions only when their stored values change', function (): 
 });
 
 
-it('classifies five skaters each as EV regardless of which goalie is pulled', function (): void {
+it('keeps goalie replacement separate from numerical manpower evidence', function (): void {
     $importer = app(\App\Services\ImportNHLPlayByPlay::class);
-    foreach (['1550', '0551', '0550', '1551'] as $code) {
+    foreach (['0550', '1551'] as $code) {
         expect($importer->determineStrength($code, 1, 1, 2))->toBe('EV')
             ->and($importer->determineStrength($code, 2, 1, 2))->toBe('EV');
     }
+    expect($importer->determineStrength('1550', 1, 1, 2))->toBe('PK')
+        ->and($importer->determineStrength('1550', 2, 1, 2))->toBe('PP')
+        ->and($importer->determineStrength('0551', 1, 1, 2))->toBe('PP');
 });
 
 it('classifies six versus five empty net skaters as EV', function (): void {

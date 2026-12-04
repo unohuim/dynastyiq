@@ -12,6 +12,8 @@ use Illuminate\Support\Facades\Log;
 class ConnectEventsToUnitShifts
 {
     protected int $gameId;
+    private ?NhlPenaltyTimeline $penaltyTimeline = null;
+    private array $penaltyTeamIds = [];
 
     public function __construct(
         int $gameId,
@@ -34,6 +36,11 @@ class ConnectEventsToUnitShifts
 
         if ($events->isEmpty()) {
             return 0;
+        }
+        $game = DB::table('nhl_games')->where('nhl_game_id', $this->gameId)->first();
+        if ($game) {
+            $this->penaltyTimeline = new NhlPenaltyTimeline($events, (int) $game->home_team_id, (int) $game->away_team_id);
+            $this->penaltyTeamIds = [$game->home_team_abbrev => (int) $game->home_team_id, $game->away_team_abbrev => (int) $game->away_team_id];
         }
 
         DB::table('event_unit_shifts')
@@ -425,7 +432,7 @@ class ConnectEventsToUnitShifts
 
         $shiftIds = [];
 
-        foreach ($this->htmlUnitGroups($htmlPlayerIdsByTeamType) as $group) {
+        foreach ($this->htmlUnitGroups($htmlPlayerIdsByTeamType, $event) as $group) {
             $window = $this->htmlToiCommonWindow($resolver['toi_shifts'], $group['player_ids'], $event, $eventTime);
 
             if ($window === null) {
@@ -604,7 +611,7 @@ class ConnectEventsToUnitShifts
      * @param array<string,array<string,array<int,int>>> $htmlPlayerIdsByTeamType
      * @return array<int,array{team_abbrev:string,unit_type:string,player_ids:array<int,int>}>
      */
-    private function htmlUnitGroups(array $htmlPlayerIdsByTeamType): array
+    private function htmlUnitGroups(array $htmlPlayerIdsByTeamType, PlayByPlay $event): array
     {
         $teams = array_keys($htmlPlayerIdsByTeamType);
         $skaterCounts = [];
@@ -621,8 +628,11 @@ class ConnectEventsToUnitShifts
 
         foreach ($htmlPlayerIdsByTeamType as $team => $types) {
             $goalies = $types['G'] ?? [];
+            $evidence = $this->penaltyTimeline?->forEvent((int) $event->id);
+            $penaltyStrength = ($evidence['quality'] ?? null) === 'pass' ? ($evidence['teams'][$this->penaltyTeamIds[$team] ?? 0] ?? null) : null;
+            $teamSpecial = $penaltyStrength !== null ? $penaltyStrength !== 'EV' : $specialTeams;
 
-            if ($specialTeams) {
+            if ($teamSpecial) {
                 $skaters = array_values(array_unique([
                     ...($types['F'] ?? []),
                     ...($types['D'] ?? []),
@@ -632,7 +642,7 @@ class ConnectEventsToUnitShifts
                 if ($skaters !== []) {
                     $groups[] = [
                         'team_abbrev' => $team,
-                        'unit_type' => $skaterCounts[$team] === max($skaterCounts) ? 'PP' : 'PK',
+                        'unit_type' => $penaltyStrength ?? ($skaterCounts[$team] === max($skaterCounts) ? 'PP' : 'PK'),
                         'player_ids' => $skaters,
                     ];
                 }

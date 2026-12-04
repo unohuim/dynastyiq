@@ -11,6 +11,21 @@ class NhlPbpEventNormalizer
 {
     private const END_EVENTS = ['goal', 'penalty', 'stoppage', 'period-end', 'game-end'];
 
+    /** Numerical evidence includes the goalie; penalty history remains the strength authority. */
+    public function manpowerStrength(?string $code, ?int $teamId, ?int $homeTeamId, ?int $awayTeamId): ?string
+    {
+        if (! $teamId || ! $homeTeamId || ! $awayTeamId || ! in_array($teamId, [$homeTeamId, $awayTeamId], true)
+            || ! preg_match('/^[01][3-6][3-6][01]$/', (string) $code)) {
+            return null;
+        }
+        $home = (int) $code[2] + (int) $code[3];
+        $away = (int) $code[1] + (int) $code[0];
+        $own = $teamId === $homeTeamId ? $home : $away;
+        $other = $teamId === $homeTeamId ? $away : $home;
+
+        return $own === $other ? 'EV' : ($own > $other ? 'PP' : 'PK');
+    }
+
     /** Use the pre-stoppage team state only when same-team skater evidence supports it. */
     public function exposureSecond(mixed $event, object $unit, iterable $units, ?int $homeTeamId = null, ?int $awayTeamId = null): int
     {
@@ -58,17 +73,15 @@ class NhlPbpEventNormalizer
         }
 
         $expected = (int) $event->event_owner_team_id === $teamId ? $strength : ['EV' => 'EV', 'PP' => 'PK', 'PK' => 'PP'][$strength];
-        $code = (string) ($event->situation_code ?? '');
-        if ($homeTeamId && $awayTeamId && preg_match('/^[01][3-6][3-6][01]$/', $code)) {
-            if (! in_array($teamId, [$homeTeamId, $awayTeamId], true)) {
-                return null;
-            }
-            $own = (int) $code[$teamId === $homeTeamId ? 2 : 1];
-            $other = (int) $code[$teamId === $homeTeamId ? 1 : 2];
-            $manpower = $own === $other || ($own > 4 && $other > 4) ? 'EV' : ($own > $other ? 'PP' : 'PK');
-            if ($expected !== $manpower) {
-                return null;
-            }
+        $metadata = $event->metadata ?? [];
+        $metadata = is_string($metadata) ? (json_decode($metadata, true) ?: []) : $metadata;
+        if (data_get($metadata, 'penalty_state.version') === NhlPenaltyTimeline::VERSION
+            && data_get($metadata, 'penalty_state.quality') === 'pass') {
+            return $expected;
+        }
+        $manpower = $this->manpowerStrength($event->situation_code ?? null, $teamId, $homeTeamId, $awayTeamId);
+        if ($manpower !== null && $expected !== $manpower) {
+            return null;
         }
 
         return $expected;
@@ -89,11 +102,15 @@ class NhlPbpEventNormalizer
         $current = $state('p.seconds_in_game');
         $stored = "(CASE WHEN p.event_owner_team_id = us.team_id THEN UPPER(p.strength)
             WHEN p.event_owner_team_id IS NOT NULL THEN CASE UPPER(p.strength) WHEN 'EV' THEN 'EV' WHEN 'PP' THEN 'PK' WHEN 'PK' THEN 'PP' END END)";
-        $own = "CASE WHEN us.team_id = us.home_team_id THEN SUBSTR(p.situation_code,3,1) ELSE SUBSTR(p.situation_code,2,1) END";
-        $other = "CASE WHEN us.team_id = us.home_team_id THEN SUBSTR(p.situation_code,2,1) ELSE SUBSTR(p.situation_code,3,1) END";
-        $manpower = "(CASE WHEN ({$own}) = ({$other}) OR (({$own}) > '4' AND ({$other}) > '4') THEN 'EV'
+        $own = "CASE WHEN us.team_id = us.home_team_id THEN CAST(SUBSTR(p.situation_code,3,1) AS INTEGER) + CAST(SUBSTR(p.situation_code,4,1) AS INTEGER) ELSE CAST(SUBSTR(p.situation_code,2,1) AS INTEGER) + CAST(SUBSTR(p.situation_code,1,1) AS INTEGER) END";
+        $other = "CASE WHEN us.team_id = us.home_team_id THEN CAST(SUBSTR(p.situation_code,2,1) AS INTEGER) + CAST(SUBSTR(p.situation_code,1,1) AS INTEGER) ELSE CAST(SUBSTR(p.situation_code,3,1) AS INTEGER) + CAST(SUBSTR(p.situation_code,4,1) AS INTEGER) END";
+        $manpower = "(CASE WHEN ({$own}) = ({$other}) THEN 'EV'
             WHEN ({$own}) > ({$other}) THEN 'PP' ELSE 'PK' END)";
-        $expected = "(CASE WHEN LENGTH(p.situation_code) = 4 AND SUBSTR(p.situation_code,1,1) IN ('0','1')
+        $grammar = \Illuminate\Support\Facades\DB::connection()->getQueryGrammar();
+        $version = $grammar->wrap('p.metadata->penalty_state->version');
+        $quality = $grammar->wrap('p.metadata->penalty_state->quality');
+        $expected = "(CASE WHEN {$version} = '".NhlPenaltyTimeline::VERSION."' AND {$quality} = 'pass' THEN {$stored}
+            WHEN LENGTH(p.situation_code) = 4 AND SUBSTR(p.situation_code,1,1) IN ('0','1')
             AND SUBSTR(p.situation_code,4,1) IN ('0','1') AND SUBSTR(p.situation_code,2,1) BETWEEN '3' AND '6'
             AND SUBSTR(p.situation_code,3,1) BETWEEN '3' AND '6'
             THEN CASE WHEN {$stored} = {$manpower} THEN {$stored} END ELSE {$stored} END)";
