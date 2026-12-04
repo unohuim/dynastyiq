@@ -1194,6 +1194,13 @@ it('requests persistent hygiene maintenance with the twelve slot starting alloca
     mount({ pregame: pregame({ goals_url: `${base}/pregame/goals` }) }); await click('Play all');
     expect(mocks.put).toHaveBeenCalledWith(`${base}/pregame/goals`, { areas: { players: 6, teams: 1, goalies: 2, league: 1, rankings: 1, travel: 1 }, hygiene: true, hygiene_start: true }, expect.anything());
 });
+it('keeps the hygiene tier compact without its former descriptive paragraph', () => {
+    mount({ pregame: pregame({ data_health: { layers: fourLayers(), hygiene: { version: 2, complete_pct: 80, confirmed_pct: 60, error_pct: 5 } } }) });
+    const layer = host.querySelector('[data-health-layer="hygiene"]');
+    expect(layer.textContent).not.toContain('Historical inputs, calculated values and saved pregame metrics');
+    expect(layer.querySelector('[data-hygiene-summary-complete]').textContent).toBe('80%');
+    expect(layer.querySelector('p.min-h-10')).toBeNull();
+});
 it('pauses hygiene by assigning zero slots to every area', async () => {
     mount({ pregame: pregame({ goals_url: `${base}/pregame/goals` }) }); await click('Pause all');
     expect(mocks.put).toHaveBeenCalledWith(`${base}/pregame/goals`, { areas: { players: 0, teams: 0, goalies: 0, league: 0, rankings: 0, travel: 0 }, hygiene: true }, expect.anything());

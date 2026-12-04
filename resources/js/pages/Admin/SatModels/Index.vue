@@ -207,7 +207,7 @@ const healthLayers = computed(() => layerDefinitions.map(layer => {
             .map(worker => available ? worker : { ...worker, state: 'unknown' }) } };
 }).filter(layer => ['sources', 'facts'].includes(layer.key)).concat([{
     key: 'hygiene', name: 'Tier 3 – Pregame Hygiene',
-    description: 'Historical inputs, calculated values and saved pregame metrics · newest completed games first.',
+    description: '',
     data: dataHealth.value.hygiene ?? {}, activity: { workers: [], available: true }, summary: tierSummary('hygiene'),
 }]));
 const hygieneConfirmation = ref(null);
@@ -731,7 +731,7 @@ const panelTitle = computed(() => ({ create: 'Create Model', actions: panelModel
                                 </button>
                                 <h3 class="hidden text-xs font-semibold sm:block">{{ layer.name }}</h3>
                                 <div :id="`pregame-tier-${layer.key}`" :aria-hidden="!tierIsOpen(layer.key)" :inert="!tierIsOpen(layer.key)" class="grid transition-[grid-template-rows,opacity] duration-300 ease-out motion-reduce:transition-none" :class="tierIsOpen(layer.key) ? 'grid-rows-[1fr] opacity-100' : 'grid-rows-[0fr] opacity-0'"><div class="min-h-0 overflow-hidden">
-                                <p class="mt-1" :class="['sources', 'facts'].includes(layer.key) ? 'text-[9px] leading-relaxed text-sky-100/70' : 'min-h-10 text-[9px] text-slate-400'">{{ layer.description }}</p>
+                                <p v-if="layer.description" class="mt-1" :class="['sources', 'facts'].includes(layer.key) ? 'text-[9px] leading-relaxed text-sky-100/70' : 'min-h-10 text-[9px] text-slate-400'">{{ layer.description }}</p>
                                 <template v-if="layer.key === 'sources'">
                                     <div data-tier-one-overview class="mt-2 grid grid-cols-2 divide-x divide-sky-200/25 rounded-none border border-sky-200/25 bg-gradient-to-br from-[#102432] to-[#030e18] py-1.5 sm:rounded-lg">
                                         <div class="flex min-w-0 items-center gap-1.5 px-1.5"><TierOneSourceIcon source="arenas" class="size-4 shrink-0 text-cyan-300" /><div><strong class="block text-[11px] font-semibold text-white">{{ number(tierOne.complete_games) }} / {{ number(tierOne.total) }}</strong><span class="text-[9px] text-sky-100/75">Games complete</span></div></div>

@@ -137,15 +137,15 @@ it('does not allow controls without the existing operational schema', async () =
     const { button } = await mount({ goals: { available: false, areas: [] } }); expect(button('Play all').disabled).toBe(true);
 });
 it('keeps absent assessments unknown rather than zero', async () => {
-    await mount({ health: {} }); expect(root.textContent).toContain('has not been assessed');
+    await mount({ health: {} }); expect(root.querySelector('[data-hygiene-checked]').textContent).toBe('— / — checked');
     expect(root.querySelector('[data-metric="complete"]').textContent).toBe('—');
 });
 it('shows unsupported builder values explicitly', async () => {
     await mount(); expect(root.textContent).toContain('Not captured: TOI share');
 });
-it('retains a legacy maintenance dependency explanation', async () => {
+it('represents a legacy maintenance dependency with a compact waiting status', async () => {
     await mount({ goals: { available: true, legacy_active: true, areas: [] } });
-    expect(root.textContent).toContain('Hygiene work waits for it to finish');
+    expect(root.querySelector('[data-hygiene-waiting]').textContent).toBe('Waiting');
 });
 it('shows metric window and strength cells', async () => {
     await mount(); await openFamily(); expect(root.querySelector('[data-hygiene-cell]').textContent).toContain('l10 · EV');
@@ -186,4 +186,58 @@ it('supports strength filtering without network requests', async () => {
 it('shows actual worker identity within its area', async () => {
     const { props } = await mount(); props.goals.areas[0].workers = [{ task_id: 9, game_id: 2025020001, game_date: '2025-10-10', server: 'queue', pid: 17 }]; await nextTick();
     expect(root.querySelector('[data-hygiene-area="players"]').textContent).toContain('queue / 17');
+});
+
+it('shows overall complete confirmed and error percentages as compact numbers', async () => {
+    await mount({ health: { version: 2, complete_pct: 98.5, confirmed_pct: 60, error_pct: 1.5 } });
+    expect(root.querySelector('[data-hygiene-summary-complete]').textContent).toBe('98.5%');
+    expect(root.querySelector('[data-hygiene-summary-confirmed]').textContent).toBe('60%');
+    expect(root.querySelector('[data-hygiene-summary-errors]').textContent).toBe('1.5%');
+});
+
+it('retains zero percentages instead of replacing them with unknown values', async () => {
+    await mount({ health: { version: 2, complete_pct: 0, confirmed_pct: 0, error_pct: 0 } });
+    expect(root.querySelector('[data-hygiene-summary-errors]').textContent).toBe('0%');
+    expect(root.querySelector('[data-hygiene-summary-confirmed]').textContent).toBe('0%');
+});
+
+it('does not manufacture overall percentages from partially assessed rows', async () => {
+    const { props } = await mount();
+    props.health = { ...props.health, assessment_complete: false, complete_pct: null, confirmed_pct: null, error_pct: null };
+    await nextTick();
+    expect(root.querySelector('[data-hygiene-summary-complete]').textContent).toBe('—');
+    expect(root.querySelector('[data-hygiene-summary-confirmed]').textContent).toBe('—');
+    expect(root.querySelector('[data-hygiene-summary-errors]').textContent).toBe('—');
+});
+
+it('shows checked games without explanatory assessment paragraphs', async () => {
+    await mount({ health: { version: 2, assessed_games: 140, eligible_games: 5698 } });
+    expect(root.querySelector('[data-hygiene-checked]').textContent).toBe('140 / 5,698 checked');
+    expect(root.textContent).not.toContain('Metric cards describe assessed checks');
+});
+
+it('shows the number of active area workers in the summary', async () => {
+    const { props } = await mount();
+    props.goals.areas[0].workers = [{ task_id: 1 }, { task_id: 2 }]; await nextTick();
+    expect(root.querySelector('[data-hygiene-workers]').textContent).toBe('2 workers');
+});
+
+it('keeps unavailable worker activity unknown in the summary', async () => {
+    await mount({ activityAvailable: false });
+    expect(root.querySelector('[data-hygiene-workers]').textContent).toBe('— workers');
+});
+
+it('renders participant issues as an actionable number and disables zero issue inspection', async () => {
+    const { props } = await mount({ health: { version: 2, population_unknown_games: 1 } });
+    expect(root.querySelector('[data-hygiene-participants]').textContent).toBe('1 participant issue');
+    props.health.population_unknown_games = 0; await nextTick();
+    expect(root.querySelector('[data-hygiene-participants]').disabled).toBe(true);
+});
+
+it('removes operational and confirmation prose from the summary', async () => {
+    await mount({ health: { version: 1, quality_scope: 'Dependency confirmation is being updated.' } });
+    expect(root.textContent).not.toContain('Dependency confirmation is being updated');
+    expect(root.textContent).not.toContain('Allocations share existing projections workers');
+    expect(root.textContent).not.toContain('Workers maintain Sep2026');
+    expect(root.querySelector('[data-hygiene-summary] p')).toBeNull();
 });

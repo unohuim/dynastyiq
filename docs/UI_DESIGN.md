@@ -18,7 +18,12 @@ is required and offer no misleading rebuild. Pilot repairs require a second expl
 confirmation and the published timestamp; supplemental data identifies its source
 maintenance owner. Play all uses a twelve-slot starting allocation across existing
 workers; it does not provision workers. Pause all sets allocations to zero. Keep
-the existing legacy-maintenance warning and all underlying source/prediction paths.
+the legacy-maintenance state as a compact Waiting indicator and all underlying
+source/prediction paths. The Tier 3 overview shows Complete %, Confirmed %,
+Errors %, checked/eligible games, worker count and an actionable participant-issue
+count. Use the individual rows' small typography and colours. Remove explanatory
+paragraphs and the Tier 3 subtitle; retain unknown numbers as em dashes instead of
+inventing percentages during assessment. Detailed findings remain inside rows.
 
 The SAT Models registry keeps Predict → Run Season Games accessible without
 performing a Test-season readiness scan while rendering or refreshing model rows.

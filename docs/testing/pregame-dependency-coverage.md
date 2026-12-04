@@ -10,7 +10,13 @@ Production: `app/Services/NhlPregameDependencies.php`,
 `resources/js/components/TierThreePregameHygiene.vue`,
 `database/migrations/2026_12_03_000002_create_nhl_pregame_dependency_manifests_table.php`.
 
-Tests: the four files in the count report below. Canonical contract:
+The compact-summary follow-up changes only `TierThreePregameHygiene.vue`,
+`resources/js/pages/Admin/SatModels/Index.vue`, their component tests and UI
+documentation. It replaces overview prose with percentages, checked games,
+worker count and an actionable participant-issue count. No backend calculations,
+payloads, worker controls or schema change in that follow-up.
+
+Tests: the files in the count report below. Canonical contract:
 `docs/architecture/stats/NhlPregameDependencies.yaml`, with updates to the hygiene
 and Tier One/Two architecture files, `docs/ENUMS.md`, `docs/DB_SCHEMA.md` and the
 derived architecture inventory. This document records authored coverage; it does
@@ -79,6 +85,9 @@ Dependency processing runs inside the existing super-admin workspace workflow.
 - Existing headers and disclosure state survive quiet updates: retained component coverage.
 - External network, uncontrolled time and randomness: none used by new tests.
 - No global application state, overlays or below-progress-bar status rows added.
+- Compact summary percentages, genuine zero versus unknown, partial assessment,
+  checked counts, active/unknown workers, participant inspection, Waiting status
+  and removal of operational paragraphs: COVERED in the two Vue test files.
 
 ## Per-file test count report
 
@@ -87,7 +96,8 @@ Dependency processing runs inside the existing super-admin workspace workflow.
 | `tests/Feature/NhlPregameDependenciesTest.php` | 47 |
 | `tests/Feature/NhlSatWorkspaceTest.php` | 155 |
 | `tests/Feature/NhlPregameWorkstreamGoalsTest.php` | 116 |
-| `resources/js/components/TierThreePregameHygiene.test.js` | 36 |
+| `resources/js/components/TierThreePregameHygiene.test.js` | 44 |
+| `resources/js/pages/Admin/SatModels/Index.test.js` | 189 |
 
 All changed test files exceed twenty declarations. These are authored coverage
 counts, not execution results. Tests, lint/build, migrations and production

@@ -16,6 +16,9 @@ const areas = computed(() => Object.entries(names).map(([key, name]) => ({ key, 
     ...(props.health.areas?.find(area => area.key === key) ?? {}),
     goal: props.goals.areas?.find(area => area.key === key) ?? { worker_limit: 0, enrolled: false, state: 'unassessed', workers: [] } })));
 const number = value => value == null ? '—' : Number(value).toLocaleString('en-CA');
+const percent = value => value == null ? '—' : `${number(value)}%`;
+const activeWorkers = computed(() => props.activityAvailable
+    ? areas.value.reduce((total, area) => total + (area.goal.workers?.length ?? 0), 0) : null);
 const pct = (count, total) => total > 0 ? `${Math.floor(1000 * count / total) / 10}%` : '—';
 const healthFor = area => ({ total: area.total, assessed: area.total, complete: area.present, pass: area.pass, fail: area.fail,
     coverage_pct: area.complete_pct, confirmed_pct: area.confirmed_pct });
@@ -66,14 +69,19 @@ const repairAllowed = sample => props.pilotId === sample.source_model_id && !sam
             <button type="button" class="rounded border border-slate-600 px-2 py-1 text-slate-300 disabled:opacity-40" :disabled="busy || goals.available === false" @click="emit('pause')">Pause all</button>
             <button type="button" class="ml-auto text-sky-300 disabled:opacity-40" :disabled="busy" @click="emit('refresh')">Refresh assessment</button>
         </div>
-        <p class="px-1.5 text-slate-400 sm:px-0">Newest completed games first. Allocations share existing projections workers. Pause finishes claimed pages.</p>
-        <p class="px-1.5 text-slate-500 sm:px-0">Allocations control calculation tasks. The shared health checker prepares assessments.</p>
-        <p v-if="health.eligible_games != null" class="px-1.5 text-slate-400 sm:px-0">Assessment: {{ number(health.assessed_games) }} / {{ number(health.eligible_games) }} games. Metric cards describe assessed checks{{ health.assessment_complete === false ? '; overall percentages wait for the full assessment' : '' }}.</p>
-        <p v-if="health.population_unknown_games" class="px-1.5 text-amber-200 sm:px-0">Participant evidence is unavailable for {{ health.population_unknown_games }} games. Global completeness remains unknown. <button type="button" class="text-sky-300" @click="emit('facts')">Inspect participant facts</button></p>
-        <p class="px-1.5 text-slate-500 sm:px-0">Workers maintain Sep2026. Supplemental facts retain their source and are inspected separately.</p>
-        <p v-if="goals.legacy_active" class="px-1.5 text-amber-200 sm:px-0">Existing maintenance retains its checkpoints. Hygiene work waits for it to finish.</p>
-        <p v-if="!health.version" class="px-1.5 text-amber-200 sm:px-0">Detailed metric health has not been assessed. Refresh assessment prepares it in the background; existing snapshots are retained.</p>
-        <p v-if="health.quality_scope" class="px-1.5 text-slate-500 sm:px-0">{{ health.quality_scope }}</p>
+        <div data-hygiene-summary class="px-1.5 sm:px-0">
+            <dl class="grid grid-cols-3 gap-x-2 text-[9px]">
+                <div class="flex items-baseline gap-1"><dt class="text-slate-400">Complete</dt><dd data-hygiene-summary-complete class="font-semibold text-white">{{ percent(health.complete_pct) }}</dd></div>
+                <div class="flex items-baseline gap-1"><dt class="text-slate-400">Confirmed</dt><dd data-hygiene-summary-confirmed class="font-semibold text-lime-300">{{ percent(health.confirmed_pct) }}</dd></div>
+                <div class="flex items-baseline gap-1"><dt class="text-slate-400">Errors</dt><dd data-hygiene-summary-errors class="font-semibold" :class="health.error_pct > 0 ? 'text-red-300' : 'text-slate-400'">{{ percent(health.error_pct) }}</dd></div>
+            </dl>
+            <div class="mt-1 flex flex-wrap items-center gap-x-3 gap-y-1 text-[8px] text-slate-400">
+                <span data-hygiene-checked>{{ number(health.assessed_games) }} / {{ number(health.eligible_games) }} checked</span>
+                <span data-hygiene-workers>{{ number(activeWorkers) }} workers</span>
+                <button type="button" data-hygiene-participants aria-label="Inspect participant facts" :disabled="!health.population_unknown_games" class="text-sky-300 disabled:text-slate-500" @click="emit('facts')">{{ number(health.population_unknown_games) }} {{ health.population_unknown_games === 1 ? 'participant issue' : 'participant issues' }}</button>
+                <span v-if="goals.legacy_active" data-hygiene-waiting class="text-amber-200">Waiting</span>
+            </div>
+        </div>
         <label class="flex items-center gap-1 px-1.5 text-slate-300 sm:px-0"><input v-model="showOnlyIssues" type="checkbox" class="size-3 rounded border-slate-600 bg-slate-900" /> Show issues only</label>
         <div v-for="area in areas" :key="area.key" :data-hygiene-area="area.key">
             <TierOneSourceAccordion :source="area.key" :name="area.name" :icon="area.key === 'league' ? 'arenas' : area.key === 'travel' ? 'schedule' : 'players'"
