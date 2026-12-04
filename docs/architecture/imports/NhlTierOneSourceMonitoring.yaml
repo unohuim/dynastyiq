@@ -21,6 +21,7 @@ when_not_to_use:
   - Automatically rewriting player identities, historical membership or arena coordinates.
   - Provisioning a separate operating-system worker for every enabled toggle.
 rules:
+  - Prepared Tier Three findings may request exact-game priority checks through NhlPregameDependencies.yaml. Preserve enabled controls, existing dirty tokens, repair ownership and routine scan fairness; verified publication can wake affected pilot calculations, never certify them directly.
   - The existing source-health abstraction owns validation, findings and recovery. Its one-off cache checkpoint cannot represent independent persistent controls; add only operational source/season/game-type monitor rows. Findings remain in its existing shared database-cache publication, without SAT model associations or duplicate statistical tables.
   - Controls retain existing super-admin and lifecycle authorization. Reads neither create settings nor dispatch work. Absent migration disables controls with an explicit migration requirement while existing evidence remains readable. New monitors default paused.
   - Play persists enabled state until Pause. The shared card applies a source control to all currently displayed inventory seasons; the source drawer applies it only to its selected season. Workspace scope is server-validated. Other sources, game types and seasons remain unchanged.

@@ -5,6 +5,39 @@ import Hygiene from './TierThreePregameHygiene.vue';
 
 let app;
 let root;
+
+it('shows the exact upstream source and game without offering a downstream repair', async () => {
+    const { props } = await mount();
+    const sample = props.health.areas[0].families[0].cells[0].samples[0];
+    sample.dependency = { state: 'blocked', sources: [{ tier: 2, dataset: 'on_ice', game_id: 2025020002, state: 'queued' }] };
+    await nextTick(); await openFamily();
+    expect(root.querySelector('[data-hygiene-dependency]').textContent).toContain('2025020002');
+    expect(root.querySelector('[data-hygiene-dependency]').textContent).toContain('Priority check requested by Tier 3');
+    expect([...root.querySelectorAll('button')].some(node => node.textContent === 'Repair this game')).toBe(false);
+});
+
+it('explains that a paused source must be played rather than silently enabling it', async () => {
+    const { props, events } = await mount();
+    props.health.areas[0].families[0].cells[0].samples[0].dependency = { state: 'blocked', sources: [{ tier: 1, dataset: 'pbp', game_id: 2025020002, state: 'paused' }] };
+    await nextTick(); await openFamily();
+    expect(root.querySelector('[data-hygiene-dependency]').textContent).toContain('press Play on this source');
+    expect(events).toEqual([]);
+});
+
+it('shows local calculation checks independently of confirmed counts', async () => {
+    const { props } = await mount();
+    props.health.areas[0].families[0].cells[0].calculation_checked = 8;
+    await nextTick(); await openFamily();
+    expect(root.querySelector('[data-hygiene-cell]').textContent).toContain('8 calculation checked');
+    expect(root.querySelector('[data-hygiene-area="players"] [data-metric="confirmed"]').textContent).toBe('50%');
+});
+
+it('retains existing values while dependency evidence is pending', async () => {
+    const { props } = await mount();
+    props.health.areas[0].families[0].cells[0].samples[0].dependency = { state: 'unknown', sources: [] };
+    await nextTick(); await openFamily();
+    expect(root.textContent).toContain('Dependency proof pending; existing values are retained');
+});
 async function mount(extra = {}) {
     root = document.createElement('div'); document.body.append(root);
     const events = [];

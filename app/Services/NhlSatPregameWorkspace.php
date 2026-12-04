@@ -83,8 +83,19 @@ class NhlSatPregameWorkspace
 
         return (bool) $cache->lock($key.':lock', 240)->get(function () use ($cache, $key, $pilot): bool {
             $cache->forever($key.':state', ['status' => 'building', 'updated_at' => now()->toIso8601String()]);
-            $page = $this->dataHealthPage($pilot, $cache->get($key.':checkpoint', []));
+            $dependencies = app(NhlPregameDependencies::class);
+            $generation = $dependencies->generation();
+            $checkpoint = $cache->get($key.':checkpoint', []);
+            if (isset($checkpoint['dependency_generation']) && (int) $checkpoint['dependency_generation'] !== $generation) {
+                $checkpoint = [];
+            }
+            $page = $this->dataHealthPage($pilot, $checkpoint);
+            if ($generation !== $dependencies->generation()) {
+                // Keep the previous page checkpoint and figures; retry this page against settled sources.
+                return false;
+            }
             if (! $page['complete']) {
+                $page['checkpoint']['dependency_generation'] = $generation;
                 $cache->forever($key.':checkpoint', $page['checkpoint']);
                 $cache->forever($key.':hygiene', $page['hygiene']);
 
@@ -137,6 +148,9 @@ class NhlSatPregameWorkspace
         $partialHygiene = $cache->get($key.':hygiene');
         if (is_array($partialHygiene) && ($partialHygiene['checked_at'] ?? '') > ($saved['counts_checked_at'] ?? '')) {
             $payload['data_health']['hygiene'] = $partialHygiene;
+        }
+        if (isset($payload['data_health']['hygiene']) && ($payload['data_health']['hygiene']['version'] ?? null) !== NhlPregameHygiene::VERSION) {
+            $payload['data_health']['hygiene'] = app(NhlPregameHygiene::class)->unconfirmedLegacy($payload['data_health']['hygiene']);
         }
         try {
             $inventory = $this->tierOneInventory($pilot, $saved);
@@ -746,6 +760,7 @@ class NhlSatPregameWorkspace
                 // A numeric base value, including zero, takes precedence over the supplement.
                 $group['values'][$name] ??= $metric->{$name};
                 if ($metric->{$name} !== null && ! isset($group['checks'][$name])) {
+                    $group['checks'][$name]['dependency_parent'] = $parent;
                     foreach (['league_present', 'league_valid', 'rankings_present', 'rankings_valid'] as $check) {
                         $group['checks'][$name][$check] = ((int) $metric->{$check} & $bits[$name]) !== 0;
                     }
@@ -761,6 +776,8 @@ class NhlSatPregameWorkspace
         $unavailable = 0;
         $historyGaps = $inputUnknown = $inputWindows = $valueGaps = $referenceGaps = $referenceUnknown = 0;
         $hygieneChecker = $game !== null && $hygiene !== null ? app(NhlPregameHygiene::class) : null;
+        $dependencies = $hygieneChecker !== null ? app(NhlPregameDependencies::class) : null;
+        $manifests = [];
         foreach ($selected as $parent) {
             foreach ($shapes[$parent->model_run_id] as $window => $strengths) {
                 foreach ($strengths as $strength => $values) {
@@ -771,10 +788,24 @@ class NhlSatPregameWorkspace
                     $data = $group['values'];
                     if ($game !== null && $hygiene !== null) {
                         foreach ($values as $name => $unused) {
+                            $origin = $group['checks'][$name]['dependency_parent'] ?? $parent;
+                            $manifestKey = $origin->model_run_id.'|'.($origin->id ?? 0);
+                            if (! array_key_exists($manifestKey, $manifests)) {
+                                $source = collect($sources)->first(fn ($source): bool => (int) $source->id === (int) $origin->model_run_id);
+                                $manifests[$manifestKey] = $dependencies->manifest($origin, $entity, array_map('strval', $source?->train_season_ids ?? []));
+                            }
+                            $proof = $dependencies->proof($manifests[$manifestKey], $entity, $window, $strength, $name, $game);
+                            $references = $group['checks'][$name] ?? [];
+                            unset($references['dependency_parent']);
+                            $referenceProof = ($references['league_present'] ?? false) || ($references['rankings_present'] ?? false)
+                                ? $dependencies->referenceProof($origin, $entity, $window, $strength, $name, $game)
+                                : ['state' => 'unknown', 'reason' => 'League peer dependency evidence is not recorded', 'sources' => []];
+                            $references['dependency_verified'] = $referenceProof['state'] === 'pass';
+                            $references['dependency'] = $referenceProof;
                             $hygieneChecker->observe($hygiene, $entity === 'team' ? 'teams' : ($parent->hygiene_area ?? 'players'),
                                 $window, $strength, $name, ($group['present'] & $bits[$name]) !== 0,
                                 isset($data[$name]) ? (is_numeric($data[$name]) ? (float) $data[$name] : NAN) : null,
-                                $data, $game, $parent, $group['checks'][$name] ?? []);
+                                $data, $game, $origin, $references, $proof);
                         }
                         if ($entity === 'player') {
                             $hygieneChecker->unsupported($hygiene, $parent->hygiene_area ?? 'players',
@@ -843,6 +874,8 @@ class NhlSatPregameWorkspace
                 }
             }
         }
+
+        $dependencies?->flushRequests();
 
         return ['missing_rows' => $missingRows, 'unavailable_values' => $unavailable, 'issues' => $issues, 'layer_issues' => $layerIssues,
             'history_gaps' => $historyGaps, 'input_unknown' => $inputUnknown, 'input_windows' => $inputWindows,
@@ -983,7 +1016,7 @@ class NhlSatPregameWorkspace
         foreach (['team', 'player'] as $entity) {
             $raw[$entity] = DB::table('nhl_'.$entity.'_game_pregame_contexts')->whereIn('model_run_id', $sourceIds)
                 ->where('context_version', NhlPregameContextBuilder::VERSION)->whereIn('nhl_game_id', $ids)->orderBy('id')
-                ->get(['id', 'model_run_id', 'nhl_game_id', 'nhl_team_id', 'opponent_team_id', 'source_cutoff_at', 'run_id', ...($entity === 'player' ? ['nhl_player_id', 'team_context_id'] : [])]);
+                ->get(['id', 'model_run_id', 'nhl_game_id', 'nhl_team_id', 'opponent_team_id', 'source_cutoff_at', 'run_id', 'game_date', 'venue', ...($entity === 'player' ? ['nhl_player_id', 'team_context_id'] : [])]);
         }
         $teams = $this->withMetricPresence($raw['team'], 'team', $pilot, $sources)->groupBy('nhl_game_id');
         $players = $this->withMetricPresence($raw['player'], 'player', $pilot, $sources)->groupBy('nhl_game_id');

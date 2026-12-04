@@ -4776,3 +4776,11 @@ coordinator (`stats/NhlPregameWorkstreamGoals.yaml`) and SAT workspace
 the drawer groups causes and scopes repairs, and source verification remains
 separate from Full import and context completion. Canonical strength semantics
 are defined in `imports/NhlGameDataImportServices.yaml`.
+
+## Pregame dependency evidence
+
+`docs/architecture/stats/NhlPregameDependencies.yaml` owns compact historical
+source-game lineage, dependency-based confirmation and upstream priority feedback.
+Tier One/Two retain checking and repair ownership; pilot hygiene reuses existing
+area tasks after verified upstream evidence. Statistical values and prediction
+formulas remain in their existing owners.

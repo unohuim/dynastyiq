@@ -5310,3 +5310,17 @@ Unique `(run_id, goal_id, unit_key)` makes seeding replay-safe. Indexes support
 goal/state claims, run/game dependency reads and expired-lease recovery.
 League and comparison cursors remain in existing run-day/run-game storage;
 this table does not duplicate statistical metrics or league peer values.
+
+## Pregame dependency manifests
+
+`nhl_pregame_dependency_manifests` is additive metadata owned by
+`2026_12_03_000002_create_nhl_pregame_dependency_manifests_table.php`.
+Each unique manifest identifies a context entity or league population, source
+model/run, target game/date, statistical cutoff, Train-definition hash and
+calculation signature. `source_game_ids` stores distinct historical game IDs;
+`windows` stores positions into that dictionary, and `calculated_windows` retains
+the calculation time for each independently written window. League population
+manifests retain contributing `entity_ids`. `calculated_at`, `is_stale`
+and timestamps describe evidence, not prediction status or new
+statistical values. PostgreSQL indexes the source dictionary with GIN for exact
+reverse dependency lookup. Existing context/result tables remain authoritative.

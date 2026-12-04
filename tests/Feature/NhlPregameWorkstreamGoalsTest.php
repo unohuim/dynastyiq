@@ -220,7 +220,7 @@ it('selects at most ten newest pilot hygiene repairs from prepared evidence', fu
     $candidates = array_map(fn ($day) => ['game_id' => 2022020000 + $day, 'date' => sprintf('2022-10-%02d', $day),
         'source_model_id' => $this->model->id, 'areas' => ['players' => true]], range(1, 12));
     $candidates[] = ['game_id' => 2026020001, 'date' => '2026-11-26', 'source_model_id' => 999, 'areas' => ['players' => true]];
-    $workspace->healthCache()->put($workspace->healthKey($this->model), ['data_health' => ['hygiene' => ['version' => 1, 'repairs' => $candidates]]]);
+    $workspace->healthCache()->put($workspace->healthKey($this->model), ['data_health' => ['hygiene' => ['version' => \App\Services\NhlPregameHygiene::VERSION, 'repairs' => $candidates]]]);
     $run = NhlPregameContextRun::create(['model_run_id' => $this->model->id, 'action' => 'backfill', 'status' => 'queued', 'season_ids' => ['20222023']]);
     $this->mock(NhlPregameContextOrchestrator::class)->shouldReceive('queueModelRepair')->once()
         ->withArgs(fn ($model, $user, $options): bool => $model->id === $this->model->id && $user === null
@@ -231,7 +231,7 @@ it('selects at most ten newest pilot hygiene repairs from prepared evidence', fu
 
 it('does not repeat a hygiene repair within its cooldown', function (): void {
     $this->service->enrol($this->model); $workspace = app(\App\Services\NhlSatPregameWorkspace::class);
-    $workspace->healthCache()->put($workspace->healthKey($this->model), ['data_health' => ['hygiene' => ['version' => 1,
+    $workspace->healthCache()->put($workspace->healthKey($this->model), ['data_health' => ['hygiene' => ['version' => \App\Services\NhlPregameHygiene::VERSION,
         'repairs' => [['game_id' => 2022020001, 'date' => '2022-10-10', 'source_model_id' => $this->model->id, 'areas' => ['players' => true]]]]]]);
     $run = NhlPregameContextRun::create(['model_run_id' => $this->model->id, 'action' => 'backfill', 'status' => 'queued', 'season_ids' => ['20222023']]);
     $this->mock(NhlPregameContextOrchestrator::class)->shouldReceive('queueModelRepair')->once()->andReturn($run);
@@ -241,7 +241,7 @@ it('does not repeat a hygiene repair within its cooldown', function (): void {
 
 it('caps repeated automatic hygiene repairs at three for one source generation', function (): void {
     $this->service->enrol($this->model); $workspace = app(\App\Services\NhlSatPregameWorkspace::class);
-    $workspace->healthCache()->put($workspace->healthKey($this->model), ['data_health' => ['hygiene' => ['version' => 1,
+    $workspace->healthCache()->put($workspace->healthKey($this->model), ['data_health' => ['hygiene' => ['version' => \App\Services\NhlPregameHygiene::VERSION,
         'repairs' => [['game_id' => 2022020001, 'date' => '2022-10-10', 'source_model_id' => $this->model->id, 'areas' => ['players' => true]]]]]]);
     $run = NhlPregameContextRun::create(['model_run_id' => $this->model->id, 'action' => 'backfill', 'status' => 'queued', 'season_ids' => ['20222023']]);
     $this->mock(NhlPregameContextOrchestrator::class)->shouldReceive('queueModelRepair')->times(3)->andReturn($run);

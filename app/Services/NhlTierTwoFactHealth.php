@@ -75,6 +75,7 @@ class NhlTierTwoFactHealth
                     }
                     $row = NhlTierTwoFactMonitor::where('fact_type', $fact)->where('is_enabled', true)
                         ->where(fn ($query) => $query->whereNull('next_check_at')->orWhere('next_check_at', '<=', now()))
+                        ->orderByRaw(app(NhlPregameDependencies::class)->scopeOrder('two:'.$fact))
                         ->orderBy('next_check_at')->orderByRaw('CASE WHEN last_checked_at IS NULL THEN 0 ELSE 1 END')
                         ->orderBy('last_checked_at')->orderBy('id')->lockForUpdate()->first();
                     if ($row === null) {
@@ -127,7 +128,7 @@ class NhlTierTwoFactHealth
             if ($row === null) {
                 return false;
             }
-            $pending = array_slice($row->pending_games ?? [], 0, 1, true);
+            $pending = app(NhlPregameDependencies::class)->nextPending('two:'.$id, $row->pending_games ?? [], 1);
             if ($pending === [] && $row->scan_through_id === 0) {
                 $row->fill(['cursor' => 0, 'processed' => 0, 'scan_through_id' => (int) $this->games($row)->max('nhl_game_id'),
                     'total' => $this->games($row)->count()])->save();
@@ -153,7 +154,7 @@ class NhlTierTwoFactHealth
                 }
                 $remaining = $fresh->pending_games ?? [];
                 foreach ($pending as $gameId => $version) {
-                    if (($remaining[$gameId] ?? null) === $version) {
+                    if (app(NhlPregameDependencies::class)->samePendingVersion($remaining[$gameId] ?? null, $version)) {
                         unset($remaining[$gameId]);
                     }
                 }
@@ -172,6 +173,9 @@ class NhlTierTwoFactHealth
                 $needsWork = $fresh->total > 0 && ($summary['complete'] < $fresh->total || $summary['pass'] < $fresh->total);
                 $continue = $fresh->is_enabled && ($more || $remaining !== []);
                 $due = $fresh->is_enabled && ($continue || $needsWork);
+                if (app(NhlPregameDependencies::class)->yieldScope('two:'.$fresh->id)) {
+                    $continue = false;
+                }
                 $fresh->fill(['status' => ! $fresh->is_enabled ? 'paused' : ($due ? 'queued' : 'monitoring'),
                     'last_checked_at' => $finding === null ? $fresh->last_checked_at : now(), 'next_check_at' => $due ? now() : now()->addMinute(),
                     'lease_token' => $continue ? $token : null, 'lease_expires_at' => $continue ? now()->addMinutes(3) : null,
@@ -226,6 +230,9 @@ class NhlTierTwoFactHealth
                 $this->cache()->forever($key, $saved);
             }
         });
+        if (($finding['coverage'] ?? null) === 'complete' && ($finding['quality'] ?? null) === 'pass') {
+            app(NhlPregameDependencies::class)->published((int) $finding['game_id']);
+        }
     }
 
     /** Aggregate published findings only; unknown populations never become zero or 100%. */
@@ -300,6 +307,7 @@ class NhlTierTwoFactHealth
         if ($game === null || ! in_array($game->game_state, ['OFF', 'FINAL'], true)) {
             return;
         }
+        app(NhlPregameDependencies::class)->changed($gameId);
         DB::transaction(function () use ($game, $gameId): void {
             foreach (NhlTierTwoFactMonitor::where('season_id', $game->season_id)->where('game_type', $game->game_type)
                 ->where('is_enabled', true)->orderBy('id')->lockForUpdate()->get() as $row) {
@@ -396,6 +404,7 @@ class NhlTierTwoFactHealth
                 }
                 app(NhlGameImportRebuilder::class)->rebuildOnIce($gameId);
             }
+            app(NhlPregameDependencies::class)->changed($gameId);
         }
         if (($this->cache()->get($key)['id'] ?? null) !== $id) {
             return;

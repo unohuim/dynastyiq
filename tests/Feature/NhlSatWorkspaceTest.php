@@ -1200,12 +1200,35 @@ it('requires every canonical metric key even when another unknown key preserves 
 
 it('publishes prepared hygiene metric families with windows and strengths', function (): void {
     ($this->completeDataGame)();
-    $response = ($this->read)()->assertOk()->assertJsonPath('props.pregame.data_health.hygiene.version', 1)
+    $response = ($this->read)()->assertOk()->assertJsonPath('props.pregame.data_health.hygiene.version', \App\Services\NhlPregameHygiene::VERSION)
         ->assertJsonPath('props.pregame.data_health.hygiene.assessment_complete', true)
         ->assertJsonCount(6, 'props.pregame.data_health.hygiene.areas');
     $players = collect($response->json('props.pregame.data_health.hygiene.areas'))->firstWhere('key', 'players');
     $cells = collect($players['families'])->flatMap(fn ($family) => $family['cells']);
     expect($cells->contains(fn ($cell): bool => $cell['window'] === 'l20' && $cell['strength'] === 'PP'))->toBeTrue();
+});
+
+it('exposes dependency confirmation after an explicit hygiene action and background assessment', function (): void {
+    ($this->completeDataGame)();
+    $limits = array_fill_keys(array_keys(\App\Services\NhlPregameWorkstreams::AREAS), 0);
+    $this->actingAs($this->admin)->putJson('/admin/nhl-sat-models/pregame/goals', ['areas' => $limits, 'hygiene' => true])->assertOk();
+    expect(data_get($this->pilot->fresh()->run_config, 'pregame_hygiene.enabled'))->toBeTrue();
+    ($this->publishHealth)();
+    expect(DB::table('nhl_pregame_dependency_manifests')->where('model_run_id', $this->pilot->id)->count())->toBeGreaterThan(0);
+    $response = $this->actingAs($this->admin)->getJson('/admin/nhl-sat-models/pregame/health')->assertOk()
+        ->assertJsonPath('data_health.hygiene.version', \App\Services\NhlPregameHygiene::VERSION);
+    $players = collect($response->json('data_health.hygiene.areas'))->firstWhere('key', 'players');
+    expect($players['pass'])->toBe(0)->and($players['calculation_checked'])->toBeGreaterThan(0);
+});
+
+it('retains published health when a source changes during the audit page', function (): void {
+    ($this->completeDataGame)();
+    $workspace = app(NhlSatPregameWorkspace::class);
+    $key = $workspace->healthKey($this->pilot);
+    $workspace->healthCache()->forever($key, ['counts_checked_at' => '2026-11-25T12:00:00Z', 'preserved' => true]);
+    $this->partialMock(\App\Services\NhlPregameDependencies::class)->shouldReceive('generation')->twice()->andReturn(1, 2);
+    expect($workspace->advanceHealthRefresh($this->pilot))->toBeFalse()
+        ->and($workspace->healthCache()->get($key)['preserved'])->toBeTrue();
 });
 
 it('detects incorrect stored pregame rate arithmetic without rewriting the value', function (): void {

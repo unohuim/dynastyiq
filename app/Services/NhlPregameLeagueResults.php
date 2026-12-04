@@ -356,7 +356,7 @@ class NhlPregameLeagueResults
         $started = hrtime(true);
         $temporaryTable = 'pregame_peers_'.bin2hex(random_bytes(8));
         try {
-            DB::transaction(function () use ($run, $day, $game, $entityType, $isStopped, $temporaryTable, $cursor, $started, $entities, $freshEntities, $reused, $populationComplete): void {
+            DB::transaction(function () use ($run, $day, $game, $entityType, $isStopped, $temporaryTable, $cursor, $started, $entities, $freshEntities, $reused, $reusedIds, $cutoffs, $populationComplete): void {
                 $this->assertActive($isStopped);
                 if ((int) $day->league_entity_cursor === 0) {
                     DB::table('nhl_pregame_context_league_peers')->whereIn('league_average_id',
@@ -368,6 +368,8 @@ class NhlPregameLeagueResults
                 if ($reused !== null) {
                     DB::table($temporaryTable)->insertUsing(['entity_id', 'metric_key', 'window_key', 'strength', 'value'],
                         (clone $reused)->whereIn('peer.entity_id', $entities->pluck('entity_id')->all()));
+                    app(NhlPregameDependencies::class)->inheritPopulation($run, $cutoffs[intdiv($cursor, 2) - 1], $game, $entityType,
+                        array_values(array_intersect($reusedIds, $entities->pluck('entity_id')->all())));
                 }
                 $buffer = [];
                 foreach ($this->builder->leagueResultRows($run, $game, $entityType, $isStopped, $freshEntities) as $row) {

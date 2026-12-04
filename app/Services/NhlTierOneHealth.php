@@ -224,6 +224,11 @@ class NhlTierOneHealth
                 $this->cache()->forever($key.':checkpoint', $checkpoint);
             }
         });
+        foreach ($rows as $gameId => $row) {
+            if (collect($row['sources'] ?? [])->contains(fn ($source): bool => ($source['coverage'] ?? null) === 'complete' && ($source['quality'] ?? null) === 'pass')) {
+                app(NhlPregameDependencies::class)->published((int) $gameId);
+            }
+        }
     }
 
     /** Prefer the latest source observation when scans and repairs overlap. */
@@ -391,6 +396,7 @@ class NhlTierOneHealth
     /** Assess raw ingestion and shared references only; no SAT, unit or on-ice tables are read. */
     public function assessGame(object $game, ?string $ignoreRepairId = null, ?string $onlySource = null): array
     {
+        $checkStartedAt = now()->format('Y-m-d\TH:i:s.vP');
         $id = (int) $game->nhl_game_id;
         $importing = $this->sourceWriting($id, $ignoreRepairId);
         $plays = $onlySource === null || in_array($onlySource, ['pbp', 'players'], true)
@@ -575,8 +581,13 @@ class NhlTierOneHealth
             unset($result);
         }
 
+        foreach ($sources as &$source) {
+            $source['checked_at'] = $checkStartedAt;
+        }
+        unset($source);
+
         return ['game_id' => $id, 'date' => $game->game_date, 'away' => $game->away_team_abbrev ?? (string) $game->away_team_id,
-            'home' => $game->home_team_abbrev ?? (string) $game->home_team_id, 'checked_at' => now()->toIso8601String(),
+            'home' => $game->home_team_abbrev ?? (string) $game->home_team_id, 'checked_at' => $checkStartedAt,
             'importing' => $importing, 'sources' => $sources];
     }
 

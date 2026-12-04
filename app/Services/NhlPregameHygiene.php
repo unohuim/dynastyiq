@@ -7,7 +7,7 @@ namespace App\Services;
 /** Prepared metric/window/strength health over the existing canonical pregame rows. */
 class NhlPregameHygiene
 {
-    public const VERSION = 1;
+    public const VERSION = 2;
 
     private array $metricFamilies = [];
 
@@ -50,17 +50,24 @@ class NhlPregameHygiene
         object $game,
         object $parent,
         array $references,
+        array $dependency = [],
     ): void {
         $family = $this->metricFamilies[$metric] ?? ($window === 'pregame' ? 'schedule' : 'usage');
         $area = $window === 'pregame' ? 'travel' : $area;
-        $blocked = (float) ($data['individual_missing_games'] ?? 0) > 0;
-        $quality = isset($parent->hygiene_error) ? 'fail' : $this->quality($metric, $present, $value, $data, $blocked);
+        $historyBlocked = (float) ($data['individual_missing_games'] ?? 0) > 0;
+        $blocked = $historyBlocked || ($dependency['state'] ?? null) === 'blocked';
+        $quality = isset($parent->hygiene_error) ? 'fail' : $this->quality($metric, $present, $value, $data, $historyBlocked);
+        $calculationChecked = $quality === 'pass';
+        if ($quality === 'pass' && ($dependency['state'] ?? 'unknown') !== 'pass') {
+            $quality = 'unknown';
+        }
         $detail = ['game_id' => (int) $game->nhl_game_id, 'date' => (string) $game->game_date,
             'source_model_id' => (int) $parent->model_run_id, 'team_id' => (int) $parent->nhl_team_id,
             'player_id' => $parent->nhl_player_id ?? null, 'window' => $window, 'strength' => $strength, 'metric' => $metric,
+            'calculation_checked' => $calculationChecked, 'dependency' => $dependency,
             ...(! isset($parent->hygiene_error) ? [] : ['parent_error' => $parent->hygiene_error])];
         $this->record($state, $area, $family, $window, $strength, $present, $quality, $blocked, $detail);
-        if ($quality === 'fail' || ! $present) {
+        if ($quality === 'fail' || ! $present || ($dependency['state'] ?? null) === 'recalculate') {
             $this->candidate($state, $detail, $area, $blocked);
         }
         if ($window === 'pregame' || $value === null || ($data['games'] ?? 0) <= 0
@@ -70,10 +77,14 @@ class NhlPregameHygiene
         foreach (['league' => 'averages', 'rankings' => 'comparisons'] as $referenceArea => $referenceFamily) {
             $exists = $references[$referenceArea.'_present'] ?? false;
             $valid = $references[$referenceArea.'_valid'] ?? false;
+            $referenceProof = ($references['dependency_verified'] ?? false) && ($dependency['state'] ?? null) === 'pass';
+            $referenceDependency = $references['dependency'] ?? $dependency;
+            $referenceBlocked = $blocked || ($referenceDependency['state'] ?? null) === 'blocked';
             $this->record($state, $referenceArea, $referenceFamily, $window, $strength, $exists,
-                ! $exists || $blocked ? 'unknown' : ($valid ? 'pass' : 'fail'), $blocked, $detail);
-            if (! $exists || ! $valid) {
-                $this->candidate($state, $detail, $referenceArea, $blocked);
+                ! $exists || $referenceBlocked ? 'unknown' : (! $valid ? 'fail' : ($referenceProof ? 'pass' : 'unknown')), $referenceBlocked,
+                [...$detail, 'calculation_checked' => $valid, 'dependency' => $referenceDependency]);
+            if (! $exists || ! $valid || ($referenceDependency['state'] ?? null) === 'recalculate') {
+                $this->candidate($state, $detail, $referenceArea, $referenceBlocked);
             }
         }
     }
@@ -158,18 +169,20 @@ class NhlPregameHygiene
     ): void {
         $cell = &$state['areas'][$area]['families'][$family]['cells'][$window.'|'.$strength];
         $cell ??= ['window' => $window, 'strength' => $strength, 'total' => 0, 'present' => 0,
-            'pass' => 0, 'fail' => 0, 'unknown' => 0, 'blocked' => 0, 'samples' => []];
+            'pass' => 0, 'fail' => 0, 'unknown' => 0, 'blocked' => 0, 'calculation_checked' => 0, 'samples' => []];
         $cell['total']++;
         $cell['present'] += (int) $present;
         $cell[$quality === 'pass' ? 'pass' : ($quality === 'fail' ? 'fail' : 'unknown')]++;
         $cell['blocked'] += (int) $blocked;
+        $cell['calculation_checked'] = ($cell['calculation_checked'] ?? 0) + (int) ($detail['calculation_checked'] ?? false);
         if (! $present || $quality !== 'pass') {
             $cause = match (true) {
                 isset($detail['parent_error']) => $detail['parent_error'],
                 ! empty($detail['unsupported']) => 'Builder support required',
                 ! $present => 'Missing metric row',
-                $blocked => 'Historical source facts are incomplete',
                 $quality === 'fail' => 'Stored arithmetic or bounds failed',
+                ! empty($detail['dependency']['reason']) => $detail['dependency']['reason'],
+                $blocked => 'Historical source facts are incomplete',
                 default => 'Quality proof unavailable',
             };
             $cell['samples'][] = [...$detail, 'cause' => $cause];
@@ -248,13 +261,31 @@ class NhlPregameHygiene
         return ['version' => self::VERSION, ...$counts, 'areas' => $areas,
             'population_unknown_games' => count($state['population_unknown'] ?? []),
             'repairs' => array_values($state['repairs'] ?? []),
-            'quality_scope' => 'Stored-value bounds and supported rate arithmetic; unproved values remain unconfirmed.'];
+            'quality_scope' => 'Confirmed requires supported calculation checks and verified Tier 1/2 dependencies. Calculation checked alone is not confirmation.'];
+    }
+
+    /** Retain old completeness while withdrawing confirmations that did not check upstream evidence. */
+    public function unconfirmedLegacy(array $summary): array
+    {
+        foreach (['areas', 'families', 'cells'] as $children) {
+            if (isset($summary[$children])) {
+                $summary[$children] = array_map(fn ($row): array => $this->unconfirmedLegacy($row), $summary[$children]);
+            }
+        }
+        $summary['calculation_checked'] = (int) ($summary['pass'] ?? 0);
+        $summary['unknown'] = (int) ($summary['unknown'] ?? 0) + (int) ($summary['pass'] ?? 0);
+        $summary['pass'] = 0;
+        $summary['confirmed_pct'] = null;
+        $summary['dependency_upgrade_pending'] = true;
+        $summary['quality_scope'] = 'Dependency confirmation is being updated. Existing values and completeness are retained; refresh assessment prepares the new checks.';
+
+        return $summary;
     }
 
     /** All percentages use required checks, never an average of percentages. */
     private function counts(array $rows): array
     {
-        $result = array_fill_keys(['total', 'present', 'pass', 'fail', 'unknown', 'blocked'], 0);
+        $result = array_fill_keys(['total', 'present', 'pass', 'fail', 'unknown', 'blocked', 'calculation_checked'], 0);
         foreach ($rows as $row) {
             foreach ($result as $key => $value) {
                 $result[$key] += (int) ($row[$key] ?? 0);

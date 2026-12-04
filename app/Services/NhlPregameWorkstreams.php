@@ -175,11 +175,15 @@ class NhlPregameWorkstreams
             return;
         }
         $enabled = $goals->pluck('area')->all();
-        $generation = sha1(json_encode($allGoals->sortBy('area')->pluck('generation', 'area')->all(), JSON_THROW_ON_ERROR));
+        $generation = sha1(json_encode([$allGoals->sortBy('area')->pluck('generation', 'area')->all(),
+            app(NhlPregameDependencies::class)->generation()], JSON_THROW_ON_ERROR));
         $selected = [];
         $attempts = [];
         $hasCandidates = false;
-        foreach (collect($evidence['repairs'] ?? [])->sortByDesc(fn ($candidate): string => $candidate['date'].'|'.$candidate['game_id']) as $candidate) {
+        $dependencyRepairs = app(NhlPregameDependencies::class)->repairCandidates($model, $enabled);
+        foreach (collect([...$dependencyRepairs, ...($evidence['repairs'] ?? [])])
+            ->unique(fn ($candidate): string => $candidate['source_model_id'].'|'.$candidate['game_id'])
+            ->sortByDesc(fn ($candidate): string => $candidate['date'].'|'.$candidate['game_id']) as $candidate) {
             if ((int) $candidate['source_model_id'] !== (int) $model->id || array_intersect($enabled, array_keys($candidate['areas'])) === []) {
                 continue;
             }
@@ -198,7 +202,7 @@ class NhlPregameWorkstreams
         if ($selected === []) {
             $key = 'pregame-hygiene-dirty:'.$model->id.':'.$generation;
             $prior = $cache->get($key, []);
-            if (! $hasCandidates && $goals->contains(fn ($goal): bool => $goal->dirty_from !== null)
+            if (! app(NhlPregameDependencies::class)->available() && ! $hasCandidates && $goals->contains(fn ($goal): bool => $goal->dirty_from !== null)
                 && ($prior['attempts'] ?? 0) < 3 && ($prior['queued_at'] ?? '') <= now()->subMinutes(15)->toIso8601String()) {
                 $this->repair($model, hygiene: true);
                 $cache->put($key, ['attempts' => (int) ($prior['attempts'] ?? 0) + 1,
@@ -282,6 +286,13 @@ class NhlPregameWorkstreams
         }
         $pilot = app(NhlSatPregameWorkspace::class)->pilot();
         if ($pilot === null || ! in_array($season, $pilot->pregameContextSeasonIds(), true)) {
+            return;
+        }
+        if (data_get($pilot->run_config, 'pregame_hygiene.enabled') && app(NhlPregameDependencies::class)->available()) {
+            // Exact import notifications invalidate manifests; season-cache refreshes merely wake assessment.
+            app(NhlSatPregameWorkspace::class)->queueHealthRefresh($pilot);
+            CoordinateNhlPregameWorkstreamsJob::dispatch((int) $pilot->id);
+
             return;
         }
         $from ??= substr($season, 0, 4).'-09-01 00:00:00';

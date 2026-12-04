@@ -1,0 +1,35 @@
+name: Pregame Dependency Evidence
+type: Compact Historical Lineage And Upstream Priority Feedback
+location:
+  - app/Services/NhlPregameDependencies.php
+  - app/Services/NhlPregameContextBuilder.php
+  - database/migrations/2026_12_03_000002_create_nhl_pregame_dependency_manifests_table.php
+purpose: Connect verified pregame calculations to their exact prior source games and prioritize upstream work without copying statistics.
+when_to_use:
+  - Confirming Tier Three values against their required Tier One and Tier Two evidence.
+  - Directing a blocked historical window to the source or derived dataset which owns its repair.
+when_not_to_use:
+  - Changing metric formulas, statistical windows, prediction inputs or model ownership.
+  - Treating a repaired job, reconstructed lineage or a local bounds check as proof of a calculation.
+rules:
+  - Aggregate missing-history counts cannot identify repair dependencies. Group source-game identities once per snapshot or league population, with compact window membership; do not create an edge per metric or duplicate statistical values. Retain explicit Train definitions, entity/team identity, context version, owner, cutoff and calculation signature. The migration is additive and does not backfill during deployment.
+  - Capture lineage from the canonical history selectors when values are calculated. Bounded background assessment may reconstruct metadata for older snapshots without rewriting their values; matching calculation evidence remains pending. Independent team/travel writes preserve the untouched windows and their original calculation times. Unrelated imports must not reset active run checkpoints.
+  - Confirmed requires both the supported local calculation check and complete passing prepared evidence for every relevant source-game dependency. Select requirements by entity, metric and strength; unrelated arena or shot checks cannot block a metric which does not use them. Verify participant/schedule evidence for empty windows, retain legitimate zero exposure and withhold unavailable proof. Global tier percentages have different populations and are never mechanically capped against one another.
+  - A source mutation invalidates matching historical consumers after commit. Check-start timestamps fence a source change occurring during assessment; same-second ambiguity remains unconfirmed. A check newer than a mutation can verify repaired sources but cannot certify a calculation made before that mutation. The next canonical calculation supplies new evidence.
+  - League averages and rankings require lineage for their actual saved peer reference population, in addition to the target entity. Missing lineage for reused or legacy peers remains unknown, never inferred from target history, aggregate consistency, or successful job completion.
+  - Worker-side findings coalesce demands by source game and owning dataset in existing monitor pending queues, preserving in-flight change tokens. Bound new admissions per page, prioritize recent target windows and blocked-window counts, and reserve regular scope/cursor turns so routine checking continues. Reads never enqueue requests. Missing or paused monitors remain visibly paused and are never silently enabled.
+  - Tier One and Tier Two retain checking, repair admission, import exclusion, cooldown and verification ownership. Only verified publication wakes the pilot coordinator; failed or unchanged repairs remain blocked. Revisit exact waiting consumers in bounded pages and reuse supported pilot area tasks with existing Stop, Pause, allocation, cooldown and attempt fences. Supplemental production sources remain read-only from hygiene.
+  - Retain existing completeness and freshness headlines during the confirmation upgrade. Withdraw legacy confirmation claims until dependency-aware assessment replaces them. Expanded metric samples identify the owning tier, source game and waiting/repair state without new below-progress-bar rows or automatic layout movement.
+public_interface:
+  - NhlPregameDependencies.manifest
+  - NhlPregameDependencies.proof
+  - NhlPregameDependencies.referenceProof
+  - NhlPregameDependencies.flushRequests
+  - NhlPregameDependencies.changed
+  - NhlPregameDependencies.published
+  - NhlPregameDependencies.repairCandidates
+example_usage: |
+  An EV L5 window is blocked by an older game's on-ice facts.
+  Hygiene requests that exact Tier Two check while other windows continue.
+  After canonical repair and a passing check, only known affected pilot games
+  become eligible for recalculation. Local arithmetic alone stays unconfirmed.

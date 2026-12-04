@@ -55,6 +55,7 @@ function inspectAreaIssues(area) {
     }
 }
 const repairAllowed = sample => props.pilotId === sample.source_model_id && !sample.unsupported
+    && !['blocked', 'unknown'].includes(sample.dependency?.state)
     && sample.cause !== 'Historical source facts are incomplete' && sample.cause !== 'Quality proof unavailable';
 </script>
 
@@ -104,10 +105,11 @@ const repairAllowed = sample => props.pilotId === sample.source_model_id && !sam
                             <template v-if="familiesVisited[familyKey(area, family)]">
                             <p class="px-1.5 text-[8px] text-slate-500 sm:px-0">Header totals cover all windows and strengths. Up to 3 issue examples per cell.</p>
                             <div v-for="cell in cellsFor(area, family)" :key="`${cell.window}:${cell.strength}`" data-hygiene-cell class="border-t border-slate-800 px-1.5 py-1.5 sm:px-0">
-                                <div class="flex flex-wrap gap-x-2"><strong class="text-slate-200">{{ cell.window }} · {{ cell.strength }}</strong><span>{{ number(cell.present) }}/{{ number(cell.total) }} present</span><span class="text-lime-300">{{ pct(cell.pass, cell.total) }} confirmed</span><span class="text-red-300">{{ cell.fail }} errors</span><span class="text-amber-200">{{ cell.unknown }} unconfirmed · {{ cell.blocked }} source-blocked</span></div>
+                                <div class="flex flex-wrap gap-x-2"><strong class="text-slate-200">{{ cell.window }} · {{ cell.strength }}</strong><span>{{ number(cell.present) }}/{{ number(cell.total) }} present</span><span v-if="cell.calculation_checked != null" class="text-slate-400">{{ number(cell.calculation_checked) }} calculation checked</span><span class="text-lime-300">{{ pct(cell.pass, cell.total) }} confirmed</span><span class="text-red-300">{{ cell.fail }} errors</span><span class="text-amber-200">{{ cell.unknown }} unconfirmed · {{ cell.blocked }} source-blocked</span></div>
                                 <div v-for="(sample, index) in cell.samples ?? []" :key="index" class="mt-1 text-slate-400"><p>{{ sample.date }} · {{ sample.game_id }} · {{ sample.player_id ? `Player ${sample.player_id}` : `Team ${sample.team_id}` }} · {{ sample.metric }} · {{ sample.cause }}</p>
+                                    <p v-for="source in sample.dependency?.sources ?? []" :key="`${source.tier}:${source.dataset}:${source.game_id}`" data-hygiene-dependency class="text-amber-200">Tier {{ source.tier }} · {{ source.dataset }} · {{ source.game_id }} · {{ source.state === 'paused' ? 'Waiting — press Play on this source' : source.state === 'repairing' ? 'Repairing — verification follows' : source.state === 'queued' ? 'Priority check requested by Tier 3' : source.state === 'awaiting_verification' ? 'Repair finished — awaiting verification' : source.state }}</p>
                                     <button v-if="repairAllowed(sample)" type="button" :disabled="busy" class="mt-0.5 text-sky-300 disabled:opacity-40" @click="emit('repair', sample)">{{ confirmation === sample.game_id ? 'Confirm repair this game' : 'Repair this game' }}</button>
-                                    <p v-else class="text-amber-200">{{ sample.unsupported ? 'Builder support is required before this value can be created.' : sample.source_model_id !== pilotId ? 'Supplemental source: use its source maintenance.' : sample.cause === 'Quality proof unavailable' ? 'No supported quality proof is stored for this value.' : 'Repair the underlying Tier 1/2 source evidence first.' }}</p>
+                                    <p v-else class="text-amber-200">{{ sample.unsupported ? 'Builder support is required before this value can be created.' : sample.source_model_id !== pilotId ? 'Supplemental source: use its source maintenance.' : sample.dependency?.state === 'unknown' ? 'Dependency proof pending; existing values are retained.' : sample.cause === 'Quality proof unavailable' ? 'No supported quality proof is stored for this value.' : 'Repair the underlying Tier 1/2 source evidence first.' }}</p>
                                 </div>
                             </div>
                             <p v-if="!cellsFor(area, family).length" class="px-1.5 py-1 text-slate-500 sm:px-0">No matching cells.</p>

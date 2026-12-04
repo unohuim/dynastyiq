@@ -23,6 +23,69 @@ class NhlPregameContextBuilder
 
     public const EVALUATION_BUCKET_VERSION = 1;
 
+    private array $playerDependencyWindows = [];
+
+    private array $teamDependencyWindows = [];
+
+    private ?string $playerInputsStartedAt = null;
+
+    /** Reconstruct source identities only, sharing the calculation's canonical window selectors. */
+    public function dependencyWindows(object $parent, string $entity, array $training): array
+    {
+        $history = DB::table('nhl_games as games')->where('games.game_type', 2)
+            ->whereIn('games.game_state', ['OFF', 'FINAL'])->where('games.start_time_utc', '<', $parent->source_cutoff_at);
+        if ($entity === 'player') {
+            $history->join('nhl_game_summaries as summaries', 'summaries.nhl_game_id', '=', 'games.nhl_game_id')
+                ->where('summaries.nhl_player_id', $parent->nhl_player_id)->where('summaries.toi', '>', 0)
+                ->select(['games.*', 'summaries.nhl_team_id']);
+        } else {
+            $history->where(fn ($query) => $query->where('games.home_team_id', $parent->nhl_team_id)
+                ->orWhere('games.away_team_id', $parent->nhl_team_id))->select('games.*');
+        }
+        $history = $history->orderByDesc('games.start_time_utc')->orderByDesc('games.nhl_game_id')->get();
+        $season = (string) DB::table('nhl_games')->where('nhl_game_id', $parent->nhl_game_id)->value('season_id');
+        if ($entity === 'player') {
+            return $this->dependencyIds($this->playerHistoryWindows($history, (int) $parent->opponent_team_id,
+                $parent->venue, $season, $training));
+        }
+        foreach ($history as $row) {
+            $row->opponent_team_id = (int) $row->home_team_id === (int) $parent->nhl_team_id ? $row->away_team_id : $row->home_team_id;
+        }
+
+        return $this->teamDependencyIds($history, $season, $training, (int) $parent->opponent_team_id, $parent->source_cutoff_at);
+    }
+
+    /** Keep lineage separate from statistical JSON and normalized metric shape. */
+    private function dependencyIds(array $windows): array
+    {
+        $ids = [];
+        foreach ($windows as $key => $rows) {
+            $ids[$this->canonicalWindowKey($key)] = $rows->pluck('nhl_game_id')->map('intval')->unique()->values()->all();
+        }
+
+        return $ids;
+    }
+
+    /** Retain opponent and travel dependencies without requiring unrelated statistical sources. */
+    private function teamDependencyIds(Collection $history, string $season, array $training, int $opponent, string $cutoff): array
+    {
+        $windows = $this->teamHistoryWindows($history, $season, $training);
+        $opponentRows = $history->where('opponent_team_id', $opponent);
+        foreach ($this->teamHistoryWindows($opponentRows, $season, $training) as $key => $rows) {
+            if ($key !== 'season_to_date') {
+                $windows['opponent_'.$key] = $rows;
+            }
+        }
+        $ids = $this->dependencyIds($windows);
+        $opponentGame = DB::table('nhl_games')->where('game_type', 2)->whereIn('game_state', ['OFF', 'FINAL'])
+            ->where('start_time_utc', '<', $cutoff)->where(fn ($query) => $query->where('home_team_id', $opponent)->orWhere('away_team_id', $opponent))
+            ->orderByDesc('start_time_utc')->orderByDesc('nhl_game_id')->value('nhl_game_id');
+        $ids['pregame'] = array_values(array_unique([...$history->pluck('nhl_game_id')->map('intval')->all(),
+            ...($opponentGame === null ? [] : [(int) $opponentGame])]));
+
+        return $ids;
+    }
+
     /** Describe persisted metric dimensions from the builder's own empty-window formulas, without reading results. */
     public function storedMetricShape(bool $isPlayer, array $training): array
     {
@@ -129,6 +192,9 @@ class NhlPregameContextBuilder
      */
     public function leagueResultRows(NhlPregameContextRun $run, object $targetGame, string $entityType, ?Closure $isStopped = null, ?Collection $entities = null): \Generator
     {
+        $dependencyStartedAt = now()->toIso8601String();
+        $dependencyWindows = [];
+        $dependencyEntities = [];
         $cutoff = now()->parse($targetGame->start_time_utc);
         $training = array_map('strval', data_get($run->options, 'train_season_ids', []));
         $upcoming = [];
@@ -154,10 +220,17 @@ class NhlPregameContextBuilder
                     [$metrics, $opponent, $scheduleMetrics] = $this->teamResultEvidence($next['game'], $cutoff, $next['side'], $training, $isStopped);
                     $sources = $this->metricSources($metrics, ['opponent' => $opponent, 'schedule' => $scheduleMetrics], false);
                 } else {
-                    $sources = $this->metricSources($this->teamMetrics($this->teamHistory((int) $teamId, $cutoff), (string) $targetGame->season_id, $training), [], false);
+                    $history = $this->teamHistory((int) $teamId, $cutoff);
+                    $sources = $this->metricSources($this->teamMetrics($history, (string) $targetGame->season_id, $training), [], false);
+                    $this->teamDependencyWindows[$teamId] = $this->dependencyIds($this->teamHistoryWindows($history, (string) $targetGame->season_id, $training));
                 }
+                foreach ($this->teamDependencyWindows[$teamId] ?? [] as $window => $ids) {
+                    $dependencyWindows[$window] = array_values(array_unique([...($dependencyWindows[$window] ?? []), ...$ids]));
+                }
+                $dependencyEntities[] = $teamId;
                 yield from $this->leagueMetricRows((int) $teamId, $sources);
             }
+            app(NhlPregameDependencies::class)->population($run, $targetGame, 'team', $dependencyWindows, $dependencyEntities, $dependencyStartedAt);
 
             return;
         }
@@ -184,10 +257,16 @@ class NhlPregameContextBuilder
                 if ($next === null) {
                     $sources = array_filter($sources, fn (string $window): bool => ! str_starts_with($window, 'opponent_') && ! str_starts_with($window, 'venue_'), ARRAY_FILTER_USE_KEY);
                 }
+                foreach ($this->playerDependencyWindows[$id]['windows'] ?? [] as $window => $ids) {
+                    $dependencyWindows[$window] = array_values(array_unique([...($dependencyWindows[$window] ?? []), ...$ids]));
+                }
+                $dependencyEntities[] = $id;
+                unset($this->playerDependencyWindows[$id]);
                 yield from $this->leagueMetricRows($id, $sources);
             }
             unset($histories, $exposures, $attempts);
         }
+        app(NhlPregameDependencies::class)->population($run, $targetGame, 'player', $dependencyWindows, $dependencyEntities, $dependencyStartedAt);
     }
 
     /** Select a stable, bounded page of peers using only appearances before this cutoff. */
@@ -532,8 +611,9 @@ class NhlPregameContextBuilder
         }
 
         [$histories, $exposures, $attempts] = $this->loadPlayerResultInputs($playerIds->all(), now()->parse($games->max('start_time_utc')));
+        $dependencyStartedAt = $this->playerInputsStartedAt;
 
-        return $games->mapWithKeys(function (object $game, int|string $gameId) use ($participantsByGame, $histories, $exposures, $attempts): array {
+        return $games->mapWithKeys(function (object $game, int|string $gameId) use ($participantsByGame, $histories, $exposures, $attempts, $dependencyStartedAt): array {
             $participants = $participantsByGame->get($gameId, collect());
             $cutoff = now()->parse($game->start_time_utc);
             $players = [];
@@ -543,6 +623,7 @@ class NhlPregameContextBuilder
                     ->filter(fn (object $row): bool => now()->parse($row->start_time_utc)->lt($cutoff))->values();
                 $ids = $history->pluck('nhl_game_id')->all();
                 $players[$playerId] = [
+                    'dependency_started_at' => $dependencyStartedAt,
                     'history' => $history,
                     'exposure' => ($exposures->get($playerId, collect()))->only($ids),
                     'attempts' => ($attempts->get($playerId, collect()))->only($ids),
@@ -556,6 +637,7 @@ class NhlPregameContextBuilder
     /** Load only past result columns for one bounded player group. */
     private function loadPlayerResultInputs(array $playerIds, CarbonInterface $cutoff): array
     {
+        $this->playerInputsStartedAt = now()->toIso8601String();
         $histories = DB::table('nhl_game_summaries as summaries')
             ->join('nhl_games as games', 'games.nhl_game_id', '=', 'summaries.nhl_game_id')
             ->whereIn('summaries.nhl_player_id', $playerIds)
@@ -787,6 +869,12 @@ class NhlPregameContextBuilder
                 throw new RuntimeException('A saved player context could not be resolved.');
             }
             $this->storeNormalizedMetrics('nhl_player_game_pregame_context_metrics', 'player_context_id', (int) $context->id, $player['metrics'], [], $metricWriteBuffer);
+            $lineage = $this->playerDependencyWindows[(int) $context->nhl_player_id] ?? null;
+            if ($lineage !== null) {
+                app(NhlPregameDependencies::class)->store((object) $player['row'], 'player', $lineage['training'],
+                    $lineage['windows'], true, $lineage['started_at']);
+                unset($this->playerDependencyWindows[(int) $context->nhl_player_id]);
+            }
         }
     }
 
@@ -813,6 +901,7 @@ class NhlPregameContextBuilder
         ?array &$metricWriteBuffer,
         string $area = 'all',
     ): int {
+        $dependencyStartedAt = now()->toIso8601String();
         [$teamMetrics, $opponent, $schedule] = $this->teamResultEvidence($game, $cutoff, $side, $training, $isStopped, $area);
         $predictionEvidence = data_get($run->options, 'prediction_evidence.'.$game->nhl_game_id);
         if (is_array($predictionEvidence)) {
@@ -848,6 +937,13 @@ class NhlPregameContextBuilder
             'opponent' => $opponent,
             'schedule' => $schedule,
         ], $metricWriteBuffer, $area !== 'all');
+
+        $dependencyWindows = $this->teamDependencyWindows[$side['team_id']] ?? [];
+        app(NhlPregameDependencies::class)->store((object) ['model_run_id' => $run->model_run_id, 'run_id' => $run->id,
+                'nhl_game_id' => $game->nhl_game_id, 'game_date' => $game->game_date, 'source_cutoff_at' => (string) $cutoff,
+                'nhl_team_id' => $side['team_id'], 'opponent_team_id' => $side['opponent_id'], 'venue' => $side['venue']],
+            'team', $training, $dependencyWindows, true, $dependencyStartedAt, $area === 'all' ? null
+                : ($area === 'travel' ? ['pregame'] : array_values(array_diff(array_keys($dependencyWindows), ['pregame']))));
 
         return $contextId;
     }
@@ -897,6 +993,8 @@ class NhlPregameContextBuilder
     private function teamResultEvidence(object $game, CarbonInterface $cutoff, array $side, array $training, ?Closure $isStopped, string $area = 'all'): array
     {
         $history = $this->teamHistory($side['team_id'], $cutoff);
+        $this->teamDependencyWindows[$side['team_id']] = $this->teamDependencyIds($history, (string) $game->season_id,
+            $training, $side['opponent_id'], (string) $cutoff);
         $this->assertRunNotStopped($isStopped);
         $headToHead = $history->filter(fn (object $row): bool => (int) $row->opponent_team_id === $side['opponent_id']);
         if ($area === 'teams') {
@@ -983,8 +1081,15 @@ class NhlPregameContextBuilder
     /** @return array<string,array<string,int|float|null>> */
     private function teamMetrics(Collection $history, string $seasonId, array $training = []): array
     {
+        return collect($this->teamHistoryWindows($history, $seasonId, $training))
+            ->map(fn (Collection $rows): array => $this->teamWindowMetrics($rows))->all();
+    }
+
+    /** Use one window definition for rates and source lineage. */
+    private function teamHistoryWindows(Collection $history, string $seasonId, array $training): array
+    {
         $lastSeasonId = (string) ((int) $seasonId - 10001);
-        $windows = [
+        return [
             'last_game' => $history->take(1),
             'last_5' => $history->take(5),
             'last_10' => $history->take(10),
@@ -993,8 +1098,6 @@ class NhlPregameContextBuilder
             'season_to_date' => $history->where('season_id', $seasonId),
             'train' => $history->filter(fn (object $row): bool => in_array((string) $row->season_id, $training, true)),
         ];
-
-        return collect($windows)->map(fn (Collection $rows): array => $this->teamWindowMetrics($rows))->all();
     }
 
     /** @return array<string,int|float|null> */
@@ -1083,6 +1186,7 @@ class NhlPregameContextBuilder
     /** @return array<string,mixed> */
     private function playerMetrics(int $playerId, int $teamId, int $opponentId, string $venue, CarbonInterface $cutoff, string $seasonId, array $training = [], ?array $bucketFilter = null, ?array $preloaded = null): array
     {
+        $dependencyStartedAt = $preloaded['dependency_started_at'] ?? now()->toIso8601String();
         $history = $preloaded['history'] ?? DB::table('nhl_game_summaries as summaries')
             ->join('nhl_games as games', 'games.nhl_game_id', '=', 'summaries.nhl_game_id')
             ->where('summaries.nhl_player_id', $playerId)
@@ -1100,6 +1204,8 @@ class NhlPregameContextBuilder
         $attempts = $preloaded['attempts'] ?? $this->individualAttemptCounts($playerId, $gameIds, $bucketFilter);
 
         $windows = $this->playerHistoryWindows($history, $opponentId, $venue, $seasonId, $training);
+        $this->playerDependencyWindows[$playerId] = ['windows' => $this->dependencyIds($windows),
+            'training' => $training, 'started_at' => $dependencyStartedAt];
 
         return [
             'all' => $bucketFilter !== null

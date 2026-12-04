@@ -73,6 +73,7 @@ class NhlTierOneMonitoring
                     }
                     $row = NhlTierOneSourceMonitor::query()->where('source', $source)->where('is_enabled', true)
                         ->where(fn ($query) => $query->whereNull('next_check_at')->orWhere('next_check_at', '<=', now()))
+                        ->orderByRaw(app(NhlPregameDependencies::class)->scopeOrder('one:'.$source))
                         ->orderBy('next_check_at')
                         ->orderByRaw('CASE WHEN last_checked_at IS NULL THEN 0 ELSE 1 END')
                         ->orderBy('last_checked_at')->orderBy('id')->lockForUpdate()->first();
@@ -128,7 +129,7 @@ class NhlTierOneMonitoring
                 if ($monitor === null) {
                     return false;
                 }
-                $pending = array_slice($monitor->pending_games ?? [], 0, self::PAGE_SIZE, true);
+                $pending = app(NhlPregameDependencies::class)->nextPending('one:'.$id, $monitor->pending_games ?? [], self::PAGE_SIZE);
                 if ($pending === [] && (int) $monitor->scan_through_id === 0) {
                     $monitor->fill(['cursor' => 0, 'processed' => 0,
                         'scan_through_id' => (int) $this->games($monitor)->max('nhl_game_id'),
@@ -159,7 +160,7 @@ class NhlTierOneMonitoring
                     app(NhlTierOneHealth::class)->publishSources($row->season_id, (int) $row->game_type, $rows);
                     $remaining = $row->pending_games ?? [];
                     foreach ($pending as $gameId => $version) {
-                        if (($remaining[$gameId] ?? null) === $version) {
+                        if (app(NhlPregameDependencies::class)->samePendingVersion($remaining[$gameId] ?? null, $version)) {
                             unset($remaining[$gameId]);
                         }
                     }
@@ -181,6 +182,9 @@ class NhlTierOneMonitoring
                             || (int) ($source['pass'] ?? 0) < (int) $source['total']);
                     $continue = $row->is_enabled && ($remaining !== [] || $more);
                     $due = $row->is_enabled && ($continue || $needsWork);
+                    if (app(NhlPregameDependencies::class)->yieldScope('one:'.$row->id)) {
+                        $continue = false;
+                    }
                     $row->fill(['status' => ! $row->is_enabled ? 'paused' : ($due ? 'queued' : 'monitoring'),
                         'last_checked_at' => $games->isNotEmpty() ? now() : $row->last_checked_at,
                         'next_check_at' => $due ? now() : now()->addMinute(), 'last_error' => null, 'failure_count' => 0,
@@ -236,6 +240,7 @@ class NhlTierOneMonitoring
                 if ($game === null || ! in_array($game->game_state, ['OFF', 'FINAL'], true)) {
                     return;
                 }
+                app(NhlPregameDependencies::class)->changed($gameId);
                 DB::transaction(function () use ($game, $gameId): void {
                     $rows = NhlTierOneSourceMonitor::query()->where('season_id', $game->season_id)->where('game_type', $game->game_type)
                         ->where('is_enabled', true)->orderBy('id')->lockForUpdate()->get();
