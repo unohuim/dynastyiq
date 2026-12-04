@@ -12,14 +12,23 @@ class NhlTierTwoFactAudit
 {
     public const TYPES = ['shot_facts', 'game_summaries', 'on_ice', 'units'];
 
-    /** Resolve all currently unmatched shooters for one explicitly inspected legacy exposure finding. */
-    public function exposurePlayers(int $gameId): array
+    /**
+     * Resolve current unmatched attempts without replacing an explicitly selected relationship.
+     *
+     * @param int|null $eventId NHL provider event number, not a database primary key.
+     * @param int|null $playId Internal play_by_plays primary key retained by legacy diagnostics.
+     */
+    public function exposurePlayers(int $gameId, ?int $playerId = null, ?int $eventId = null, ?int $playId = null, ?string $strength = null): array
     {
         $rows = DB::table('nhl_shot_attempts_facts as fact')
             ->join('play_by_plays as play', 'play.id', '=', 'fact.play_by_play_id')
             ->leftJoin('players as player', 'player.nhl_id', '=', 'fact.shooter_player_id')
             ->where('fact.nhl_game_id', $gameId)->where('play.nhl_game_id', $gameId)->whereNull('play.withdrawn_at')
             ->where('fact.is_shot_attempt', true)
+            ->when($playerId !== null, fn ($query) => $query->where('fact.shooter_player_id', $playerId))
+            ->when($eventId !== null, fn ($query) => $query->where('play.nhl_event_id', (string) $eventId))
+            ->when($playId !== null, fn ($query) => $query->where('play.id', $playId))
+            ->when($strength !== null, fn ($query) => $query->whereRaw("CASE WHEN UPPER(fact.strength) IN ('EV', 'PP', 'PK') THEN UPPER(fact.strength) ELSE UPPER(fact.strength_bucket) END = ?", [$strength]))
             ->where(fn ($query) => $query->whereNull('fact.period_type')->orWhere('fact.period_type', '<>', 'SO'))
             ->whereExists(fn ($query) => $query->selectRaw('1')->from('nhl_game_summaries as summary')
                 ->whereColumn('summary.nhl_game_id', 'fact.nhl_game_id')
@@ -29,20 +38,32 @@ class NhlTierTwoFactAudit
                 ->whereColumn('strength.nhl_player_id', 'fact.shooter_player_id')->where('strength.toi', '>', 0)
                 ->whereRaw("strength.strength = CASE WHEN UPPER(fact.strength) IN ('EV', 'PP', 'PK') THEN UPPER(fact.strength) ELSE UPPER(fact.strength_bucket) END"))
             ->orderBy('fact.shooter_player_id')
-            ->get(['fact.shooter_player_id as nhl_player_id', 'player.first_name', 'player.last_name', 'play.metadata', 'play.desc_key']);
+            ->get(['fact.id as fact_id', 'fact.shooter_player_id as nhl_player_id', 'fact.strength', 'fact.strength_bucket',
+                'player.first_name', 'player.last_name', 'play.id as play_by_play_id', 'play.nhl_event_id', 'play.period',
+                'play.seconds_in_game', 'play.time_in_period', 'play.time_remaining', 'play.metadata', 'play.desc_key']);
         $normalizer = app(NhlPbpEventNormalizer::class);
+        $game = DB::table('nhl_games')->where('nhl_game_id', $gameId)->first();
+        if (! $game) {
+            return [];
+        }
 
-        return $rows->reject(fn ($row) => $normalizer->isPenaltyShotAttempt($row))->unique('nhl_player_id')
-            ->map(fn ($row) => ['nhl_player_id' => (int) $row->nhl_player_id,
-                'name' => trim(($row->first_name ?? '').' '.($row->last_name ?? '')) ?: null])->values()->all();
+        return $rows->reject(fn ($row) => $normalizer->isPenaltyShotAttempt($row))->groupBy('nhl_player_id')
+            ->map(fn ($attempts, $id) => ['nhl_player_id' => (int) $id,
+                'name' => trim(($attempts->first()->first_name ?? '').' '.($attempts->first()->last_name ?? '')) ?: null,
+                'attempts' => $attempts->map(fn ($row) => ['fact_id' => (int) $row->fact_id,
+                    'event_id' => $row->nhl_event_id === null ? null : (int) $row->nhl_event_id,
+                    'play_by_play_id' => (int) $row->play_by_play_id,
+                    'strength' => in_array(strtoupper((string) $row->strength), ['EV', 'PP', 'PK'], true)
+                        ? strtoupper($row->strength) : strtoupper((string) $row->strength_bucket),
+                    'clock' => $this->evidenceClock($row->period, $row->seconds_in_game, $row->time_in_period, $row->time_remaining, $game)])->values()->all()])->values()->all();
     }
 
     /** Read one event's current stored evidence; never rerun an audit or mutate its publication. */
-    public function eventEvidence(int $gameId, int $eventId): array
+    public function eventEvidence(int $gameId, int $eventId, ?int $playerId = null): array
     {
         $ownTransaction = DB::transactionLevel() === 0;
 
-        return DB::transaction(function () use ($gameId, $eventId, $ownTransaction): array {
+        return DB::transaction(function () use ($gameId, $eventId, $playerId, $ownTransaction): array {
             if ($ownTransaction && DB::connection()->getDriverName() === 'pgsql') {
                 DB::statement('SET TRANSACTION ISOLATION LEVEL REPEATABLE READ');
             }
@@ -62,6 +83,28 @@ class NhlTierTwoFactAudit
                 ->whereIn('up.unit_id', $linked->pluck('unit_id')->unique())
                 ->orderBy('p.nhl_id')
                 ->get(['up.unit_id', 'p.nhl_id', 'p.first_name', 'p.last_name'])->groupBy('unit_id');
+            $playerEvidence = null;
+            if ($playerId !== null) {
+                $fact = DB::table('nhl_shot_attempts_facts')->where('nhl_game_id', $gameId)
+                    ->where('play_by_play_id', $event->id)->where('shooter_player_id', $playerId)->first();
+                abort_unless($fact, 422, 'This player has no stored attempt for the selected event.');
+                $player = DB::table('players')->where('nhl_id', $playerId)->first(['first_name', 'last_name']);
+                $exposure = DB::table('nhl_player_game_strength_summaries')->where('nhl_game_id', $gameId)
+                    ->where('nhl_player_id', $playerId)->orderBy('strength')->get(['strength', 'toi']);
+                $attemptStrength = in_array(strtoupper((string) $fact->strength), ['EV', 'PP', 'PK'], true)
+                    ? strtoupper($fact->strength) : strtoupper((string) $fact->strength_bucket);
+                $playerEvidence = ['nhl_player_id' => $playerId, 'name' => $player ? trim($player->first_name.' '.$player->last_name) : null,
+                    'attempt_strength' => $attemptStrength, 'event_strength' => $event->strength,
+                    'matching_exposure_seconds' => (int) $exposure->where('strength', $attemptStrength)->sum('toi'),
+                    'exposure' => $exposure->map(fn ($row) => ['strength' => $row->strength, 'seconds' => (int) $row->toi])->all(),
+                    'shifts' => DB::table('nhl_shifts')->where('nhl_game_id', $gameId)->where('nhl_player_id', $playerId)
+                        ->where('period', $event->period)->where('shift_start_seconds', '<=', $event->seconds_in_game)
+                        ->where('shift_end_seconds', '>=', $event->seconds_in_game)->orderBy('shift_start_seconds')->get()
+                        ->map(fn ($shift) => ['start' => $this->evidenceClock($shift->period, $shift->shift_start_seconds, $shift->start_time, null, $game),
+                            'end' => $this->evidenceClock($shift->period, $shift->shift_end_seconds, $shift->end_time, null, $game)])->all()];
+                $linked = $linked->filter(fn ($unit) => ($members[$unit->unit_id] ?? collect())->contains('nhl_id', $playerId));
+                $links = $links->only($linked->keys()->all());
+            }
             $second = $event->seconds_in_game === null ? null : (int) $event->seconds_in_game;
             // Full-period goalie shifts must not widen event context to an entire period.
             $skaters = $linked->reject(fn ($unit) => $unit->unit_type === 'G');
@@ -119,18 +162,22 @@ class NhlTierTwoFactAudit
             $raw = DB::table('nhl_shifts')->where('nhl_game_id', $gameId)
                 ->whereIn('nhl_player_id', $members->flatten(1)->pluck('nhl_id')->unique())
                 ->orderBy('shift_start_seconds')->get();
-            $unitEvidence = $links->map(function ($rows, $id) use ($units, $members, $raw, $event, $second, $game): array {
+            $normalizer = app(NhlPbpEventNormalizer::class);
+            $unitEvidence = $links->map(function ($rows, $id) use ($units, $members, $raw, $event, $second, $game, $normalizer): array {
                 $unit = $units[$id] ?? null;
                 if (! $unit) {
                     return ['unit_shift_id' => (int) $id, 'available' => false, 'link_count' => $rows->count()];
                 }
-                $comparisonSecond = $second === (int) $unit->end_game_seconds ? max(0, $second - 1) : $second;
+                $comparisonSecond = $second === null ? null : $normalizer->exposureSecond($event, $unit, $units,
+                    (int) $game->home_team_id, (int) $game->away_team_id);
                 $strength = $comparisonSecond === null ? null : $this->strength($unit, $comparisonSecond, $units);
                 $sameTeam = $event->event_owner_team_id !== null && $unit->team_id !== null
                     ? (int) $event->event_owner_team_id === (int) $unit->team_id : null;
                 $expected = $sameTeam === null ? null : ($sameTeam ? $event->strength
                     : (['EV' => 'EV', 'PP' => 'PK', 'PK' => 'PP'][$event->strength] ?? null));
                 $inside = $second === null ? null : $second >= (int) $unit->start_game_seconds && $second <= (int) $unit->end_game_seconds;
+                $consensus = $unit->unit_type === 'G' && $comparisonSecond !== null
+                    ? $normalizer->teamStrengthAt($units, (int) $unit->team_id, $comparisonSecond) : $strength;
 
                 return ['unit_shift_id' => (int) $id, 'unit_id' => (int) $unit->unit_id, 'available' => true,
                     'team' => $unit->team_abbrev, 'unit_type' => $unit->unit_type, 'link_count' => $rows->count(),
@@ -147,7 +194,7 @@ class NhlTierTwoFactAudit
                                 'start' => $this->evidenceClock($other->period, $other->start_game_seconds, $other->start_time, null, $game),
                                 'end' => $this->evidenceClock($other->period, $other->end_game_seconds, $other->end_time, null, $game)])->values()->all() : [],
                     'event_strength_for_team' => $expected, 'unit_strength' => $strength,
-                    'strength_agrees' => $strength !== null && in_array($expected, ['EV', 'PP', 'PK'], true) ? $strength === $expected : null,
+                    'strength_agrees' => $consensus !== null && $strength !== null && in_array($expected, ['EV', 'PP', 'PK'], true) ? $strength === $expected : null,
                     'members' => ($members[$unit->unit_id] ?? collect())->map(function ($player) use ($raw, $unit, $game): array {
                         return ['nhl_player_id' => (int) $player->nhl_id, 'name' => trim($player->first_name.' '.$player->last_name),
                             'shifts' => $raw->filter(fn ($shift) => (int) $shift->nhl_player_id === (int) $player->nhl_id
@@ -159,7 +206,7 @@ class NhlTierTwoFactAudit
             })->values()->all();
 
             return ['game' => ['game_id' => $gameId, 'date' => $game->game_date, 'away' => $game->away_team_abbrev, 'home' => $game->home_team_abbrev],
-                'read_at' => now()->toIso8601String(), 'event' => $describe($event), 'units' => $unitEvidence,
+                'read_at' => now()->toIso8601String(), 'event' => $describe($event), 'units' => $unitEvidence, 'player' => $playerEvidence,
                 'timeline' => $nearby->unique('id')->map(fn ($play) => [...$describe($play),
                     'nominal_penalty_end_seconds' => $play->type_desc_key === 'penalty' && $play->seconds_in_game !== null && $play->duration !== null
                         ? (int) $play->seconds_in_game + (int) $play->duration * 60 : null,
@@ -226,7 +273,7 @@ class NhlTierTwoFactAudit
         [$records, $complete] = match ($type) {
             'shot_facts' => $this->shots($gameId, $plays, $issues),
             'game_summaries' => $this->summaries($gameId, $plays, $issues, $unknown),
-            'units', 'on_ice' => $this->onIce($gameId, $type, $plays, $issues, $unknown),
+            'units', 'on_ice' => $this->onIce($gameId, $type, $plays, $issues, $unknown, $game),
         };
         if ($blocked !== [] && $records === 0) {
             $complete = false;
@@ -344,7 +391,7 @@ class NhlTierTwoFactAudit
     }
 
     /** Reconstruct distinct event populations and exposure, checking the graph against raw shifts. */
-    private function onIce(int $gameId, string $type, Collection $plays, array &$issues, array &$unknown): array
+    private function onIce(int $gameId, string $type, Collection $plays, array &$issues, array &$unknown, object $game): array
     {
         $shifts = DB::table('nhl_shifts')->where('nhl_game_id', $gameId)->get();
         $units = DB::table('nhl_unit_shifts as us')->join('nhl_units as u', 'u.id', '=', 'us.unit_id')
@@ -430,7 +477,15 @@ class NhlTierTwoFactAudit
                 $issues[] = 'Event '.$event->nhl_event_id.' is outside unit shift '.$unit->id.'.';
                 continue;
             }
-            $strength = $this->strength($unit, $second === (int) $unit->end_game_seconds ? max(0, $second - 1) : $second, $units);
+            $comparisonSecond = $normalizer->exposureSecond($event, $unit, $units,
+                (int) $game->home_team_id, (int) $game->away_team_id);
+            $strength = $this->strength($unit, $comparisonSecond, $units);
+            if ($unit->unit_type === 'G' && $normalizer->teamStrengthAt($units, (int) $unit->team_id, $comparisonSecond) === null) {
+                $unknown[] = 'Event '.$event->nhl_event_id.' has no unique same-team skater strength for goalie exposure.';
+            }
+            $countGoalie = $comparisonSecond >= $unit->start_game_seconds
+                && ($comparisonSecond < $unit->end_game_seconds
+                    || ($comparisonSecond === (int) $unit->end_game_seconds && $second === $lastSecond));
             $for = (int) $event->event_owner_team_id === (int) $unit->team_id;
             if ($normalizer->isShotAttempt($event) && in_array($event->strength, ['EV', 'PP', 'PK'], true)) {
                 $expectedStrength = $for ? $event->strength : (['EV' => 'EV', 'PP' => 'PK', 'PK' => 'PP'][$event->strength]);
@@ -440,7 +495,7 @@ class NhlTierTwoFactAudit
             }
             foreach ($members[$unit->unit_id] ?? [] as $player) {
                 $participants[$event->id][(int) $player->nhl_id] = true;
-                if ($unit->unit_type === 'G' && $second === (int) $unit->end_game_seconds && $second !== $lastSecond) {
+                if ($unit->unit_type === 'G' && ! $countGoalie) {
                     continue;
                 }
                 $key = $player->nhl_id.':'.$strength;
@@ -450,7 +505,7 @@ class NhlTierTwoFactAudit
                 }
                 $counts[$unique] = $this->eventCounts($event, $for, (int) $player->nhl_id, $normalizer);
             }
-            if ($unit->unit_type !== 'G' || $second !== (int) $unit->end_game_seconds || $second === $lastSecond) {
+            if ($unit->unit_type !== 'G' || $countGoalie) {
                 $unitKey = $unit->unit_id.':'.$strength.':'.$event->id;
                 if (isset($unitCounts[$unitKey])) {
                     $issues[] = 'Event '.$event->nhl_event_id.' is linked repeatedly to the same unit and strength.';

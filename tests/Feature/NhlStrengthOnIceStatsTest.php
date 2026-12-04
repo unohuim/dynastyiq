@@ -2274,6 +2274,60 @@ it('preserves a one second goalie interval', function (): void {
     $this->assertDatabaseHas('nhl_player_game_strength_summaries', ['nhl_player_id' => 301, 'strength' => 'EV', 'toi' => 1]);
 });
 
+it('keeps a penalty ending goal and the next same clock faceoff in their separate goalie strengths', function (): void {
+    ($this->insertGame)();
+    ($this->makePlayer)(301, 'Boundary Goalie')->update(['is_goalie' => true, 'pos_type' => 'G', 'position' => 'G']);
+    ($this->makePlayer)(302, 'Boundary Skater');
+    $g = app(ResolveNhlUnit::class)->resolve('G', [301], 'TOR');
+    $pk = app(ResolveNhlUnit::class)->resolve('PK', [302], 'TOR');
+    $ev = app(ResolveNhlUnit::class)->resolve('F', [302], 'TOR');
+    $goalieShift = ($this->insertUnitShift)($g->id, 'G', 0, 180);
+    ($this->insertUnitShift)($ev->id, 'F', 0, 30);
+    $pkShift = ($this->insertUnitShift)($pk->id, 'PK', 30, 90);
+    ($this->insertUnitShift)($ev->id, 'F', 90, 180);
+    $goal = ($this->insertEvent)('goal', 90, ['event_owner_team_id' => 2, 'strength' => 'PP', 'shot_type' => 'wrist', 'situation_code' => '1541']);
+    $faceoff = ($this->insertEvent)('faceoff', 90, ['strength' => 'EV', 'fo_winning_player_id' => 302, 'situation_code' => '1551']);
+    DB::table('event_unit_shifts')->insert([['event_id' => $goal, 'unit_shift_id' => $goalieShift],
+        ['event_id' => $goal, 'unit_shift_id' => $pkShift], ['event_id' => $faceoff, 'unit_shift_id' => $goalieShift]]);
+    (new SumNhlGameStrengthUnits(2026020001))->sum();
+    $this->assertDatabaseHas('nhl_player_game_strength_summaries', ['nhl_player_id' => 301, 'strength' => 'PK', 'ga' => 1, 'toi' => 60]);
+    $this->assertDatabaseHas('nhl_player_game_strength_summaries', ['nhl_player_id' => 301, 'strength' => 'EV', 'ga' => 0, 'fow' => 1, 'toi' => 120]);
+    $this->assertDatabaseHas('nhl_player_game_strength_summaries', ['nhl_player_id' => 302, 'strength' => 'PK', 'ga' => 1]);
+});
+
+it('counts a goalie goal once at an internal same strength fragment boundary', function (): void {
+    ($this->insertGame)();
+    ($this->makePlayer)(301, 'Boundary Goalie')->update(['is_goalie' => true, 'pos_type' => 'G', 'position' => 'G']);
+    ($this->makePlayer)(302);
+    $g = app(ResolveNhlUnit::class)->resolve('G', [301], 'TOR');
+    $pk = app(ResolveNhlUnit::class)->resolve('PK', [302], 'TOR');
+    $goalieShift = ($this->insertUnitShift)($g->id, 'G', 0, 180);
+    ($this->insertUnitShift)($pk->id, 'PK', 30, 60);
+    ($this->insertUnitShift)($pk->id, 'PK', 60, 90);
+    $goal = ($this->insertEvent)('goal', 60, ['event_owner_team_id' => 2, 'strength' => 'PP', 'shot_type' => 'wrist']);
+    DB::table('event_unit_shifts')->insert(['event_id' => $goal, 'unit_shift_id' => $goalieShift]);
+    (new SumNhlGameStrengthUnits(2026020001))->sum();
+    $this->assertDatabaseHas('nhl_player_game_strength_summaries', ['nhl_player_id' => 301, 'strength' => 'PK', 'ga' => 1]);
+    expect((int) DB::table('nhl_player_game_strength_summaries')->where('nhl_player_id', 301)->sum('ga'))->toBe(1);
+});
+
+it('records a boundary penalty before its subsequent penalty kill exposure', function (): void {
+    ($this->insertGame)();
+    ($this->makePlayer)(301, 'Boundary Goalie')->update(['is_goalie' => true, 'pos_type' => 'G', 'position' => 'G']);
+    ($this->makePlayer)(302);
+    $g = app(ResolveNhlUnit::class)->resolve('G', [301], 'TOR');
+    $pk = app(ResolveNhlUnit::class)->resolve('PK', [302], 'TOR');
+    $ev = app(ResolveNhlUnit::class)->resolve('F', [302], 'TOR');
+    $shift = ($this->insertUnitShift)($g->id, 'G', 0, 180);
+    ($this->insertUnitShift)($ev->id, 'F', 0, 30);
+    ($this->insertUnitShift)($pk->id, 'PK', 30, 90);
+    $penalty = ($this->insertEvent)('penalty', 30, ['strength' => 'EV', 'duration' => 2, 'situation_code' => '1551']);
+    DB::table('event_unit_shifts')->insert(['event_id' => $penalty, 'unit_shift_id' => $shift]);
+    (new SumNhlGameStrengthUnits(2026020001))->sum();
+    $this->assertDatabaseHas('nhl_player_game_strength_summaries', ['nhl_player_id' => 301, 'strength' => 'EV', 'pim_f' => 2]);
+    $this->assertDatabaseHas('nhl_player_game_strength_summaries', ['nhl_player_id' => 301, 'strength' => 'PK', 'pim_f' => 0]);
+});
+
 it('removes superseded strength keys only for the recalculated game', function (): void {
     ($this->insertGame)();
     ($this->makePlayer)(301);

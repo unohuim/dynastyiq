@@ -20,6 +20,13 @@ Inspection leads with named disagreements and a conditional boundary explanation
 raw evidence and full nearby plays are collapsed. Skater/event timing bounds the
 timeline. Explicit legacy exposure inspection can resolve same-game affected
 players without changing cached findings or checker calculations.
+Player-exposure findings now retain player/event/strength identity through Tier 2
+inspection, defaulting to the exact unmatched attempts with a separate All game
+issues action. `NhlPbpEventNormalizer` owns shared goalie boundary decisions used
+by strength-summary persistence, Tier 2 audits and read-only inspection. Goal/penalty
+and subsequent faceoff events can use different team states at one clock while
+continuous goalie shifts and total exposure time remain intact. Authority remains
+`imports/NhlGameDataImportServices.yaml` and `imports/NhlTierTwoFactHealth.yaml`.
 
 Tier 2 Summarized Facts is a separate global health/maintenance layer for shot
 facts, individual game summaries, strength/on-ice summaries and unit/event graphs.

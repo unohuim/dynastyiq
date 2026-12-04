@@ -4,16 +4,25 @@
 
 - `app/Http/Controllers/Admin/NhlTierTwoFactHealthController.php`
 - `app/Services/NhlTierTwoFactAudit.php`
+- `app/Services/NhlPbpEventNormalizer.php`
+- `app/Services/SumNhlGameStrengthUnits.php`
+- `app/Services/NhlPregameSourceRepairs.php`
 - `routes/web.php`
 - `resources/js/components/TierThreePregameHygiene.vue`
+- `resources/js/admin/pregame-findings.js`
 - `resources/js/components/TierTwoFactFindings.vue`
 - `resources/js/pages/Admin/SatModels/Index.vue`
 - `tests/Feature/NhlTierTwoFactHealthTest.php`
+- `tests/Feature/NhlStrengthOnIceStatsTest.php`
+- `tests/Unit/NhlEventExposureClockTest.php`
+- `resources/js/admin/pregame-findings.test.js`
 - `resources/js/components/TierTwoFactFindings.test.js`
 - `resources/js/pages/Admin/SatModels/Index.test.js`
 - `docs/UI_DESIGN.md`
 - `docs/ENUMS.md`
 - `docs/architecture/imports/NhlTierTwoFactHealth.yaml`
+- `docs/architecture/imports/NhlGameDataImportServices.yaml`
+- `docs/architecture/stats/NhlPregameHygiene.yaml`
 - `docs/ARCHITECTURE_INVENTORY.md`
 - `docs/testing/pregame-finding-navigation-coverage.md`
 - `docs/testing/pregame-event-evidence-coverage.md`
@@ -43,6 +52,19 @@ These statuses describe authored coverage, not successful test execution.
 | Filter compact context without losing raw plays | `omits routine plays with unchanged manpower from compact context`; `includes recorded manpower changes in compact context` | COVERED |
 | Keep drawer/event/back context coherent | `names legacy exposure findings and mirrors the selected event diagnosis in the drawer heading`; `supplies the named event diagnosis to the enclosing drawer` | COVERED |
 
+### Exact player findings and shared goalie boundary decisions
+
+| Behavior | Authored regression | Status |
+| --- | --- | --- |
+| Preserve scoped player/event/strength identity | `preserves selected player internal event NHL event and strength through blocker navigation`; individual diagnostic-example and legacy-ID helper cases | COVERED |
+| Default to the actual player's unmatched attempts | `shows only the attempts related to the selected player exposure finding by default`; `requires an explicit all game issues action before showing unrelated events` | COVERED |
+| Validate exact attempt relationships through HTTP | `returns the actual NHL event identity and strength behind an exposure finding`; explicit player/strength/internal-event scope cases; `records both event identities in newly prepared source diagnostics` | COVERED |
+| Personal evidence without unit links | `retains the selected players raw evidence when their unit link is missing`; `restricts player event evidence to that players units and exposure` | COVERED |
+| Shared temporal interpretation without changing event times | 24 deterministic cases in `NhlEventExposureClockTest.php`, plus inspector and persisted-summary cases | COVERED |
+| Goal before penalty end versus subsequent same-clock faceoff | `keeps a penalty ending goal and the next same clock faceoff in their separate goalie strengths` | COVERED |
+| No duplicate event counts or lost TOI | `counts a goalie goal once at an internal same strength fragment boundary`; existing continuous goalie EV/PP/PK exposure test; penalty-boundary persistence case | COVERED |
+| No majority vote or silent source contradiction | Pure-helper contradictory-skater and recorded-manpower cases; audit confirmation remains unavailable without unique skater strength | COVERED |
+
 ## Requirements checklist
 
 1. Clicked finding is the primary heading: SATISFIED — existing cross-tier flow test now asserts the heading before and after following a Tier One prerequisite.
@@ -55,6 +77,8 @@ These statuses describe authored coverage, not successful test execution.
 8. Missing or stale evidence is explicit: SATISFIED — unknown player/manpower/time, absent links/shifts, withdrawn event, current read timestamp and guarded late responses.
 9. Compact view leads with affected names and expected/classified strength: SATISFIED — named-unit diagnosis, conditional boundary explanation and parent drawer-header coverage.
 10. Raw evidence and ordinary plays are optional: SATISFIED — two collapsed accessible disclosures retain all current detail; context does not span full-period goalie shifts.
+11. Selected player blockers stay isolated until Show all game issues: SATISFIED — exact-attempt HTTP/UI tests and explicit all-issues toggle.
+12. Goalie summary building, checking and inspection share boundary semantics: SATISFIED — PHP helper, SQL-backed persisted-strength cases and inspector regression; no provider times or exposure durations change.
 
 ## Endpoint × verb authorization and scope
 
@@ -62,6 +86,11 @@ These statuses describe authored coverage, not successful test execution.
 | --- | --- | --- | --- | --- |
 | `GET /admin/nhl-game-imports/facts/event` | `blocks guest event evidence reads` | `blocks ordinary members from event evidence` | `reads exact event unit and raw shift evidence after a checker action without dispatching repairs` | `rejects event evidence outside the shared game inventory`; `rejects event evidence from a season outside the shared inventory`; `does not fetch a matching event id from a different game` |
 | Focused facts GET with optional player identity | Existing `does not allow guests to read focused fact findings` | Existing `does not allow ordinary members to read focused fact findings` | `supplies canonical player identity and matchup above focused findings` | Existing `rejects same season focused fact games outside the shared inventory` |
+
+Optional player/event/strength filters remain under those same route boundaries.
+`rejects a player event pairing with no matching stored attempt` covers a false
+player/event association; `resolves a legacy internal play id without treating it
+as an NHL event number` intersects both identities without substituting an event.
 
 NHL facts are global, not organization-owned. Existing super-admin, authentication
 and lifecycle middleware are retained. No write endpoint or partner API changes.
@@ -80,14 +109,18 @@ and lifecycle middleware are retained. No write endpoint or partner API changes.
 - Mocked networking, fixed fixture times and no added global application state: COVERED.
 - Both detail disclosures have explicit expanded/controlled state, reduced-motion transitions and reset on a new event: COVERED.
 - Boundary inference requires matching same-team timing evidence; unavailable comparison is distinct from agreement: COVERED.
+- Exact-player view, explicit all-issues opt-in, scoped retry/back/focus and structured diagnostic identity propagation: COVERED.
 
 ## Per-file test count report
 
 | Changed test file | `it(...)` declarations |
 | --- | ---: |
-| `tests/Feature/NhlTierTwoFactHealthTest.php` | 102 |
-| `resources/js/components/TierTwoFactFindings.test.js` | 71 |
-| `resources/js/pages/Admin/SatModels/Index.test.js` | 193 |
+| `tests/Feature/NhlTierTwoFactHealthTest.php` | 111 |
+| `tests/Feature/NhlStrengthOnIceStatsTest.php` | 87 |
+| `tests/Unit/NhlEventExposureClockTest.php` | 24 |
+| `resources/js/admin/pregame-findings.test.js` | 28 |
+| `resources/js/components/TierTwoFactFindings.test.js` | 78 |
+| `resources/js/pages/Admin/SatModels/Index.test.js` | 194 |
 
 No tests, CI, builds, migrations, queues, imports or production operations were
 run. Whitespace was checked with `git diff --check`. No migration is required.
@@ -95,6 +128,6 @@ run. Whitespace was checked with `git diff --check`. No migration is required.
 Human-run checks:
 
 ```bash
-php artisan test tests/Feature/NhlTierTwoFactHealthTest.php
-npx vitest run resources/js/components/TierTwoFactFindings.test.js resources/js/pages/Admin/SatModels/Index.test.js resources/js/components/TierThreePregameHygiene.test.js
+php artisan test tests/Unit/NhlEventExposureClockTest.php tests/Feature/NhlStrengthOnIceStatsTest.php tests/Feature/NhlTierTwoFactHealthTest.php
+npx vitest run resources/js/admin/pregame-findings.test.js resources/js/components/TierTwoFactFindings.test.js resources/js/pages/Admin/SatModels/Index.test.js resources/js/components/TierThreePregameHygiene.test.js
 ```

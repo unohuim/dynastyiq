@@ -24,8 +24,13 @@ export function findingTargets(finding) {
 
 export function blockerFindings(area) {
     const findings = (area.goal?.blockers ?? []).flatMap(task => (task.diagnoses?.length ? task.diagnoses : [task])
-        .map(value => ({ ...task, ...value, game_id: Number(task.nhl_game_id), date: task.game_date,
-            cause: value.detail ?? task.last_error, operational: true })));
+        .flatMap(value => {
+            const examples = value.evidence?.filter(item => Number(item.player_id) > 0) ?? [];
+            return (examples.length ? examples : [null]).map(example => ({ ...task, ...value, ...(example ?? {}),
+                // Legacy diagnostic event_id is the internal PBP key, never the NHL event number.
+                ...(example?.event_id != null ? { play_by_play_id: Number(example.event_id) } : {}),
+                game_id: Number(task.nhl_game_id), date: task.game_date, cause: value.detail ?? task.last_error, operational: true }));
+        }));
     for (const family of area.families ?? []) {
         for (const cell of family.cells ?? []) {
             for (const sample of cell.samples ?? []) {
@@ -35,8 +40,9 @@ export function blockerFindings(area) {
     }
     return [...new Map(findings.map(value => {
         const targets = findingTargets(value);
-        const key = targets.length ? targets.map(target => `${target.tier}:${target.dataset}:${target.game_id}`).sort().join('|')
+        const owner = targets.length ? targets.map(target => `${target.tier}:${target.dataset}:${target.game_id}`).sort().join('|')
             : `${value.game_id}:${value.code ?? value.cause}`;
+        const key = `${owner}:${value.player_id ?? ''}:${value.play_by_play_id ?? ''}:${value.nhl_event_id ?? ''}:${value.stored_strength ?? value.strength ?? ''}`;
         return [key, value];
     })).values()];
 }

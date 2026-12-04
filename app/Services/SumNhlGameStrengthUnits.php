@@ -74,6 +74,7 @@ class SumNhlGameStrengthUnits
         $shotAttemptPredicate = $normalizer->shotAttemptSqlPredicate('p');
         $unblockedShotAttemptPredicate = $normalizer->unblockedShotAttemptSqlPredicate('p');
         $penaltyMinutesExpression = $normalizer->penaltyMinutesSqlExpression('p');
+        $eventSecond = $normalizer->exposureSecondSql();
 
         $shiftAgg = DB::query()->fromSub($this->strengthShifts($gameId), 'us')
             ->join('nhl_units as u', 'u.id', '=', 'us.unit_id')
@@ -94,8 +95,8 @@ class SumNhlGameStrengthUnits
             ->join('nhl_units as u', 'u.id', '=', 'us.unit_id')
             ->join('play_by_plays as p', 'p.id', '=', 'eus.event_id')->whereNull('p.withdrawn_at')
             ->where('us.nhl_game_id', $gameId)
-            ->whereRaw("(u.unit_type <> 'G' OR (p.seconds_in_game >= us.start_game_seconds AND
-                (p.seconds_in_game < us.end_game_seconds OR (p.seconds_in_game = us.end_game_seconds AND us.end_game_seconds = us.last_second))))")
+            ->whereRaw("(u.unit_type <> 'G' OR {$eventSecond} BETWEEN us.start_game_seconds AND
+                CASE WHEN us.end_game_seconds = us.last_second THEN us.end_game_seconds ELSE us.end_game_seconds - 1 END)")
             ->groupBy('us.unit_id', DB::raw($strengthExpression))
             ->selectRaw(<<<SQL
                 us.unit_id,
@@ -227,6 +228,7 @@ class SumNhlGameStrengthUnits
     {
         $points = [];
         $strength = $this->unitStrengthExpression();
+        $eventSecond = ($this->normalizer ?? app(NhlPbpEventNormalizer::class))->exposureSecondSql();
         $events = DB::table('event_unit_shifts as eus')
             ->joinSub($this->strengthShifts($gameId), 'us', 'us.id', '=', 'eus.unit_shift_id')
             ->join('nhl_units as u', 'u.id', '=', 'us.unit_id')
@@ -234,8 +236,8 @@ class SumNhlGameStrengthUnits
             ->join('players as player', 'player.id', '=', 'up.player_id')
             ->join('play_by_plays as p', 'p.id', '=', 'eus.event_id')->whereNull('p.withdrawn_at')
             ->where('us.nhl_game_id', $gameId)
-            ->whereRaw("(u.unit_type <> 'G' OR (p.seconds_in_game >= us.start_game_seconds AND
-                (p.seconds_in_game < us.end_game_seconds OR (p.seconds_in_game = us.end_game_seconds AND us.end_game_seconds = us.last_second))))")
+            ->whereRaw("(u.unit_type <> 'G' OR {$eventSecond} BETWEEN us.start_game_seconds AND
+                CASE WHEN us.end_game_seconds = us.last_second THEN us.end_game_seconds ELSE us.end_game_seconds - 1 END)")
             ->where('p.nhl_game_id', $gameId)
             ->where('p.type_desc_key', 'goal')
             ->whereNotNull('player.nhl_id')
@@ -318,8 +320,9 @@ class SumNhlGameStrengthUnits
     {
         return DB::query()->fromRaw(<<<'SQL'
             (WITH game_shifts AS (
-                SELECT s.*, u.unit_type FROM nhl_unit_shifts s
+                SELECT s.*, u.unit_type, game.home_team_id, game.away_team_id FROM nhl_unit_shifts s
                 JOIN nhl_units u ON u.id = s.unit_id
+                JOIN nhl_games game ON game.nhl_game_id = s.nhl_game_id
                 WHERE s.nhl_game_id = ? AND s.seconds > 0
             ), cuts AS (
                 SELECT id, start_game_seconds AS second FROM game_shifts
@@ -335,6 +338,8 @@ class SumNhlGameStrengthUnits
             ), spans AS (
                 SELECT id, second, LEAD(second) OVER (PARTITION BY id ORDER BY second) AS next_second FROM cuts
             ) SELECT g.id, g.unit_id, g.nhl_game_id, g.team_id, g.team_abbrev,
+                g.home_team_id, g.away_team_id,
+                g.start_game_seconds AS original_start_game_seconds, g.end_game_seconds AS original_end_game_seconds,
                 spans.second AS start_game_seconds, spans.next_second AS end_game_seconds,
                 spans.next_second - spans.second AS seconds,
                 (SELECT MAX(end_game_seconds) FROM game_shifts) AS last_second,

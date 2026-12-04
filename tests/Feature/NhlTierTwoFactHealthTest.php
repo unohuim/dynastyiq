@@ -375,6 +375,89 @@ it('requires a focused game for explicit exposure name lookup', function (): voi
     ($this->read)(['include_exposure_players' => 1])->assertUnprocessable();
 });
 
+it('returns the actual NHL event identity and strength behind an exposure finding', function (): void {
+    [$event] = ($this->graph)();
+    DB::table('nhl_game_summaries')->insert(['nhl_game_id' => 2026020001, 'nhl_player_id' => 101, 'nhl_team_id' => 1, 'toi' => 60]);
+    DB::table('nhl_player_game_strength_summaries')->where('nhl_player_id', 101)->delete();
+    DB::table('play_by_plays')->where('id', $event)->update(['nhl_event_id' => '75']);
+    ($this->read)(['game_id' => 2026020001, 'include_exposure_players' => 1, 'player_id' => 101])->assertOk()
+        ->assertJsonPath('focus.affected_players.0.attempts.0.event_id', 75)
+        ->assertJsonPath('focus.affected_players.0.attempts.0.play_by_play_id', $event)
+        ->assertJsonPath('focus.affected_players.0.attempts.0.strength', 'EV');
+});
+
+it('records both event identities in newly prepared source diagnostics', function (): void {
+    [$event] = ($this->graph)();
+    DB::table('nhl_game_summaries')->insert(['nhl_game_id' => 2026020001, 'nhl_player_id' => 101, 'nhl_team_id' => 1, 'toi' => 60]);
+    DB::table('nhl_player_game_strength_summaries')->where('nhl_player_id', 101)->delete();
+    DB::table('play_by_plays')->where('id', $event)->update(['nhl_event_id' => '75', 'situation_code' => '1551']);
+    $diagnoses = app(\App\Services\NhlPregameSourceRepairs::class)->auditGames(DB::table('nhl_games')->where('nhl_game_id', 2026020001)->get());
+    $finding = collect($diagnoses[2026020001])->firstWhere('code', 'strength_mismatch');
+    expect($finding['evidence'][0])->toMatchArray(['player_id' => 101, 'event_id' => $event, 'nhl_event_id' => 75]);
+});
+
+it('does not substitute another player when the selected exposure player has no current conflict', function (): void {
+    ($this->graph)();
+    DB::table('nhl_game_summaries')->insert(['nhl_game_id' => 2026020001, 'nhl_player_id' => 101, 'nhl_team_id' => 1, 'toi' => 60]);
+    DB::table('nhl_player_game_strength_summaries')->where('nhl_player_id', 101)->delete();
+    ($this->read)(['game_id' => 2026020001, 'include_exposure_players' => 1, 'player_id' => 201])->assertOk()
+        ->assertJsonCount(0, 'focus.affected_players');
+});
+
+it('filters exposure findings by the requested strength instead of showing all player attempts', function (): void {
+    ($this->graph)();
+    DB::table('nhl_game_summaries')->insert(['nhl_game_id' => 2026020001, 'nhl_player_id' => 101, 'nhl_team_id' => 1, 'toi' => 60]);
+    DB::table('nhl_player_game_strength_summaries')->where('nhl_player_id', 101)->delete();
+    ($this->read)(['game_id' => 2026020001, 'include_exposure_players' => 1, 'exposure_strength' => 'PP'])->assertOk()
+        ->assertJsonCount(0, 'focus.affected_players')->assertJsonPath('focus.exposure_scope.strength', 'PP');
+});
+
+it('resolves a legacy internal play id without treating it as an NHL event number', function (): void {
+    [$event] = ($this->graph)();
+    DB::table('nhl_game_summaries')->insert(['nhl_game_id' => 2026020001, 'nhl_player_id' => 101, 'nhl_team_id' => 1, 'toi' => 60]);
+    DB::table('nhl_player_game_strength_summaries')->where('nhl_player_id', 101)->delete();
+    DB::table('play_by_plays')->where('id', $event)->update(['nhl_event_id' => '75']);
+    ($this->read)(['game_id' => 2026020001, 'include_exposure_players' => 1, 'play_by_play_id' => $event])->assertOk()
+        ->assertJsonPath('focus.affected_players.0.attempts.0.event_id', 75);
+    ($this->read)(['game_id' => 2026020001, 'include_exposure_players' => 1, 'play_by_play_id' => $event, 'event_id' => 76])->assertOk()
+        ->assertJsonCount(0, 'focus.affected_players');
+});
+
+it('restricts player event evidence to that players units and exposure', function (): void {
+    ($this->graph)();
+    DB::table('nhl_player_game_strength_summaries')->where('nhl_player_id', 101)->delete();
+    ($this->eventRead)(['player_id' => 101])->assertOk()->assertJsonCount(1, 'units')
+        ->assertJsonPath('units.0.members.0.nhl_player_id', 101)
+        ->assertJsonPath('player.name', 'Test Player101')->assertJsonPath('player.attempt_strength', 'EV')
+        ->assertJsonPath('player.matching_exposure_seconds', 0)->assertJsonCount(1, 'player.shifts');
+});
+
+it('retains the selected players raw evidence when their unit link is missing', function (): void {
+    [$event, , $units] = ($this->graph)();
+    $shiftIds = DB::table('nhl_unit_shifts')->where('unit_id', $units[101]->id)->pluck('id');
+    DB::table('event_unit_shifts')->where('event_id', $event)->whereIn('unit_shift_id', $shiftIds)->delete();
+    ($this->eventRead)(['player_id' => 101])->assertOk()->assertJsonCount(0, 'units')
+        ->assertJsonPath('player.name', 'Test Player101')->assertJsonCount(1, 'player.shifts');
+});
+
+it('rejects a player event pairing with no matching stored attempt', function (): void {
+    ($this->graph)();
+    ($this->eventRead)(['player_id' => 201])->assertUnprocessable();
+});
+
+it('uses the same preceding team state for the goalie inspector at a penalty ending goal', function (): void {
+    [$event, , $units] = ($this->graph)();
+    DB::table('play_by_plays')->where('id', $event)->update(['type_desc_key' => 'goal', 'strength' => 'PP', 'seconds_in_game' => 60]);
+    DB::table('nhl_units')->where('id', $units[101]->id)->update(['unit_type' => 'G']);
+    DB::table('nhl_unit_shifts')->where('unit_id', $units[101]->id)->update(['end_game_seconds' => 1200, 'seconds' => 1200]);
+    $pp = app(ResolveNhlUnit::class)->resolve('PP', [101], 'BOS');
+    DB::table('nhl_unit_shifts')->insert(['nhl_game_id' => 2026020001, 'unit_id' => $pp->id,
+        'team_id' => 1, 'team_abbrev' => 'BOS', 'period' => 1, 'start_time' => '00:00', 'end_time' => '01:00',
+        'start_game_seconds' => 0, 'end_game_seconds' => 60, 'seconds' => 60]);
+    ($this->eventRead)()->assertOk()->assertJsonPath('units.0.unit_strength', 'PP')
+        ->assertJsonPath('units.0.comparison_second', 59)->assertJsonPath('units.0.strength_agrees', true);
+});
+
 it('does not expand event context to the full period of a linked goalie shift', function (): void {
     [$event, , $units] = ($this->graph)();
     DB::table('play_by_plays')->where('id', $event)->update(['seconds_in_game' => 500]);

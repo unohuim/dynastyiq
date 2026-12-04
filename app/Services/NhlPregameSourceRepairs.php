@@ -135,7 +135,7 @@ class NhlPregameSourceRepairs
                                 OR (fact.team_id = (SELECT away_team_id FROM nhl_games WHERE nhl_game_id = fact.nhl_game_id)
                                 AND SUBSTR(play.situation_code, 2, 1) > SUBSTR(play.situation_code, 3, 1)) THEN 'PP'
                             ELSE 'PK' END"))
-                ->get(['fact.nhl_game_id', 'fact.shooter_player_id', 'fact.strength', 'fact.team_id', 'play.id as event_id', 'play.situation_code', 'play.metadata', 'player.is_goalie', 'player.pos_type', 'player.full_name']);
+                ->get(['fact.nhl_game_id', 'fact.shooter_player_id', 'fact.strength', 'fact.team_id', 'play.id as event_id', 'play.nhl_event_id', 'play.situation_code', 'play.metadata', 'player.is_goalie', 'player.pos_type', 'player.full_name']);
             foreach ($badStrength as $row) {
                 $game = $batch->firstWhere('nhl_game_id', $row->nhl_game_id);
                 $expected = app(ImportNHLPlayByPlay::class)->determineStrength($row->situation_code, (int) $row->team_id, (int) $game->home_team_id, (int) $game->away_team_id);
@@ -154,7 +154,8 @@ class NhlPregameSourceRepairs
                     'shot_strength' => 'Stored shot strength disagrees with skater-only manpower.',
                     'goalie_strength' => 'A goalie attempt has no matching goalie exposure at that strength.',
                     default => 'Shot strength lacks matching player exposure; source timing needs verification.',
-                }, ['player_id' => (int) $row->shooter_player_id, 'player_name' => $row->full_name, 'event_id' => (int) $row->event_id, 'situation_code' => $row->situation_code,
+                }, ['player_id' => (int) $row->shooter_player_id, 'player_name' => $row->full_name, 'event_id' => (int) $row->event_id,
+                    'nhl_event_id' => $row->nhl_event_id === null ? null : (int) $row->nhl_event_id, 'situation_code' => $row->situation_code,
                     'stored_strength' => $row->strength, 'manpower_strength' => $expected, 'matching_exposure_seconds' => $exposure,
                     'available_strength_seconds' => $exposureByAppearance->get($row->nhl_game_id.':'.$row->shooter_player_id, collect())->pluck('toi', 'strength')->all()]);
             }

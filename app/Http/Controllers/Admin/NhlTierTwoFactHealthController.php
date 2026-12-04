@@ -20,12 +20,13 @@ class NhlTierTwoFactHealthController extends Controller
     public function event(Request $request, NhlTierTwoFactAudit $audit): JsonResponse
     {
         $input = $request->validate([...$this->rules(), 'game_id' => ['required', 'integer', 'min:1'],
-            'event_id' => ['required', 'integer', 'min:0']]);
+            'event_id' => ['required', 'integer', 'min:0'], 'player_id' => ['sometimes', 'integer', 'min:1']]);
         $inventory = $this->inventory($input['season']);
         abort_unless(in_array((int) $input['game_id'], array_map('intval', $inventory[$input['season']]), true),
             422, 'Choose a game in this shared season inventory.');
 
-        return response()->json($audit->eventEvidence((int) $input['game_id'], (int) $input['event_id']));
+        return response()->json($audit->eventEvidence((int) $input['game_id'], (int) $input['event_id'],
+            isset($input['player_id']) ? (int) $input['player_id'] : null));
     }
 
     /** Read published findings; resolve current focused identities only when explicitly requested. */
@@ -33,7 +34,9 @@ class NhlTierTwoFactHealthController extends Controller
     {
         $input = $request->validate([...$this->rules(), 'filter' => ['sometimes', Rule::in(['all', 'issues', 'missing', 'partial', 'quality', 'unchecked'])],
             'page' => ['sometimes', 'integer', 'min:1'], 'game_id' => ['sometimes', 'integer', 'min:1'],
-            'player_id' => ['sometimes', 'integer', 'min:1'], 'include_exposure_players' => ['sometimes', 'boolean']]);
+            'player_id' => ['sometimes', 'integer', 'min:1'], 'include_exposure_players' => ['sometimes', 'boolean'],
+            'event_id' => ['sometimes', 'integer', 'min:0'], 'play_by_play_id' => ['sometimes', 'integer', 'min:1'],
+            'exposure_strength' => ['sometimes', Rule::in(['EV', 'PP', 'PK'])]]);
         $inventory = $this->inventory($input['season']);
         $gameId = isset($input['game_id']) ? (int) $input['game_id'] : null;
         abort_if($request->boolean('include_exposure_players') && $gameId === null, 422, 'Choose a focused game before resolving affected players.');
@@ -50,7 +53,13 @@ class NhlTierTwoFactHealthController extends Controller
                 'player_id' => isset($input['player_id']) ? (int) $input['player_id'] : null,
                 'player_name' => $player ? trim($player->first_name.' '.$player->last_name) : null];
             if ($request->boolean('include_exposure_players')) {
-                $payload['focus']['affected_players'] = app(NhlTierTwoFactAudit::class)->exposurePlayers($gameId);
+                $scope = ['player_id' => isset($input['player_id']) ? (int) $input['player_id'] : null,
+                    'event_id' => isset($input['event_id']) ? (int) $input['event_id'] : null,
+                    'play_by_play_id' => isset($input['play_by_play_id']) ? (int) $input['play_by_play_id'] : null,
+                    'strength' => $input['exposure_strength'] ?? null];
+                $payload['focus']['exposure_scope'] = $scope;
+                $payload['focus']['affected_players'] = app(NhlTierTwoFactAudit::class)->exposurePlayers($gameId,
+                    $scope['player_id'], $scope['event_id'], $scope['play_by_play_id'], $scope['strength']);
             }
         }
 

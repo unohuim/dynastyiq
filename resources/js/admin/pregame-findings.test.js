@@ -83,3 +83,30 @@ it('leaves an unassessed area without invented findings', () => {
     expect(blockerFindings({})).toEqual([]);
     expect(errorFindings({})).toEqual([]);
 });
+
+it('keeps separate players within a shared game diagnosis individually selectable', () => {
+    const rows = blockerFindings({ goal: { blockers: [{ nhl_game_id: 2022020120, diagnoses: [{ code: 'strength_mismatch',
+        detail: 'Shot strength lacks matching player exposure.', evidence: [{ player_id: 101, player_name: 'Player One', event_id: 500, nhl_event_id: 32 },
+            { player_id: 102, player_name: 'Player Two', event_id: 501, nhl_event_id: 33 }] }] }] } });
+    expect(rows).toHaveLength(2);
+    expect(rows.map(row => row.player_id)).toEqual([101, 102]);
+});
+
+it('keeps different attempts for the same player instead of collapsing to the game', () => {
+    const rows = blockerFindings({ goal: { blockers: [{ nhl_game_id: 2022020120, diagnoses: [{ code: 'strength_mismatch',
+        evidence: [{ player_id: 101, event_id: 500 }, { player_id: 101, event_id: 501 }] }] }] } });
+    expect(rows.map(row => row.play_by_play_id)).toEqual([500, 501]);
+});
+
+it('does not relabel a legacy internal event identity as an NHL event identity', () => {
+    const [row] = blockerFindings({ goal: { blockers: [{ nhl_game_id: 2022020120, diagnoses: [{ code: 'strength_mismatch',
+        evidence: [{ player_id: 101, event_id: 500 }] }] }] } });
+    expect(row.play_by_play_id).toBe(500);
+    expect(row.nhl_event_id).toBeUndefined();
+});
+
+it('retains both explicit event identities and stored strength in a source example', () => {
+    const [row] = blockerFindings({ goal: { blockers: [{ nhl_game_id: 2022020120, diagnoses: [{ code: 'strength_mismatch',
+        evidence: [{ player_id: 101, player_name: 'Viktor Arvidsson', event_id: 500, nhl_event_id: 32, stored_strength: 'PP' }] }] }] } });
+    expect(row).toMatchObject({ player_name: 'Viktor Arvidsson', play_by_play_id: 500, nhl_event_id: 32, stored_strength: 'PP' });
+});

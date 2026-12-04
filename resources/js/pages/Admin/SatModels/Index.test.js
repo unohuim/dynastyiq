@@ -1267,12 +1267,32 @@ it('names legacy exposure findings and mirrors the selected event diagnosis in t
     host.querySelector('[data-hygiene-finding]').click(); await settle();
     expect(mocks.get).toHaveBeenCalledWith('/admin/nhl-game-imports/facts', expect.objectContaining({ params: expect.objectContaining({ include_exposure_players: 1 }) }));
     expect(host.querySelector('[data-finding-context]').textContent).toContain('Test Shooter');
+    await click('Show all game issues');
     host.querySelector('[data-event-finding]').click(); await settle();
     expect(host.querySelector('[data-finding-heading]').textContent).toBe('Player exposure disagrees with recorded strength');
     expect(host.querySelector('[data-finding-context]').textContent).toContain('Test Goalie');
     await click('← Back to findings');
     expect(host.querySelector('[data-finding-heading]').textContent).toBe(detail);
     expect(host.querySelector('[data-finding-context]').textContent).toContain('Test Shooter');
+    expect(mocks.post).not.toHaveBeenCalled();
+});
+
+it('preserves selected player internal event NHL event and strength through blocker navigation', async () => {
+    const goals = { available: true, areas: [{ key: 'players', enrolled: true, worker_limit: 1, workers: [], counts: { blocked: 1 },
+        blockers: [{ id: 1, nhl_game_id: 2022020120, diagnoses: [{ code: 'strength_mismatch', detail: 'Shot and exposure disagree.',
+            evidence: [{ player_id: 101, player_name: 'Viktor Arvidsson', event_id: 500, nhl_event_id: 32, stored_strength: 'PP' }] }] }] }] };
+    mocks.get.mockResolvedValue({ data: { focus: { game_id: 2022020120, player_id: 101, player_name: 'Viktor Arvidsson',
+        exposure_scope: { player_id: 101, event_id: 32, play_by_play_id: 500, strength: 'PP' }, affected_players: [] },
+        games: [], total: 0, page: 1, last_page: 1 } });
+    mount({ pregame: pregame({ tier_two: { available: true, seasons: [{ season: '20222023', total: 1 }], facts: {} }, workstream_goals: goals }),
+        pregameActivity: { source_id: 1, workstream_goals: goals } });
+    host.querySelector('[data-metric="blockers"]').click(); await settle();
+    expect(host.querySelector('[data-hygiene-finding]').textContent).toContain('Viktor Arvidsson');
+    host.querySelector('[data-hygiene-finding]').click(); await settle();
+    expect(mocks.get).toHaveBeenCalledWith('/admin/nhl-game-imports/facts', expect.objectContaining({ params: expect.objectContaining({
+        player_id: 101, event_id: 32, play_by_play_id: 500, exposure_strength: 'PP', include_exposure_players: 1,
+    }) }));
+    expect(host.querySelector('[data-exposure-findings]')).not.toBeNull();
     expect(mocks.post).not.toHaveBeenCalled();
 });
 

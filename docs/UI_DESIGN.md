@@ -46,14 +46,24 @@ with the identified player, historical matchup, date and NHL game ID immediately
 below it. A legacy generic exposure finding can explicitly resolve its affected
 players from that game's current stored shot/exposure records; show all resolved
 names or the absence of a current unmatched exposure, not a guessed player.
-Dataset labels and navigation are secondary. Event findings are clickable:
-open an evidence view inside the same drawer and preserve a Back to findings action
+Dataset labels and navigation are secondary.
+Player-exposure navigation defaults to the selected player's conflicting attempts,
+with name, period/clock, strength and specific event links. Preserve explicit event
+and strength filters when recorded. Clicking one compares that player's stored
+shot strength, strength exposure, raw shifts and relevant linked units; retain
+personal evidence even when their unit links are missing. Other game-wide audit
+findings appear only after an explicit Show all game issues action, clearly labelled
+as including other players. Back restores the selected-player view and focus.
+No current matching attempt is an explicit empty state, never a different player's
+finding. Single-game repair remains separately confirmed and game-scoped.
+For event findings, open an evidence view inside the same drawer and preserve a Back to findings action
 with keyboard focus restoration. On event selection, lead the drawer with a short
 current-disagreement title and the affected players by name, expected strength
 and classified strength. A probable boundary explanation is allowed only when the
 stored same-team skater interval agrees at the preceding second, ends exactly at
 the event and the conflicting goalie classification uses that exact event second.
-Label this explanation as likely; inspection does not change checker calculations.
+Label this explanation as likely. Inspection uses the shared canonical boundary
+decision; it does not rewrite saved summaries or mark a stale finding repaired.
 Show the recorded event clock, manpower and
 participants beside every linked unit's players, team-perspective strength,
 interval and individual raw shifts. Highlight disagreements, duplicate links,

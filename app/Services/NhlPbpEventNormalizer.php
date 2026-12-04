@@ -9,6 +9,104 @@ namespace App\Services;
  */
 class NhlPbpEventNormalizer
 {
+    private const END_EVENTS = ['goal', 'penalty', 'stoppage', 'period-end', 'game-end'];
+
+    /** Use the pre-stoppage team state only when same-team skater evidence supports it. */
+    public function exposureSecond(mixed $event, object $unit, iterable $units, ?int $homeTeamId = null, ?int $awayTeamId = null): int
+    {
+        $second = (int) $event->seconds_in_game;
+        if ($unit->unit_type !== 'G' && $second === (int) $unit->end_game_seconds) {
+            return max(0, $second - 1);
+        }
+        if (! in_array($event->type_desc_key, self::END_EVENTS, true) || $second <= 0) {
+            return $second;
+        }
+        if (($second === (int) $unit->end_game_seconds && $unit->start_game_seconds < $second)
+            || ($unit->unit_type === 'G' && $second === (int) $unit->start_game_seconds)) {
+            return $second - 1;
+        }
+        $expected = $this->teamEventStrength($event, (int) $unit->team_id, $homeTeamId, $awayTeamId);
+        if ($unit->unit_type === 'G' && $expected !== null
+            && $this->teamStrengthAt($units, (int) $unit->team_id, $second - 1) === $expected
+            && $this->teamStrengthAt($units, (int) $unit->team_id, $second) !== $expected) {
+            return $second - 1;
+        }
+
+        return $second;
+    }
+
+    /** A disagreement among simultaneous skater groups remains unknown, never a majority vote. */
+    public function teamStrengthAt(iterable $units, int $teamId, int $second): ?string
+    {
+        $strengths = [];
+        foreach ($units as $unit) {
+            if ((int) $unit->team_id === $teamId && $unit->unit_type !== 'G'
+                && $unit->start_game_seconds <= $second && $unit->end_game_seconds > $second) {
+                $strengths[in_array($unit->unit_type, ['PP', 'PK'], true) ? $unit->unit_type : 'EV'] = true;
+            }
+        }
+
+        return count($strengths) === 1 ? array_key_first($strengths) : null;
+    }
+
+    /** Stored event strength is from the event owner's perspective. */
+    public function teamEventStrength(mixed $event, int $teamId, ?int $homeTeamId = null, ?int $awayTeamId = null): ?string
+    {
+        $strength = strtoupper((string) ($event->strength ?? ''));
+        if ($teamId <= 0 || (int) ($event->event_owner_team_id ?? 0) <= 0 || ! in_array($strength, ['EV', 'PP', 'PK'], true)) {
+            return null;
+        }
+
+        $expected = (int) $event->event_owner_team_id === $teamId ? $strength : ['EV' => 'EV', 'PP' => 'PK', 'PK' => 'PP'][$strength];
+        $code = (string) ($event->situation_code ?? '');
+        if ($homeTeamId && $awayTeamId && preg_match('/^[01][3-6][3-6][01]$/', $code)) {
+            if (! in_array($teamId, [$homeTeamId, $awayTeamId], true)) {
+                return null;
+            }
+            $own = (int) $code[$teamId === $homeTeamId ? 2 : 1];
+            $other = (int) $code[$teamId === $homeTeamId ? 1 : 2];
+            $manpower = $own === $other || ($own > 4 && $other > 4) ? 'EV' : ($own > $other ? 'PP' : 'PK');
+            if ($expected !== $manpower) {
+                return null;
+            }
+        }
+
+        return $expected;
+    }
+
+    /** SQL counterpart for strength fragments; no event time or provider row is rewritten. */
+    public function exposureSecondSql(): string
+    {
+        $state = static function (string $second): string {
+            $strength = "CASE WHEN eu.unit_type IN ('PP','PK') THEN eu.unit_type ELSE 'EV' END";
+
+            return "(SELECT CASE WHEN COUNT(DISTINCT {$strength}) = 1 THEN MIN({$strength}) ELSE NULL END
+                FROM nhl_unit_shifts es JOIN nhl_units eu ON eu.id = es.unit_id
+                WHERE es.nhl_game_id = p.nhl_game_id AND es.team_id = us.team_id AND eu.unit_type <> 'G'
+                AND es.start_game_seconds <= {$second} AND es.end_game_seconds > {$second})";
+        };
+        $before = $state('(p.seconds_in_game - 1)');
+        $current = $state('p.seconds_in_game');
+        $stored = "(CASE WHEN p.event_owner_team_id = us.team_id THEN UPPER(p.strength)
+            WHEN p.event_owner_team_id IS NOT NULL THEN CASE UPPER(p.strength) WHEN 'EV' THEN 'EV' WHEN 'PP' THEN 'PK' WHEN 'PK' THEN 'PP' END END)";
+        $own = "CASE WHEN us.team_id = us.home_team_id THEN SUBSTR(p.situation_code,3,1) ELSE SUBSTR(p.situation_code,2,1) END";
+        $other = "CASE WHEN us.team_id = us.home_team_id THEN SUBSTR(p.situation_code,2,1) ELSE SUBSTR(p.situation_code,3,1) END";
+        $manpower = "(CASE WHEN ({$own}) = ({$other}) OR (({$own}) > '4' AND ({$other}) > '4') THEN 'EV'
+            WHEN ({$own}) > ({$other}) THEN 'PP' ELSE 'PK' END)";
+        $expected = "(CASE WHEN LENGTH(p.situation_code) = 4 AND SUBSTR(p.situation_code,1,1) IN ('0','1')
+            AND SUBSTR(p.situation_code,4,1) IN ('0','1') AND SUBSTR(p.situation_code,2,1) BETWEEN '3' AND '6'
+            AND SUBSTR(p.situation_code,3,1) BETWEEN '3' AND '6'
+            THEN CASE WHEN {$stored} = {$manpower} THEN {$stored} END ELSE {$stored} END)";
+        $endEvents = "'".implode("','", self::END_EVENTS)."'";
+
+        return "(CASE WHEN p.type_desc_key IN ({$endEvents}) AND p.seconds_in_game > 0 AND
+            ((p.seconds_in_game = us.original_end_game_seconds AND us.original_start_game_seconds < p.seconds_in_game)
+            OR (u.unit_type = 'G' AND p.seconds_in_game = us.original_start_game_seconds)
+            OR (u.unit_type = 'G' AND {$expected} IN ('EV','PP','PK') AND {$before} = {$expected}
+                AND COALESCE({$current}, '') <> {$expected}))
+            THEN p.seconds_in_game - 1 ELSE p.seconds_in_game END)";
+    }
+
     public function isShootout(mixed $event): bool
     {
         return ($event->period_type ?? null) === 'SO';

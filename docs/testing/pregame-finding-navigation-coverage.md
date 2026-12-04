@@ -88,14 +88,14 @@ super-admin route middleware remain unchanged. No new write endpoint is added.
 
 | File | `it(...)` declarations |
 | --- | ---: |
-| `resources/js/admin/pregame-findings.test.js` | 24 |
+| `resources/js/admin/pregame-findings.test.js` | 28 |
 | `resources/js/components/TierOneSourceAccordion.test.js` | 57 |
 | `resources/js/components/TierThreePregameHygiene.test.js` | 48 |
-| `resources/js/components/TierTwoFactFindings.test.js` | 71 |
+| `resources/js/components/TierTwoFactFindings.test.js` | 78 |
 | `resources/js/pages/Admin/SourceHealth.test.js` | 34 |
-| `resources/js/pages/Admin/SatModels/Index.test.js` | 193 |
+| `resources/js/pages/Admin/SatModels/Index.test.js` | 194 |
 | `tests/Feature/NhlTierOneHealthTest.php` | 62 |
-| `tests/Feature/NhlTierTwoFactHealthTest.php` | 102 |
+| `tests/Feature/NhlTierTwoFactHealthTest.php` | 111 |
 | `tests/Feature/NhlPregameWorkstreamGoalsTest.php` | 117 |
 
 These are authored cases, not execution results. Tests, CI, builds, imports,

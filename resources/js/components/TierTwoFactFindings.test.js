@@ -354,6 +354,72 @@ it('uses a distinct event timestamp heading for a non-goal boundary finding', as
     expect(root.querySelector('h3').textContent).toBe('Goalie strength classification disagrees at the event timestamp');
 });
 
+async function exposureMount() {
+    const mounted = await mount({ exposureFocus: true, focusedGameId: 2026020001 });
+    mounted.props.data.games[0].issues = ['Event 75 disagrees with EV unit exposure.'];
+    mounted.props.data.focus = { game_id: 2026020001, exposure_scope: { player_id: 101, strength: 'PP' },
+        affected_players: [{ nhl_player_id: 101, name: 'Viktor Arvidsson', attempts: [{ fact_id: 4, event_id: 32,
+            play_by_play_id: 500, strength: 'PP', clock: { period: 1, remaining: '12:00', elapsed: '08:00' } }] }] };
+    await nextTick();
+    return mounted;
+}
+
+it('shows only the attempts related to the selected player exposure finding by default', async () => {
+    await exposureMount();
+    expect(root.querySelector('[data-exposure-findings]').textContent).toContain('Viktor Arvidsson');
+    expect(root.querySelector('[data-exposure-findings]').textContent).toContain('Event 32');
+    expect(root.textContent).not.toContain('Event 75');
+    expect(requests.get).not.toHaveBeenCalled();
+});
+
+it('requires an explicit all game issues action before showing unrelated events', async () => {
+    const { button } = await exposureMount();
+    button('Show all game issues').click(); await nextTick();
+    expect(root.textContent).toContain('Event 75');
+    expect(root.textContent).toContain('All game issues · includes other players');
+    button('Back to selected player findings').click(); await nextTick();
+    expect(root.textContent).not.toContain('Event 75');
+});
+
+it('passes the selected player with the real NHL event number to the inspector', async () => {
+    await exposureMount(); requests.get.mockResolvedValue({ data: eventFixture() });
+    root.querySelector('[data-event-finding]').click(); await settle();
+    expect(requests.get).toHaveBeenCalledWith('/admin/nhl-game-imports/facts/event', { params: {
+        season: '20262027', fact_type: 'on_ice', game_id: 2026020001, event_id: 32, player_id: 101,
+    } });
+});
+
+it('leads a selected player attempt with that players exposure conflict rather than goalie findings', async () => {
+    await exposureMount(); const value = eventFixture(); value.units = [];
+    value.player = { nhl_player_id: 101, name: 'Viktor Arvidsson', attempt_strength: 'PP', event_strength: 'PP',
+        matching_exposure_seconds: 0, exposure: [{ strength: 'EV', seconds: 600 }], shifts: [] };
+    requests.get.mockResolvedValue({ data: value });
+    root.querySelector('[data-event-finding]').click(); await settle();
+    expect(root.querySelector('h3').textContent).toBe('Viktor Arvidsson: PP attempt has no matching ice-time exposure');
+    expect(root.querySelector('[data-player-exposure]').textContent).toContain('EV 600s');
+});
+
+it('returns to the exact player attempt and restores its keyboard focus', async () => {
+    const { button } = await exposureMount(); requests.get.mockResolvedValue({ data: eventFixture() });
+    root.querySelector('[data-event-finding]').click(); await settle();
+    button('← Back to findings').click(); await settle();
+    expect(document.activeElement.getAttribute('data-event-finding')).toBe('2026020001:32:101');
+    expect(root.querySelector('[data-exposure-findings]')).not.toBeNull();
+});
+
+it('does not replace a corrected player finding with other game errors', async () => {
+    const { props } = await exposureMount(); props.data.focus.affected_players = []; await nextTick();
+    expect(root.textContent).toContain('No currently unmatched attempts fit the selected player');
+    expect(root.textContent).not.toContain('Event 75');
+});
+
+it('keeps player scope when retrying an evidence request', async () => {
+    const { button } = await exposureMount(); requests.get.mockRejectedValueOnce(new Error('Unavailable'));
+    root.querySelector('[data-event-finding]').click(); await settle();
+    requests.get.mockResolvedValue({ data: eventFixture() }); button('Retry event').click(); await settle();
+    expect(requests.get.mock.calls.at(-1)[1].params.player_id).toBe(101);
+});
+
 it('keeps the selected historical game visible while inspecting facts', async () => {
     await mount({ focusedGameId: 2026020001 });
     expect(root.querySelector('[data-fact-focus]').textContent).toContain('2026020001');
