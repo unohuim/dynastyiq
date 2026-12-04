@@ -9,9 +9,17 @@ const props = defineProps({ name: { type: String, required: true }, seasons: { t
     season: { type: String, default: '' }, filter: { type: String, default: 'issues' }, data: { type: Object, default: null },
     loading: { type: Boolean, default: false }, error: { type: String, default: '' }, busy: { type: Boolean, default: false },
     confirmation: { type: Number, default: null }, focusedGameId: { type: Number, default: null } });
-const emit = defineEmits(['select', 'page', 'repair', 'cancel', 'sources', 'retry', 'clear-focus', 'event-context']);
+const emit = defineEmits(['select', 'page', 'repair', 'reimport', 'cancel', 'sources', 'retry', 'clear-focus', 'event-context']);
+const reimportConfirmation = ref(null);
+function reimportGame(gameId) {
+    if (reimportConfirmation.value !== gameId) { reimportConfirmation.value = gameId; return; }
+    reimportConfirmation.value = null;
+    emit('reimport', { game_id: gameId, player_id: evidence.value?.player?.nhl_player_id ?? (props.focusedGameId === gameId ? props.data?.focus?.player_id : null) ?? null,
+        event_id: selectedEvent.value?.event_id ?? null });
+}
 const buttonClass = 'rounded border border-sky-300/30 px-2 py-1 text-[10px] text-sky-200 transition-colors duration-150 hover:bg-sky-500/10 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-sky-300 disabled:opacity-40 motion-reduce:transition-none';
 const selectedEvent = ref(null);
+watch(() => [props.season, props.factType, props.focusedGameId, selectedEvent.value?.event_id], () => { reimportConfirmation.value = null; });
 const evidence = ref(null);
 const evidenceLoading = ref(false);
 const evidenceError = ref('');
@@ -106,6 +114,9 @@ onBeforeUnmount(() => { requestVersion++; emit('event-context', null); });
     <section ref="findingsRoot" aria-label="Tier 2 fact findings" class="space-y-3 text-xs">
         <section v-if="selectedEvent" aria-label="Event evidence" class="space-y-3">
             <button type="button" :class="buttonClass" @click="backToFindings">← Back to findings</button>
+            <button type="button" data-game-reimport :class="[buttonClass, 'ml-2']" :disabled="busy || evidenceLoading || !evidence" @click="reimportGame(selectedEvent.game_id)">{{ reimportConfirmation === selectedEvent.game_id ? 'Confirm re-import & recheck' : 'Re-import & recheck this game' }}</button>
+            <p v-if="reimportConfirmation === selectedEvent.game_id" class="text-[10px] text-amber-200">Run the Full import for this game, then check Tier 1 and Tier 2. Follow progress in Game Repairs while you inspect other findings.<button type="button" :class="[buttonClass, 'ml-2']" @click="reimportConfirmation = null">Cancel re-import</button></p>
+            <p v-if="error" role="alert" class="text-red-200">{{ error }}</p>
             <h3 ref="evidenceHeading" tabindex="-1" class="text-sm font-semibold focus:outline-none" :class="headingInDrawer ? 'sr-only' : ''">{{ diagnosisTitle }}</h3>
             <p v-if="evidenceLoading" role="status" class="text-sky-200">Loading event, unit and penalty evidence…</p>
             <p v-if="evidenceError" role="alert" class="text-red-200">{{ evidenceError }} <button type="button" :class="buttonClass" @click="openEvent(selectedEvent, selectedEvent.issue, selectedEvent.player_id)">Retry event</button></p>
@@ -198,6 +209,8 @@ onBeforeUnmount(() => { requestVersion++; emit('event-context', null); });
             <p v-if="!isolatedExposure" class="text-[10px] text-slate-400">{{ data.total }} matching games · {{ data.summary?.assessed ?? '—' }} / {{ data.summary?.total ?? '—' }} checked</p>
             <article v-for="game in data.games" :key="game.game_id" :data-fact-game="game.game_id" :data-focused-game="game.game_id === focusedGameId || undefined" class="space-y-1.5 border-b border-slate-700 py-2" :class="game.game_id === focusedGameId ? 'border-sky-300/60 ring-1 ring-inset ring-sky-400/40' : ''">
                 <h4 class="font-semibold">{{ game.date }} · {{ game.away }} @ {{ game.home }} · {{ game.game_id }}</h4>
+                <button type="button" data-game-reimport :class="buttonClass" :disabled="busy" @click="reimportGame(game.game_id)">{{ reimportConfirmation === game.game_id ? 'Confirm re-import & recheck' : 'Re-import & recheck this game' }}</button>
+                <p v-if="reimportConfirmation === game.game_id" class="text-[10px] text-amber-200">Full import and fresh source/fact checks for this game. Progress stays in Game Repairs.<button type="button" :class="[buttonClass, 'ml-2']" @click="reimportConfirmation = null">Cancel re-import</button></p>
                 <template v-if="!isolatedExposure">
                 <p class="text-[10px] text-slate-400">Records {{ game.coverage }} · Quality {{ game.quality }} · {{ game.records }} rows</p>
                 <p class="text-[9px] text-slate-500">Checked {{ game.checked_at }}</p>

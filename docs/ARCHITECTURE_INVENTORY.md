@@ -4809,6 +4809,11 @@ are defined in `imports/NhlGameDataImportServices.yaml`.
 
 ## Pregame dependency evidence
 
+The Pregame tab's shared Game Repairs list retains confirmed single-game Full
+imports and independent Tier 1/2 verification on the existing import ledger.
+It remains available while other findings are inspected. Authority:
+`docs/architecture/imports/NhlTierTwoFactHealth.yaml`; no new statistical table.
+
 `docs/architecture/stats/NhlPregameDependencies.yaml` owns compact historical
 source-game lineage, dependency-based confirmation and upstream priority feedback.
 Tier One/Two retain checking and repair ownership; pilot hygiene reuses existing

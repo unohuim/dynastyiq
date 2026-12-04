@@ -1282,20 +1282,31 @@ class NhlSatPregameWorkspace
     }
 
     /** Explicitly repair one displayed source game through the existing single-game discovery and Full import pipeline. */
-    public function queueSourceRepair(int $gameId, int $sourceId, ?int $userId): \App\Models\NhlGameImportRun
+    public function queueSourceRepair(int $gameId, int $sourceId, ?int $userId, ?array $finding = null): \App\Models\NhlGameImportRun
     {
-        return $this->healthCache()->lock('pregame-health-source-repair:'.$gameId, 30)->block(1, function () use ($gameId, $sourceId, $userId) {
+        return $this->healthCache()->lock('pregame-health-source-repair:'.$gameId, 30)->block(1, function () use ($gameId, $sourceId, $userId, $finding) {
             $active = \App\Models\NhlGameImportRun::query()->where('payload->pregame_repair_game_id', $gameId)
-                ->whereIn('status', ['queued', 'running', 'paused', 'pausing', 'cancelling'])->latest('id')->first();
+                ->where(fn ($query) => $query->whereIn('status', ['queued', 'running', 'paused', 'pausing', 'cancelling'])
+                    ->orWhereIn('payload->game_repair->status', ['queued', 'checking'])
+                    ->orWhere(fn ($waiting) => $waiting->where('status', 'completed')->where('payload->auto_process', true)
+                        ->whereNull('payload->processing_started_at')->whereExists(fn ($stages) => $stages->selectRaw('1')
+                            ->from('nhl_import_progress')->whereColumn('nhl_import_progress.run_id', 'nhl_game_import_runs.id')
+                            ->where('status', 'scheduled'))))->latest('id')->first();
             if ($active !== null) {
+                if ($finding !== null) {
+                    app(NhlPregameSourceRepairs::class)->attachFinding($active->id, $finding);
+                }
                 return $active;
             }
             $game = DB::table('nhl_games')->where('nhl_game_id', $gameId)->first(['game_date']);
-            $run = DB::transaction(function () use ($game, $gameId, $sourceId, $userId) {
+            $run = DB::transaction(function () use ($game, $gameId, $sourceId, $userId, $finding) {
                 $run = \App\Models\NhlGameImportRun::create(['action' => 'discover', 'mode' => 'date', 'status' => 'queued',
                     'start_date' => $game->game_date, 'end_date' => $game->game_date, 'date_count' => 1, 'queued_jobs' => 1,
                     'created_by' => $userId, 'payload' => ['auto_process' => true, 'pregame_repair_game_id' => $gameId,
                         'pregame_health_source_model_id' => $sourceId]]);
+                if ($finding !== null) {
+                    app(NhlPregameSourceRepairs::class)->attachFinding($run->id, $finding);
+                }
                 DB::afterCommit(fn () => \App\Jobs\NhlDiscoveryJob::dispatch($game->game_date, $game->game_date, $run->id));
 
                 return $run;

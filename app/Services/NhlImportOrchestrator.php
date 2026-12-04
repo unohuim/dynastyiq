@@ -655,6 +655,17 @@ class NhlImportOrchestrator
 
             app(self::class)->queueSeasonSummariesForCompletedRun($runId);
 
+            if (isset($payload['game_repair'])) {
+                DB::afterCommit(function () use ($runId): void {
+                    try {
+                        app(NhlPregameSourceRepairs::class)->queueGameRecheck($runId);
+                    } catch (Throwable $error) {
+                        // Scheduled verification admission recovers without failing a committed Full import.
+                        report($error);
+                    }
+                });
+            }
+
             DB::afterCommit(fn () => broadcast(new NhlGameImportStatusUpdated('processing-completed', $runId)));
         });
     }

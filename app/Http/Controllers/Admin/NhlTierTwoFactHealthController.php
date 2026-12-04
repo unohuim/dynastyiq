@@ -16,6 +16,42 @@ use Illuminate\Validation\Rule;
 /** Existing super-admin middleware protects shared summarized-fact maintenance. */
 class NhlTierTwoFactHealthController extends Controller
 {
+    /** Persisted repairs are independent of the selected drawer and health assessment generation. */
+    public function gameRepairs(\App\Services\NhlPregameSourceRepairs $repairs): JsonResponse
+    {
+        return response()->json(['games' => $repairs->gameRepairRows()]);
+    }
+
+    /** Explicitly re-import a completed inventory game, then verify its Tier 1 and Tier 2 evidence. */
+    public function reimport(Request $request, NhlSatPregameWorkspace $workspace): JsonResponse
+    {
+        $input = $request->validate([...$this->rules(), 'game_id' => ['required', 'integer', 'min:1'],
+            'confirmed' => ['required', 'accepted'], 'player_id' => ['nullable', 'integer', 'min:1'],
+            'event_id' => ['nullable', 'integer', 'min:0'], 'reason' => ['nullable', 'string', 'max:500']]);
+        $gameId = (int) $input['game_id'];
+        $inventory = $this->inventory($input['season']);
+        abort_unless(in_array($gameId, array_map('intval', $inventory[$input['season']]), true), 422, 'Choose a game in this shared season inventory.');
+        $game = DB::table('nhl_games')->where('nhl_game_id', $gameId)->where('game_type', 2)
+            ->whereIn('game_state', ['FINAL', 'OFF'])->first();
+        abort_unless($game && (string) $game->season_id === $input['season'], 409, 'The completed game scope changed. Refresh its findings.');
+        $player = empty($input['player_id']) ? null : DB::table('players')->where('nhl_id', $input['player_id'])
+            ->first(['nhl_id', 'first_name', 'last_name']);
+        abort_if(! empty($input['player_id']) && ! $player, 422, 'Choose a known player.');
+        if (isset($input['event_id'])) {
+            abort_unless(DB::table('play_by_plays')->where('nhl_game_id', $gameId)->where('nhl_event_id', $input['event_id'])->exists(),
+                422, 'Choose an event in this game.');
+        }
+        $pilot = $workspace->pilot();
+        abort_if($pilot === null, 409, 'The shared Pregame source is unavailable.');
+        $run = $workspace->queueSourceRepair($gameId, (int) $pilot->id, (int) $request->user()->id,
+            ['fact_type' => $input['fact_type'], 'player_id' => $player ? (int) $player->nhl_id : null,
+                'player_name' => $player ? trim($player->first_name.' '.$player->last_name) : null,
+                'event_id' => isset($input['event_id']) ? (int) $input['event_id'] : null,
+                'reason' => $input['reason'] ?? null]);
+
+        return response()->json(['message' => 'Game repair accepted. Follow its import and checks in Game Repairs.', 'import_run_id' => $run->id], 202);
+    }
+
     /** Inspect stored event evidence on demand without auditing or repairing the game. */
     public function event(Request $request, NhlTierTwoFactAudit $audit): JsonResponse
     {

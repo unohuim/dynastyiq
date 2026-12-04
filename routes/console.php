@@ -2,6 +2,12 @@
 
 use Illuminate\Support\Facades\Schedule;
 
+Schedule::call(fn () => app(\App\Services\NhlPregameSourceRepairs::class)->dispatchGameRechecks())
+    ->name('nhl-pregame-game-rechecks')
+    ->everyMinute()
+    ->onOneServer()
+    ->withoutOverlapping(2);
+
 Schedule::call(fn () => app(\App\Services\NhlTierTwoFactHealth::class)->dispatchDue())
     ->name('nhl-tier-two-fact-monitors')
     ->everyMinute()

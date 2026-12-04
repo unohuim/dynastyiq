@@ -20,7 +20,7 @@ async function mount(extra = {}) {
         filter: 'issues', loading: false, busy: false, confirmation: null,
         data: { games: [game], total: 1, page: 1, last_page: 2, summary: { assessed: 10, total: 20 } },
         onSelect: value => events.push(['select', value]), onPage: value => events.push(['page', value]),
-        onRepair: value => events.push(['repair', value.game_id]), onCancel: () => events.push(['cancel']),
+        onRepair: value => events.push(['repair', value.game_id]), onReimport: value => events.push(['reimport', value]), onCancel: () => events.push(['cancel']),
         onSources: () => events.push(['sources']), onRetry: () => events.push(['retry']), ...extra });
     app = createApp({ setup: () => () => h(TierTwoFactFindings, { ...props }) });
     app.mount(root);
@@ -32,6 +32,49 @@ async function mount(extra = {}) {
 afterEach(() => { app?.unmount(); root?.remove(); app = null; root = null; });
 
 const settle = async () => { for (let i = 0; i < 8; i++) await Promise.resolve(); await nextTick(); };
+
+it('requires confirmation before requesting a full game reimport', async () => {
+    const { events, button } = await mount();
+    button('Re-import & recheck this game').click(); await nextTick();
+    expect(events).toEqual([]);
+    button('Confirm re-import & recheck').click();
+    expect(events).toEqual([['reimport', { game_id: 2026020001, player_id: null, event_id: null }]]);
+});
+
+it('allows cancelling a full game reimport confirmation', async () => {
+    const { events, button } = await mount();
+    button('Re-import & recheck this game').click(); await nextTick();
+    button('Cancel re-import').click(); await nextTick();
+    expect(button('Confirm re-import & recheck')).toBeUndefined();
+    expect(events).toEqual([]);
+});
+
+it('disables reimport admission while the parent request is pending', async () => {
+    const { button } = await mount({ busy: true });
+    expect(button('Re-import & recheck this game').disabled).toBe(true);
+});
+
+it('clears reimport confirmation when changing games', async () => {
+    const { props, button } = await mount({ focusedGameId: 2026020001 });
+    button('Re-import & recheck this game').click(); await nextTick();
+    props.focusedGameId = 2026020002; await nextTick();
+    expect(button('Confirm re-import & recheck')).toBeUndefined();
+});
+
+it('requests a scoped reimport from event inspection without leaving the event', async () => {
+    const { open, events, button } = await eventMount(); await open();
+    button('Re-import & recheck this game').click(); await nextTick();
+    button('Confirm re-import & recheck').click(); await nextTick();
+    expect(events).toContainEqual(['reimport', { game_id: 2026020001, player_id: null, event_id: 75 }]);
+    expect(root.querySelector('[aria-label="Event evidence"]')).not.toBeNull();
+});
+
+it('shows a failed reimport admission while retaining event evidence', async () => {
+    const { open, props } = await eventMount(); await open();
+    props.error = 'Another import owns this game.'; await nextTick();
+    expect(root.querySelector('[role="alert"]').textContent).toContain('Another import owns this game.');
+    expect(root.querySelector('[data-event-diagnosis]')).not.toBeNull();
+});
 const eventFixture = () => {
     const clock = { period: 1, elapsed: '02:00', remaining: '18:00', seconds_in_game: 120 };
     return { read_at: '2026-12-04T12:00:00Z', game: { game_id: 2026020001, away: 'TOR', home: 'BOS', date: '2026-12-01' },

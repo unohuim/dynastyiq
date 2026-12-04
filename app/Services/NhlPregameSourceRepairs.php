@@ -14,6 +14,174 @@ class NhlPregameSourceRepairs
 {
     public const AUDIT_VERSION = 2;
 
+    /** Retain bounded, server-validated reasons on the canonical import instead of a second run ledger. */
+    public function attachFinding(int $runId, array $finding): void
+    {
+        DB::transaction(function () use ($runId, $finding): void {
+            $run = NhlGameImportRun::whereKey($runId)->lockForUpdate()->firstOrFail();
+            $payload = $run->payload ?? [];
+            $repair = $payload['game_repair'] ?? ['status' => 'waiting_import', 'cursor' => 0, 'checks' => [], 'requests' => []];
+            $repair['requests'] = collect([...$repair['requests'], $finding])->unique(fn ($row) => json_encode($row))->take(20)->values()->all();
+            $payload['game_repair'] = $repair;
+            $run->update(['payload' => $payload]);
+        });
+    }
+
+    /** Import completion explicitly hands off checks, regardless of monitor Play/Pause settings. */
+    public function queueGameRecheck(int $runId): void
+    {
+        DB::transaction(function () use ($runId): void {
+            $run = NhlGameImportRun::whereKey($runId)->lockForUpdate()->first();
+            $payload = $run?->payload ?? [];
+            $repair = $payload['game_repair'] ?? null;
+            if ($run?->status !== 'completed' || empty($payload['post_process_enrichment_completed_at']) || $repair === null
+                || in_array($repair['status'], ['passed', 'attention', 'failed'], true)
+                || ($repair['dispatched_at'] ?? '') > now()->subMinutes(3)->toIso8601String()) {
+                return;
+            }
+            $repair['status'] = 'queued';
+            $repair['dispatched_at'] = now()->toIso8601String();
+            $payload['game_repair'] = $repair;
+            $run->update(['payload' => $payload]);
+            DB::afterCommit(fn () => \App\Jobs\VerifyNhlPregameGameRepairJob::dispatch($runId, (int) $repair['cursor']));
+        });
+    }
+
+    /** Recover an interrupted queue handoff using existing scheduled health maintenance, never page reads. */
+    public function dispatchGameRechecks(): void
+    {
+        NhlGameImportRun::query()->where('status', 'completed')->whereNotNull('payload->post_process_enrichment_completed_at')
+            ->whereIn('payload->game_repair->status', ['waiting_import', 'queued', 'checking'])
+            ->where(fn ($query) => $query->whereNull('payload->game_repair->dispatched_at')
+                ->orWhere('payload->game_repair->dispatched_at', '<=', now()->subMinutes(3)->toIso8601String()))
+            ->orderBy('id')->limit(50)->pluck('id')->each(fn ($id) => $this->queueGameRecheck((int) $id));
+    }
+
+    /** Verify one dataset per delivery; durable cursors fence duplicate and superseded deliveries. */
+    public function verifyGameRepair(int $runId, int $cursor, ?string $generation = null): void
+    {
+        $run = NhlGameImportRun::find($runId);
+        $generation ??= (string) data_get($run?->payload, 'run_control.generation', 'initial');
+        $repair = data_get($run?->payload, 'game_repair');
+        if ($run?->status !== 'completed' || ! data_get($run->payload, 'post_process_enrichment_completed_at')
+            || (string) data_get($run->payload, 'run_control.generation', 'initial') !== $generation
+            || ! in_array($repair['status'] ?? null, ['queued', 'checking'], true) || (int) $repair['cursor'] !== $cursor) {
+            return;
+        }
+        $gameId = (int) data_get($run->payload, 'pregame_repair_game_id');
+        $game = DB::table('nhl_games')->where('nhl_game_id', $gameId)->where('game_type', 2)
+            ->whereIn('game_state', ['FINAL', 'OFF'])->first();
+        if ($game === null) {
+            $this->gameRecheckFailed($runId, $cursor, 'The completed game is no longer available for verification.', $generation);
+            return;
+        }
+        $steps = [...NhlTierOneHealth::SOURCES, ...NhlTierTwoFactHealth::TYPES];
+        $dataset = $steps[$cursor] ?? null;
+        if ($dataset === null) {
+            return;
+        }
+        $claimed = DB::transaction(function () use ($runId, $cursor, $dataset, $generation): bool {
+            $run = NhlGameImportRun::whereKey($runId)->lockForUpdate()->firstOrFail();
+            $payload = $run->payload;
+            if ((int) data_get($payload, 'game_repair.cursor') === $cursor
+                && (string) data_get($payload, 'run_control.generation', 'initial') === $generation
+                && in_array(data_get($payload, 'game_repair.status'), ['queued', 'checking'], true)) {
+                $payload['game_repair']['status'] = 'checking';
+                $payload['game_repair']['current_dataset'] = $dataset;
+                $run->update(['payload' => $payload]);
+                return true;
+            }
+            return false;
+        });
+        if (! $claimed) {
+            return;
+        }
+        if ($cursor < count(NhlTierOneHealth::SOURCES)) {
+            $row = app(NhlTierOneHealth::class)->assessGame($game, onlySource: $dataset);
+            app(NhlTierOneHealth::class)->publishSources((string) $game->season_id, 2, [$gameId => $row]);
+            $finding = $row['sources'][$dataset];
+        } else {
+            $finding = app(NhlTierTwoFactAudit::class)->assess($gameId, $dataset);
+            app(NhlTierTwoFactHealth::class)->publish((string) $game->season_id, 2, $dataset, $finding);
+        }
+        $result = ['tier' => $cursor < count(NhlTierOneHealth::SOURCES) ? 1 : 2, 'dataset' => $dataset,
+            'passed' => ($finding['coverage'] ?? null) === 'complete' && ($finding['quality'] ?? null) === 'pass',
+            'checked_at' => $finding['checked_at'] ?? now()->toIso8601String(),
+            'issues' => array_slice([...($finding['issues'] ?? []), ...($finding['unchecked'] ?? []), ...($finding['blockers'] ?? [])], 0, 5)];
+        DB::transaction(function () use ($runId, $cursor, $steps, $result, $generation): void {
+            $run = NhlGameImportRun::whereKey($runId)->lockForUpdate()->firstOrFail();
+            $payload = $run->payload;
+            $repair = $payload['game_repair'];
+            if ((int) $repair['cursor'] !== $cursor || ! in_array($repair['status'], ['queued', 'checking'], true)
+                || (string) data_get($payload, 'run_control.generation', 'initial') !== $generation) {
+                return;
+            }
+            $repair['checks'][] = $result;
+            $repair['cursor'] = $cursor + 1;
+            $done = $repair['cursor'] === count($steps);
+            $repair['status'] = $done ? (collect($repair['checks'])->every('passed', true) ? 'passed' : 'attention') : 'checking';
+            $repair['current_dataset'] = null;
+            $repair['checked_at'] = now()->toIso8601String();
+            $repair['dispatched_at'] = now()->toIso8601String();
+            $payload['game_repair'] = $repair;
+            $run->update(['payload' => $payload]);
+            if (! $done) {
+                DB::afterCommit(fn () => \App\Jobs\VerifyNhlPregameGameRepairJob::dispatch($runId, $cursor + 1));
+            }
+        });
+    }
+
+    /** A failed delivery stays visible and cannot overwrite a later checkpoint. */
+    public function gameRecheckFailed(int $runId, int $cursor, string $message, ?string $generation = null): void
+    {
+        DB::transaction(function () use ($runId, $cursor, $message, $generation): void {
+            $run = NhlGameImportRun::whereKey($runId)->lockForUpdate()->first();
+            $payload = $run?->payload ?? [];
+            if ((int) data_get($payload, 'game_repair.cursor', -1) !== $cursor
+                || ($generation !== null && (string) data_get($payload, 'run_control.generation', 'initial') !== $generation)
+                || ! in_array(data_get($payload, 'game_repair.status'), ['queued', 'checking'], true)) {
+                return;
+            }
+            $payload['game_repair']['status'] = 'failed';
+            $payload['game_repair']['error'] = mb_substr($message, 0, 500);
+            $run->update(['payload' => $payload]);
+        });
+    }
+
+    /** Read the latest fifty requested games across drawers and maintenance runs, without executing checks. */
+    public function gameRepairRows(): array
+    {
+        $ids = DB::table('nhl_game_import_runs')->whereNotNull('payload->game_repair')
+            ->selectRaw("MAX(id) AS id")->groupBy('payload->pregame_repair_game_id')->orderByDesc('id')->limit(50)->pluck('id');
+        $runs = NhlGameImportRun::whereIn('id', $ids)->orderByDesc('id')->get();
+        $progress = DB::table('nhl_import_progress')->whereIn('run_id', $ids)->groupBy('run_id')
+            ->selectRaw("run_id, COUNT(*) AS total, SUM(CASE WHEN status = 'completed' THEN 1 ELSE 0 END) AS completed,
+                MIN(CASE WHEN status = 'running' THEN import_type ELSE NULL END) AS stage")->get()->keyBy('run_id');
+        $games = DB::table('nhl_games')->whereIn('nhl_game_id', $runs->map(fn ($run) => data_get($run->payload, 'pregame_repair_game_id')))
+            ->get()->keyBy('nhl_game_id');
+
+        return $runs->map(function ($run) use ($progress, $games): array {
+            $id = (int) data_get($run->payload, 'pregame_repair_game_id');
+            $repair = $run->payload['game_repair'];
+            $game = $games->get($id);
+            $imported = $run->status === 'completed' && data_get($run->payload, 'post_process_enrichment_completed_at') !== null;
+            $state = $imported ? $repair['status'] : $run->status;
+            if (! $imported && $run->status === 'completed') {
+                $state = ! data_get($run->payload, 'processing_started_at') && (int) ($progress->get($run->id)?->total ?? 0) > 0
+                    && (int) ($progress->get($run->id)?->completed ?? 0) < (int) $progress->get($run->id)->total ? 'queued' : 'attention';
+            }
+            return ['game_id' => $id, 'season' => (string) $game?->season_id, 'date' => $game?->game_date,
+                'matchup' => ($game?->away_team_abbrev ?? '?').' @ '.($game?->home_team_abbrev ?? '?'),
+                'import_run_id' => (int) $run->id, 'status' => $state, 'imported' => $imported,
+                'completed_stages' => (int) ($progress->get($run->id)?->completed ?? 0),
+                'total_stages' => (int) ($progress->get($run->id)?->total ?? 0),
+                'current_stage' => $imported ? ($repair['current_dataset'] ?? null) : ($progress->get($run->id)?->stage),
+                'requests' => $repair['requests'], 'checks' => $repair['checks'],
+                'checked_at' => $repair['checked_at'] ?? null, 'error' => $run->last_error ?? $repair['error']
+                    ?? (! $imported && $state === 'attention' ? 'Discovery finished without a completed Full import. Inspect this game’s import stages.' : null)];
+        })->all();
+    }
+
     /** Preserve the source-gap contract while retaining structured evidence for the workspace. */
     public function gaps(NhlPregameContextRun $run): array
     {

@@ -17,6 +17,10 @@ let app;
 let host;
 let props;
 const base = '/admin/nhl-sat-models';
+const gameRepair = (extra = {}) => ({ game_id: 2026020001, date: '2026-12-01', season: '20262027', matchup: 'TOR @ BOS',
+    import_run_id: 40, status: 'running', imported: false, completed_stages: 3, total_stages: 9,
+    requests: [{ fact_type: 'on_ice', player_id: 101, player_name: 'Test Skater', event_id: 388, reason: 'Missing PK exposure' }],
+    checks: [], checked_at: null, error: null, ...extra });
 const model = (extra = {}) => ({ id: 1, name: 'Sep2026', version: 'sat_v1', train: ['20242025'], test: '20252026', projection: '20252026', status: 'complete', notes: '', updated_at: '2026-11-26T15:00:00Z', training: { excluded_rate: .1, excluded: 10, total: 100 }, build: {}, outdated: [], pregame: null, automation: { enabled: false, settings_url: `${base}/1/context/auto-sync`, toggle_url: `${base}/1/context/auto-sync` }, actions: [{ group: 'Analysis', label: 'Build Pregame', url: `${base}/1/context/build`, data: {}, enabled: true, link: false }, { group: 'Predict', label: 'Run Season Games', url: `${base}/1/season-games`, data: {}, enabled: false, link: true, reason: 'Build profiles first.' }], ...extra });
 const ingestion = (extra = {}) => ({ total: 100, assessed: 100, unassessed: 0, complete_games: 100, coverage_pct: 100,
     checked_at: '2026-12-02T10:00:00Z', sources: Object.fromEntries(['schedule','pbp','boxscore','shifts','players','arenas']
@@ -1476,4 +1480,81 @@ it('keeps derived processing workers out of the Tier 1 ingestion box', () => {
     const source = host.querySelector('[data-health-layer="sources"]');
     expect(source.textContent).toContain('1 workers observed');
     expect(source.textContent).not.toContain('Building shot facts');
+});
+
+it('shows shared game repairs independently of any findings drawer', async () => {
+    window.history.replaceState({}, '', `${base}?tab=pregame`);
+    mocks.get.mockImplementation(async url => ({ data: url.endsWith('/game-repairs') ? { games: [gameRepair()] } : {} }));
+    mount(); await settle();
+    const row = host.querySelector('[data-game-repair="2026020001"]');
+    expect(row.textContent).toContain('TOR @ BOS');
+    expect(row.textContent).toContain('Test Skater · Event 388 · Missing PK exposure');
+    expect(row.textContent).toContain('3/9 stages');
+    expect(host.querySelector('[role="dialog"]')).toBeNull();
+});
+
+it('keeps successful import and pending verification distinct', async () => {
+    window.history.replaceState({}, '', `${base}?tab=pregame`);
+    mocks.get.mockImplementation(async url => ({ data: url.endsWith('/game-repairs')
+        ? { games: [gameRepair({ imported: true, status: 'queued', completed_stages: 9 })] } : {} }));
+    mount(); await settle();
+    const row = host.querySelector('[data-game-repair]');
+    expect(row.textContent).toContain('Checks queued');
+    expect(row.textContent).toContain('Tier 1 · 0/6 passed · pending');
+    expect(row.textContent).not.toContain('Checks passed');
+});
+
+it('retains repair progress during quiet polling failures', async () => {
+    window.history.replaceState({}, '', `${base}?tab=pregame`);
+    mocks.get.mockImplementation(async url => ({ data: url.endsWith('/game-repairs') ? { games: [gameRepair()] } : {} }));
+    mount(); await settle();
+    mocks.get.mockRejectedValue(new Error('network unavailable'));
+    await click('Refresh repairs');
+    expect(host.querySelector('[data-game-repair]').textContent).toContain('TOR @ BOS');
+    expect(host.querySelector('[aria-label="Game Repairs"]').textContent).toContain('Unable to refresh Game Repairs.');
+});
+
+it('shows fresh verification results without a page reload', async () => {
+    window.history.replaceState({}, '', `${base}?tab=pregame`);
+    let row = gameRepair();
+    mocks.get.mockImplementation(async url => ({ data: url.endsWith('/game-repairs') ? { games: [row] } : {} }));
+    mount(); await settle();
+    row = gameRepair({ imported: true, status: 'passed', completed_stages: 9,
+        checks: [...Array.from({ length: 6 }, (_, index) => ({ tier: 1, dataset: `source-${index}`, passed: true, issues: [] })),
+            ...Array.from({ length: 4 }, (_, index) => ({ tier: 2, dataset: `fact-${index}`, passed: true, issues: [] }))] });
+    await click('Refresh repairs');
+    expect(host.querySelector('[data-game-repair]').textContent).toContain('Checks passed');
+    expect(host.querySelector('[data-game-repair]').textContent).toContain('Tier 2 · 4/4 passed');
+    expect(mocks.reload).not.toHaveBeenCalled();
+});
+
+it('reopens the exact game and player context from the shared repair list', async () => {
+    window.history.replaceState({}, '', `${base}?tab=pregame`);
+    mocks.get.mockImplementation(async url => ({ data: url.endsWith('/game-repairs') ? { games: [gameRepair()] }
+        : url === '/admin/nhl-game-imports/facts' ? { games: [], focus: { game_id: 2026020001 }, total: 0 } : {} }));
+    mount({ pregame: pregame({ tier_two: { seasons: [{ season: '20262027' }], facts: {} } }) }); await settle();
+    host.querySelector('[data-game-repair] button').click(); await settle();
+    const call = mocks.get.mock.calls.find(([url]) => url === '/admin/nhl-game-imports/facts');
+    expect(call[1].params).toMatchObject({ game_id: 2026020001, season: '20262027', player_id: 101, fact_type: 'on_ice' });
+    expect(host.querySelector('[aria-label="Game Repairs"]')).not.toBeNull();
+});
+
+it('queues a confirmed game repair with a toast and retains the findings drawer', async () => {
+    window.history.replaceState({}, '', `${base}?tab=pregame`);
+    mocks.get.mockImplementation(async url => ({ data: url.endsWith('/game-repairs') ? { games: [gameRepair()] }
+        : url === '/admin/nhl-game-imports/facts' ? { games: [{ game_id: 2026020001, date: '2026-12-01',
+            away: 'TOR', home: 'BOS', coverage: 'partial', quality: 'fail', records: 1, issues: [], unchecked: [], issue_count: 0 }],
+            focus: { game_id: 2026020001, player_id: 101 }, total: 1 } : {} }));
+    mocks.post.mockResolvedValue({ data: { import_run_id: 40, message: 'Game repair accepted.' } });
+    mount({ pregame: pregame({ tier_two: { seasons: [{ season: '20262027' }], facts: {} } }) }); await settle();
+    host.querySelector('[data-game-repair] button').click(); await settle();
+    await click('Re-import & recheck this game');
+    expect(mocks.post).not.toHaveBeenCalled();
+    await click('Confirm re-import & recheck');
+    expect(mocks.post).toHaveBeenCalledWith('/admin/nhl-game-imports/facts/reimport', expect.objectContaining({
+        game_id: 2026020001, season: '20262027', fact_type: 'on_ice', player_id: 101, event_id: 388, confirmed: true,
+    }), expect.any(Object));
+    expect(mocks.notify).toHaveBeenCalledWith({ message: 'Game repair accepted.', type: 'success' });
+    expect(host.querySelector('[aria-label="Tier 2 fact findings"]')).not.toBeNull();
+    expect(host.querySelector('[data-game-repair]')).not.toBeNull();
 });

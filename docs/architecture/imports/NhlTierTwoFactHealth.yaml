@@ -6,6 +6,8 @@ location:
   - app/Models/NhlTierTwoFactMonitor.php
   - app/Jobs/CheckNhlTierTwoFactsJob.php
   - app/Jobs/RepairNhlTierTwoFactsJob.php
+  - app/Jobs/VerifyNhlPregameGameRepairJob.php
+  - app/Services/NhlPregameSourceRepairs.php
   - app/Http/Controllers/Admin/NhlTierTwoFactHealthController.php
   - resources/js/components/TierTwoFactFindings.vue
   - resources/js/pages/Admin/SatModels/Index.vue
@@ -16,8 +18,11 @@ when_to_use:
   - Maintaining those datasets from the shared Pregame inventory without rebuilding model context.
 when_not_to_use:
   - Certifying expected-goal model ratings, league references, pregame context or prediction accuracy.
-  - Replacing Tier One ingestion checks or importing missing raw sources.
+  - Performing raw-source transformations inside fact audits or derived-only repairs.
 rules:
+  - Explicit Re-import and recheck actions admit only a confirmed completed regular-season game in the server-owned shared inventory. Reuse the existing single-game discovery and canonical Full processing, including its ownership, reconciliation, season-sync and source-notification behavior. Coalesce active requests by game and retain bounded player/event/reason provenance on the existing import payload. This action is separate from derived-only repair and never admits a pregame or prediction rebuild.
+  - Shared Game Repairs reads expose persisted progress independently of drawer selection and maintenance runs. One latest row per game retains Full stage counts, requested player/event scope and independent Tier One and Tier Two verification. Stale import-worker payload writes preserve the independently locked repair checkpoint. Explicit fresh import generations clear old verification results while retaining request provenance. Read endpoints and navigation never dispatch work. Completion of discovery, Full stages or enrichment cannot certify data quality.
+  - Full enrichment completion hands off explicit dataset checks on games-processing even when monitors are paused. Each delivery checks one source or fact dataset, publishes through the existing health services and advances a durable cursor. Duplicate or old deliveries cannot repeat committed steps or overwrite later failures/results. Verification shares the canonical game-import overlap lock. All required passing checks are necessary for a successful repair; incomplete, unknown and failed evidence remains actionable. Scheduled admission recovers interrupted handoffs without running checks in page requests, provisioning workers or changing monitor settings.
   - Strength audits and source diagnosis use NhlPenaltyTimeline.yaml rather than assuming equal skater counts prove EV. Inspect current penalty evidence without writing it; stale saved PBP strength is a discrepancy and ambiguous penalty history is unconfirmed. Inspection exposes current penalty evidence separately from the recorded strength and physical manpower. Processing reconciliation remains exclusive to canonical builders.
   - An explicitly focused exposure finding resolves current unmatched attempts through a bounded same-game stored-fact query without changing its saved finding. Preserve selected player, NHL event identity, legacy internal PBP identity and strength; unmatched scope returns no attempts, never unrelated game findings. Exclude withdrawn/shootout/penalty-shot attempts and require positive recorded participant TOI. Routine lists and polling do not perform this lookup. Player-event inspection requires a matching same-game shot fact and restricts displayed units to that player, retaining their independent raw shifts and stored strength exposure even when unit links are absent. The event inspector's context window uses skater intervals or the event clock, never full-period goalie intervals. Inspection and audit reuse the canonical goalie event-boundary policy in NhlGameDataImportServices.yaml; inspection does not repair saved summaries. Missing or conflicting team-skater consensus cannot certify goalie exposure.
   - Explicit event inspection may read current stored evidence for exactly one inventory game and NHL event identity under the same authorization and repeatable-read boundary. It performs no audit, builder, provider call, publication or job dispatch. Normal health reads remain prepared-only. Compare event strength from each linked unit team's perspective using the existing auditor's boundary rule; expose unit membership, raw intervals and supporting goalie manpower intervals. Penalty timelines retain provider ordering and distinguish scheduled duration from confirmed termination. Preserve the original finding and label current evidence separately; missing or ambiguous identity never selects another game or event.
@@ -38,6 +43,8 @@ rules:
 public_interface:
   - GET /admin/nhl-game-imports/facts
   - GET /admin/nhl-game-imports/facts/event
+  - GET /admin/nhl-game-imports/facts/game-repairs
+  - POST /admin/nhl-game-imports/facts/reimport
   - NhlTierTwoFactAudit.eventEvidence
   - NhlTierTwoFactAudit.exposurePlayers
   - PUT /admin/nhl-game-imports/facts/monitor

@@ -251,6 +251,10 @@ class NhlGameImportRunControl
             }
             if (isset($updates['payload'])) {
                 $updates['payload']['run_control'] = $run->payload['run_control'] ?? [];
+                if (isset($run->payload['game_repair'])) {
+                    // Verification and newly attached findings have their own locked writer.
+                    $updates['payload']['game_repair'] = $run->payload['game_repair'];
+                }
             }
             if (in_array($run->status, ['pausing', 'paused'], true)) {
                 $updates['status'] = $run->status;
@@ -283,6 +287,10 @@ class NhlGameImportRunControl
             }
         }
         unset($payload['completed_at'], $payload['overlap_excluded_games'], $payload['progress_summary']);
+        if (isset($payload['game_repair'])) {
+            $payload['game_repair'] = ['status' => 'waiting_import', 'cursor' => 0, 'checks' => [],
+                'requests' => $payload['game_repair']['requests']];
+        }
         $payload['run_control'] = ['generation' => (string) Str::uuid()];
         return $payload;
     }

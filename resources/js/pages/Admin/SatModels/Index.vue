@@ -92,6 +92,53 @@ const factFocusedGameId = ref(null);
 const findingTrail = ref([]);
 const eventContext = ref(null);
 const highlightedFinding = ref(null);
+const gameRepairs = ref([]);
+const gameRepairsError = ref('');
+let gameRepairsLoading = false;
+const gameRepairStatus = row => ({ queued: row.imported ? 'Checks queued' : 'Queued', waiting_import: 'Checks queued',
+    running: 'Importing', checking: 'Checking', passed: 'Checks passed', attention: 'Needs attention', failed: 'Needs attention',
+    completed: 'Needs attention', paused: 'Paused', pausing: 'Pausing', cancelling: 'Cancelling', cancelled: 'Cancelled' })[row.status] ?? row.status;
+const repairTier = (row, tier) => {
+    const checks = row.checks.filter(check => check.tier === tier);
+    const total = tier === 1 ? 6 : 4;
+    return `${checks.filter(check => check.passed).length}/${total} passed${checks.some(check => !check.passed) ? ' · needs attention' : checks.length < total ? ' · pending' : ''}`;
+};
+async function loadGameRepairs() {
+    if (gameRepairsLoading || disposed) return;
+    gameRepairsLoading = true;
+    try {
+        const { data } = await axios.get('/admin/nhl-game-imports/facts/game-repairs', { ...requestOptions, timeout: 15000 });
+        if (!disposed && Array.isArray(data?.games)) { gameRepairs.value = data.games; gameRepairsError.value = ''; }
+    } catch { if (!disposed) gameRepairsError.value = 'Unable to refresh Game Repairs.'; }
+    finally { gameRepairsLoading = false; }
+}
+async function reimportFactGame(selection) {
+    if (factRepairBusy.value) return;
+    const identity = factRequest;
+    factRepairBusy.value = true; factError.value = '';
+    try {
+        const { data } = await axios.post('/admin/nhl-game-imports/facts/reimport', { season: factSeason.value,
+            fact_type: factSelection.value, ...selection, event_id: selection.event_id ?? findingTrail.value[0]?.origin?.nhl_event_id ?? null,
+            reason: (findingTrail.value[0]?.detail ?? eventContext.value?.title ?? findingTrail.value[0]?.origin?.detail)?.slice(0, 500) ?? null,
+            confirmed: true }, requestOptions);
+        if (!disposed) { notify({ message: data.message, type: 'success' }); await loadGameRepairs(); }
+    } catch (error) {
+        if (!disposed) {
+            const message = error.response?.data?.message ?? 'Unable to queue this game repair.';
+            if (identity === factRequest && panel.value === 'tier-two') factError.value = message;
+            else notify({ message, type: 'error' });
+        }
+    }
+    finally { if (!disposed) factRepairBusy.value = false; }
+}
+function inspectGameRepair(row, check = null) {
+    const request = row.requests[0] ?? {};
+    clearFindingTrail();
+    navigateFinding({ tier: check?.tier ?? 2, dataset: check?.dataset ?? request.fact_type ?? 'on_ice', game_id: row.game_id,
+        detail: request.reason ?? 'Game repair findings',
+        origin: { detail: request.reason ?? 'Game repair findings', player_id: request.player_id,
+            player_name: request.player_name, nhl_event_id: request.event_id } });
+}
 const sourceCards = new Map();
 const factCards = new Map();
 const tierOneBusy = reactive({});
@@ -379,7 +426,7 @@ const sourceRepairCounts = computed(() => ({ total: sourceRepairs.value.length,
     failed: sourceRepairs.value.filter(game => game.state === 'failed').length }));
 const repairStep = state => ({ queued: 'Queued', discovering: 'Discovering', importing: 'Importing',
     building_context: 'Building context', repaired: 'Repaired', failed: 'Failed', paused: 'Paused' }[state] ?? label(state));
-const active = computed(() => Object.values(tierTwo.value.monitors ?? {}).some(monitor => ['queued', 'checking', 'pausing'].includes(monitor.status)
+const active = computed(() => gameRepairs.value.some(row => ['queued', 'running', 'checking', 'waiting_import', 'pausing'].includes(row.status)) || Object.values(tierTwo.value.monitors ?? {}).some(monitor => ['queued', 'checking', 'pausing'].includes(monitor.status)
     || ['queued', 'running'].includes(monitor.automatic_repair?.status))
     || goalAreas.value.some(area => ['working', 'queued', 'assessing', 'outdated'].includes(area.state)) || (pregame.value?.worker_activity?.workers ?? []).some(worker => worker.state === 'running') || props.models.some(model => model.status === 'running' || ['queued', 'running', 'pausing'].includes(model.pregame?.status)) || ['queued', 'running', 'pausing'].includes(run.value?.status));
 const lastExecutions = ref(null);
@@ -602,7 +649,7 @@ function refresh() {
     if (disposed || refreshing) return;
     refreshing = true;
     if (tab.value === 'pregame') {
-        Promise.allSettled([loadHealth(), loadActivity()]).finally(() => { refreshing = false; schedule(); });
+        Promise.allSettled([loadHealth(), loadActivity(), loadGameRepairs()]).finally(() => { refreshing = false; schedule(); });
         return;
     }
     router.reload({ only: ['models', 'pagination', 'headerSummary'], preserveState: true, preserveScroll: true, showProgress: false,
@@ -632,7 +679,7 @@ async function loadActivity() {
     } catch { if (!disposed) activityUnavailable.value = true; }
     finally { activityLoading = false; }
 }
-function loadInitialHealth() { if (!pregame.value) loadHealth(); if (!lastActivity.value) loadActivity(); }
+function loadInitialHealth() { if (!pregame.value) loadHealth(); if (!lastActivity.value) loadActivity(); loadGameRepairs(); }
 watch(tab, value => { if (value === 'pregame') loadInitialHealth(); });
 onMounted(() => { tierViewport?.addEventListener('change', updateTierViewport); schedule(); if (tab.value === 'pregame') loadInitialHealth(); });
 onBeforeUnmount(() => { tierViewport?.removeEventListener('change', updateTierViewport); disposed = true; clearTimeout(timer); controller.abort(); });
@@ -779,6 +826,23 @@ const findingDescription = computed(() => {
             </section>
 
             <section v-show="tab === 'pregame'" aria-label="Pregame health">
+                <section aria-label="Game Repairs" class="mb-3 rounded-md border border-[#2b4358] bg-[#101820] px-3 py-2">
+                    <div class="flex items-center justify-between gap-2"><h2 class="text-xs font-semibold">Game Repairs <span class="text-slate-400">{{ gameRepairs.length }}</span></h2><button type="button" class="text-[10px] text-sky-300" @click="loadGameRepairs">Refresh repairs</button></div>
+                    <p v-if="gameRepairsError" role="status" class="text-[10px] text-amber-200">{{ gameRepairsError }}</p>
+                    <p v-if="!gameRepairs.length" class="py-2 text-[10px] text-slate-400">Games you re-import from findings appear here with import and verification progress.</p>
+                    <div class="max-h-72 overflow-y-auto divide-y divide-slate-700">
+                        <article v-for="row in gameRepairs" :key="row.game_id" :data-game-repair="row.game_id" class="py-2 text-[10px]">
+                            <button type="button" class="flex w-full items-center gap-2 text-left focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-sky-300" @click="inspectGameRepair(row)"><strong>{{ row.matchup }}</strong><span class="text-slate-400">{{ row.date }}</span><span class="ml-auto" :class="row.status === 'passed' ? 'text-emerald-300' : ['attention','failed'].includes(row.status) ? 'text-amber-200' : 'text-sky-200'">{{ gameRepairStatus(row) }} →</span></button>
+                            <p class="mt-1 text-slate-400">{{ row.requests.map(request => [request.player_name, request.event_id == null ? null : `Event ${request.event_id}`, request.reason].filter(Boolean).join(' · ')).join('; ') }}</p>
+                            <div class="mt-1 flex flex-wrap gap-x-4 gap-y-1 text-slate-400"><span>Import #{{ row.import_run_id }} · {{ row.completed_stages }}/{{ row.total_stages }} stages{{ !row.imported && row.current_stage ? ` · ${row.current_stage}` : '' }}{{ row.imported ? ' · finished' : '' }}</span><span>Tier 1 · {{ repairTier(row, 1) }}</span><span>Tier 2 · {{ repairTier(row, 2) }}</span><span v-if="row.imported && row.current_stage">Checking {{ row.current_stage }}</span></div>
+                            <progress aria-label="Game repair progress" :value="row.completed_stages + row.checks.length" :max="row.total_stages + 10" class="mt-1 h-1 w-full accent-sky-400" />
+                            <p v-if="row.error" class="text-red-200">{{ row.error }}</p>
+                            <button v-for="check in row.checks.filter(item => !item.passed)" :key="`${check.tier}:${check.dataset}`" type="button" class="mr-3 text-amber-200 underline decoration-dotted" @click="inspectGameRepair(row, check)">Tier {{ check.tier }} · {{ check.dataset }} · {{ check.issues[0] ?? 'Evidence needs review' }} →</button>
+                            <p v-if="row.checked_at" class="text-[9px] text-slate-500">Last checked {{ time(row.checked_at) }}</p>
+                        </article>
+                    </div>
+                    <p v-if="gameRepairs.length === 50" class="text-[9px] text-slate-500">Latest 50 games.</p>
+                </section>
                 <div v-if="!pregame" role="status" class="rounded-md border border-[#263d52] bg-[#0d1925] p-8 text-xs text-slate-400"><template v-if="healthFailure"><span>{{ healthFailure }}</span><button type="button" class="ml-3 rounded border border-sky-500/40 px-3 py-1 text-sky-300" :disabled="healthLoading" @click="loadHealth">Retry health loading</button></template><template v-else><span class="mr-2 inline-block size-3 animate-pulse rounded-full bg-sky-400 motion-reduce:animate-none" />Loading pregame health…</template></div>
                 <template v-else>
                     <section aria-label="Pregame data health" class="mb-3 rounded-md border border-[#2b4358] bg-[#101d29] px-3 py-3">
@@ -940,7 +1004,7 @@ const findingDescription = computed(() => {
                         :seasons="factSeasons" :season="factSeason" :filter="factFilter" :data="factData" :loading="factLoading"
                         :error="factError" :busy="factRepairBusy" :confirmation="factConfirmation" :focused-game-id="factFocusedGameId"
                         @select="selectFactQuery" @page="factPage = $event; loadFactFindings()" @repair="repairFact"
-                        @cancel="factConfirmation = null" @sources="navigateFinding" @clear-focus="clearFactFocus" @retry="loadFactFindings" />
+                        @cancel="factConfirmation = null" @sources="navigateFinding" @clear-focus="clearFactFocus" @retry="loadFactFindings" @reimport="reimportFactGame" />
                     <form v-if="panel === 'create'" class="space-y-4" @submit.prevent="saveModel"><label class="block text-xs">Name<input v-model="createForm.name" required maxlength="160" class="mt-1 w-full rounded-lg border-slate-700 bg-[#10151b] text-sm" /></label><label class="block text-xs">Version<input v-model="createForm.model_version" required class="mt-1 w-full rounded-lg border-slate-700 bg-[#10151b] text-sm" /></label><fieldset><legend class="mb-2 text-xs">Training seasons</legend><label v-for="season in seasonOptions" :key="season" class="mr-4 inline-flex items-center gap-2 py-2 text-xs"><input v-model="createForm.train_season_ids" type="checkbox" :value="season" class="rounded border-slate-700 bg-[#10151b] text-sky-500" />{{ season }}</label></fieldset><label v-for="[key,title] in [['test_season_id','Test season'],['projection_season_id','Projection season']]" :key="key" class="block text-xs">{{ title }}<input v-model="createForm[key]" pattern="[0-9]{8}" placeholder="20252026" class="mt-1 w-full rounded-lg border-slate-700 bg-[#10151b] text-sm" /></label><label class="block text-xs">Notes<textarea v-model="createForm.notes" rows="3" class="mt-1 w-full rounded-lg border-slate-700 bg-[#10151b] text-sm" /></label><button type="submit" :disabled="busy" class="rounded-lg bg-sky-600 px-4 py-2 text-sm disabled:opacity-40">{{ busy ? 'Saving…' : 'Create Model' }}</button></form>
                     <template v-if="panel === 'actions'"><p v-if="confirmation" class="rounded-lg border border-amber-500/30 p-3 text-xs text-amber-200">{{ confirmation }} will recalculate this model’s selected scope. Press the same action again to confirm.</p><section v-for="group in [...new Set(panelModel.actions.map(action => action.group))]" :key="group"><h3 class="mb-2 text-[10px] font-semibold uppercase tracking-wide text-slate-500">{{ group }}</h3><div class="divide-y divide-slate-800"><template v-for="action in panelModel.actions.filter(item => item.group === group)" :key="action.label"><a v-if="action.link && action.enabled" :href="actionHref(action)" class="block rounded-md px-3 py-2.5 text-xs text-slate-200 hover:bg-slate-800">{{ action.label }} ↗</a><button v-else type="button" :disabled="busy || !action.enabled" :title="action.reason || (!action.enabled ? 'Required inputs or an idle build are needed.' : '')" class="block w-full rounded-md px-3 py-2.5 text-left text-xs text-slate-200 hover:bg-slate-800 disabled:opacity-30" @click="modelAction(action)">{{ action.label }}</button></template></div></section></template>
                     <template v-if="panel === 'automation'"><p v-if="loading" role="status" class="text-sm text-slate-400">Loading settings…</p><form v-else-if="!failure" class="space-y-5" @submit.prevent="mutate('put', panelModel.automation?.settings_url ?? `${base}/${panelModel.id}/context/auto-sync`, { ...settings })"><label class="flex items-center justify-between text-sm">Include Update Pregame<input v-model="settings.include_update_pregame" type="checkbox" class="rounded border-slate-700 bg-[#10151b] text-sky-500" /></label><label class="block text-xs">Frequency (hours)<input v-model.number="settings.frequency_hours" type="number" min="1" max="168" required class="mt-1 w-full rounded-lg border-slate-700 bg-[#10151b] text-sm" /></label><label class="block text-xs">Start time · America/Toronto<input v-model="settings.start_time" type="time" required class="mt-1 w-full rounded-lg border-slate-700 bg-[#10151b] text-sm" /></label><p class="text-xs text-slate-400">Update fills missing Test context, or prediction-season context when there is no Test season. Train remains an input.</p><button type="submit" :disabled="busy" class="rounded-lg bg-sky-600 px-4 py-2 text-sm disabled:opacity-40">Save settings</button><button v-if="panelModel.automation" type="button" :disabled="busy" class="ml-3 text-xs text-sky-300" @click="toggleAutomation(panelModel)">{{ panelModel.automation.enabled ? 'Disable automation' : 'Enable automation' }}</button></form></template>
