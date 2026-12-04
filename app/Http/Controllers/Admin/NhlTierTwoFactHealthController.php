@@ -28,14 +28,15 @@ class NhlTierTwoFactHealthController extends Controller
         return response()->json($audit->eventEvidence((int) $input['game_id'], (int) $input['event_id']));
     }
 
-    /** Read only published evidence within the displayed shared game inventory. */
+    /** Read published findings; resolve current focused identities only when explicitly requested. */
     public function index(Request $request, NhlTierTwoFactHealth $health): JsonResponse
     {
         $input = $request->validate([...$this->rules(), 'filter' => ['sometimes', Rule::in(['all', 'issues', 'missing', 'partial', 'quality', 'unchecked'])],
             'page' => ['sometimes', 'integer', 'min:1'], 'game_id' => ['sometimes', 'integer', 'min:1'],
-            'player_id' => ['sometimes', 'integer', 'min:1']]);
+            'player_id' => ['sometimes', 'integer', 'min:1'], 'include_exposure_players' => ['sometimes', 'boolean']]);
         $inventory = $this->inventory($input['season']);
         $gameId = isset($input['game_id']) ? (int) $input['game_id'] : null;
+        abort_if($request->boolean('include_exposure_players') && $gameId === null, 422, 'Choose a focused game before resolving affected players.');
         abort_if($gameId !== null && ! in_array($gameId, array_map('intval', $inventory[$input['season']]), true),
             422, 'Choose a game in this shared season inventory.');
 
@@ -48,6 +49,9 @@ class NhlTierTwoFactHealthController extends Controller
                 'away' => $game?->away_team_abbrev, 'home' => $game?->home_team_abbrev,
                 'player_id' => isset($input['player_id']) ? (int) $input['player_id'] : null,
                 'player_name' => $player ? trim($player->first_name.' '.$player->last_name) : null];
+            if ($request->boolean('include_exposure_players')) {
+                $payload['focus']['affected_players'] = app(NhlTierTwoFactAudit::class)->exposurePlayers($gameId);
+            }
         }
 
         return response()->json($payload);

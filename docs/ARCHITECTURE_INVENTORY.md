@@ -16,6 +16,10 @@ event clocks/manpower, linked units and raw shifts, plus surrounding penalties a
 plays. The original issue stays prominent; current evidence is timestamped and
 scheduled penalty expiry is explicitly calculated. The existing fact controller
 and auditor own `/admin/nhl-game-imports/facts/event` under shared-inventory scope.
+Inspection leads with named disagreements and a conditional boundary explanation;
+raw evidence and full nearby plays are collapsed. Skater/event timing bounds the
+timeline. Explicit legacy exposure inspection can resolve same-game affected
+players without changing cached findings or checker calculations.
 
 Tier 2 Summarized Facts is a separate global health/maintenance layer for shot
 facts, individual game summaries, strength/on-ice summaries and unit/event graphs.

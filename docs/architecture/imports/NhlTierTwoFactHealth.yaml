@@ -18,6 +18,7 @@ when_not_to_use:
   - Certifying expected-goal model ratings, league references, pregame context or prediction accuracy.
   - Replacing Tier One ingestion checks or importing missing raw sources.
 rules:
+  - An explicitly focused legacy exposure finding may resolve current unmatched player identities through a bounded same-game stored-fact query, without re-auditing or changing its saved finding. Exclude withdrawn/shootout/penalty-shot attempts and require positive recorded participant TOI. Routine lists and polling do not perform this lookup. The event inspector's context window uses skater intervals or the event clock, never full-period goalie intervals. Presentation may identify a probable boundary explanation from same-team agreeing skater endpoints and conflicting exact-second goalie evidence; it does not alter classification, confirmation or repair semantics.
   - Explicit event inspection may read current stored evidence for exactly one inventory game and NHL event identity under the same authorization and repeatable-read boundary. It performs no audit, builder, provider call, publication or job dispatch. Normal health reads remain prepared-only. Compare event strength from each linked unit team's perspective using the existing auditor's boundary rule; expose unit membership, raw intervals and supporting goalie manpower intervals. Penalty timelines retain provider ordering and distinguish scheduled duration from confirmed termination. Preserve the original finding and label current evidence separately; missing or ambiguous identity never selects another game or event.
   - Focused inspection may select one validated inventory game while retaining season-wide summary denominators. Findings expose recorded raw-source prerequisites with exact source keys and game identities; legacy canonical source prefixes may be read into that additive shape without re-auditing. Missing focused evidence stays unassessed. Inspection and cross-tier navigation never admit a repair or change worker controls.
   - Tier Three dependency requests may prioritize exact source games through NhlPregameDependencies.yaml while existing monitor controls and repair admission remain authoritative. Verified publication wakes affected pilot maintenance; rebuild completion or failed verification does not authorize downstream confirmation.
@@ -37,6 +38,7 @@ public_interface:
   - GET /admin/nhl-game-imports/facts
   - GET /admin/nhl-game-imports/facts/event
   - NhlTierTwoFactAudit.eventEvidence
+  - NhlTierTwoFactAudit.exposurePlayers
   - PUT /admin/nhl-game-imports/facts/monitor
   - POST /admin/nhl-game-imports/facts/repair
   - NhlTierTwoFactAudit.assess

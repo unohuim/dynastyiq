@@ -1247,6 +1247,35 @@ it('puts the identified player and historical matchup immediately under the clic
     expect(host.querySelector('[data-finding-context]').textContent).toContain('Test Skater · WPG @ LAK · 2022-10-27');
 });
 
+it('names legacy exposure findings and mirrors the selected event diagnosis in the drawer heading', async () => {
+    const detail = 'Shot strength lacks matching player exposure in this historical game.';
+    const goals = { available: true, areas: [{ key: 'players', enrolled: true, worker_limit: 1, workers: [], counts: { blocked: 1 },
+        blockers: [{ id: 1, nhl_game_id: 2022020120, game_date: '2022-10-27', last_error: detail }] }] };
+    const game = { game_id: 2022020120, date: '2022-10-27', away: 'WPG', home: 'LAK' };
+    const clock = { period: 1, elapsed: '09:47', remaining: '10:13', seconds_in_game: 587 };
+    mocks.get.mockImplementation(url => Promise.resolve({ data: url.endsWith('/facts/event') ? {
+        game, event: { event_id: 75, type: 'goal', clock, participants: {}, strength: 'PP' },
+        units: [{ available: true, unit_id: 1, unit_shift_id: 1, unit_type: 'G', team: 'WPG', strength_agrees: false,
+            unit_strength: 'EV', event_strength_for_team: 'PK', start: clock, end: clock, link_count: 1,
+            members: [{ nhl_player_id: 201, name: 'Test Goalie', shifts: [] }] }], timeline: [],
+    } : { focus: { ...game, affected_players: [{ nhl_player_id: 101, name: 'Test Shooter' }] },
+        games: [{ ...game, coverage: 'partial', quality: 'fail', records: 1, issues: ['Event 75 disagrees with EV unit exposure.'],
+            unchecked: [], issue_count: 1, blocked: false, repairable: false }], total: 1, page: 1, last_page: 1 } }));
+    mount({ pregame: pregame({ tier_two: { available: true, seasons: [{ season: '20222023', total: 1 }], facts: {} }, workstream_goals: goals }),
+        pregameActivity: { source_id: 1, workstream_goals: goals } });
+    host.querySelector('[data-metric="blockers"]').click(); await settle();
+    host.querySelector('[data-hygiene-finding]').click(); await settle();
+    expect(mocks.get).toHaveBeenCalledWith('/admin/nhl-game-imports/facts', expect.objectContaining({ params: expect.objectContaining({ include_exposure_players: 1 }) }));
+    expect(host.querySelector('[data-finding-context]').textContent).toContain('Test Shooter');
+    host.querySelector('[data-event-finding]').click(); await settle();
+    expect(host.querySelector('[data-finding-heading]').textContent).toBe('Player exposure disagrees with recorded strength');
+    expect(host.querySelector('[data-finding-context]').textContent).toContain('Test Goalie');
+    await click('← Back to findings');
+    expect(host.querySelector('[data-finding-heading]').textContent).toBe(detail);
+    expect(host.querySelector('[data-finding-context]').textContent).toContain('Test Shooter');
+    expect(mocks.post).not.toHaveBeenCalled();
+});
+
 it('asks the operator to choose a dataset when the saved blocker has no diagnosis', async () => {
     const goals = { available: true, areas: [{ key: 'players', enrolled: true, worker_limit: 1, workers: [], counts: { blocked: 1 },
         blockers: [{ id: 1, nhl_game_id: 2022020120, last_error: 'A source or prerequisite task needs repair for this game.' }] }] };

@@ -43,14 +43,28 @@ the old trail. Existing repair confirmations and authorization remain mandatory.
 
 Finding inspection puts the clicked explanation first in the drawer heading,
 with the identified player, historical matchup, date and NHL game ID immediately
-below it. Dataset labels and navigation are secondary. Event findings are clickable:
+below it. A legacy generic exposure finding can explicitly resolve its affected
+players from that game's current stored shot/exposure records; show all resolved
+names or the absence of a current unmatched exposure, not a guessed player.
+Dataset labels and navigation are secondary. Event findings are clickable:
 open an evidence view inside the same drawer and preserve a Back to findings action
-with keyboard focus restoration. Show the recorded event clock, manpower and
+with keyboard focus restoration. On event selection, lead the drawer with a short
+current-disagreement title and the affected players by name, expected strength
+and classified strength. A probable boundary explanation is allowed only when the
+stored same-team skater interval agrees at the preceding second, ends exactly at
+the event and the conflicting goalie classification uses that exact event second.
+Label this explanation as likely; inspection does not change checker calculations.
+Show the recorded event clock, manpower and
 participants beside every linked unit's players, team-perspective strength,
 interval and individual raw shifts. Highlight disagreements, duplicate links,
 outside-interval events and exact-end boundary interpretation. Include surrounding
 plays and overlapping scheduled penalties with their clocks, participants and
-durations. Label scheduled penalty expiry as calculated, not confirmed active
+durations. Default context shows penalties, goals and recorded manpower changes;
+ordinary plays stay inside a collapsed All surrounding plays disclosure. Keep raw
+IDs, timestamps, shifts and agreeing units inside a separate collapsed Raw evidence
+disclosure. Both use accessible disclosure motion. Event context is bounded by
+linked skater intervals or the event time; full-period goalie shifts never widen
+the timeline to an entire period. Label scheduled penalty expiry as calculated, not confirmed active
 manpower. Evidence is loaded only on selection, identifies its read timestamp,
 and may show a correction newer than the saved finding. Missing evidence stays
 explicit; selection never changes data or starts repair work. Late responses cannot

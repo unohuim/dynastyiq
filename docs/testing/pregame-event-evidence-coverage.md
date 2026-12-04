@@ -31,6 +31,18 @@ These statuses describe authored coverage, not successful test execution.
 | F | Side effects | `shows that a corrected unit now agrees without rewriting the saved finding`; checker-action HTTP test asserts no dispatch during inspection | COVERED |
 | G | Frontend state/DOM | Event click, pending state, exact scoped request, comparative evidence, original heading, return/focus, failed request/retry and late-response guards | COVERED |
 
+### Compact diagnosis follow-up
+
+| Behavior | Authored regression | Status |
+| --- | --- | --- |
+| Name older generic exposure findings without a broad audit | `names unmatched players for a legacy generic exposure blocker on explicit inspection`; `does not run legacy exposure lookup for ordinary focused findings` | COVERED |
+| Preserve lookup scope and unknown/legitimate cases | `rejects exposure name lookups for games outside the shared inventory`; `requires a focused game for explicit exposure name lookup`; matching-exposure and penalty-shot exclusions | COVERED |
+| Prevent full-period goalie shifts from expanding context | `does not expand event context to the full period of a linked goalie shift`; `uses a short event centered context when only goalies are linked` | COVERED |
+| Explain a probable boundary cause only from matching stored timing | Same-team, exact endpoint, preceding-second and missing-clock frontend cases | COVERED |
+| Compact named diagnosis and accessible optional evidence | `leads with affected player names and expected versus classified strength`; raw/full-timeline initial collapsed state and explicit disclosure cases | COVERED |
+| Filter compact context without losing raw plays | `omits routine plays with unchanged manpower from compact context`; `includes recorded manpower changes in compact context` | COVERED |
+| Keep drawer/event/back context coherent | `names legacy exposure findings and mirrors the selected event diagnosis in the drawer heading`; `supplies the named event diagnosis to the enclosing drawer` | COVERED |
+
 ## Requirements checklist
 
 1. Clicked finding is the primary heading: SATISFIED — existing cross-tier flow test now asserts the heading before and after following a Tier One prerequisite.
@@ -41,6 +53,8 @@ These statuses describe authored coverage, not successful test execution.
 6. Original finding and navigation survive inspection: SATISFIED — Back restores findings/focus; original issue persists even when current evidence now agrees.
 7. Inspection remains read-only and scoped: SATISFIED — HTTP auth/scope matrix, no dispatch, no imports, no audit publication during event reads.
 8. Missing or stale evidence is explicit: SATISFIED — unknown player/manpower/time, absent links/shifts, withdrawn event, current read timestamp and guarded late responses.
+9. Compact view leads with affected names and expected/classified strength: SATISFIED — named-unit diagnosis, conditional boundary explanation and parent drawer-header coverage.
+10. Raw evidence and ordinary plays are optional: SATISFIED — two collapsed accessible disclosures retain all current detail; context does not span full-period goalie shifts.
 
 ## Endpoint × verb authorization and scope
 
@@ -64,14 +78,16 @@ and lifecycle middleware are retained. No write endpoint or partner API changes.
 - Late response ignored after return or scope change: COVERED.
 - No repairs or other mutations on navigation: COVERED.
 - Mocked networking, fixed fixture times and no added global application state: COVERED.
+- Both detail disclosures have explicit expanded/controlled state, reduced-motion transitions and reset on a new event: COVERED.
+- Boundary inference requires matching same-team timing evidence; unavailable comparison is distinct from agreement: COVERED.
 
 ## Per-file test count report
 
 | Changed test file | `it(...)` declarations |
 | --- | ---: |
-| `tests/Feature/NhlTierTwoFactHealthTest.php` | 94 |
-| `resources/js/components/TierTwoFactFindings.test.js` | 50 |
-| `resources/js/pages/Admin/SatModels/Index.test.js` | 192 |
+| `tests/Feature/NhlTierTwoFactHealthTest.php` | 102 |
+| `resources/js/components/TierTwoFactFindings.test.js` | 71 |
+| `resources/js/pages/Admin/SatModels/Index.test.js` | 193 |
 
 No tests, CI, builds, migrations, queues, imports or production operations were
 run. Whitespace was checked with `git diff --check`. No migration is required.

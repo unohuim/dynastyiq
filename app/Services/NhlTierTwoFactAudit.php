@@ -12,6 +12,31 @@ class NhlTierTwoFactAudit
 {
     public const TYPES = ['shot_facts', 'game_summaries', 'on_ice', 'units'];
 
+    /** Resolve all currently unmatched shooters for one explicitly inspected legacy exposure finding. */
+    public function exposurePlayers(int $gameId): array
+    {
+        $rows = DB::table('nhl_shot_attempts_facts as fact')
+            ->join('play_by_plays as play', 'play.id', '=', 'fact.play_by_play_id')
+            ->leftJoin('players as player', 'player.nhl_id', '=', 'fact.shooter_player_id')
+            ->where('fact.nhl_game_id', $gameId)->where('play.nhl_game_id', $gameId)->whereNull('play.withdrawn_at')
+            ->where('fact.is_shot_attempt', true)
+            ->where(fn ($query) => $query->whereNull('fact.period_type')->orWhere('fact.period_type', '<>', 'SO'))
+            ->whereExists(fn ($query) => $query->selectRaw('1')->from('nhl_game_summaries as summary')
+                ->whereColumn('summary.nhl_game_id', 'fact.nhl_game_id')
+                ->whereColumn('summary.nhl_player_id', 'fact.shooter_player_id')->where('summary.toi', '>', 0))
+            ->whereNotExists(fn ($query) => $query->selectRaw('1')->from('nhl_player_game_strength_summaries as strength')
+                ->whereColumn('strength.nhl_game_id', 'fact.nhl_game_id')
+                ->whereColumn('strength.nhl_player_id', 'fact.shooter_player_id')->where('strength.toi', '>', 0)
+                ->whereRaw("strength.strength = CASE WHEN UPPER(fact.strength) IN ('EV', 'PP', 'PK') THEN UPPER(fact.strength) ELSE UPPER(fact.strength_bucket) END"))
+            ->orderBy('fact.shooter_player_id')
+            ->get(['fact.shooter_player_id as nhl_player_id', 'player.first_name', 'player.last_name', 'play.metadata', 'play.desc_key']);
+        $normalizer = app(NhlPbpEventNormalizer::class);
+
+        return $rows->reject(fn ($row) => $normalizer->isPenaltyShotAttempt($row))->unique('nhl_player_id')
+            ->map(fn ($row) => ['nhl_player_id' => (int) $row->nhl_player_id,
+                'name' => trim(($row->first_name ?? '').' '.($row->last_name ?? '')) ?: null])->values()->all();
+    }
+
     /** Read one event's current stored evidence; never rerun an audit or mutate its publication. */
     public function eventEvidence(int $gameId, int $eventId): array
     {
@@ -38,11 +63,13 @@ class NhlTierTwoFactAudit
                 ->orderBy('p.nhl_id')
                 ->get(['up.unit_id', 'p.nhl_id', 'p.first_name', 'p.last_name'])->groupBy('unit_id');
             $second = $event->seconds_in_game === null ? null : (int) $event->seconds_in_game;
-            $starts = $linked->pluck('start_game_seconds')->map(fn ($value) => (int) $value);
-            $ends = $linked->pluck('end_game_seconds')->map(fn ($value) => (int) $value);
+            // Full-period goalie shifts must not widen event context to an entire period.
+            $skaters = $linked->reject(fn ($unit) => $unit->unit_type === 'G');
+            $starts = $skaters->pluck('start_game_seconds')->map(fn ($value) => (int) $value);
+            $ends = $skaters->pluck('end_game_seconds')->map(fn ($value) => (int) $value);
             $from = min($second ?? PHP_INT_MAX, $starts->min() ?? PHP_INT_MAX);
             $to = max($second ?? 0, $ends->max() ?? 0);
-            $hasClock = $second !== null || $linked->isNotEmpty();
+            $hasClock = $second !== null || $skaters->isNotEmpty();
             $nearby = $plays->filter(function ($play) use ($from, $to, $hasClock): bool {
                 if ($play->withdrawn_at !== null) {
                     return false;

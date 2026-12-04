@@ -335,6 +335,65 @@ it('keeps missing focused player names explicit', function (): void {
         ->assertJsonPath('focus.player_id', 999);
 });
 
+it('names unmatched players for a legacy generic exposure blocker on explicit inspection', function (): void {
+    ($this->graph)();
+    DB::table('nhl_game_summaries')->insert(['nhl_game_id' => 2026020001, 'nhl_player_id' => 101, 'nhl_team_id' => 1, 'toi' => 60]);
+    DB::table('nhl_player_game_strength_summaries')->where('nhl_player_id', 101)->delete();
+    ($this->read)(['game_id' => 2026020001, 'include_exposure_players' => 1])->assertOk()
+        ->assertJsonPath('focus.affected_players.0.nhl_player_id', 101)
+        ->assertJsonPath('focus.affected_players.0.name', 'Test Player101');
+    Bus::assertNothingDispatched();
+});
+
+it('does not run legacy exposure lookup for ordinary focused findings', function (): void {
+    ($this->shot)();
+    $this->mock(NhlTierTwoFactAudit::class)->shouldNotReceive('exposurePlayers');
+    ($this->read)(['game_id' => 2026020001])->assertOk()->assertJsonMissingPath('focus.affected_players');
+});
+
+it('does not name players whose strength exposure already matches', function (): void {
+    ($this->graph)();
+    DB::table('nhl_game_summaries')->insert(['nhl_game_id' => 2026020001, 'nhl_player_id' => 101, 'nhl_team_id' => 1, 'toi' => 60]);
+    ($this->read)(['game_id' => 2026020001, 'include_exposure_players' => 1])->assertOk()->assertJsonCount(0, 'focus.affected_players');
+});
+
+it('keeps penalty shots out of legacy unmatched exposure player lookup', function (): void {
+    [$event] = ($this->graph)();
+    DB::table('nhl_game_summaries')->insert(['nhl_game_id' => 2026020001, 'nhl_player_id' => 101, 'nhl_team_id' => 1, 'toi' => 60]);
+    DB::table('nhl_player_game_strength_summaries')->where('nhl_player_id', 101)->delete();
+    DB::table('play_by_plays')->where('id', $event)->update(['metadata' => json_encode(['is_penalty_shot_attempt' => true])]);
+    ($this->read)(['game_id' => 2026020001, 'include_exposure_players' => 1])->assertOk()->assertJsonCount(0, 'focus.affected_players');
+});
+
+it('rejects exposure name lookups for games outside the shared inventory', function (): void {
+    $this->mock(NhlTierTwoFactAudit::class)->shouldNotReceive('exposurePlayers');
+    ($this->read)(['game_id' => 2026020002, 'include_exposure_players' => 1])->assertUnprocessable();
+});
+
+it('requires a focused game for explicit exposure name lookup', function (): void {
+    $this->mock(NhlTierTwoFactAudit::class)->shouldNotReceive('exposurePlayers');
+    ($this->read)(['include_exposure_players' => 1])->assertUnprocessable();
+});
+
+it('does not expand event context to the full period of a linked goalie shift', function (): void {
+    [$event, , $units] = ($this->graph)();
+    DB::table('play_by_plays')->where('id', $event)->update(['seconds_in_game' => 500]);
+    DB::table('nhl_unit_shifts')->where('unit_id', $units[101]->id)->update(['start_game_seconds' => 480, 'end_game_seconds' => 540, 'seconds' => 60]);
+    DB::table('nhl_units')->where('id', $units[201]->id)->update(['unit_type' => 'G']);
+    DB::table('nhl_unit_shifts')->where('unit_id', $units[201]->id)->update(['start_game_seconds' => 0, 'end_game_seconds' => 1200, 'seconds' => 1200]);
+    DB::table('play_by_plays')->insert(['nhl_game_id' => 2026020001, 'nhl_event_id' => '2', 'type_desc_key' => 'hit', 'seconds_in_game' => 50]);
+    expect(($this->eventRead)()->assertOk()->json('timeline.*.event_id'))->toBe([1]);
+});
+
+it('uses a short event centered context when only goalies are linked', function (): void {
+    [$event, , $units] = ($this->graph)();
+    DB::table('play_by_plays')->where('id', $event)->update(['seconds_in_game' => 500]);
+    DB::table('nhl_units')->whereIn('id', [$units[101]->id, $units[201]->id])->update(['unit_type' => 'G']);
+    DB::table('nhl_unit_shifts')->update(['start_game_seconds' => 0, 'end_game_seconds' => 1200, 'seconds' => 1200]);
+    DB::table('play_by_plays')->insert(['nhl_game_id' => 2026020001, 'nhl_event_id' => '2', 'type_desc_key' => 'hit', 'seconds_in_game' => 50]);
+    expect(($this->eventRead)()->assertOk()->json('timeline.*.event_id'))->toBe([1]);
+});
+
 it('exposes the team manpower intervals used to classify linked goalie exposure', function (): void {
     [, , $units] = ($this->graph)();
     DB::table('nhl_units')->where('id', $units[201]->id)->update(['unit_type' => 'G']);

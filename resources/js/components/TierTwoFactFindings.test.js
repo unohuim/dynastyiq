@@ -67,9 +67,9 @@ it('requests the exact NHL event and game inside the selected season', async () 
     } });
 });
 
-it('keeps the clicked discrepancy above its event evidence', async () => {
+it('preserves the clicked discrepancy in raw evidence', async () => {
     const { open } = await eventMount(); await open();
-    expect(root.querySelector('h3').textContent).toBe('Event 75 disagrees with EV unit exposure.');
+    expect(root.querySelector('[data-saved-event-finding]').textContent).toContain('Event 75 disagrees with EV unit exposure.');
 });
 
 it('shows the event clock and its elapsed time together', async () => {
@@ -124,7 +124,7 @@ it('identifies a corrected disagreement without changing its original descriptio
     const value = eventFixture(); value.units[0].strength_agrees = true; value.units[0].unit_strength = 'PP';
     const { open } = await eventMount(value); await open();
     expect(root.textContent).toContain('Agrees now');
-    expect(root.querySelector('h3').textContent).toContain('disagrees with EV');
+    expect(root.querySelector('[data-saved-event-finding]').textContent).toContain('disagrees with EV');
 });
 
 it('shows unavailable linked units rather than hiding their links', async () => {
@@ -187,12 +187,171 @@ it('never guesses an event id from a player discrepancy', async () => {
 it('opens event evidence from unchecked findings too', async () => {
     const { props, open } = await eventMount(); props.data.games[0].issues = [];
     props.data.games[0].unchecked = ['Event 75 has ambiguous unit participation.']; await nextTick(); await open();
-    expect(root.querySelector('h3').textContent).toContain('ambiguous unit participation');
+    expect(root.querySelector('[data-saved-event-finding]').textContent).toContain('ambiguous unit participation');
 });
 
 it('keeps withdrawn status visible on the selected event', async () => {
     const value = eventFixture(); value.event.withdrawn_at = '2026-12-04T11:00:00Z';
     const { open } = await eventMount(value); await open(); expect(root.textContent).toContain('Withdrawn event');
+});
+
+const boundaryFixture = () => {
+    const value = eventFixture();
+    value.event.type = 'goal';
+    value.units[0] = { ...value.units[0], unit_type: 'G', comparison_second: 120,
+        members: [{ nhl_player_id: 201, name: 'Test Goalie', shifts: [] }] };
+    value.units.push({ ...value.units[0], unit_id: 4, unit_shift_id: 9, unit_type: 'PP', unit_strength: 'PP',
+        strength_agrees: true, comparison_second: 119, uses_prior_second: true,
+        end: { ...value.units[0].end, seconds_in_game: 120 }, members: [{ nhl_player_id: 101, name: 'Test Skater', shifts: [] }] });
+    return value;
+};
+
+it('leads with affected player names and expected versus classified strength', async () => {
+    const { open } = await eventMount(boundaryFixture()); await open();
+    const diagnosis = root.querySelector('[data-event-diagnosis]');
+    expect(diagnosis.textContent).toContain('Test Goalie');
+    expect(diagnosis.textContent).toContain('Expected PP · Classified EV');
+    expect(diagnosis.textContent).not.toContain('Test Skater');
+});
+
+it('identifies the goalie boundary pattern only when both sides of the timing comparison exist', async () => {
+    const { open } = await eventMount(boundaryFixture()); await open();
+    expect(root.querySelector('h3').textContent).toBe('Goalie strength classification disagrees at the goal timestamp');
+    expect(root.querySelector('[data-boundary-explanation]').textContent).toContain('Likely cause');
+});
+
+it('does not claim a boundary cause when the supporting skater unit disagrees too', async () => {
+    const value = boundaryFixture(); value.units[1].strength_agrees = false;
+    const { open } = await eventMount(value); await open();
+    expect(root.querySelector('[data-boundary-explanation]')).toBeNull();
+});
+
+it('does not borrow a different teams boundary evidence', async () => {
+    const value = boundaryFixture(); value.units[1].team = 'BOS';
+    const { open } = await eventMount(value); await open();
+    expect(root.querySelector('[data-boundary-explanation]')).toBeNull();
+});
+
+it('requires the supporting skater shift to end at the event time', async () => {
+    const value = boundaryFixture(); value.units[1].end.seconds_in_game = 121;
+    const { open } = await eventMount(value); await open();
+    expect(root.querySelector('[data-boundary-explanation]')).toBeNull();
+});
+
+it('does not infer a timing cause from an unknown event clock', async () => {
+    const value = boundaryFixture(); value.event.clock.seconds_in_game = null;
+    const { open } = await eventMount(value); await open();
+    expect(root.querySelector('[data-boundary-explanation]')).toBeNull();
+});
+
+it('requires the comparison seconds themselves to differ by exactly one', async () => {
+    const value = boundaryFixture(); value.units[1].comparison_second = 118;
+    const { open } = await eventMount(value); await open();
+    expect(root.querySelector('[data-boundary-explanation]')).toBeNull();
+});
+
+it('keeps raw identifiers shifts and all linked units collapsed initially', async () => {
+    const { open } = await eventMount(); await open();
+    const raw = root.querySelector('[data-raw-evidence]');
+    expect(raw.getAttribute('aria-hidden')).toBe('true');
+    expect(raw.classList.contains('grid-rows-[0fr]')).toBe(true);
+    expect(raw.textContent).toContain('NHL situation code');
+    expect(raw.textContent).toContain('Raw shift');
+});
+
+it('expands raw evidence through an accessible disclosure', async () => {
+    const { open, button } = await eventMount(); await open();
+    button('Raw evidence').click(); await nextTick();
+    expect(button('Raw evidence').getAttribute('aria-expanded')).toBe('true');
+    const raw = root.querySelector('[data-raw-evidence]');
+    expect(button('Raw evidence').getAttribute('aria-controls')).toBe(raw.id);
+    expect(raw.getAttribute('aria-hidden')).toBe('false');
+    expect(raw.classList.contains('grid-rows-[1fr]')).toBe(true);
+});
+
+it('keeps the all plays list collapsed until explicitly requested', async () => {
+    const { open, button } = await eventMount(); await open();
+    expect(root.querySelector('[data-full-timeline]').getAttribute('aria-hidden')).toBe('true');
+    button('All surrounding plays (1)').click(); await nextTick();
+    expect(root.querySelector('[data-full-timeline]').getAttribute('aria-hidden')).toBe('false');
+});
+
+it('shows the penalty clock and participant in compact context', async () => {
+    const { open } = await eventMount(); await open();
+    const context = root.querySelector('[aria-label="Key event context"]');
+    expect(context.textContent).toContain('Test Defender');
+    expect(context.textContent).toContain('18:00 remaining');
+    expect(context.textContent).toContain('tripping · 2 min');
+});
+
+it('omits routine plays with unchanged manpower from compact context', async () => {
+    const value = eventFixture(); const manpower = { away_skaters: 5, home_skaters: 5, away_goalie: true, home_goalie: true };
+    value.timeline.push({ event_id: 33, type: 'hit', clock: value.event.clock, manpower },
+        { event_id: 34, type: 'takeaway', clock: value.event.clock, manpower });
+    const { open } = await eventMount(value); await open();
+    const context = root.querySelector('[aria-label="Key event context"]');
+    expect(context.textContent).not.toContain('takeaway');
+    expect(root.querySelector('[data-full-timeline]').textContent).toContain('takeaway');
+});
+
+it('includes recorded manpower changes in compact context', async () => {
+    const value = eventFixture(); value.timeline[0].manpower = { away_skaters: 5, home_skaters: 5 };
+    value.timeline.push({ event_id: 33, type: 'faceoff', clock: value.event.clock,
+        manpower: { away_skaters: 5, home_skaters: 4 } });
+    const { open } = await eventMount(value); await open();
+    expect(root.querySelector('[aria-label="Key event context"]').textContent).toContain('faceoff');
+});
+
+it('keeps agreeing units out of the affected player summary', async () => {
+    const value = eventFixture(); value.units[0].strength_agrees = true;
+    const { open } = await eventMount(value); await open();
+    expect(root.querySelectorAll('[data-affected-unit]')).toHaveLength(0);
+    expect(root.querySelector('[data-event-unit]')).not.toBeNull();
+});
+
+it('reports repeated links without inventing a strength disagreement', async () => {
+    const value = eventFixture(); value.units[0].strength_agrees = true; value.units[0].link_count = 2;
+    const { open } = await eventMount(value); await open();
+    expect(root.querySelector('h3').textContent).toBe('Event is linked repeatedly to the same unit');
+    expect(root.querySelector('[data-affected-unit]').textContent).toContain('Repeated links');
+});
+
+it('detects repeated unit and strength across different linked intervals', async () => {
+    const value = eventFixture(); value.units[0].strength_agrees = true;
+    value.units.push({ ...value.units[0], unit_shift_id: 9 });
+    const { open } = await eventMount(value); await open();
+    expect(root.querySelector('h3').textContent).toBe('Event is linked repeatedly to the same unit');
+});
+
+it('resets disclosure state when opening the event again', async () => {
+    const { open, button } = await eventMount(); await open();
+    button('Raw evidence').click(); await nextTick(); button('← Back to findings').click(); await settle(); await open();
+    expect(button('Raw evidence').getAttribute('aria-expanded')).toBe('false');
+});
+
+it('supplies the named event diagnosis to the enclosing drawer', async () => {
+    const contexts = []; const { props, open, button } = await eventMount(boundaryFixture());
+    props.onEventContext = value => contexts.push(value); await nextTick(); await open();
+    expect(contexts.at(-1)).toMatchObject({ players: ['Test Goalie'], game: { game_id: 2026020001 } });
+    button('← Back to findings').click(); await settle(); expect(contexts.at(-1)).toBeNull();
+});
+
+it('does not manufacture a name when an affected unit has no membership evidence', async () => {
+    const value = eventFixture(); value.units[0].members = [];
+    const { open } = await eventMount(value); await open();
+    expect(root.querySelector('[data-affected-unit]').textContent).toContain('Unknown player');
+});
+
+it('keeps an unavailable strength comparison distinct from agreement', async () => {
+    const value = eventFixture(); value.units[0].strength_agrees = null;
+    const { open } = await eventMount(value); await open();
+    expect(root.querySelector('h3').textContent).toBe('Unit comparison needs more evidence');
+});
+
+it('uses a distinct event timestamp heading for a non-goal boundary finding', async () => {
+    const value = boundaryFixture(); value.event.type = 'shot-on-goal';
+    const { open } = await eventMount(value); await open();
+    expect(root.querySelector('h3').textContent).toBe('Goalie strength classification disagrees at the event timestamp');
 });
 
 it('keeps the selected historical game visible while inspecting facts', async () => {

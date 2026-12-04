@@ -90,6 +90,7 @@ const tierOneSource = ref('');
 const sourceFocusedGameId = ref(null);
 const factFocusedGameId = ref(null);
 const findingTrail = ref([]);
+const eventContext = ref(null);
 const highlightedFinding = ref(null);
 const sourceCards = new Map();
 const factCards = new Map();
@@ -150,6 +151,7 @@ async function loadFactFindings() {
         const { data } = await axios.get(factEndpoint, { ...requestOptions, params: { season: factSeason.value,
             fact_type: factSelection.value, filter: factFilter.value, page: factPage.value,
             ...(factFocusedGameId.value ? { game_id: factFocusedGameId.value } : {}),
+            ...(/^Shot strength lacks matching player exposure/.test(findingTrail.value[0]?.detail ?? '') ? { include_exposure_players: 1 } : {}),
             ...(findingTrail.value[0]?.origin?.player_id ? { player_id: findingTrail.value[0].origin.player_id } : {}) }, timeout: 15000 });
         if (!disposed && identity === factRequest && panel.value === 'tier-two') {
             factData.value = data;
@@ -706,13 +708,19 @@ async function inspect() {
 }
 function saveModel() { mutate('post', base, { ...createForm, test_season_id: createForm.test_season_id || null, projection_season_id: createForm.projection_season_id || null }, () => { panel.value = null; }); }
 const panelTitle = computed(() => ({ create: 'Create Model', actions: panelModel.value?.name ?? 'Model actions', automation: 'Automatic Pregame Updates', workers: 'Worker allocation', area: selectedArea.value?.name ?? 'Area details', repair: 'Pregame issues', 'tier-one': 'Tier 1 – External Ingestion', 'tier-two': 'Tier 2 – Summarized Facts', maintenance: 'Maintenance options', inspector: 'Context inspector', definitions: 'Metric definitions', history: 'Maintenance history' }[panel.value] ?? 'Pregame'));
-const findingHeading = computed(() => ['tier-one', 'tier-two'].includes(panel.value) ? findingTrail.value[0]?.detail : null);
+const findingHeading = computed(() => panel.value === 'tier-two' && eventContext.value ? eventContext.value.title
+    : ['tier-one', 'tier-two'].includes(panel.value) ? findingTrail.value[0]?.detail : null);
 const findingDescription = computed(() => {
+    if (panel.value === 'tier-two' && eventContext.value) {
+        const { game, players } = eventContext.value;
+        return [...players, `${game.away} @ ${game.home}`, game.date, `Game ${game.game_id}`].join(' · ');
+    }
     const root = findingTrail.value[0];
     if (!root) return '';
     const context = root.context ?? {};
     const playerId = root.origin?.player_id;
-    return [context.player_name || (playerId ? `Player ${playerId}` : ''),
+    const names = context.affected_players?.map(player => player.name || `Player ${player.nhl_player_id}`).join(', ');
+    return [names || context.player_name || (playerId ? `Player ${playerId}` : context.affected_players ? 'No current unmatched player exposure' : ''),
         context.away && context.home ? `${context.away} @ ${context.home}` : '',
         context.date || root.origin?.date, `Game ${root.game_id}`].filter(Boolean).join(' · ');
 });
@@ -922,7 +930,7 @@ const findingDescription = computed(() => {
                     <SourceHealth v-if="panel === 'tier-one' && tierOneSeasons.length" :key="`${tierOneSource}:${sourceFocusedGameId}`" :initial-source="tierOneSource" :initial-game-id="sourceFocusedGameId" :initial-season="tierOneInitialSeason" :scope-seasons="tierOneSeasons" :workspace="true" @changed="loadHealth" @context-change="clearFindingTrail" />
                     <div v-if="panel === 'tier-two' && !factSelection" class="mb-3 flex flex-wrap gap-2 text-xs"><span>Choose the dataset for game {{ factFocusedGameId }}:</span><button v-for="row in factDefinitions" :key="row.key" type="button" class="text-sky-300 underline" @click="navigateFinding({ tier: 2, dataset: row.key, game_id: factFocusedGameId })">{{ row.name }}</button></div>
                     <TierTwoFactFindings v-if="panel === 'tier-two' && factSelection" :name="factDefinitions.find(row => row.key === factSelection)?.name ?? 'Summarized facts'"
-                        :fact-type="factSelection"
+                        :fact-type="factSelection" :heading-in-drawer="true" @event-context="eventContext = $event"
                         :seasons="factSeasons" :season="factSeason" :filter="factFilter" :data="factData" :loading="factLoading"
                         :error="factError" :busy="factRepairBusy" :confirmation="factConfirmation" :focused-game-id="factFocusedGameId"
                         @select="selectFactQuery" @page="factPage = $event; loadFactFindings()" @repair="repairFact"
