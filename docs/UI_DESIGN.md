@@ -1,5 +1,12 @@
 # UI_DESIGN.md - Canonical UI Direction & Constraints
 
+Game and event findings offer one confirmed Repair action. The system checks
+prerequisites and chooses source refresh or derived-fact rebuilding; do not ask
+the operator to choose between Re-import and Rebuild. Keep progress in the shared
+Game Repairs section while the operator investigates other findings. Show the
+selected source/fact actions and their separate verification results. Unsupported
+or unchanged problems retain actionable findings and cannot display success.
+
 The Pregame grid has exactly three normal-width peers: Tier 1 – External Ingestion,
 Tier 2 – Summarized Facts, and Tier 3 – Pregame Hygiene. Tier 3 replaces the three
 visible Calculation inputs, Calculated values and Stored pregame boxes while

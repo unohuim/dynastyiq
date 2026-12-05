@@ -1548,13 +1548,27 @@ it('queues a confirmed game repair with a toast and retains the findings drawer'
     mocks.post.mockResolvedValue({ data: { import_run_id: 40, message: 'Game repair accepted.' } });
     mount({ pregame: pregame({ tier_two: { seasons: [{ season: '20262027' }], facts: {} } }) }); await settle();
     host.querySelector('[data-game-repair] button').click(); await settle();
-    await click('Re-import & recheck this game');
+    await click('Repair');
     expect(mocks.post).not.toHaveBeenCalled();
-    await click('Confirm re-import & recheck');
-    expect(mocks.post).toHaveBeenCalledWith('/admin/nhl-game-imports/facts/reimport', expect.objectContaining({
+    await click('Confirm repair');
+    expect(mocks.post).toHaveBeenCalledWith('/admin/nhl-game-imports/facts/auto-repair', expect.objectContaining({
         game_id: 2026020001, season: '20262027', fact_type: 'on_ice', player_id: 101, event_id: 388, confirmed: true,
     }), expect.any(Object));
     expect(mocks.notify).toHaveBeenCalledWith({ message: 'Game repair accepted.', type: 'success' });
     expect(host.querySelector('[aria-label="Tier 2 fact findings"]')).not.toBeNull();
     expect(host.querySelector('[data-game-repair]')).not.toBeNull();
+});
+
+it('shows automatic source and fact repair choices without inventing Full import stages', async () => {
+    window.history.replaceState({}, '', `${base}?tab=pregame`);
+    mocks.get.mockImplementation(async url => ({ data: url.endsWith('/game-repairs') ? { games: [gameRepair({
+        automatic: true, phase: 'fact_repair', status: 'waiting', total_stages: 0, completed_stages: 0,
+        actions: [{ tier: 1, dataset: 'pbp' }, { tier: 2, dataset: 'on_ice' }],
+    })] } : {} }));
+    mount(); await settle();
+    const row = host.querySelector('[data-game-repair]');
+    expect(row.textContent).toContain('Fact repair');
+    expect(row.textContent).toContain('Repair #40 · Refresh pbp → Rebuild on_ice');
+    expect(row.textContent).not.toContain('Import #40');
+    expect(row.querySelector('progress').getAttribute('aria-label')).toBe('Current verification progress');
 });

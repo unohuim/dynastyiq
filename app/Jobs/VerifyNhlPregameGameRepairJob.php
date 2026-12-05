@@ -20,6 +20,7 @@ class VerifyNhlPregameGameRepairJob implements ShouldQueue
     public int $tries = 0;
     public int $maxExceptions = 3;
     public bool $failOnTimeout = true;
+    public int $checkCycle = 0;
 
     /** The persisted cursor identifies a single, replay-safe verification step. */
     public function __construct(public int $runId, public int $cursor)
@@ -27,6 +28,7 @@ class VerifyNhlPregameGameRepairJob implements ShouldQueue
         $this->onQueue('games-processing');
         $this->afterCommit = true;
         $this->captureRunGeneration();
+        $this->checkCycle = (int) data_get(\App\Models\NhlGameImportRun::find($runId)?->payload, 'game_repair.check_cycle', 0);
     }
 
     /** Serialize verification deliveries; each audit retains the existing source-mutation checks. */
@@ -42,7 +44,7 @@ class VerifyNhlPregameGameRepairJob implements ShouldQueue
     public function handle(NhlPregameSourceRepairs $repairs): void
     {
         if ($this->canReportRunFailure()) {
-            $repairs->verifyGameRepair($this->runId, $this->cursor, $this->runGeneration);
+            $repairs->verifyGameRepair($this->runId, $this->cursor, $this->runGeneration, $this->checkCycle);
         }
     }
 
@@ -53,7 +55,7 @@ class VerifyNhlPregameGameRepairJob implements ShouldQueue
             return;
         }
         app(NhlPregameSourceRepairs::class)->gameRecheckFailed($this->runId, $this->cursor,
-            'Game verification failed. Inspect its import and findings before retrying.', $this->runGeneration);
+            'Game verification failed. Inspect its import and findings before retrying.', $this->runGeneration, $this->checkCycle);
     }
 
     /** Expose correlation in Horizon without leaking source payloads. */

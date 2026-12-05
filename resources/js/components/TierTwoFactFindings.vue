@@ -9,12 +9,12 @@ const props = defineProps({ name: { type: String, required: true }, seasons: { t
     season: { type: String, default: '' }, filter: { type: String, default: 'issues' }, data: { type: Object, default: null },
     loading: { type: Boolean, default: false }, error: { type: String, default: '' }, busy: { type: Boolean, default: false },
     confirmation: { type: Number, default: null }, focusedGameId: { type: Number, default: null } });
-const emit = defineEmits(['select', 'page', 'repair', 'reimport', 'cancel', 'sources', 'retry', 'clear-focus', 'event-context']);
+const emit = defineEmits(['select', 'page', 'repair', 'reimport', 'repair-game', 'cancel', 'sources', 'retry', 'clear-focus', 'event-context']);
 const reimportConfirmation = ref(null);
 function reimportGame(gameId) {
     if (reimportConfirmation.value !== gameId) { reimportConfirmation.value = gameId; return; }
     reimportConfirmation.value = null;
-    emit('reimport', { game_id: gameId, player_id: evidence.value?.player?.nhl_player_id ?? (props.focusedGameId === gameId ? props.data?.focus?.player_id : null) ?? null,
+    emit('repair-game', { game_id: gameId, player_id: evidence.value?.player?.nhl_player_id ?? (props.focusedGameId === gameId ? props.data?.focus?.player_id : null) ?? null,
         event_id: selectedEvent.value?.event_id ?? null });
 }
 const buttonClass = 'rounded border border-sky-300/30 px-2 py-1 text-[10px] text-sky-200 transition-colors duration-150 hover:bg-sky-500/10 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-sky-300 disabled:opacity-40 motion-reduce:transition-none';
@@ -114,8 +114,8 @@ onBeforeUnmount(() => { requestVersion++; emit('event-context', null); });
     <section ref="findingsRoot" aria-label="Tier 2 fact findings" class="space-y-3 text-xs">
         <section v-if="selectedEvent" aria-label="Event evidence" class="space-y-3">
             <button type="button" :class="buttonClass" @click="backToFindings">← Back to findings</button>
-            <button type="button" data-game-reimport :class="[buttonClass, 'ml-2']" :disabled="busy || evidenceLoading || !evidence" @click="reimportGame(selectedEvent.game_id)">{{ reimportConfirmation === selectedEvent.game_id ? 'Confirm re-import & recheck' : 'Re-import & recheck this game' }}</button>
-            <p v-if="reimportConfirmation === selectedEvent.game_id" class="text-[10px] text-amber-200">Run the Full import for this game, then check Tier 1 and Tier 2. Follow progress in Game Repairs while you inspect other findings.<button type="button" :class="[buttonClass, 'ml-2']" @click="reimportConfirmation = null">Cancel re-import</button></p>
+            <button type="button" data-game-repair-action :class="[buttonClass, 'ml-2']" :disabled="busy || evidenceLoading || !evidence" @click="reimportGame(selectedEvent.game_id)">{{ reimportConfirmation === selectedEvent.game_id ? 'Confirm repair' : 'Repair' }}</button>
+            <p v-if="reimportConfirmation === selectedEvent.game_id" class="text-[10px] text-amber-200">Check prerequisites, repair the affected sources or facts, then verify. Follow progress in Game Repairs.<button type="button" :class="[buttonClass, 'ml-2']" @click="reimportConfirmation = null">Cancel repair</button></p>
             <p v-if="error" role="alert" class="text-red-200">{{ error }}</p>
             <h3 ref="evidenceHeading" tabindex="-1" class="text-sm font-semibold focus:outline-none" :class="headingInDrawer ? 'sr-only' : ''">{{ diagnosisTitle }}</h3>
             <p v-if="evidenceLoading" role="status" class="text-sky-200">Loading event, unit and penalty evidence…</p>
@@ -193,7 +193,7 @@ onBeforeUnmount(() => { requestVersion++; emit('event-context', null); });
         <template v-else>
         <div v-if="exposureFocus" class="flex items-center justify-between gap-2 text-[10px]"><strong>{{ isolatedExposure ? 'Selected player exposure findings' : 'All game issues · includes other players' }}</strong><button type="button" data-game-issue-toggle :class="buttonClass" @click="showAllIssues = !showAllIssues">{{ isolatedExposure ? 'Show all game issues' : 'Back to selected player findings' }}</button></div>
         <p v-else>{{ name }} · saved game facts compared with their stored source evidence.</p>
-        <p v-if="!isolatedExposure" class="text-[10px] text-slate-400">Repairs rebuild the affected game’s derived facts. Tier 1 prerequisites must be repaired first. Pregame context and prediction runs are separate.</p>
+        <p v-if="!isolatedExposure" class="text-[10px] text-slate-400">Repair checks this game’s sources first and selects the work needed. Progress stays in Game Repairs.</p>
         <div v-if="!isolatedExposure" class="flex flex-wrap gap-2">
             <label class="text-[10px]">Season<select aria-label="Fact season" :value="season" :disabled="busy" class="ml-2 rounded border-slate-700 bg-[#101820] py-1 text-[10px]" @change="emit('select', { season: $event.target.value })"><option v-for="value in [...seasons].sort().reverse()" :key="value" :value="value">{{ value.slice(0, 4) }}–{{ value.slice(6) }}</option></select></label>
             <label class="text-[10px]">Show<select aria-label="Fact findings filter" :value="filter" :disabled="busy" class="ml-2 rounded border-slate-700 bg-[#101820] py-1 text-[10px]" @change="emit('select', { filter: $event.target.value })"><option value="issues">Issues and unchecked</option><option value="quality">Quality failures</option><option value="missing">Missing</option><option value="partial">Partial</option><option value="unchecked">Unchecked</option><option value="all">All checked games</option></select></label>
@@ -209,8 +209,8 @@ onBeforeUnmount(() => { requestVersion++; emit('event-context', null); });
             <p v-if="!isolatedExposure" class="text-[10px] text-slate-400">{{ data.total }} matching games · {{ data.summary?.assessed ?? '—' }} / {{ data.summary?.total ?? '—' }} checked</p>
             <article v-for="game in data.games" :key="game.game_id" :data-fact-game="game.game_id" :data-focused-game="game.game_id === focusedGameId || undefined" class="space-y-1.5 border-b border-slate-700 py-2" :class="game.game_id === focusedGameId ? 'border-sky-300/60 ring-1 ring-inset ring-sky-400/40' : ''">
                 <h4 class="font-semibold">{{ game.date }} · {{ game.away }} @ {{ game.home }} · {{ game.game_id }}</h4>
-                <button type="button" data-game-reimport :class="buttonClass" :disabled="busy" @click="reimportGame(game.game_id)">{{ reimportConfirmation === game.game_id ? 'Confirm re-import & recheck' : 'Re-import & recheck this game' }}</button>
-                <p v-if="reimportConfirmation === game.game_id" class="text-[10px] text-amber-200">Full import and fresh source/fact checks for this game. Progress stays in Game Repairs.<button type="button" :class="[buttonClass, 'ml-2']" @click="reimportConfirmation = null">Cancel re-import</button></p>
+                <button type="button" data-game-repair-action :class="buttonClass" :disabled="busy || ['queued','running'].includes(game.repair?.status)" @click="reimportGame(game.game_id)">{{ reimportConfirmation === game.game_id ? 'Confirm repair' : 'Repair' }}</button>
+                <p v-if="reimportConfirmation === game.game_id" class="text-[10px] text-amber-200">Check prerequisites and repair this game’s affected data. Progress stays in Game Repairs.<button type="button" :class="[buttonClass, 'ml-2']" @click="reimportConfirmation = null">Cancel repair</button></p>
                 <template v-if="!isolatedExposure">
                 <p class="text-[10px] text-slate-400">Records {{ game.coverage }} · Quality {{ game.quality }} · {{ game.records }} rows</p>
                 <p class="text-[9px] text-slate-500">Checked {{ game.checked_at }}</p>
@@ -220,12 +220,8 @@ onBeforeUnmount(() => { requestVersion++; emit('event-context', null); });
                 <button v-for="source in game.prerequisites ?? []" :key="`${source.dataset}:${source.game_id}`" type="button" data-fact-prerequisite class="block w-full text-left text-[10px] text-sky-200 underline decoration-dotted underline-offset-2 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-sky-300" @click="emit('sources', source)">Tier 1 · {{ source.dataset }} · {{ source.game_id }} · {{ source.detail }}</button>
                 <p v-if="!isolatedExposure && game.issue_count > game.issues.length" class="text-[10px] text-slate-400">Showing the first {{ game.issues.length }} of {{ game.issue_count }} discrepancies.</p>
                 <p v-if="game.repair" class="text-[10px] text-sky-200">Repair {{ game.repair.status }}<span v-if="game.repair.message" class="block">{{ game.repair.message }}</span><span v-if="game.repair.error" class="block text-red-300">{{ game.repair.error }}</span></p>
-                <template v-if="game.blocked"><p class="text-[10px] text-amber-200">Fix the listed Tier 1 prerequisites, then this game can be rebuilt and verified.</p><button v-if="!game.prerequisites?.length" type="button" :class="buttonClass" @click="emit('sources', { tier: 1, dataset: '', game_id: game.game_id })">Inspect Tier 1 sources</button></template>
-                <template v-else-if="game.repairable">
-                    <button type="button" :class="buttonClass" :disabled="busy || ['queued', 'running'].includes(game.repair?.status)" @click="emit('repair', game)">{{ confirmation === game.game_id ? 'Confirm game fact rebuild' : 'Rebuild this game’s facts' }}</button>
-                    <template v-if="confirmation === game.game_id"><button type="button" :class="[buttonClass, 'ml-2']" :disabled="busy" @click="emit('cancel')">Cancel</button><p class="text-[10px] text-amber-200">Rebuild only this game through the existing fact/on-ice processing pathway, then recheck. Other games remain unchanged.</p></template>
-                </template>
-                <p v-else-if="game.quality !== 'pass'" class="text-[10px] text-amber-200">Review the unavailable evidence above. A rebuild cannot certify ambiguous source evidence.</p>
+                <template v-if="game.blocked"><p class="text-[10px] text-amber-200">Repair will inspect these prerequisites before rebuilding facts.</p><button v-if="!game.prerequisites?.length" type="button" :class="buttonClass" @click="emit('sources', { tier: 1, dataset: '', game_id: game.game_id })">Inspect Tier 1 sources</button></template>
+                <p v-if="game.quality === 'unchecked'" class="text-[10px] text-amber-200">Unverified evidence is checked first; unresolved findings stay visible.</p>
             </article>
             <p v-if="!data.games.length" class="text-slate-400">{{ focusedGameId ? `No saved finding matches game ${focusedGameId} and this filter. Play the dataset checker to assess it.` : 'No checked games match this filter. Play starts or resumes checking.' }}</p>
             <div v-if="!isolatedExposure" class="flex items-center justify-end gap-2 text-[10px]"><span>Page {{ data.page }} / {{ data.last_page }}</span><button type="button" :class="buttonClass" :disabled="busy || loading || data.page <= 1" @click="emit('page', data.page - 1)">Previous</button><button type="button" :class="buttonClass" :disabled="busy || loading || data.page >= data.last_page" @click="emit('page', data.page + 1)">Next</button></div>

@@ -7,6 +7,7 @@ location:
   - app/Jobs/CheckNhlTierTwoFactsJob.php
   - app/Jobs/RepairNhlTierTwoFactsJob.php
   - app/Jobs/VerifyNhlPregameGameRepairJob.php
+  - app/Jobs/AdvanceNhlAutomaticGameRepairJob.php
   - app/Services/NhlPregameSourceRepairs.php
   - app/Http/Controllers/Admin/NhlTierTwoFactHealthController.php
   - resources/js/components/TierTwoFactFindings.vue
@@ -20,6 +21,8 @@ when_not_to_use:
   - Certifying expected-goal model ratings, league references, pregame context or prediction accuracy.
   - Performing raw-source transformations inside fact audits or derived-only repairs.
 rules:
+  - The operator-facing action is Repair, with existing confirmation and inventory/identity validation. Admit an operational repair ledger in the existing import table, then check current Tier One and Tier Two evidence on workers. Healthy sources require no import. A repairable failed source uses the existing source-specific admission and importer before any dependent fact repair; verified sources allow the existing derived-only admission. Unsupported reference repairs remain actionable findings rather than triggering a guessed Full import. Legacy explicit import and derived-repair endpoints retain their existing contracts.
+  - Automatic repair retains each selected source/fact action, follows its coalesced native checkpoint and starts a new verification cycle after completion. All required fresh checks must pass; a completed child operation alone never resolves the repair. Preserve native import locks, admission/cooldown rules and monitor settings. Attempt each source and related derived graph at most once per confirmed request, retain failures or unchanged evidence and never loop indefinitely. Both import-generation and check-cycle fences reject old deliveries and failure callbacks. The shared minute recovery scheduler may recover an interrupted assessment or coordinator handoff, never page reads.
   - Explicit Re-import and recheck actions admit only a confirmed completed regular-season game in the server-owned shared inventory. Reuse the existing single-game discovery and canonical Full processing, including its ownership, reconciliation, season-sync and source-notification behavior. Coalesce active requests by game and retain bounded player/event/reason provenance on the existing import payload. This action is separate from derived-only repair and never admits a pregame or prediction rebuild.
   - Shared Game Repairs reads expose persisted progress independently of drawer selection and maintenance runs. One latest row per game retains Full stage counts, requested player/event scope and independent Tier One and Tier Two verification. Stale import-worker payload writes preserve the independently locked repair checkpoint. Explicit fresh import generations clear old verification results while retaining request provenance. Read endpoints and navigation never dispatch work. Completion of discovery, Full stages or enrichment cannot certify data quality.
   - Full enrichment completion hands off explicit dataset checks on games-processing even when monitors are paused. Each delivery checks one source or fact dataset, publishes through the existing health services and advances a durable cursor. Duplicate or old deliveries cannot repeat committed steps or overwrite later failures/results. Verification shares the canonical game-import overlap lock. All required passing checks are necessary for a successful repair; incomplete, unknown and failed evidence remains actionable. Scheduled admission recovers interrupted handoffs without running checks in page requests, provisioning workers or changing monitor settings.
@@ -45,6 +48,7 @@ public_interface:
   - GET /admin/nhl-game-imports/facts/event
   - GET /admin/nhl-game-imports/facts/game-repairs
   - POST /admin/nhl-game-imports/facts/reimport
+  - POST /admin/nhl-game-imports/facts/auto-repair
   - NhlTierTwoFactAudit.eventEvidence
   - NhlTierTwoFactAudit.exposurePlayers
   - PUT /admin/nhl-game-imports/facts/monitor

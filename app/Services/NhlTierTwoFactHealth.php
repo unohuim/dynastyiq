@@ -387,6 +387,12 @@ class NhlTierTwoFactHealth
             });
     }
 
+    /** Read the coalesced derived-repair checkpoint without admitting or executing work. */
+    public function repairState(int $gameId, string $fact): ?array
+    {
+        return $this->cache()->get($this->repairKey($gameId, $fact));
+    }
+
     /** Run existing builders for one game and verify their outputs before publishing health. */
     public function performRepair(string $season, int $type, int $gameId, string $fact, string $id): void
     {

@@ -20,7 +20,7 @@ async function mount(extra = {}) {
         filter: 'issues', loading: false, busy: false, confirmation: null,
         data: { games: [game], total: 1, page: 1, last_page: 2, summary: { assessed: 10, total: 20 } },
         onSelect: value => events.push(['select', value]), onPage: value => events.push(['page', value]),
-        onRepair: value => events.push(['repair', value.game_id]), onReimport: value => events.push(['reimport', value]), onCancel: () => events.push(['cancel']),
+        onRepairGame: value => events.push(['game-repair', value]), onCancel: () => events.push(['cancel']),
         onSources: () => events.push(['sources']), onRetry: () => events.push(['retry']), ...extra });
     app = createApp({ setup: () => () => h(TierTwoFactFindings, { ...props }) });
     app.mount(root);
@@ -33,39 +33,53 @@ afterEach(() => { app?.unmount(); root?.remove(); app = null; root = null; });
 
 const settle = async () => { for (let i = 0; i < 8; i++) await Promise.resolve(); await nextTick(); };
 
-it('requires confirmation before requesting a full game reimport', async () => {
+it('requires confirmation before requesting automatic game repair', async () => {
     const { events, button } = await mount();
-    button('Re-import & recheck this game').click(); await nextTick();
+    button('Repair').click(); await nextTick();
     expect(events).toEqual([]);
-    button('Confirm re-import & recheck').click();
-    expect(events).toEqual([['reimport', { game_id: 2026020001, player_id: null, event_id: null }]]);
+    button('Confirm repair').click();
+    expect(events).toEqual([['game-repair', { game_id: 2026020001, player_id: null, event_id: null }]]);
+});
+
+it('offers one repair action without a source-versus-fact choice', async () => {
+    await mount();
+    expect(root.querySelectorAll('[data-game-repair-action]')).toHaveLength(1);
+    expect(root.textContent).not.toContain('Rebuild this game’s facts');
+    expect(root.textContent).not.toContain('Re-import & recheck this game');
+});
+
+it('allows the same repair action for missing source prerequisites', async () => {
+    const { props, button, events } = await mount();
+    props.data.games[0].blocked = true; await nextTick();
+    button('Repair').click(); await nextTick(); button('Confirm repair').click();
+    expect(events).toContainEqual(['game-repair', { game_id: 2026020001, player_id: null, event_id: null }]);
 });
 
 it('allows cancelling a full game reimport confirmation', async () => {
     const { events, button } = await mount();
-    button('Re-import & recheck this game').click(); await nextTick();
-    button('Cancel re-import').click(); await nextTick();
-    expect(button('Confirm re-import & recheck')).toBeUndefined();
+    button('Repair').click(); await nextTick();
+    button('Cancel repair').click(); await nextTick();
+    expect(button('Confirm repair')).toBeUndefined();
     expect(events).toEqual([]);
 });
 
 it('disables reimport admission while the parent request is pending', async () => {
     const { button } = await mount({ busy: true });
-    expect(button('Re-import & recheck this game').disabled).toBe(true);
+    expect(button('Repair').disabled).toBe(true);
 });
 
 it('clears reimport confirmation when changing games', async () => {
     const { props, button } = await mount({ focusedGameId: 2026020001 });
-    button('Re-import & recheck this game').click(); await nextTick();
+    button('Repair').click(); await nextTick();
     props.focusedGameId = 2026020002; await nextTick();
-    expect(button('Confirm re-import & recheck')).toBeUndefined();
+    expect(button('Confirm repair')).toBeUndefined();
 });
 
 it('requests a scoped reimport from event inspection without leaving the event', async () => {
     const { open, events, button } = await eventMount(); await open();
-    button('Re-import & recheck this game').click(); await nextTick();
-    button('Confirm re-import & recheck').click(); await nextTick();
-    expect(events).toContainEqual(['reimport', { game_id: 2026020001, player_id: null, event_id: 75 }]);
+    button('Repair').click(); await nextTick();
+    button('Confirm repair').click(); await nextTick();
+    expect(events).toContainEqual(['game-repair', { game_id: 2026020001, player_id: null, event_id: 75 }]);
     expect(root.querySelector('[aria-label="Event evidence"]')).not.toBeNull();
 });
 
@@ -537,34 +551,37 @@ describe('Tier 2 saved fact findings', () => {
         await mount();
         expect(root.textContent).toContain('2026-12-03T12:00:00Z');
     });
-    it('requests repair without submitting it on first render', async () => {
+    it('does not dispatch repairs on rendering or selecting confirmation', async () => {
         const { button, events } = await mount();
         expect(events).toEqual([]);
-        button('Rebuild this game’s facts').click();
-        expect(events).toEqual([['repair', 2026020001]]);
+        button('Repair').click();
+        expect(events).toEqual([]);
     });
     it('shows a confirmation step for a targeted game rebuild', async () => {
-        const { button } = await mount({ confirmation: 2026020001 });
-        expect(button('Confirm game fact rebuild')).toBeTruthy();
-        expect(root.textContent).toContain('Other games remain unchanged.');
+        const { button } = await mount();
+        button('Repair').click(); await nextTick();
+        expect(button('Confirm repair')).toBeTruthy();
+        expect(root.textContent).toContain('Check prerequisites and repair this game');
     });
     it('lets the operator cancel confirmation', async () => {
-        const { button, events } = await mount({ confirmation: 2026020001 });
-        button('Cancel').click();
-        expect(events).toEqual([['cancel']]);
+        const { button, events } = await mount();
+        button('Repair').click(); await nextTick();
+        button('Cancel repair').click();
+        expect(events).toEqual([]);
     });
     it('disables repair during a pending action', async () => {
         const { button } = await mount({ busy: true });
-        expect(button('Rebuild this game’s facts').disabled).toBe(true);
+        expect(button('Repair').disabled).toBe(true);
     });
     it('disables repair when the saved game already has active repair work', async () => {
         const { props, button } = await mount();
         props.data.games[0].repair = { status: 'running' }; await nextTick();
-        expect(button('Rebuild this game’s facts').disabled).toBe(true);
+        expect(button('Repair').disabled).toBe(true);
     });
     it('directs source blockers to Tier 1 instead of offering a derived rebuild', async () => {
         const { props, button, events } = await mount();
         props.data.games[0].blocked = true; await nextTick();
+        expect(button('Repair')).toBeDefined();
         expect(button('Rebuild this game’s facts')).toBeUndefined();
         button('Inspect Tier 1 sources').click();
         expect(events).toEqual([['sources']]);
@@ -574,7 +591,7 @@ describe('Tier 2 saved fact findings', () => {
         props.data.games[0].repairable = false; props.data.games[0].quality = 'unchecked';
         props.data.games[0].unchecked = ['Ambiguous shift boundary.']; await nextTick();
         expect(root.textContent).toContain('Ambiguous shift boundary.');
-        expect(root.textContent).toContain('A rebuild cannot certify ambiguous source evidence.');
+        expect(root.textContent).toContain('Unverified evidence is checked first');
     });
     it('shows saved repair failure details', async () => {
         const { props } = await mount();

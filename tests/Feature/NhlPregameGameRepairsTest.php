@@ -69,17 +69,53 @@ beforeEach(function (): void {
         return $run->fresh();
     };
     $this->sourcePass = true;
+    $this->sourceFailures = [];
+    $this->sourceRequests = [];
+    $this->sourceAdmissionFailures = 0;
+    $this->factRequests = [];
+    $this->factRepairState = null;
     $one = $this->mock(NhlTierOneHealth::class);
+    $one->shouldReceive('cache')->andReturn(Cache::store('array'));
+    $one->shouldReceive('key')->andReturnUsing(fn ($season, $type) => 'source-health:'.$season.':'.$type);
+    Cache::store('array')->forever('source-health:20262027:2', ['id' => 'assessment']);
     $one->shouldReceive('assessGame')->andReturnUsing(fn ($game, $ignoreRepairId = null, $onlySource = null): array => [
         'game_id' => (int) $game->nhl_game_id, 'sources' => [$onlySource => ['coverage' => 'complete',
-            'quality' => $this->sourcePass ? 'pass' : 'unchecked', 'issues' => [], 'unchecked' => [], 'checked_at' => now()->toIso8601String()]]]);
+            'quality' => $this->sourcePass && ! in_array($onlySource, $this->sourceFailures, true) ? 'pass' : 'unchecked',
+            'issues' => [], 'unchecked' => [], 'checked_at' => now()->toIso8601String()]]]);
     $one->shouldReceive('publishSources')->byDefault()->andReturnNull();
+    $one->shouldReceive('repair')->byDefault()->andReturnUsing(function ($season, $type, $assessment, $gameId, $source): array {
+        if ($this->sourceAdmissionFailures > 0) {
+            $this->sourceAdmissionFailures--;
+            abort(409, 'The source finding changed.');
+        }
+        $this->sourceRequests[] = $source;
+        $state = ['id' => 'source-repair', 'status' => 'queued', 'source' => $source];
+        Cache::store('array')->forever('nhl-tier-one-repair:'.$gameId, $state);
+        return $state;
+    });
     $two = $this->mock(NhlTierTwoFactHealth::class);
     $two->shouldReceive('publish')->byDefault()->andReturnNull();
+    $two->shouldReceive('admitRepair')->byDefault()->andReturnUsing(function ($season, $type, $fact, $gameId, $checkedAt): array {
+        $this->factRequests[] = $fact;
+        return $this->factRepairState = ['id' => 'fact-repair', 'status' => 'queued', 'fact_type' => $fact];
+    });
+    $two->shouldReceive('repairState')->andReturnUsing(fn () => $this->factRepairState);
     $this->factPass = true;
+    $this->factFailures = [];
     $this->mock(NhlTierTwoFactAudit::class)->shouldReceive('assess')->andReturnUsing(fn ($id, $type): array => [
-        'game_id' => $id, 'coverage' => 'complete', 'quality' => $this->factPass ? 'pass' : 'fail',
-        'issues' => $this->factPass ? [] : ['Event 388 has unmatched exposure.'], 'unchecked' => [], 'checked_at' => now()->toIso8601String()]);
+        'game_id' => $id, 'coverage' => 'complete', 'quality' => $this->factPass && ! in_array($type, $this->factFailures, true) ? 'pass' : 'fail',
+        'repairable' => $this->sourcePass && array_intersect($this->sourceFailures,
+            $type === 'shot_facts' ? ['schedule', 'pbp'] : ['schedule', 'pbp', 'boxscore', 'shifts', 'players']) === [],
+        'issues' => $this->factPass && ! in_array($type, $this->factFailures, true) ? [] : ['Event 388 has unmatched exposure.'], 'unchecked' => [], 'checked_at' => now()->toIso8601String()]);
+    $this->automatic = function (array $extra = []): NhlGameImportRun {
+        $this->actingAs($this->admin)->postJson($this->url.'/auto-repair', array_replace($this->input, $extra))->assertAccepted();
+        return NhlGameImportRun::latest('id')->firstOrFail();
+    };
+    $this->checkAutomatic = function (int $runId): void {
+        for ($cursor = 0; $cursor < 10; $cursor++) {
+            app(NhlPregameSourceRepairs::class)->verifyGameRepair($runId, $cursor);
+        }
+    };
 });
 
 it('requires authentication to read game repairs', function (): void {
@@ -300,4 +336,244 @@ it('allows a new repair after failed verification without duplicating the displa
     ($this->submit)()->assertAccepted();
     expect(NhlGameImportRun::count())->toBe(2);
     ($this->read)()->assertJsonCount(1, 'games')->assertJsonPath('games.0.status', 'queued');
+});
+
+it('requires authentication for automatic repair', function (): void {
+    $this->postJson($this->url.'/auto-repair', $this->input)->assertUnauthorized();
+});
+
+it('denies ordinary members automatic repair', function (): void {
+    $this->actingAs(User::factory()->create())->postJson($this->url.'/auto-repair', $this->input)->assertForbidden();
+    Bus::assertNotDispatched(VerifyNhlPregameGameRepairJob::class);
+});
+
+it('requires confirmation for automatic repair', function (): void {
+    $this->actingAs($this->admin)->postJson($this->url.'/auto-repair', [...$this->input, 'confirmed' => false])->assertUnprocessable();
+});
+
+it('rejects automatic repair outside the shared game inventory', function (): void {
+    $this->actingAs($this->admin)->postJson($this->url.'/auto-repair', [...$this->input, 'game_id' => 2026020999])->assertUnprocessable();
+});
+
+it('rejects automatic repair for unavailable seasons', function (): void {
+    $this->actingAs($this->admin)->postJson($this->url.'/auto-repair', [...$this->input, 'season' => '20252026'])->assertConflict();
+});
+
+it('rejects automatic repair for games that are no longer completed', function (): void {
+    DB::table('nhl_games')->update(['game_state' => 'LIVE']);
+    $this->actingAs($this->admin)->postJson($this->url.'/auto-repair', $this->input)->assertConflict();
+});
+
+it('persists automatic assessment before choosing any import or rebuild', function (): void {
+    $run = ($this->automatic)();
+    expect(data_get($run->payload, 'game_repair.phase'))->toBe('assessment');
+    expect($this->sourceRequests)->toBe([])->and($this->factRequests)->toBe([]);
+    Bus::assertNotDispatched(NhlDiscoveryJob::class);
+    Bus::assertDispatched(VerifyNhlPregameGameRepairJob::class);
+    ($this->read)()->assertJsonPath('games.0.automatic', true)->assertJsonPath('games.0.status', 'queued');
+});
+
+it('coalesces repeated automatic repair requests for the same game', function (): void {
+    ($this->automatic)();
+    ($this->automatic)(['fact_type' => 'shot_facts']);
+    expect(NhlGameImportRun::count())->toBe(1);
+    ($this->read)()->assertJsonCount(2, 'games.0.requests');
+    Bus::assertDispatchedTimes(VerifyNhlPregameGameRepairJob::class, 1);
+});
+
+it('selects a source refresh before a failing fact rebuild', function (): void {
+    $this->sourceFailures = ['pbp'];
+    $this->factFailures = ['on_ice'];
+    $run = ($this->automatic)();
+    ($this->checkAutomatic)($run->id);
+    expect(app(NhlPregameSourceRepairs::class)->advanceAutomaticRepair($run->id, 'initial'))->toBeTrue();
+    expect($this->sourceRequests)->toBe(['pbp'])->and($this->factRequests)->toBe([]);
+    ($this->read)()->assertJsonPath('games.0.phase', 'source_repair')->assertJsonPath('games.0.actions.0.dataset', 'pbp');
+});
+
+it('selects only a fact rebuild when its sources pass', function (): void {
+    $this->factFailures = ['on_ice'];
+    $run = ($this->automatic)();
+    ($this->checkAutomatic)($run->id);
+    app(NhlPregameSourceRepairs::class)->advanceAutomaticRepair($run->id, 'initial');
+    expect($this->sourceRequests)->toBe([])->and($this->factRequests)->toBe(['on_ice']);
+    ($this->read)()->assertJsonPath('games.0.phase', 'fact_repair')->assertJsonPath('games.0.actions.0.tier', 2);
+    Bus::assertNotDispatched(NhlDiscoveryJob::class);
+});
+
+it('waits for source repair completion without repeating admission', function (): void {
+    $this->sourceFailures = ['pbp'];
+    $run = ($this->automatic)();
+    ($this->checkAutomatic)($run->id);
+    $repairs = app(NhlPregameSourceRepairs::class);
+    $repairs->advanceAutomaticRepair($run->id, 'initial');
+    expect($repairs->advanceAutomaticRepair($run->id, 'initial'))->toBeTrue();
+    expect($this->sourceRequests)->toBe(['pbp']);
+    ($this->read)()->assertJsonPath('games.0.status', 'waiting');
+});
+
+it('rechecks corrected sources before selecting dependent fact repair', function (): void {
+    $this->sourceFailures = ['pbp'];
+    $this->factFailures = ['on_ice'];
+    $run = ($this->automatic)();
+    ($this->checkAutomatic)($run->id);
+    $repairs = app(NhlPregameSourceRepairs::class);
+    $repairs->advanceAutomaticRepair($run->id, 'initial');
+    Cache::store('array')->forever('nhl-tier-one-repair:2026020001', ['id' => 'source-repair', 'status' => 'completed']);
+    $this->sourceFailures = [];
+    $repairs->advanceAutomaticRepair($run->id, 'initial');
+    expect($this->factRequests)->toBe([]);
+    ($this->checkAutomatic)($run->id);
+    $repairs->advanceAutomaticRepair($run->id, 'initial');
+    expect($this->factRequests)->toBe(['on_ice']);
+    ($this->read)()->assertJsonCount(2, 'games.0.actions');
+});
+
+it('stops unchanged source failures after one selected attempt', function (): void {
+    $this->sourceFailures = ['pbp'];
+    $run = ($this->automatic)();
+    ($this->checkAutomatic)($run->id);
+    $repairs = app(NhlPregameSourceRepairs::class);
+    $repairs->advanceAutomaticRepair($run->id, 'initial');
+    Cache::store('array')->forever('nhl-tier-one-repair:2026020001', ['id' => 'source-repair', 'status' => 'completed']);
+    $repairs->advanceAutomaticRepair($run->id, 'initial');
+    ($this->checkAutomatic)($run->id);
+    $repairs->advanceAutomaticRepair($run->id, 'initial');
+    expect($this->sourceRequests)->toBe(['pbp']);
+    ($this->read)()->assertJsonPath('games.0.status', 'attention');
+});
+
+it('does not reimport games to fix unsupported reference-data findings', function (): void {
+    $this->sourceFailures = ['arenas'];
+    $run = ($this->automatic)();
+    ($this->checkAutomatic)($run->id);
+    app(NhlPregameSourceRepairs::class)->advanceAutomaticRepair($run->id, 'initial');
+    expect($this->sourceRequests)->toBe([])->and($this->factRequests)->toBe([]);
+    ($this->read)()->assertJsonPath('games.0.status', 'attention')->assertJsonPath('games.0.checks.5.dataset', 'arenas');
+});
+
+it('repairs independent facts while an unrelated arena reference still needs attention', function (): void {
+    $this->sourceFailures = ['arenas'];
+    $this->factFailures = ['on_ice'];
+    $run = ($this->automatic)();
+    ($this->checkAutomatic)($run->id);
+    app(NhlPregameSourceRepairs::class)->advanceAutomaticRepair($run->id, 'initial');
+    expect($this->sourceRequests)->toBe([])->and($this->factRequests)->toBe(['on_ice']);
+    ($this->read)()->assertJsonPath('games.0.phase', 'fact_repair');
+});
+
+it('finishes a healthy game after checking without rebuilding it', function (): void {
+    $run = ($this->automatic)();
+    ($this->checkAutomatic)($run->id);
+    app(NhlPregameSourceRepairs::class)->advanceAutomaticRepair($run->id, 'initial');
+    expect($run->fresh()->status)->toBe('completed');
+    expect($this->sourceRequests)->toBe([])->and($this->factRequests)->toBe([]);
+    ($this->read)()->assertJsonPath('games.0.status', 'passed')->assertJsonPath('games.0.imported', false);
+});
+
+it('requires new passing checks after a fact repair completes', function (): void {
+    $this->factFailures = ['on_ice'];
+    $run = ($this->automatic)();
+    ($this->checkAutomatic)($run->id);
+    $repairs = app(NhlPregameSourceRepairs::class);
+    $repairs->advanceAutomaticRepair($run->id, 'initial');
+    $this->factRepairState['status'] = 'completed';
+    $repairs->advanceAutomaticRepair($run->id, 'initial');
+    ($this->read)()->assertJsonPath('games.0.status', 'queued')->assertJsonCount(0, 'games.0.checks');
+    ($this->checkAutomatic)($run->id);
+    $repairs->advanceAutomaticRepair($run->id, 'initial');
+    expect($this->factRequests)->toBe(['on_ice']);
+    ($this->read)()->assertJsonPath('games.0.status', 'attention');
+});
+
+it('fences old verification deliveries when a new check cycle starts', function (): void {
+    $this->factFailures = ['on_ice'];
+    $run = ($this->automatic)();
+    $old = new VerifyNhlPregameGameRepairJob($run->id, 0);
+    $oldCoordinator = new \App\Jobs\AdvanceNhlAutomaticGameRepairJob($run->id);
+    ($this->checkAutomatic)($run->id);
+    $repairs = app(NhlPregameSourceRepairs::class);
+    $repairs->advanceAutomaticRepair($run->id, 'initial');
+    $this->factRepairState['status'] = 'completed';
+    $repairs->advanceAutomaticRepair($run->id, 'initial');
+    $old->handle($repairs);
+    $old->failed(new \RuntimeException('Old check failed.'));
+    $oldCoordinator->failed(new \RuntimeException('Old coordinator failed.'));
+    ($this->read)()->assertJsonPath('games.0.status', 'queued')->assertJsonCount(0, 'games.0.checks');
+});
+
+it('retains actionable findings when a selected repair job fails', function (): void {
+    $this->sourceFailures = ['shifts'];
+    $run = ($this->automatic)();
+    ($this->checkAutomatic)($run->id);
+    $repairs = app(NhlPregameSourceRepairs::class);
+    $repairs->advanceAutomaticRepair($run->id, 'initial');
+    Cache::store('array')->forever('nhl-tier-one-repair:2026020001', ['id' => 'source-repair', 'status' => 'failed', 'error' => 'Provider unavailable.']);
+    $repairs->advanceAutomaticRepair($run->id, 'initial');
+    ($this->read)()->assertJsonPath('games.0.status', 'attention')->assertJsonPath('games.0.error', 'Provider unavailable.');
+});
+
+it('marks a repaired fact passed only after its new verification cycle passes', function (): void {
+    $this->factFailures = ['on_ice'];
+    $run = ($this->automatic)();
+    ($this->checkAutomatic)($run->id);
+    $repairs = app(NhlPregameSourceRepairs::class);
+    $repairs->advanceAutomaticRepair($run->id, 'initial');
+    $this->factRepairState['status'] = 'completed';
+    $this->factFailures = [];
+    $repairs->advanceAutomaticRepair($run->id, 'initial');
+    ($this->read)()->assertJsonPath('games.0.status', 'queued');
+    ($this->checkAutomatic)($run->id);
+    $repairs->advanceAutomaticRepair($run->id, 'initial');
+    expect(data_get($run->fresh()->payload, 'game_repair.check_cycle'))->toBe(1);
+    ($this->read)()->assertJsonPath('games.0.status', 'passed')->assertJsonCount(1, 'games.0.actions');
+});
+
+it('recovers interrupted automatic assessment admission without importing on page reads', function (): void {
+    $run = ($this->automatic)();
+    $this->travel(4)->minutes();
+    app(NhlPregameSourceRepairs::class)->dispatchGameRechecks();
+    Bus::assertDispatchedTimes(VerifyNhlPregameGameRepairJob::class, 2);
+    ($this->read)()->assertJsonPath('games.0.status', 'queued');
+    expect($this->sourceRequests)->toBe([])->and($this->factRequests)->toBe([]);
+});
+
+it('reassesses a changed admission finding before choosing its repair again', function (): void {
+    $this->sourceFailures = ['pbp'];
+    $this->sourceAdmissionFailures = 1;
+    $run = ($this->automatic)();
+    ($this->checkAutomatic)($run->id);
+    $repairs = app(NhlPregameSourceRepairs::class);
+    $repairs->advanceAutomaticRepair($run->id, 'initial');
+    expect(data_get($run->fresh()->payload, 'game_repair.admission_rechecks'))->toBe(1);
+    ($this->read)()->assertJsonPath('games.0.phase', 'assessment')->assertJsonPath('games.0.status', 'queued');
+    ($this->checkAutomatic)($run->id);
+    $repairs->advanceAutomaticRepair($run->id, 'initial');
+    expect($this->sourceRequests)->toBe(['pbp']);
+});
+
+it('bounds repeated admission conflicts instead of restarting checks indefinitely', function (): void {
+    $this->sourceFailures = ['pbp'];
+    $this->sourceAdmissionFailures = 3;
+    $run = ($this->automatic)();
+    for ($round = 0; $round < 3; $round++) {
+        ($this->checkAutomatic)($run->id);
+        app(NhlPregameSourceRepairs::class)->advanceAutomaticRepair($run->id, 'initial');
+    }
+    expect(data_get($run->fresh()->payload, 'game_repair.admission_rechecks'))->toBe(2);
+    expect($this->sourceRequests)->toBe([]);
+    ($this->read)()->assertJsonPath('games.0.status', 'attention');
+});
+
+it('reports a native worker that stopped reporting beyond its execution window', function (): void {
+    $this->sourceFailures = ['pbp'];
+    $run = ($this->automatic)();
+    ($this->checkAutomatic)($run->id);
+    $repairs = app(NhlPregameSourceRepairs::class);
+    $repairs->advanceAutomaticRepair($run->id, 'initial');
+    Cache::store('array')->forever('nhl-tier-one-repair:2026020001', ['id' => 'source-repair', 'status' => 'running',
+        'updated_at' => now()->subMinutes(16)->toIso8601String()]);
+    $repairs->advanceAutomaticRepair($run->id, 'initial');
+    ($this->read)()->assertJsonPath('games.0.status', 'attention');
+    expect($this->sourceRequests)->toBe(['pbp']);
 });

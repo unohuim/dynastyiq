@@ -25,6 +25,18 @@ class NhlTierTwoFactHealthController extends Controller
     /** Explicitly re-import a completed inventory game, then verify its Tier 1 and Tier 2 evidence. */
     public function reimport(Request $request, NhlSatPregameWorkspace $workspace): JsonResponse
     {
+        return $this->admitGameRepair($request, $workspace, false);
+    }
+
+    /** One operator action delegates source checking and repair selection to workers. */
+    public function automaticRepair(Request $request, NhlSatPregameWorkspace $workspace): JsonResponse
+    {
+        return $this->admitGameRepair($request, $workspace, true);
+    }
+
+    /** Preserve legacy explicit import admission while sharing its authorization and identity validation. */
+    private function admitGameRepair(Request $request, NhlSatPregameWorkspace $workspace, bool $automatic): JsonResponse
+    {
         $input = $request->validate([...$this->rules(), 'game_id' => ['required', 'integer', 'min:1'],
             'confirmed' => ['required', 'accepted'], 'player_id' => ['nullable', 'integer', 'min:1'],
             'event_id' => ['nullable', 'integer', 'min:0'], 'reason' => ['nullable', 'string', 'max:500']]);
@@ -43,11 +55,13 @@ class NhlTierTwoFactHealthController extends Controller
         }
         $pilot = $workspace->pilot();
         abort_if($pilot === null, 409, 'The shared Pregame source is unavailable.');
-        $run = $workspace->queueSourceRepair($gameId, (int) $pilot->id, (int) $request->user()->id,
-            ['fact_type' => $input['fact_type'], 'player_id' => $player ? (int) $player->nhl_id : null,
-                'player_name' => $player ? trim($player->first_name.' '.$player->last_name) : null,
-                'event_id' => isset($input['event_id']) ? (int) $input['event_id'] : null,
-                'reason' => $input['reason'] ?? null]);
+        $finding = ['fact_type' => $input['fact_type'], 'player_id' => $player ? (int) $player->nhl_id : null,
+            'player_name' => $player ? trim($player->first_name.' '.$player->last_name) : null,
+            'event_id' => isset($input['event_id']) ? (int) $input['event_id'] : null,
+            'reason' => $input['reason'] ?? null];
+        $run = $automatic
+            ? app(\App\Services\NhlPregameSourceRepairs::class)->admitAutomaticRepair($gameId, (int) $pilot->id, (int) $request->user()->id, $finding)
+            : $workspace->queueSourceRepair($gameId, (int) $pilot->id, (int) $request->user()->id, $finding);
 
         return response()->json(['message' => 'Game repair accepted. Follow its import and checks in Game Repairs.', 'import_run_id' => $run->id], 202);
     }

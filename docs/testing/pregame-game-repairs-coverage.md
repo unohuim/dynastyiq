@@ -8,7 +8,9 @@ is required; repair checkpoints use the existing import-run payload.
 
 - `app/Http/Controllers/Admin/NhlTierTwoFactHealthController.php`
 - `app/Jobs/VerifyNhlPregameGameRepairJob.php`
+- `app/Jobs/AdvanceNhlAutomaticGameRepairJob.php`
 - `app/Services/NhlPregameSourceRepairs.php`
+- `app/Services/NhlTierTwoFactHealth.php`
 - `app/Services/NhlSatPregameWorkspace.php`
 - `app/Services/NhlImportOrchestrator.php`
 - `app/Services/NhlGameImportRunControl.php`
@@ -22,6 +24,7 @@ is required; repair checkpoints use the existing import-run payload.
 - `docs/architecture/imports/NhlTierTwoFactHealth.yaml`
 - `docs/architecture/imports/NhlImportOrchestrator.yaml`
 - `docs/ENUMS.md`
+- `docs/UI_DESIGN.md`
 - `docs/ARCHITECTURE_INVENTORY.md`
 - This coverage report.
 
@@ -37,6 +40,8 @@ These statuses describe authored coverage, not passing test results.
 | D/E: Action → DB → HTTP read | COVERED | Persisted Full scope; canonical player/event identity; terminal pass/failure and retained discrepancy tests |
 | F: Existing discovery and games-processing verification handoffs | COVERED | Discovery dispatch, enrichment admission, repeated notification and scheduled recovery assertions |
 | G: Confirmation, shared-list progress, navigation and failure state | COVERED | Vue component and workspace tests listed below |
+| Automatic pathway selection | COVERED | Fresh assessment before admission; source-first selection; verified-source fact rebuild; healthy no-op; unsupported references; unrelated arena finding cases |
+| Child completion and recovery | COVERED | Source and fact rechecks; unchanged and failed repair findings; interrupted automatic assessment; generation and cycle fencing |
 
 ## Requirements checklist
 
@@ -49,6 +54,9 @@ These statuses describe authored coverage, not passing test results.
 7. Requests/readers do not run audits, modify production data or rebuild predictions: SATISFIED.
 8. Lost handoff recovery retains checkpoints and never overwrites newer results: SATISFIED.
 9. Readonly/manual review performed; execution remains human-owned: SATISFIED.
+10. One Repair action delegates pathway selection to existing native admission/jobs: SATISFIED.
+11. Source refresh precedes dependent fact repair; unrelated references do not bypass native prerequisite checks: SATISFIED.
+12. Completion starts a fresh verification cycle; unchanged repair attempts are bounded: SATISFIED.
 
 ## Endpoint × verb × authorization/scope
 
@@ -59,11 +67,12 @@ Existing super-admin and lifecycle middleware remain in place.
 | --- | --- | --- | --- | --- |
 | GET `/admin/nhl-game-imports/facts/game-repairs` | `requires authentication to read game repairs` | `denies ordinary users access to the repair list` | `persists explicit full import scope and exposes it through the shared list` | Bounded latest tracked repairs; no arbitrary inventory input |
 | POST `/admin/nhl-game-imports/facts/reimport` | `requires authentication to reimport a game` | `denies ordinary users reimport admission` | `retains canonical player and same-game event identities in a requested repair` | `rejects a game outside shared inventory`, `rejects an unavailable inventory season`, `rejects unfinished games`, `rejects event identities from another game` |
+| POST `/admin/nhl-game-imports/facts/auto-repair` | `requires authentication for automatic repair` | `denies ordinary members automatic repair` | `persists automatic assessment before choosing any import or rebuild` | `requires confirmation for automatic repair`, `rejects automatic repair outside the shared game inventory`, `rejects automatic repair for unavailable seasons`, `rejects automatic repair for games that are no longer completed` |
 
 ## Frontend component checklist
 
 - Confirmation, cancellation, busy controls and scope-change reset: COVERED.
-- Re-import from an event retains the current event view: COVERED.
+- Repair from an event retains the current event view: COVERED.
 - Failed admission is visible without dropping event evidence: COVERED.
 - Shared list loads independently of a findings drawer: COVERED.
 - Imported versus queued verification and completed checks: COVERED.
@@ -72,14 +81,16 @@ Existing super-admin and lifecycle middleware remain in place.
 - Reopening a row uses the exact game, dataset and player: COVERED.
 - Confirmed action sends scoped POST, shows existing toast and retains drawer/list: COVERED.
 - Mocked requests, fixed test time and no added global application state: COVERED.
+- One Repair action for both source-blocked and fact-only findings: COVERED.
+- Automatic selected work is shown without fabricated Full-import stage counts: COVERED.
 
 ## Per-file test counts
 
 | Test file | `it(...)` declarations |
 | --- | ---: |
-| `tests/Feature/NhlPregameGameRepairsTest.php` | 32 |
-| `resources/js/components/TierTwoFactFindings.test.js` | 86 |
-| `resources/js/pages/Admin/SatModels/Index.test.js` | 200 |
+| `tests/Feature/NhlPregameGameRepairsTest.php` | 56 |
+| `resources/js/components/TierTwoFactFindings.test.js` | 88 |
+| `resources/js/pages/Admin/SatModels/Index.test.js` | 201 |
 
 Whitespace check performed: `git diff --check`.
 
