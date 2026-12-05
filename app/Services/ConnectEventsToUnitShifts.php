@@ -27,6 +27,8 @@ class ConnectEventsToUnitShifts
     public function connect(): int
     {
         $unitShifts = NhlUnitShift::where('nhl_game_id', $this->gameId)
+            ->join('nhl_units', 'nhl_units.id', '=', 'nhl_unit_shifts.unit_id')
+            ->select('nhl_unit_shifts.*', 'nhl_units.unit_type')
             ->orderBy('start_game_seconds')
             ->get();
 
@@ -54,6 +56,7 @@ class ConnectEventsToUnitShifts
         $endsBySecond = [];
         $unitShiftRows = $unitShifts->all();
         $shiftPeriods = $unitShifts->pluck('period', 'id');
+        $shiftsById = $unitShifts->keyBy('id');
 
         foreach ($unitShiftRows as $shift) {
             $startsBySecond[(int) $shift->start_game_seconds][] = (int) $shift->id;
@@ -98,17 +101,19 @@ class ConnectEventsToUnitShifts
             // 2. If critical stoppage event, assign to shifts ending exactly at event time
             if ($isCriticalStoppage) {
                 foreach ($endsBySecond[$eventTime] ?? [] as $shiftId) {
-                    if ((int) $shiftPeriods->get($shiftId) === (int) $event->period) {
+                    if ((int) $shiftPeriods->get($shiftId) === (int) $event->period
+                        && $this->matchesBoundaryStrength($event, $shiftsById->get($shiftId))) {
                         $this->queuePivotRow($pivotRowsByKey, (int) $event->id, (int) $shiftId, $now);
                     }
                 }
             }
 
 
-            // 3. If critical start event, assign to shifts starting exactly at event time
-            if ($isCriticalStart) {
+            // Ordinary events use the new interval; stoppages retain the preceding interval.
+            if ($isCriticalStart || ! $isCriticalStoppage) {
                 foreach ($startsBySecond[$eventTime] ?? [] as $shiftId) {
-                    if ((int) $shiftPeriods->get($shiftId) === (int) $event->period) {
+                    if ((int) $shiftPeriods->get($shiftId) === (int) $event->period
+                        && $this->matchesBoundaryStrength($event, $shiftsById->get($shiftId))) {
                         $this->queuePivotRow($pivotRowsByKey, (int) $event->id, (int) $shiftId, $now);
                     }
                 }
@@ -362,6 +367,9 @@ class ConnectEventsToUnitShifts
             ->get([
                 'us.id as unit_shift_id',
                 'us.team_abbrev',
+                'us.team_id',
+                'us.start_game_seconds',
+                'us.end_game_seconds',
                 'units.unit_type',
                 'players.nhl_id as nhl_player_id',
             ])
@@ -371,6 +379,9 @@ class ConnectEventsToUnitShifts
 
         foreach ($candidates as $unitShiftId => $rows) {
             $first = $rows->first();
+            if (! $this->matchesBoundaryStrength($event, $first)) {
+                continue;
+            }
             $team = strtoupper((string) ($first->team_abbrev ?? ''));
             $unitType = (string) ($first->unit_type ?? '');
             $expectedIds = $htmlPlayerIdsByTeamType[$team][$unitType] ?? [];
@@ -396,6 +407,24 @@ class ConnectEventsToUnitShifts
         return $this->candidateShiftPlayerIds($shiftIds) === $this->expectedHtmlPlayerIds($htmlPlayerIdsByTeamType)
             ? $shiftIds
             : [];
+    }
+
+    /** Reject opposite-strength skater intervals at a shared endpoint when penalty evidence is known. */
+    private function matchesBoundaryStrength(PlayByPlay $event, object $shift): bool
+    {
+        $second = (int) $event->seconds_in_game;
+        if ($shift->unit_type === 'G'
+            || ($second !== (int) $shift->start_game_seconds && $second !== (int) $shift->end_game_seconds)) {
+            return true;
+        }
+
+        $evidence = $this->penaltyTimeline?->forEvent((int) $event->id);
+        $expected = ($evidence['quality'] ?? null) === 'pass'
+            ? ($evidence['teams'][(int) $shift->team_id] ?? null)
+            : null;
+        $strength = in_array($shift->unit_type, ['PP', 'PK'], true) ? $shift->unit_type : 'EV';
+
+        return $expected === null || $expected === $strength;
     }
 
     /**

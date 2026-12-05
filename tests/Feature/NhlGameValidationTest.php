@@ -1310,6 +1310,133 @@ it('retains ending-period links when terminal HTML lists only next-period player
     expect(($this->linkedShifts)($fixture['events'][33]))->toBe($fixture['shifts'][1]);
 });
 
+beforeEach(function (): void {
+    $this->strengthBoundaryLinks = function (bool $html = true, bool $goal = false, bool $unknown = false): array {
+        ($this->insertGame)();
+        $before = $after = $goalies = $onIce = [];
+        foreach (['TOR' => [1, 101, 'PP'], 'MTL' => [2, 201, 'PK']] as $team => [$teamId, $playerId, $strength]) {
+            foreach ([$playerId => 'F', $playerId + 1 => 'G'] as $id => $position) {
+                ($this->makePlayer)($id, ['position' => $position, 'pos_type' => $position,
+                    'is_goalie' => $position === 'G', 'team_abbrev' => $team]);
+                $onIce[] = ['team_abbrev' => $team, 'position_code' => $position === 'F' ? 'C' : $position, 'nhl_player_id' => $id];
+            }
+            foreach ([[$strength, $playerId, 1075, 1195], ['F', $playerId, 1195, 1200],
+                ['G', $playerId + 1, 0, 1200]] as [$type, $member, $start, $end]) {
+                $unit = app(\App\Services\ResolveNhlUnit::class)->resolve($type, [$member], $team);
+                $id = DB::table('nhl_unit_shifts')->insertGetId([
+                    'nhl_game_id' => 2026020001, 'unit_id' => $unit->id, 'period' => 1,
+                    'team_id' => $teamId, 'team_abbrev' => $team,
+                    'start_game_seconds' => $start, 'end_game_seconds' => $end, 'seconds' => $end - $start,
+                    'start_time' => sprintf('%02d:%02d', intdiv($start, 60), $start % 60),
+                    'end_time' => sprintf('%02d:%02d', intdiv($end, 60), $end % 60),
+                ]);
+                if ($type === 'G') {
+                    $goalies[] = $id;
+                } elseif ($type === 'F') {
+                    $after[] = $id;
+                } else {
+                    $before[] = $id;
+                }
+            }
+        }
+        $penaltySecond = $goal ? 1076 : 1075;
+        DB::table('play_by_plays')->insert([
+            'nhl_game_id' => 2026020001, 'nhl_event_id' => '432', 'sort_order' => 1,
+            'period' => 1, 'period_type' => 'REG', 'seconds_in_game' => $penaltySecond,
+            'time_in_period' => $goal ? '17:56' : '17:55', 'type_desc_key' => 'penalty',
+            'event_owner_team_id' => 2, 'duration' => $unknown ? 3 : 2, 'penalty_type_code' => 'MIN',
+        ]);
+        $type = $goal ? 'goal' : 'shot-on-goal';
+        $event = DB::table('play_by_plays')->insertGetId([
+            'nhl_game_id' => 2026020001, 'nhl_event_id' => '32', 'sort_order' => 2,
+            'period' => 1, 'period_type' => 'REG', 'seconds_in_game' => 1195, 'time_in_period' => '19:55',
+            'type_desc_key' => $type, 'event_owner_team_id' => 1, 'strength' => $goal ? 'PP' : 'EV',
+        ]);
+        $faceoff = DB::table('play_by_plays')->insertGetId([
+            'nhl_game_id' => 2026020001, 'nhl_event_id' => '217', 'sort_order' => 3,
+            'period' => 1, 'period_type' => 'REG', 'seconds_in_game' => 1195, 'time_in_period' => '19:55',
+            'type_desc_key' => 'faceoff', 'event_owner_team_id' => 1, 'strength' => 'EV',
+        ]);
+        $rows = array_map(static fn (string $eventType): array => ['period' => 1,
+            'time_in_period' => '19:55', 'type' => $eventType, 'on_ice_players' => $onIce], [$type, 'faceoff']);
+        $this->mock(\App\Services\NhlHtmlPbpReportLocator::class)->shouldReceive('reportUrls')->with(2026020001)
+            ->andReturn($html ? ['playByPlay' => 'https://example.test/strength-boundary'] : []);
+        $this->mock(\App\Services\NhlHtmlPbpReportParser::class)->shouldReceive('parse')->andReturn($rows);
+        Http::fake(['https://example.test/strength-boundary' => Http::response('fixture', 200)]);
+        sort($before);
+        sort($after);
+        sort($goalies);
+
+        return compact('event', 'faceoff', 'before', 'after', 'goalies') + [
+            'linker' => app()->make(ConnectEventsToUnitShifts::class, ['gameId' => 2026020001]),
+        ];
+    };
+    $this->sortedBoundaryIds = static function (array ...$groups): array {
+        $ids = array_merge(...$groups);
+        sort($ids);
+
+        return $ids;
+    };
+});
+
+it('excludes expired PP and PK units from HTML-resolved penalty-expiry shots', function (): void {
+    $fixture = ($this->strengthBoundaryLinks)();
+    $fixture['linker']->connect();
+    expect(($this->linkedShifts)($fixture['event']))
+        ->toBe(($this->sortedBoundaryIds)($fixture['after'], $fixture['goalies']));
+});
+
+it('links new EV units at penalty expiry without an HTML report', function (): void {
+    $fixture = ($this->strengthBoundaryLinks)(html: false);
+    $fixture['linker']->connect();
+    expect(($this->linkedShifts)($fixture['event']))
+        ->toBe(($this->sortedBoundaryIds)($fixture['after'], $fixture['goalies']));
+});
+
+it('retains ending PP and PK units for a goal that terminates a minor', function (): void {
+    $fixture = ($this->strengthBoundaryLinks)(goal: true);
+    $fixture['linker']->connect();
+    expect(($this->linkedShifts)($fixture['event']))
+        ->toBe(($this->sortedBoundaryIds)($fixture['before'], $fixture['goalies']));
+});
+
+it('retains pre-goal special teams without an HTML report', function (): void {
+    $fixture = ($this->strengthBoundaryLinks)(html: false, goal: true);
+    $fixture['linker']->connect();
+    expect(($this->linkedShifts)($fixture['event']))
+        ->toBe(($this->sortedBoundaryIds)($fixture['before'], $fixture['goalies']));
+});
+
+it('uses EV units for the same-clock faceoff after a power-play goal', function (): void {
+    $fixture = ($this->strengthBoundaryLinks)(goal: true);
+    $fixture['linker']->connect();
+    expect(($this->linkedShifts)($fixture['faceoff']))
+        ->toBe(($this->sortedBoundaryIds)($fixture['after'], $fixture['goalies']));
+});
+
+it('does not discard boundary evidence when penalty history is unconfirmed', function (): void {
+    $fixture = ($this->strengthBoundaryLinks)(unknown: true);
+    $fixture['linker']->connect();
+    expect(($this->linkedShifts)($fixture['event']))
+        ->toBe(($this->sortedBoundaryIds)($fixture['before'], $fixture['after'], $fixture['goalies']));
+});
+
+it('replaces stale expired-strength links idempotently', function (): void {
+    $fixture = ($this->strengthBoundaryLinks)();
+    DB::table('event_unit_shifts')->insert(['event_id' => $fixture['event'], 'unit_shift_id' => $fixture['before'][0]]);
+    $fixture['linker']->connect();
+    $fixture['linker']->connect();
+    expect(($this->linkedShifts)($fixture['event']))
+        ->toBe(($this->sortedBoundaryIds)($fixture['after'], $fixture['goalies']));
+});
+
+it('preserves stored event timing and penalty data while repairing boundary links', function (): void {
+    $fixture = ($this->strengthBoundaryLinks)();
+    $before = DB::table('play_by_plays')->orderBy('id')->get()->toArray();
+    $fixture['linker']->connect();
+    expect(DB::table('play_by_plays')->orderBy('id')->get()->toArray())->toEqual($before);
+});
+
 it('rebuilds event-unit links idempotently for a game', function (): void {
     ($this->insertGame)();
 
