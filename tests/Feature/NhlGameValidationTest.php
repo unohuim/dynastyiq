@@ -263,6 +263,104 @@ beforeEach(function (): void {
     };
 });
 
+beforeEach(function (): void {
+    /** Minimal captured Event 602 shape: the NHL identifies Lowry as blocker and supplies no reason. */
+    $this->lowryBlock = function (): array {
+        $gameId = 2022020120;
+        ($this->insertGame)($gameId, ['season_id' => '20222023', 'game_date' => '2022-10-27',
+            'game_state' => 'OFF', 'home_team_id' => 26, 'home_team_abbrev' => 'LAK', 'away_team_id' => 52, 'away_team_abbrev' => 'WPG']);
+        ($this->makePlayer)(8476392, ['first_name' => 'Adam', 'last_name' => 'Lowry', 'full_name' => 'Adam Lowry', 'team_abbrev' => 'WPG']);
+        ($this->makePlayer)(8480434, ['first_name' => 'Sean', 'last_name' => 'Durzi', 'full_name' => 'Sean Durzi', 'team_abbrev' => 'LAK']);
+        foreach ([8476392 => 52, 8480434 => 26] as $player => $team) {
+            ($this->insertBoxscore)($gameId, $player, ['nhl_team_id' => $team, 'position' => 'C',
+                'goals' => 0, 'assists' => 0, 'points' => 0, 'sog' => 0, 'hits' => 0, 'blocks' => $player === 8476392 ? 1 : 0,
+                'toi' => '00:00', 'toi_seconds' => 0, 'shifts' => 0, 'plus_minus' => 0,
+                'power_play_goals' => 0, 'faceoffs_won' => 0, 'faceoffs_lost' => 0, 'faceoff_win_percentage' => 0]);
+        }
+        $event = ['eventId' => 602, 'periodDescriptor' => ['number' => 3, 'periodType' => 'REG'],
+            'timeInPeriod' => '14:57', 'timeRemaining' => '05:03', 'situationCode' => '1551',
+            'homeTeamDefendingSide' => 'right', 'typeCode' => 508, 'typeDescKey' => 'blocked-shot', 'sortOrder' => 671,
+            'details' => ['xCoord' => -35, 'yCoord' => -6, 'zoneCode' => 'D', 'blockingPlayerId' => 8476392,
+                'shootingPlayerId' => 8480434, 'eventOwnerTeamId' => 26]];
+        app(ImportNHLPlayByPlay::class)->import($gameId, ['id' => $gameId, 'season' => 20222023, 'gameType' => 2,
+            'gameDate' => '2022-10-27', 'gameState' => 'OFF', 'homeTeam' => ['id' => 26, 'abbrev' => 'LAK'],
+            'awayTeam' => ['id' => 52, 'abbrev' => 'WPG'], 'plays' => [$event]]);
+        return ['game_id' => $gameId, 'event' => $event];
+    };
+    $this->keepLowryParticipant = static function (int $gameId): void {
+        DB::table('play_by_plays')->insert(['nhl_game_id' => $gameId, 'nhl_event_id' => '601',
+            'type_desc_key' => 'faceoff', 'fo_winning_player_id' => 8476392, 'fo_losing_player_id' => 8480434,
+            'event_owner_team_id' => 52, 'period' => 1, 'period_type' => 'REG', 'seconds_in_game' => 0,
+            'situation_code' => '1551', 'created_at' => now(), 'updated_at' => now()]);
+    };
+});
+
+it('counts Lowry event 602 without a reason and exposes no block mismatch in validation', function (): void {
+    $fixture = ($this->lowryBlock)();
+    app(SumNHLPlayByPlay::class)->summarize($fixture['game_id']);
+    $this->assertDatabaseHas('nhl_game_summaries', ['nhl_game_id' => 2022020120, 'nhl_player_id' => '8476392', 'b' => 1]);
+    $this->assertDatabaseHas('play_by_plays', ['nhl_game_id' => 2022020120, 'nhl_event_id' => '602', 'reason' => null]);
+    expect(collect(app(CompareNhlPbPBoxscore::class)->compare(2022020120))->where('field', 'blocks'))->toHaveCount(0);
+    $validation = app(ValidateNhlGameSummary::class)->validate(2022020120);
+    $this->actingAs(($this->makeSuperAdmin)())->getJson(route('admin.nhl-validations.show', $validation))->assertOk()
+        ->assertJson(fn (\Illuminate\Testing\Fluent\AssertableJson $json) => $json
+            ->where('deltas', fn ($deltas): bool => collect($deltas)->where('field', 'blocks')->isEmpty())->etc());
+});
+
+it('continues counting legacy blocked-shot events with an explicit blocked reason', function (): void {
+    ($this->lowryBlock)();
+    DB::table('play_by_plays')->where('nhl_game_id', 2022020120)->update(['reason' => 'blocked']);
+    app(SumNHLPlayByPlay::class)->summarize(2022020120);
+    $this->assertDatabaseHas('nhl_game_summaries', ['nhl_game_id' => 2022020120, 'nhl_player_id' => '8476392', 'b' => 1]);
+});
+
+it('requires blocked-shot event identity rather than a blocked reason on another event', function (): void {
+    ($this->lowryBlock)();
+    DB::table('play_by_plays')->where('nhl_game_id', 2022020120)->update(['type_desc_key' => 'missed-shot', 'reason' => 'blocked']);
+    app(SumNHLPlayByPlay::class)->summarize(2022020120);
+    $this->assertDatabaseHas('nhl_game_summaries', ['nhl_game_id' => 2022020120, 'nhl_player_id' => '8476392', 'b' => 0]);
+});
+
+it('retains explicit teammate blocks separately from ordinary player blocks', function (): void {
+    ($this->lowryBlock)();
+    DB::table('play_by_plays')->where('nhl_game_id', 2022020120)->update(['reason' => 'teammate-blocked']);
+    app(SumNHLPlayByPlay::class)->summarize(2022020120);
+    $this->assertDatabaseHas('nhl_game_summaries', ['nhl_game_id' => 2022020120, 'nhl_player_id' => '8476392', 'b' => 0, 'b_teammate' => 1]);
+});
+
+it('excludes withdrawn blocked-shot events from player blocks', function (): void {
+    ($this->lowryBlock)();
+    DB::table('play_by_plays')->where('nhl_game_id', 2022020120)->update(['withdrawn_at' => now()]);
+    ($this->keepLowryParticipant)(2022020120);
+    app(SumNHLPlayByPlay::class)->summarize(2022020120);
+    $this->assertDatabaseHas('nhl_game_summaries', ['nhl_game_id' => 2022020120, 'nhl_player_id' => '8476392', 'b' => 0]);
+});
+
+it('excludes shootout events from normal player block totals', function (): void {
+    ($this->lowryBlock)();
+    DB::table('play_by_plays')->where('nhl_game_id', 2022020120)->update(['period_type' => 'SO']);
+    ($this->keepLowryParticipant)(2022020120);
+    app(SumNHLPlayByPlay::class)->summarize(2022020120);
+    $this->assertDatabaseHas('nhl_game_summaries', ['nhl_game_id' => 2022020120, 'nhl_player_id' => '8476392', 'b' => 0]);
+});
+
+it('credits blocks to the blocker while preserving the shooters blocked attempt', function (): void {
+    ($this->lowryBlock)();
+    app(SumNHLPlayByPlay::class)->summarize(2022020120);
+    $this->assertDatabaseHas('nhl_game_summaries', ['nhl_game_id' => 2022020120, 'nhl_player_id' => '8476392', 'b' => 1]);
+    $this->assertDatabaseHas('nhl_game_summaries', ['nhl_game_id' => 2022020120, 'nhl_player_id' => '8480434', 'b' => 0, 'sb' => 1, 'sat' => 1]);
+});
+
+it('upserts corrected block totals without inflating them on repeated summarization', function (): void {
+    ($this->lowryBlock)();
+    app(SumNHLPlayByPlay::class)->summarize(2022020120);
+    DB::table('nhl_game_summaries')->where('nhl_game_id', 2022020120)->where('nhl_player_id', '8476392')->update(['b' => 0]);
+    app(SumNHLPlayByPlay::class)->summarize(2022020120);
+    app(SumNHLPlayByPlay::class)->summarize(2022020120);
+    expect(DB::table('nhl_game_summaries')->where('nhl_game_id', 2022020120)->where('nhl_player_id', '8476392')->count())->toBe(1);
+    $this->assertDatabaseHas('nhl_game_summaries', ['nhl_game_id' => 2022020120, 'nhl_player_id' => '8476392', 'b' => 1]);
+});
+
 afterEach(function (): void {
     File::deleteDirectory((string) config('apiImportNhl.validation_troubleshooting_path'));
     Carbon::setTestNow();

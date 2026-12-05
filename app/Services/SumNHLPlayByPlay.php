@@ -155,8 +155,9 @@ class SumNHLPlayByPlay
                 })->count();
 
 
-                // Blocks (by this skater)
-                $b         = $playerPlays->where('blocking_player_id', $playerId)->where('reason', 'blocked')->count();
+                // Event type and blocker identify a block; the provider's reason is optional.
+                $b = $nonSO->where('type_desc_key', 'blocked-shot')->where('blocking_player_id', $playerId)
+                    ->reject(static fn ($play): bool => $play->reason === 'teammate-blocked')->count();
                 $bTeammate = $playerPlays->where('blocking_player_id', $playerId)->where('reason', 'teammate-blocked')->count();
 
                 // Hits
