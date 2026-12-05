@@ -498,6 +498,14 @@ class NhlTierTwoFactAudit
                 $issues[] = 'Penalty-shot event '.$event->nhl_event_id.' has normal on-ice unit links.';
                 continue;
             }
+            if ((int) ($event->period ?? 0) <= 0 || (int) ($unit->period ?? 0) <= 0) {
+                $unknown[] = 'Event '.$event->nhl_event_id.' or unit shift '.$unit->id.' lacks a known period.';
+                continue;
+            }
+            if ((int) $event->period !== (int) $unit->period) {
+                $issues[] = 'Event '.$event->nhl_event_id.' in period '.$event->period.' is linked to unit shift '.$unit->id.' from period '.$unit->period.'.';
+                continue;
+            }
             $second = (int) $event->seconds_in_game;
             if ($second < $unit->start_game_seconds || $second > $unit->end_game_seconds) {
                 $issues[] = 'Event '.$event->nhl_event_id.' is outside unit shift '.$unit->id.'.';

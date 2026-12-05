@@ -1192,6 +1192,124 @@ it('excludes no-shot goal records from shots on goal and goalie shots against', 
     ]);
 });
 
+beforeEach(function (): void {
+    $this->periodBoundaryLinks = function (bool $html = true, int $period = 1, bool $differentNextRoster = false): array {
+        ($this->insertGame)();
+        $rosters = [$period => ['TOR' => ['G' => [101]], 'MTL' => ['D' => [201, 202]]],
+            $period + 1 => $differentNextRoster
+                ? ['TOR' => ['G' => [102]], 'MTL' => ['D' => [203, 204]]]
+                : ['TOR' => ['G' => [101]], 'MTL' => ['D' => [201, 202]]]];
+        $players = $shifts = [];
+        foreach ($rosters as $shiftPeriod => $teams) {
+            foreach ($teams as $team => $types) {
+                foreach ($types as $type => $ids) {
+                    foreach ($ids as $id) {
+                        if (! isset($players[$id])) {
+                            ($this->makePlayer)($id, ['position' => $type, 'pos_type' => $type,
+                                'is_goalie' => $type === 'G', 'team_abbrev' => $team]);
+                            $players[$id] = true;
+                        }
+                    }
+                    $unit = app(\App\Services\ResolveNhlUnit::class)->resolve($type, $ids, $team);
+                    $start = ($shiftPeriod - 1) * 1200;
+                    $seconds = $shiftPeriod <= 3 ? 1200 : 300;
+                    $shifts[$shiftPeriod][] = DB::table('nhl_unit_shifts')->insertGetId([
+                        'nhl_game_id' => 2026020001, 'unit_id' => $unit->id, 'period' => $shiftPeriod,
+                        'team_id' => $team === 'TOR' ? 1 : 2, 'team_abbrev' => $team,
+                        'start_time' => '00:00', 'end_time' => $shiftPeriod <= 3 ? '20:00' : '05:00',
+                        'start_game_seconds' => $start, 'end_game_seconds' => $start + $seconds, 'seconds' => $seconds]);
+                }
+            }
+        }
+        $events = $htmlRows = [];
+        foreach ([32 => ['goal', $period, '20:00'], 33 => ['period-end', $period, '20:00'],
+            34 => ['period-start', $period + 1, '00:00'], 35 => ['faceoff', $period + 1, '00:00']] as $number => [$type, $eventPeriod, $clock]) {
+            $events[$number] = DB::table('play_by_plays')->insertGetId(['nhl_game_id' => 2026020001,
+                'nhl_event_id' => (string) $number, 'period' => $eventPeriod, 'period_type' => $eventPeriod <= 3 ? 'REG' : 'OT',
+                'time_in_period' => $clock, 'seconds_in_game' => $period * 1200, 'type_desc_key' => $type,
+                'sort_order' => $number, 'event_owner_team_id' => 1, 'strength' => 'EV', 'situation_code' => '1551']);
+            $onIce = [];
+            $roster = $rosters[$differentNextRoster && $type === 'period-end' ? $period + 1 : $eventPeriod];
+            foreach ($roster as $team => $types) {
+                foreach ($types as $typeCode => $ids) {
+                    foreach ($ids as $id) {
+                        $onIce[] = ['team_abbrev' => $team, 'position_code' => $typeCode, 'nhl_player_id' => $id];
+                    }
+                }
+            }
+            $htmlRows[] = ['period' => $eventPeriod, 'time_in_period' => $clock, 'type' => $type, 'on_ice_players' => $onIce];
+        }
+        $this->mock(\App\Services\NhlHtmlPbpReportLocator::class)->shouldReceive('reportUrls')->with(2026020001)
+            ->andReturn($html ? ['playByPlay' => 'https://example.test/period-boundary'] : []);
+        $this->mock(\App\Services\NhlHtmlPbpReportParser::class)->shouldReceive('parse')->andReturn($htmlRows);
+        Http::fake(['https://example.test/period-boundary' => Http::response('fixture', 200)]);
+        return ['events' => $events, 'shifts' => $shifts, 'period' => $period,
+            'linker' => app()->make(ConnectEventsToUnitShifts::class, ['gameId' => 2026020001])];
+    };
+    $this->linkedShifts = static fn (int $event) => DB::table('event_unit_shifts')->where('event_id', $event)
+        ->orderBy('unit_shift_id')->pluck('unit_shift_id')->map(static fn ($id): int => (int) $id)->all();
+});
+
+it('keeps HTML-assisted period-end links within the ending period', function (): void {
+    $fixture = ($this->periodBoundaryLinks)();
+    $fixture['linker']->connect();
+    expect(($this->linkedShifts)($fixture['events'][33]))->toBe($fixture['shifts'][1]);
+});
+
+it('keeps HTML-assisted period-start links within the starting period', function (): void {
+    $fixture = ($this->periodBoundaryLinks)();
+    $fixture['linker']->connect();
+    expect(($this->linkedShifts)($fixture['events'][34]))->toBe($fixture['shifts'][2]);
+});
+
+it('keeps the first faceoff of a period separate from the preceding period end', function (): void {
+    $fixture = ($this->periodBoundaryLinks)();
+    $fixture['linker']->connect();
+    expect(($this->linkedShifts)($fixture['events'][35]))->toBe($fixture['shifts'][2]);
+});
+
+it('assigns a goal at the period-ending clock to that periods shifts', function (): void {
+    $fixture = ($this->periodBoundaryLinks)();
+    $fixture['linker']->connect();
+    expect(($this->linkedShifts)($fixture['events'][32]))->toBe($fixture['shifts'][1]);
+});
+
+it('preserves period isolation when HTML boundary evidence is unavailable', function (): void {
+    $fixture = ($this->periodBoundaryLinks)(html: false);
+    $fixture['linker']->connect();
+    expect(($this->linkedShifts)($fixture['events'][33]))->toBe($fixture['shifts'][1])
+        ->and(($this->linkedShifts)($fixture['events'][34]))->toBe($fixture['shifts'][2]);
+});
+
+it('replaces stale cross-period links without multiplying same-period links', function (): void {
+    $fixture = ($this->periodBoundaryLinks)();
+    DB::table('event_unit_shifts')->insert(['event_id' => $fixture['events'][33], 'unit_shift_id' => $fixture['shifts'][2][0]]);
+    $fixture['linker']->connect();
+    $fixture['linker']->connect();
+    expect(($this->linkedShifts)($fixture['events'][33]))->toBe($fixture['shifts'][1]);
+    expect(DB::table('event_unit_shifts')->whereIn('event_id', array_values($fixture['events']))->count())->toBe(8);
+});
+
+it('separates second and third period events sharing the 2400-second boundary', function (): void {
+    $fixture = ($this->periodBoundaryLinks)(period: 2);
+    $fixture['linker']->connect();
+    expect(($this->linkedShifts)($fixture['events'][33]))->toBe($fixture['shifts'][2])
+        ->and(($this->linkedShifts)($fixture['events'][34]))->toBe($fixture['shifts'][3]);
+});
+
+it('separates regulation-end and overtime-start events sharing the 3600-second boundary', function (): void {
+    $fixture = ($this->periodBoundaryLinks)(period: 3);
+    $fixture['linker']->connect();
+    expect(($this->linkedShifts)($fixture['events'][33]))->toBe($fixture['shifts'][3])
+        ->and(($this->linkedShifts)($fixture['events'][34]))->toBe($fixture['shifts'][4]);
+});
+
+it('retains ending-period links when terminal HTML lists only next-period players', function (): void {
+    $fixture = ($this->periodBoundaryLinks)(differentNextRoster: true);
+    $fixture['linker']->connect();
+    expect(($this->linkedShifts)($fixture['events'][33]))->toBe($fixture['shifts'][1]);
+});
+
 it('rebuilds event-unit links idempotently for a game', function (): void {
     ($this->insertGame)();
 

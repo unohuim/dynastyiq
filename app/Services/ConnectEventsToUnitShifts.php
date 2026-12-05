@@ -53,6 +53,7 @@ class ConnectEventsToUnitShifts
         $startsBySecond = [];
         $endsBySecond = [];
         $unitShiftRows = $unitShifts->all();
+        $shiftPeriods = $unitShifts->pluck('period', 'id');
 
         foreach ($unitShiftRows as $shift) {
             $startsBySecond[(int) $shift->start_game_seconds][] = (int) $shift->id;
@@ -87,13 +88,19 @@ class ConnectEventsToUnitShifts
                     continue;
                 }
 
+                if ((int) $shift->period !== (int) $event->period) {
+                    continue;
+                }
+
                 $this->queuePivotRow($pivotRowsByKey, (int) $event->id, (int) $shiftId, $now);
             }
 
             // 2. If critical stoppage event, assign to shifts ending exactly at event time
             if ($isCriticalStoppage) {
                 foreach ($endsBySecond[$eventTime] ?? [] as $shiftId) {
-                    $this->queuePivotRow($pivotRowsByKey, (int) $event->id, (int) $shiftId, $now);
+                    if ((int) $shiftPeriods->get($shiftId) === (int) $event->period) {
+                        $this->queuePivotRow($pivotRowsByKey, (int) $event->id, (int) $shiftId, $now);
+                    }
                 }
             }
 
@@ -101,7 +108,9 @@ class ConnectEventsToUnitShifts
             // 3. If critical start event, assign to shifts starting exactly at event time
             if ($isCriticalStart) {
                 foreach ($startsBySecond[$eventTime] ?? [] as $shiftId) {
-                    $this->queuePivotRow($pivotRowsByKey, (int) $event->id, (int) $shiftId, $now);
+                    if ((int) $shiftPeriods->get($shiftId) === (int) $event->period) {
+                        $this->queuePivotRow($pivotRowsByKey, (int) $event->id, (int) $shiftId, $now);
+                    }
                 }
             }
 
@@ -149,7 +158,7 @@ class ConnectEventsToUnitShifts
     }
 
     /**
-     * Insert event/unit-shift links only after the referenced game rows are revalidated and locked.
+     * Insert links only after the referenced game rows and matching periods are revalidated and locked.
      *
      * @param array<int,array<string,mixed>> $rows
      */
@@ -163,32 +172,30 @@ class ConnectEventsToUnitShifts
             $eventIds = array_values(array_unique(array_map('intval', array_column($rows, 'event_id'))));
             $unitShiftIds = array_values(array_unique(array_map('intval', array_column($rows, 'unit_shift_id'))));
 
-            $existingEventIds = DB::table('play_by_plays')
+            $existingEventPeriods = DB::table('play_by_plays')
                 ->where('nhl_game_id', $this->gameId)
                 ->whereIn('id', $eventIds)
                 ->lockForUpdate()
-                ->pluck('id')
-                ->map(static fn ($id): int => (int) $id)
-                ->flip();
+                ->pluck('period', 'id');
 
-            $existingUnitShiftIds = DB::table('nhl_unit_shifts')
+            $existingUnitShiftPeriods = DB::table('nhl_unit_shifts')
                 ->where('nhl_game_id', $this->gameId)
                 ->whereIn('id', $unitShiftIds)
                 ->lockForUpdate()
-                ->pluck('id')
-                ->map(static fn ($id): int => (int) $id)
-                ->flip();
+                ->pluck('period', 'id');
 
             $filteredRows = array_values(array_filter(
                 $rows,
-                static fn (array $row): bool => $existingEventIds->has((int) $row['event_id'])
-                    && $existingUnitShiftIds->has((int) $row['unit_shift_id'])
+                static fn (array $row): bool => $existingEventPeriods->has((int) $row['event_id'])
+                    && $existingUnitShiftPeriods->has((int) $row['unit_shift_id'])
+                    && (int) $existingEventPeriods->get((int) $row['event_id']) > 0
+                    && (int) $existingEventPeriods->get((int) $row['event_id']) === (int) $existingUnitShiftPeriods->get((int) $row['unit_shift_id'])
             ));
 
             $droppedRowCount = count($rows) - count($filteredRows);
 
             if ($droppedRowCount > 0) {
-                Log::warning('Skipped stale NHL event/unit-shift links during connect-events import.', [
+                Log::warning('Skipped invalid NHL event/unit-shift links during connect-events import.', [
                     'game_id' => $this->gameId,
                     'dropped_row_count' => $droppedRowCount,
                     'requested_row_count' => count($rows),
@@ -349,6 +356,7 @@ class ConnectEventsToUnitShifts
             ->join('nhl_unit_players as up', 'up.unit_id', '=', 'units.id')
             ->join('players', 'players.id', '=', 'up.player_id')
             ->where('us.nhl_game_id', $this->gameId)
+            ->where('us.period', (int) $event->period)
             ->where('us.start_game_seconds', '<=', $eventTime)
             ->where('us.end_game_seconds', '>=', $eventTime)
             ->get([
@@ -452,7 +460,7 @@ class ConnectEventsToUnitShifts
                     'start_game_seconds' => $start,
                 ],
                 [
-                    'period' => $this->periodFromSeconds($start),
+                    'period' => (int) $event->period,
                     'start_time' => $this->secondsToTimeString($start),
                     'end_time' => $this->secondsToTimeString($end),
                     'end_game_seconds' => $end,

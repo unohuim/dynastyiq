@@ -874,6 +874,37 @@ it('passes event links and exposure backed by raw shift intervals', function ():
     expect(app(NhlTierTwoFactAudit::class)->assess(2026020001, 'units')['quality'])->toBe('pass');
 });
 
+it('flags cross-period unit links even when their elapsed-time intervals contain the event', function (): void {
+    ($this->graph)();
+    DB::table('nhl_unit_shifts')->where('nhl_game_id', 2026020001)->update(['period' => 2]);
+    foreach (['on_ice', 'units'] as $type) {
+        $finding = app(NhlTierTwoFactAudit::class)->assess(2026020001, $type);
+        expect($finding['quality'])->toBe('fail');
+        expect(implode(' ', $finding['issues']))->toContain('Event 1 in period 1 is linked to unit shift')
+            ->toContain('from period 2.');
+    }
+});
+
+it('keeps event links with an unknown period unconfirmed', function (): void {
+    [$event] = ($this->graph)();
+    DB::table('play_by_plays')->where('id', $event)->update(['period' => null]);
+    $finding = app(NhlTierTwoFactAudit::class)->assess(2026020001, 'units');
+    expect($finding['quality'])->not->toBe('pass');
+    expect(implode(' ', $finding['unchecked']))->toContain('lacks a known period.');
+});
+
+it('publishes the explicit cross-period finding through checker progress and the saved HTTP inspector', function (): void {
+    ($this->graph)();
+    DB::table('nhl_unit_shifts')->where('nhl_game_id', 2026020001)->update(['period' => 2]);
+    $monitor = ($this->play)('units');
+    ($this->work)($monitor);
+    $this->assertDatabaseHas('nhl_tier_two_fact_monitors', ['id' => $monitor->id, 'processed' => 1]);
+    ($this->read)(['fact_type' => 'units', 'game_id' => 2026020001])->assertOk()
+        ->assertJson(fn (\Illuminate\Testing\Fluent\AssertableJson $json) => $json
+            ->where('games.0.quality', 'fail')
+            ->where('games.0.issues', fn ($issues): bool => str_contains(collect($issues)->implode(' '), 'from period 2.'))->etc());
+});
+
 it('detects a raw participant missing from event links', function (): void {
     ($this->graph)();
     DB::table('event_unit_shifts')->delete();
