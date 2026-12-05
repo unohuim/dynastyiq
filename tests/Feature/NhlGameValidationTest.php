@@ -6359,6 +6359,141 @@ it('rebuilds event links with HTML PBP and TV TOI when shiftcharts disagree', fu
         ->and($linkedNhlIds)->not->toContain(8470500);
 });
 
+beforeEach(function (): void {
+    $this->htmlExposureCorrection = function (string $scenario = 'start', bool $conflict = false, bool $unknown = false): array {
+        ($this->insertGame)();
+        foreach ([101 => 'C', 102 => 'D', 201 => 'D'] as $id => $position) {
+            ($this->makePlayer)($id, ['position' => $position, 'pos_type' => $position === 'C' ? 'F' : 'D', 'team_abbrev' => 'TOR']);
+            ($this->insertBoxscore)(2026020001, $id, ['nhl_team_id' => 1, 'sweater_number' => [101 => 1, 102 => 2, 201 => 3][$id]]);
+        }
+        $start = $scenario === 'expiry' ? 170 : ($scenario === 'goal' ? 90 : 50);
+        $end = $scenario === 'expiry' ? 190 : ($scenario === 'goal' ? 110 : ($scenario === 'stoppage' ? 60 : 80));
+        $second = $scenario === 'expiry' ? 180 : ($scenario === 'goal' ? 100 : ($scenario === 'stoppage' ? 60 : 65));
+        $clock = static fn (int $seconds): string => sprintf('%02d:%02d', intdiv($seconds, 60), $seconds % 60);
+        DB::table('play_by_plays')->insert([
+            'nhl_game_id' => 2026020001, 'nhl_event_id' => '414', 'period' => 1, 'period_type' => 'REG',
+            'time_in_period' => '01:00', 'seconds_in_game' => 60, 'sort_order' => 1,
+            'type_desc_key' => 'penalty', 'event_owner_team_id' => 2, 'duration' => $unknown ? 3 : 2, 'penalty_type_code' => 'MIN',
+        ]);
+        $type = $scenario === 'stoppage' ? 'stoppage' : ($scenario === 'goal' ? 'goal' : 'shot-on-goal');
+        $event = DB::table('play_by_plays')->insertGetId([
+            'nhl_game_id' => 2026020001, 'nhl_event_id' => '162', 'period' => 1, 'period_type' => 'REG',
+            'time_in_period' => $clock($second), 'seconds_in_game' => $second, 'sort_order' => 2,
+            'type_desc_key' => $type, 'event_owner_team_id' => $scenario === 'stoppage' ? null : 1,
+            'strength' => $scenario === 'expiry' || $scenario === 'stoppage' ? 'EV' : 'PP',
+        ]);
+        $createShift = static function (string $unitType, array $ids, int $from, int $to) use ($clock): int {
+            $unit = app(\App\Services\ResolveNhlUnit::class)->resolve($unitType, $ids, 'TOR');
+
+            return DB::table('nhl_unit_shifts')->insertGetId([
+                'unit_id' => $unit->id, 'nhl_game_id' => 2026020001, 'period' => 1,
+                'team_id' => 1, 'team_abbrev' => 'TOR', 'start_time' => $clock($from), 'end_time' => $clock($to),
+                'start_game_seconds' => $from, 'end_game_seconds' => $to, 'seconds' => $to - $from,
+            ]);
+        };
+        $createShift('D', [201], 40, 200);
+        // The ordinary unit builder already saved the correct pre-boundary exposure.
+        if ($scenario === 'expiry') {
+            $createShift('PP', [101, 102], 170, 180);
+        } else {
+            $createShift('F', [101], 50, 60);
+        }
+        if ($conflict) {
+            // The second EV group must fail preflight before the first group can be saved.
+            $createShift($scenario === 'expiry' ? 'PP' : 'F', [102], $scenario === 'expiry' ? 180 : 60, $end);
+        }
+        $htmlRows = [['period' => 1, 'time_in_period' => $clock($second), 'type' => $type,
+            'on_ice_players' => [['team_abbrev' => 'TOR', 'position_code' => 'C', 'nhl_player_id' => 101],
+                ['team_abbrev' => 'TOR', 'position_code' => 'D', 'nhl_player_id' => 102]]]];
+        $this->mock(\App\Services\NhlHtmlPbpReportLocator::class)->shouldReceive('reportUrls')->with(2026020001)
+            ->andReturn(['playByPlay' => 'https://example.test/exposure-pbp', 'toiHome' => 'https://example.test/exposure-toi']);
+        $this->mock(\App\Services\NhlHtmlPbpReportParser::class)->shouldReceive('parse')->andReturn($htmlRows);
+        $toi = '<table>';
+        foreach ([101 => [$start, $end], 102 => [$start, $end], 201 => [200, 220]] as $id => [$from, $to]) {
+            $toi .= '<tr><td>'.([101 => 1, 102 => 2, 201 => 3][$id]).' TEST, PLAYER</td></tr><tr><td>1</td><td>1</td><td>'
+                .$clock($from).' / '.$clock(1200 - $from).'</td><td>'.$clock($to).' / '.$clock(1200 - $to)
+                .'</td><td>'.$clock($to - $from).'</td></tr>';
+        }
+        Http::fake(['https://example.test/exposure-pbp' => Http::response('fixture', 200),
+            'https://example.test/exposure-toi' => Http::response($toi.'</table>', 200)]);
+
+        return ['event' => $event, 'linker' => app()->make(ConnectEventsToUnitShifts::class, ['gameId' => 2026020001])];
+    };
+    $this->correctedExposure = static fn () => DB::table('nhl_unit_shifts as us')
+        ->join('nhl_units as u', 'u.id', '=', 'us.unit_id')
+        ->where('us.nhl_game_id', 2026020001)->whereIn('u.unit_type', ['PP', 'F', 'D'])
+        ->orderBy('us.id')->get(['us.id', 'us.unit_id', 'us.start_game_seconds', 'us.end_game_seconds', 'u.unit_type']);
+});
+
+it('does not project post-penalty stoppage strength into the preceding EV shift', function (): void {
+    $fixture = ($this->htmlExposureCorrection)('stoppage');
+    $before = ($this->correctedExposure)();
+    $fixture['linker']->connect();
+    expect(($this->correctedExposure)()->toArray())->toEqual($before->toArray());
+});
+
+it('clips an HTML PP correction to the actual penalty start', function (): void {
+    $fixture = ($this->htmlExposureCorrection)();
+    $fixture['linker']->connect();
+    $row = ($this->correctedExposure)()->where('unit_type', 'PP')->sole();
+    expect((int) $row->start_game_seconds)->toBe(60)->and((int) $row->end_game_seconds)->toBe(80);
+    expect(DB::table('event_unit_shifts')->where('event_id', $fixture['event'])->pluck('unit_shift_id')->all())
+        ->toBe([$row->id]);
+});
+
+it('clips HTML EV corrections to the penalty expiration', function (): void {
+    $fixture = ($this->htmlExposureCorrection)('expiry');
+    $fixture['linker']->connect();
+    $rows = ($this->correctedExposure)()->filter(fn ($row): bool => $row->unit_type !== 'PP' && $row->start_game_seconds >= 180);
+    expect($rows)->toHaveCount(2);
+    foreach ($rows as $row) {
+        expect((int) $row->start_game_seconds)->toBe(180)->and((int) $row->end_game_seconds)->toBe(190);
+    }
+});
+
+it('ends an HTML PP correction at a minor-terminating goal', function (): void {
+    $fixture = ($this->htmlExposureCorrection)('goal');
+    $fixture['linker']->connect();
+    $row = ($this->correctedExposure)()->where('unit_type', 'PP')->sole();
+    expect((int) $row->start_game_seconds)->toBe(90)->and((int) $row->end_game_seconds)->toBe(100);
+});
+
+it('declines HTML corrections that conflict with another saved player strength', function (): void {
+    $fixture = ($this->htmlExposureCorrection)(conflict: true);
+    $before = ($this->correctedExposure)();
+    $fixture['linker']->connect();
+    expect(($this->correctedExposure)()->toArray())->toEqual($before->toArray());
+});
+
+it('validates every HTML unit group before saving the first correction', function (): void {
+    $fixture = ($this->htmlExposureCorrection)('expiry', conflict: true);
+    $before = ($this->correctedExposure)();
+    $fixture['linker']->connect();
+    expect(($this->correctedExposure)()->toArray())->toEqual($before->toArray());
+});
+
+it('repeats a bounded HTML correction without extending or multiplying its interval', function (): void {
+    $fixture = ($this->htmlExposureCorrection)();
+    $fixture['linker']->connect();
+    $before = ($this->correctedExposure)();
+    $fixture['linker']->connect();
+    expect(($this->correctedExposure)()->toArray())->toEqual($before->toArray());
+});
+
+it('keeps provider plays unchanged while clipping corrected exposure', function (): void {
+    $fixture = ($this->htmlExposureCorrection)();
+    $before = DB::table('play_by_plays')->orderBy('id')->get()->toArray();
+    $fixture['linker']->connect();
+    expect(DB::table('play_by_plays')->orderBy('id')->get()->toArray())->toEqual($before);
+});
+
+it('retains existing exposure when HTML correction strength cannot be confirmed', function (): void {
+    $fixture = ($this->htmlExposureCorrection)(unknown: true);
+    $before = ($this->correctedExposure)();
+    $fixture['linker']->connect();
+    expect(($this->correctedExposure)()->toArray())->toEqual($before->toArray());
+});
+
 it('lets super admins accept API PBP as canonical for source mismatches', function (): void {
     ($this->insertGame)();
     $validation = NhlGameValidation::create([

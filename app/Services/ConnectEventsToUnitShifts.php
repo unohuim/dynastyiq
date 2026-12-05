@@ -467,18 +467,30 @@ class ConnectEventsToUnitShifts
             return [];
         }
 
-        $shiftIds = [];
+        $corrections = [];
 
         foreach ($this->htmlUnitGroups($htmlPlayerIdsByTeamType, $event) as $group) {
             $window = $this->htmlToiCommonWindow($resolver['toi_shifts'], $group['player_ids'], $event, $eventTime);
+            $teamId = $resolver['team_ids'][$group['team_abbrev']] ?? null;
 
-            if ($window === null) {
+            if ($window === null || $teamId === null) {
                 return [];
             }
 
+            $window = $this->strengthBoundedCorrectionWindow($window, $group['unit_type'], (int) $teamId, $event);
+            if ($window === null || $this->hasConflictingCorrectionExposure($window, $group, (int) $teamId)) {
+                return [];
+            }
+
+            $corrections[] = compact('group', 'window', 'teamId');
+        }
+
+        // Validate every group before persisting any correction for this event.
+        $shiftIds = [];
+        foreach ($corrections as $correction) {
+            ['group' => $group, 'window' => $window, 'teamId' => $teamId] = $correction;
             $team = $group['team_abbrev'];
             $unit = $this->unitResolver->resolve($group['unit_type'], $group['player_ids'], $team);
-            $teamId = $resolver['team_ids'][$team] ?? null;
             $start = (int) $window['start'];
             $end = (int) $window['end'];
 
@@ -505,6 +517,84 @@ class ConnectEventsToUnitShifts
         sort($shiftIds, SORT_NUMERIC);
 
         return $this->candidateShiftPlayerIds($shiftIds) === $expectedHtmlIds ? $shiftIds : [];
+    }
+
+    /**
+     * Keep a corrected skater interval inside confirmed exposure of its own strength.
+     *
+     * @param array{start:int,end:int} $window
+     * @return array{start:int,end:int}|null
+     */
+    private function strengthBoundedCorrectionWindow(array $window, string $type, int $teamId, PlayByPlay $event): ?array
+    {
+        if ($type === 'G') {
+            return $window;
+        }
+
+        $expected = in_array($type, ['PP', 'PK'], true) ? $type : 'EV';
+        $cuts = [$window['start'], $window['end']];
+        foreach ($this->penaltyTimeline?->boundaries() ?? [] as $second) {
+            if ($second > $window['start'] && $second < $window['end']) {
+                $cuts[] = $second;
+            }
+        }
+        sort($cuts, SORT_NUMERIC);
+        $runs = [];
+        for ($index = 0; $index < count($cuts) - 1; $index++) {
+            if ($this->penaltyTimeline?->at($teamId, $cuts[$index]) !== $expected) {
+                continue;
+            }
+            $last = count($runs) - 1;
+            if ($last >= 0 && $runs[$last]['end'] === $cuts[$index]) {
+                $runs[$last]['end'] = $cuts[$index + 1];
+            } else {
+                $runs[] = ['start' => $cuts[$index], 'end' => $cuts[$index + 1]];
+            }
+        }
+
+        $second = (int) $event->seconds_in_game;
+        foreach ($runs as $run) {
+            if ($run['start'] <= $second && $run['end'] > $second) {
+                return $run;
+            }
+        }
+        if (in_array($event->type_desc_key, ['stoppage', 'penalty', 'goal', 'period-end', 'game-end'], true)) {
+            foreach ($runs as $run) {
+                if ($run['end'] === $second) {
+                    return $run;
+                }
+            }
+        }
+
+        return null;
+    }
+
+    /**
+     * An HTML correction cannot add a second strength over existing player exposure.
+     *
+     * @param array{start:int,end:int} $window
+     * @param array{team_abbrev:string,unit_type:string,player_ids:array<int,int>} $group
+     */
+    private function hasConflictingCorrectionExposure(array $window, array $group, int $teamId): bool
+    {
+        if ($group['unit_type'] === 'G') {
+            return false;
+        }
+
+        $strength = in_array($group['unit_type'], ['PP', 'PK'], true) ? $group['unit_type'] : 'EV';
+
+        return DB::table('nhl_unit_shifts as us')
+            ->join('nhl_units as u', 'u.id', '=', 'us.unit_id')
+            ->join('nhl_unit_players as up', 'up.unit_id', '=', 'u.id')
+            ->join('players as p', 'p.id', '=', 'up.player_id')
+            ->where('us.nhl_game_id', $this->gameId)
+            ->where('us.team_id', $teamId)
+            ->where('u.unit_type', '<>', 'G')
+            ->whereIn('p.nhl_id', $group['player_ids'])
+            ->where('us.start_game_seconds', '<', $window['end'])
+            ->where('us.end_game_seconds', '>', $window['start'])
+            ->whereRaw("CASE WHEN u.unit_type IN ('PP', 'PK') THEN u.unit_type ELSE 'EV' END <> ?", [$strength])
+            ->exists();
     }
 
     /**
