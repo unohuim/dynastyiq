@@ -999,6 +999,270 @@ it('publishes confirmed starting participants through the checker action and sav
         ->assertJsonCount(0, 'games.0.unchecked');
 });
 
+beforeEach(function (): void {
+    $this->htmlBoundaryEvidence = function (bool $ending = true): array {
+        $fixture = ($this->boundaryParticipant)('blocked-shot');
+        $event = $fixture['event'];
+        DB::table('play_by_plays')->where('id', $event)->update([
+            'time_in_period' => '00:30', 'event_owner_team_id' => 2, 'shooting_player_id' => 201, 'situation_code' => '1331',
+            'metadata' => json_encode(['provider_note' => 'retain', 'event' => ['eventId' => 1, 'clock' => '00:30']]),
+        ]);
+        Player::withoutEvents(fn () => Player::create(['nhl_id' => 102, 'first_name' => 'Outgoing', 'last_name' => 'Player',
+            'pos_type' => 'D', 'position' => 'D']));
+        $unit = app(ResolveNhlUnit::class)->resolve('D', [102], 'BOS');
+        DB::table('nhl_shifts')->insert(['nhl_game_id' => 2026020001, 'nhl_player_id' => 102, 'shift_number' => 1,
+            'period' => 1, 'start_time' => '00:00', 'end_time' => '00:30', 'shift_start_seconds' => 0,
+            'shift_end_seconds' => 30, 'shift_duration_seconds' => 30, 'team_abbrev' => 'BOS',
+            'team_name' => 'Team', 'first_name' => 'Outgoing', 'last_name' => 'Player', 'updated_at' => now()]);
+        $outgoingShift = DB::table('nhl_unit_shifts')->insertGetId(['nhl_game_id' => 2026020001, 'unit_id' => $unit->id,
+            'team_id' => 1, 'team_abbrev' => 'BOS', 'period' => 1, 'start_time' => '00:00', 'end_time' => '00:30',
+            'start_game_seconds' => 0, 'end_game_seconds' => 30, 'seconds' => 30]);
+        $incomingShift = DB::table('nhl_unit_shifts')->where('unit_id', $fixture['units'][101]->id)->value('id');
+        if ($ending) {
+            DB::table('event_unit_shifts')->where('event_id', $event)->where('unit_shift_id', $incomingShift)->delete();
+            DB::table('event_unit_shifts')->insert(['event_id' => $event, 'unit_shift_id' => $outgoingShift]);
+        }
+        foreach ([101 => [1, 1], 102 => [1, 2], 201 => [2, 3]] as $id => [$team, $jersey]) {
+            DB::table('nhl_boxscores')->insert(['nhl_game_id' => 2026020001, 'nhl_player_id' => $id,
+                'nhl_team_id' => $team, 'sweater_number' => $jersey]);
+        }
+        $this->htmlEvidenceRows = [['period' => 1, 'time_in_period' => '00:30', 'type' => 'blocked-shot',
+            'on_ice_players' => [['team_abbrev' => 'BOS', 'position_code' => 'D', 'sweater_number' => $ending ? 2 : 1],
+                ['team_abbrev' => 'TOR', 'position_code' => 'C', 'sweater_number' => 3]]]];
+        foreach ([103 => [1, 'BOS', 'F'], 104 => [1, 'BOS', 'F'], 105 => [1, 'BOS', 'G'],
+            202 => [2, 'TOR', 'F'], 203 => [2, 'TOR', 'D'], 204 => [2, 'TOR', 'G']] as $id => [$team, $abbrev, $type]) {
+            Player::withoutEvents(fn () => Player::create(['nhl_id' => $id, 'first_name' => 'Other', 'last_name' => 'Player'.$id,
+                'pos_type' => $type, 'position' => $type === 'F' ? 'C' : $type, 'is_goalie' => $type === 'G']));
+            $memberUnit = app(ResolveNhlUnit::class)->resolve($type, [$id], $abbrev);
+            DB::table('nhl_boxscores')->insert(['nhl_game_id' => 2026020001, 'nhl_player_id' => $id,
+                'nhl_team_id' => $team, 'sweater_number' => $id % 100 + 10]);
+            DB::table('nhl_shifts')->insert(['nhl_game_id' => 2026020001, 'nhl_player_id' => $id, 'shift_number' => 1,
+                'period' => 1, 'start_time' => '00:00', 'end_time' => '01:00', 'shift_start_seconds' => 0,
+                'shift_end_seconds' => 60, 'shift_duration_seconds' => 60, 'team_abbrev' => $abbrev,
+                'team_name' => 'Team', 'first_name' => 'Other', 'last_name' => 'Player', 'updated_at' => now()]);
+            $memberShift = DB::table('nhl_unit_shifts')->insertGetId(['nhl_game_id' => 2026020001, 'unit_id' => $memberUnit->id,
+                'team_id' => $team, 'team_abbrev' => $abbrev, 'period' => 1, 'start_time' => '00:00', 'end_time' => '01:00',
+                'start_game_seconds' => 0, 'end_game_seconds' => 60, 'seconds' => 60]);
+            DB::table('event_unit_shifts')->insert(['event_id' => $event, 'unit_shift_id' => $memberShift]);
+            $this->htmlEvidenceRows[0]['on_ice_players'][] = ['team_abbrev' => $abbrev,
+                'position_code' => $type === 'F' ? 'C' : $type, 'sweater_number' => $id % 100 + 10];
+        }
+        $this->htmlEvidenceBody = 'fixed provider report';
+        $this->mock(\App\Services\NhlHtmlPbpReportLocator::class)->shouldReceive('reportUrls')->with(2026020001)
+            ->andReturn(['playByPlay' => 'https://example.test/confirmed-roster']);
+        $this->mock(\App\Services\NhlHtmlPbpReportParser::class)->shouldReceive('parse')->andReturnUsing(fn () => $this->htmlEvidenceRows);
+        Http::fake(['https://example.test/confirmed-roster' => fn () => Http::response($this->htmlEvidenceBody, 200)]);
+
+        return $fixture + compact('outgoingShift', 'incomingShift');
+    };
+    $this->verifyHtmlRoster = fn () => app(\App\Services\VerifyNhlHtmlPlayByPlay::class)->verify(2026020001);
+    $this->savedHtmlMetadata = static function (int $event): array {
+        return json_decode(DB::table('play_by_plays')->where('id', $event)->value('metadata'), true) ?: [];
+    };
+    $this->changeHtmlEvidence = function (int $event, callable $change): void {
+        $metadata = ($this->savedHtmlMetadata)($event);
+        $metadata['html_on_ice'] = $change($metadata['html_on_ice']);
+        DB::table('play_by_plays')->where('id', $event)->update(['metadata' => json_encode($metadata)]);
+    };
+});
+
+it('stores independently resolved canonical NHL roster evidence during HTML verification', function (): void {
+    $fixture = ($this->htmlBoundaryEvidence)();
+    ($this->verifyHtmlRoster)();
+    $metadata = ($this->savedHtmlMetadata)($fixture['event']);
+    expect($metadata['html_on_ice']['version'])->toBe('html_on_ice_v1')
+        ->and($metadata['html_on_ice']['players'])->toBe([
+            ['nhl_player_id' => 102, 'team_id' => 1], ['nhl_player_id' => 103, 'team_id' => 1],
+            ['nhl_player_id' => 104, 'team_id' => 1], ['nhl_player_id' => 105, 'team_id' => 1],
+            ['nhl_player_id' => 201, 'team_id' => 2], ['nhl_player_id' => 202, 'team_id' => 2],
+            ['nhl_player_id' => 203, 'team_id' => 2], ['nhl_player_id' => 204, 'team_id' => 2],
+        ])->and($metadata['html_on_ice']['report_sha256'])->toBe(hash('sha256', $this->htmlEvidenceBody));
+});
+
+it('resolves the outgoing-unit boundary without requiring the incoming player on that event', function (): void {
+    ($this->htmlBoundaryEvidence)();
+    expect(app(NhlTierTwoFactAudit::class)->assess(2026020001, 'units')['quality'])->toBe('fail');
+    ($this->verifyHtmlRoster)();
+    $result = app(NhlTierTwoFactAudit::class)->assess(2026020001, 'units');
+    expect($result['quality'])->toBe('pass')->and($result['unchecked'])->toBe([]);
+});
+
+it('also confirms the incoming-unit boundary when the NHL event roster selects it', function (): void {
+    ($this->htmlBoundaryEvidence)(ending: false);
+    ($this->verifyHtmlRoster)();
+    expect(app(NhlTierTwoFactAudit::class)->assess(2026020001, 'units')['quality'])->toBe('pass');
+});
+
+it('confirms recalculated on-ice summaries using independent NHL boundary evidence', function (): void {
+    ($this->htmlBoundaryEvidence)();
+    app()->make(\App\Services\SumNhlGameUnits::class, ['gameId' => 2026020001])->sum();
+    ($this->verifyHtmlRoster)();
+    expect(app(NhlTierTwoFactAudit::class)->assess(2026020001, 'on_ice')['quality'])->toBe('pass');
+});
+
+it('rejects roster evidence after the event clock changes', function (): void {
+    $fixture = ($this->htmlBoundaryEvidence)();
+    ($this->verifyHtmlRoster)();
+    DB::table('play_by_plays')->where('id', $fixture['event'])->update(['time_in_period' => '00:31']);
+    expect(app(NhlTierTwoFactAudit::class)->assess(2026020001, 'units')['quality'])->toBe('fail');
+});
+
+it('rejects roster evidence after the raw provider event changes', function (): void {
+    $fixture = ($this->htmlBoundaryEvidence)();
+    ($this->verifyHtmlRoster)();
+    $metadata = ($this->savedHtmlMetadata)($fixture['event']);
+    $metadata['event']['correction'] = true;
+    DB::table('play_by_plays')->where('id', $fixture['event'])->update(['metadata' => json_encode($metadata)]);
+    expect(app(NhlTierTwoFactAudit::class)->assess(2026020001, 'units')['quality'])->toBe('fail');
+});
+
+it('rejects roster evidence when a different provider report is current', function (): void {
+    ($this->htmlBoundaryEvidence)();
+    ($this->verifyHtmlRoster)();
+    DB::table('nhl_game_source_statuses')->where('nhl_game_id', 2026020001)->where('source', 'html-pbp')
+        ->update(['details' => json_encode(['report_sha256' => hash('sha256', 'changed report')])]);
+    expect(app(NhlTierTwoFactAudit::class)->assess(2026020001, 'units')['quality'])->toBe('fail');
+});
+
+it('rejects roster evidence while its HTML source is unavailable', function (): void {
+    ($this->htmlBoundaryEvidence)();
+    ($this->verifyHtmlRoster)();
+    DB::table('nhl_game_source_statuses')->where('nhl_game_id', 2026020001)->where('source', 'html-pbp')->update(['status' => 'unavailable']);
+    expect(app(NhlTierTwoFactAudit::class)->assess(2026020001, 'units')['quality'])->toBe('fail');
+});
+
+it('invalidates saved roster evidence when the jersey identity mapping changes', function (): void {
+    ($this->htmlBoundaryEvidence)();
+    ($this->verifyHtmlRoster)();
+    DB::table('nhl_boxscores')->where('nhl_game_id', 2026020001)->where('nhl_player_id', 102)->update(['sweater_number' => 9]);
+    expect(app(NhlTierTwoFactAudit::class)->assess(2026020001, 'units')['quality'])->toBe('fail');
+});
+
+it('rejects roster evidence copied from another game', function (): void {
+    $fixture = ($this->htmlBoundaryEvidence)();
+    ($this->verifyHtmlRoster)();
+    ($this->changeHtmlEvidence)($fixture['event'], fn ($evidence) => [...$evidence, 'game_id' => 2026020002]);
+    expect(app(NhlTierTwoFactAudit::class)->assess(2026020001, 'units')['quality'])->toBe('fail');
+});
+
+it('rejects roster evidence copied from another event record', function (): void {
+    $fixture = ($this->htmlBoundaryEvidence)();
+    ($this->verifyHtmlRoster)();
+    ($this->changeHtmlEvidence)($fixture['event'], fn ($evidence) => [...$evidence, 'event_id' => $fixture['event'] + 1]);
+    expect(app(NhlTierTwoFactAudit::class)->assess(2026020001, 'units')['quality'])->toBe('fail');
+});
+
+it('rejects duplicate players in saved roster evidence', function (): void {
+    $fixture = ($this->htmlBoundaryEvidence)();
+    ($this->verifyHtmlRoster)();
+    ($this->changeHtmlEvidence)($fixture['event'], function ($evidence): array {
+        $evidence['players'][] = $evidence['players'][0];
+
+        return $evidence;
+    });
+    expect(app(NhlTierTwoFactAudit::class)->assess(2026020001, 'units')['quality'])->toBe('fail');
+});
+
+it('clears previous roster evidence when the latest HTML participants cannot all resolve', function (): void {
+    $fixture = ($this->htmlBoundaryEvidence)();
+    ($this->verifyHtmlRoster)();
+    $this->htmlEvidenceRows[0]['on_ice_players'][] = ['team_abbrev' => 'BOS', 'position_code' => 'D', 'sweater_number' => 99];
+    ($this->verifyHtmlRoster)();
+    expect(($this->savedHtmlMetadata)($fixture['event']))->not->toHaveKey('html_on_ice');
+});
+
+it('does not confirm ambiguous duplicate HTML event matches', function (): void {
+    $fixture = ($this->htmlBoundaryEvidence)();
+    ($this->verifyHtmlRoster)();
+    $this->htmlEvidenceRows[] = $this->htmlEvidenceRows[0];
+    ($this->verifyHtmlRoster)();
+    expect(($this->savedHtmlMetadata)($fixture['event']))->not->toHaveKey('html_on_ice');
+});
+
+it('does not confirm ambiguous same-clock API event matches', function (): void {
+    $fixture = ($this->htmlBoundaryEvidence)();
+    DB::table('play_by_plays')->insert(['nhl_game_id' => 2026020001, 'nhl_event_id' => '2', 'period' => 1,
+        'period_type' => 'REG', 'time_in_period' => '00:30', 'seconds_in_game' => 30, 'type_desc_key' => 'blocked-shot']);
+    ($this->verifyHtmlRoster)();
+    expect(($this->savedHtmlMetadata)($fixture['event']))->not->toHaveKey('html_on_ice');
+});
+
+it('does not confirm an incomplete roster that disagrees with recorded on-ice counts', function (): void {
+    $fixture = ($this->htmlBoundaryEvidence)();
+    array_pop($this->htmlEvidenceRows[0]['on_ice_players']);
+    ($this->verifyHtmlRoster)();
+    expect(($this->savedHtmlMetadata)($fixture['event']))->not->toHaveKey('html_on_ice');
+});
+
+it('does not apply saved boundary roster evidence to the wrong player team', function (): void {
+    $fixture = ($this->htmlBoundaryEvidence)();
+    ($this->verifyHtmlRoster)();
+    ($this->changeHtmlEvidence)($fixture['event'], function ($evidence): array {
+        $evidence['players'][0]['team_id'] = 2;
+
+        return $evidence;
+    });
+    expect(app(NhlTierTwoFactAudit::class)->assess(2026020001, 'units')['quality'])->toBe('fail');
+});
+
+it('uses only stored evidence while auditing source-confirmed boundary participants', function (): void {
+    ($this->htmlBoundaryEvidence)();
+    ($this->verifyHtmlRoster)();
+    $requests = Http::recorded()->count();
+    expect(app(NhlTierTwoFactAudit::class)->assess(2026020001, 'units')['quality'])->toBe('pass');
+    Http::assertSentCount($requests);
+});
+
+it('retains a failure when the NHL-selected boundary participant has no saved link', function (): void {
+    $fixture = ($this->htmlBoundaryEvidence)();
+    ($this->verifyHtmlRoster)();
+    DB::table('event_unit_shifts')->where('event_id', $fixture['event'])->where('unit_shift_id', $fixture['outgoingShift'])->delete();
+    $result = app(NhlTierTwoFactAudit::class)->assess(2026020001, 'units');
+    expect($result['quality'])->toBe('fail')
+        ->and(implode(' ', $result['issues']))->toContain('Player 102 is missing an on-ice link');
+});
+
+it('fails a boundary link that contradicts the saved NHL roster instead of certifying it', function (): void {
+    $fixture = ($this->htmlBoundaryEvidence)();
+    ($this->verifyHtmlRoster)();
+    DB::table('event_unit_shifts')->insert(['event_id' => $fixture['event'], 'unit_shift_id' => $fixture['incomingShift']]);
+    $result = app(NhlTierTwoFactAudit::class)->assess(2026020001, 'units');
+    expect($result['quality'])->toBe('fail')
+        ->and(implode(' ', $result['issues']))->toContain('Player 101 disagrees with the NHL event roster');
+});
+
+it('does not let event roster evidence hide an interior raw-shift disagreement', function (): void {
+    ($this->htmlBoundaryEvidence)();
+    ($this->verifyHtmlRoster)();
+    DB::table('nhl_shifts')->where('nhl_game_id', 2026020001)->where('nhl_player_id', 101)->update(['shift_start_seconds' => 20]);
+    $result = app(NhlTierTwoFactAudit::class)->assess(2026020001, 'units');
+    expect($result['quality'])->toBe('fail')
+        ->and(implode(' ', $result['issues']))->toContain('Player 101 raw shift participation disagrees');
+});
+
+it('preserves provider metadata and timestamps while saving event roster evidence', function (): void {
+    $fixture = ($this->htmlBoundaryEvidence)();
+    $before = DB::table('play_by_plays')->where('id', $fixture['event'])->first();
+    ($this->verifyHtmlRoster)();
+    $after = DB::table('play_by_plays')->where('id', $fixture['event'])->first();
+    $metadata = ($this->savedHtmlMetadata)($fixture['event']);
+    expect($metadata['provider_note'])->toBe('retain')->and($metadata['event'])->toBe(['eventId' => 1, 'clock' => '00:30'])
+        ->and($after->updated_at)->toBe($before->updated_at)->and($after->seconds_in_game)->toBe($before->seconds_in_game);
+});
+
+it('publishes a source-confirmed boundary result through the checker action and saved HTTP inspector', function (): void {
+    ($this->htmlBoundaryEvidence)();
+    ($this->verifyHtmlRoster)();
+    $this->actingAs($this->admin)->putJson($this->base.'/monitor', [
+        'season' => '20262027', 'fact_type' => 'units', 'enabled' => true,
+    ])->assertOk();
+    $monitor = NhlTierTwoFactMonitor::where('fact_type', 'units')->whereNotNull('lease_token')->firstOrFail();
+    ($this->work)($monitor);
+    $this->assertDatabaseHas('nhl_tier_two_fact_monitors', ['id' => $monitor->id, 'processed' => 1]);
+    ($this->read)(['fact_type' => 'units', 'game_id' => 2026020001])->assertOk()
+        ->assertJsonPath('games.0.quality', 'pass')->assertJsonCount(0, 'games.0.issues')->assertJsonCount(0, 'games.0.unchecked');
+});
+
 it('detects a raw participant missing from event links', function (): void {
     ($this->graph)();
     DB::table('event_unit_shifts')->delete();

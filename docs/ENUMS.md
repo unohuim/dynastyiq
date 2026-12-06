@@ -3460,6 +3460,21 @@ Existing `PK`, `train_player_bucket`, `train_league_bucket` and
 is a boolean identifying whole-lineup league usage imputation.
 
 
+### HTML event-roster evidence
+
+- `play_by_plays.metadata.html_on_ice.version`: `html_on_ice_v1`.
+- The optional block is processing evidence for exact-boundary participants,
+  independent of derived event links. It contains `game_id`, internal `event_id`,
+  event/provider `fingerprint`, `source_url`, `report_sha256`,
+  `roster_fingerprint`, `checked_at`, and canonical `players` entries with
+  `nhl_player_id` and game-time `team_id`.
+- The matching `nhl_game_source_statuses.details.report_sha256` is the digest of
+  the fetched HTML report. It adds no source lifecycle state.
+- Only fully resolved, unique event matches are captured. Stale report, event
+  or jersey mapping evidence is unusable. Absence means no independent boundary
+  confirmation, rather than an empty on-ice roster. Existing source-status and
+  quality enums remain unchanged.
+
 ### Profile snapshot retry metadata
 
 `nhl_model_runs.metrics.profile_build.snapshot_reuse` is nullable evidence for

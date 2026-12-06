@@ -427,6 +427,10 @@ class NhlTierTwoFactAudit
         $links = DB::table('event_unit_shifts as link')->join('play_by_plays as p', 'p.id', '=', 'link.event_id')
             ->where('p.nhl_game_id', $gameId)->get(['link.event_id', 'link.unit_shift_id']);
         $raw = $shifts->groupBy('nhl_player_id');
+        $htmlSource = DB::table('nhl_game_source_statuses')->where('nhl_game_id', $gameId)->where('source', 'html-pbp')->first();
+        $boxscores = DB::table('nhl_boxscores')->where('nhl_game_id', $gameId)->get(['nhl_team_id', 'sweater_number', 'nhl_player_id']);
+        $rosterFingerprint = VerifyNhlHtmlPlayByPlay::participantRosterFingerprint($boxscores);
+        $participantTeams = $boxscores->mapWithKeys(fn ($row) => [(int) $row->nhl_player_id => (int) $row->nhl_team_id])->all();
         $complete = $shifts->isNotEmpty() && $units->isNotEmpty();
         if ($shifts->isEmpty()) {
             $unknown[] = 'Raw shifts are unavailable; on-ice participation and exposure cannot be verified.';
@@ -555,14 +559,45 @@ class NhlTierTwoFactAudit
             }
             $second = (int) $event->seconds_in_game;
             $stoppage = in_array($event->type_desc_key, ['goal', 'penalty'], true);
-            $expected = [];
+            $expected = $interior = $boundary = $candidates = [];
             foreach ($shifts as $shift) {
+                if ((int) $shift->period !== (int) $event->period) {
+                    continue;
+                }
                 $from = (int) $shift->shift_start_seconds;
                 $to = (int) $shift->shift_end_seconds;
+                $player = (int) $shift->nhl_player_id;
+                if ($from < $second && $to > $second) {
+                    $interior[$player] = true;
+                }
+                if ($from <= $second && $to >= $second && $to > $from) {
+                    $candidates[$player] = true;
+                    if ($from === $second || $to === $second) {
+                        $boundary[$player] = true;
+                    }
+                }
                 // Match the linker's start-inclusive ordinary-event intervals.
                 if (($stoppage ? $from < $second && $to >= $second
                     : $from <= $second && $to > $second)) {
-                    $expected[(int) $shift->nhl_player_id] = true;
+                    $expected[$player] = true;
+                }
+            }
+            $htmlRoster = $this->confirmedParticipantRoster($event, $htmlSource, $rosterFingerprint, $participantTeams, $game);
+            if ($htmlRoster !== null) {
+                foreach (array_diff_key($interior, $htmlRoster) as $player => $_) {
+                    $issues[] = 'Player '.$player.' raw shift participation disagrees with the NHL event roster at event '.$event->nhl_event_id.'.';
+                }
+                foreach ($boundary as $player => $_) {
+                    if (isset($htmlRoster[$player])) {
+                        $expected[$player] = true;
+                    } elseif (! isset($interior[$player])) {
+                        unset($expected[$player]);
+                    }
+                }
+                foreach ($htmlRoster as $player => $_) {
+                    if (! isset($candidates[$player])) {
+                        $issues[] = 'Player '.$player.' in the NHL event roster lacks raw shift coverage for event '.$event->nhl_event_id.'.';
+                    }
                 }
             }
             if ($expected === []) {
@@ -574,9 +609,10 @@ class NhlTierTwoFactAudit
                 $complete = false;
             }
             foreach (array_diff_key($participants[$event->id] ?? [], $expected) as $player => $_) {
-                $candidate = collect($raw[$player] ?? [])->contains(fn ($shift): bool => $shift->shift_start_seconds <= $second && $shift->shift_end_seconds >= $second);
-                if (! $candidate) {
+                if (! isset($candidates[$player])) {
                     $issues[] = 'Player '.$player.' has an event link outside every raw shift at event '.$event->nhl_event_id.'.';
+                } elseif ($htmlRoster !== null && ! isset($htmlRoster[$player])) {
+                    $issues[] = 'Player '.$player.' disagrees with the NHL event roster at event '.$event->nhl_event_id.'.';
                 } else {
                     $unknown[] = 'Event '.$event->nhl_event_id.' has an ambiguous shift-boundary participant '.$player.'.';
                 }
@@ -693,6 +729,56 @@ class NhlTierTwoFactAudit
         }
 
         return [$rows->count() + $unitRows->count() + $legacy->count(), $complete];
+    }
+
+    /**
+     * Use independent saved HTML evidence only while its source, event and identity mapping still match.
+     *
+     * @param array<int,int> $participantTeams
+     * @return array<int,bool>|null
+     */
+    private function confirmedParticipantRoster(object $event, ?object $source, string $rosterFingerprint, array $participantTeams, object $game): ?array
+    {
+        $metadata = is_string($event->metadata) ? (json_decode($event->metadata, true) ?: []) : ($event->metadata ?? []);
+        $evidence = $metadata['html_on_ice'] ?? null;
+        $details = is_string($source->details ?? null) ? (json_decode($source->details, true) ?: []) : ($source->details ?? []);
+        if (! is_array($evidence) || ($evidence['version'] ?? null) !== VerifyNhlHtmlPlayByPlay::PARTICIPANT_EVIDENCE_VERSION
+            || ($source->status ?? null) !== 'available' || empty($source->url)
+            || ($evidence['source_url'] ?? null) !== $source->url
+            || ! is_string($evidence['report_sha256'] ?? null) || ! preg_match('/^[a-f0-9]{64}$/', $evidence['report_sha256'])
+            || $evidence['report_sha256'] !== ($details['report_sha256'] ?? null)
+            || ($evidence['game_id'] ?? null) !== (int) $event->nhl_game_id
+            || ($evidence['event_id'] ?? null) !== (int) $event->id
+            || ($evidence['fingerprint'] ?? null) !== VerifyNhlHtmlPlayByPlay::participantFingerprint($event)
+            || ($evidence['roster_fingerprint'] ?? null) !== $rosterFingerprint
+            || ! is_array($evidence['players'] ?? null) || $evidence['players'] === []) {
+            return null;
+        }
+        $players = $counts = [];
+        foreach ($evidence['players'] as $player) {
+            if (! is_array($player) || ! is_int($player['nhl_player_id'] ?? null) || ! is_int($player['team_id'] ?? null)) {
+                return null;
+            }
+            $id = $player['nhl_player_id'];
+            $team = $player['team_id'];
+            if ($id <= 0 || isset($players[$id]) || ! in_array($team, [(int) $game->home_team_id, (int) $game->away_team_id], true)
+                || ($participantTeams[$id] ?? null) !== $team) {
+                return null;
+            }
+            $players[$id] = true;
+            $counts[$team] = ($counts[$team] ?? 0) + 1;
+        }
+        if (count($counts) !== 2 || min($counts) < 3 || max($counts) > 7) {
+            return null;
+        }
+        $code = (string) $event->situation_code;
+        if (preg_match('/^[01][3-6][3-6][01]$/', $code)
+            && ($counts[(int) $game->away_team_id] !== (int) $code[0] + (int) $code[1]
+                || $counts[(int) $game->home_team_id] !== (int) $code[2] + (int) $code[3])) {
+            return null;
+        }
+
+        return $players;
     }
 
     /** Classify a goalie span using team manpower intervals, not the goalie's unit type. */

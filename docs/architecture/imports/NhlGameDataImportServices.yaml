@@ -124,6 +124,7 @@ rules:
   - HTML position enrichment deduplicates by the existing unit_shift_id/player_id natural key, retaining the last matched nonempty report position. Flush bounded bulk upserts within the caller's existing game transaction and cancellation fence. Preserve row IDs, original creation timestamps and unowned columns; update only position_code and updated_at on conflict. Do not split game commits, alter verification rules, extend timeouts or change queue routing to mask repeated query work.
   - HTML play-by-play verification must not report on-ice player mismatches for `period-end` or `game-end` rows because those rows can carry presentation-only player groups after the meaningful same-clock event.
   - HTML play-by-play verification and source-only review must not report on-ice player mismatches for penalty-shot attempts because HTML correctly exposes shooter-goalie participants while shiftcharts expose normal shift-window skaters.
+  - HTML verification may retain a compact independent roster in existing event metadata for exact-boundary events only. Admit uniquely matched nonterminal, non-shootout, non-penalty-shot rows with fully resolved, distinct canonical participants on both game teams; verify game-time jersey membership and recorded on-ice totals when available. Bind evidence to the event identity/provider content, report URL/content and jersey mapping. Save bounded metadata batches under event-row locks, merging current metadata and preserving provider fields and timestamps; invalidate unmatched or unresolved prior confirmations. This evidence is not derived from the linked unit roster or a passing validation label.
   - HTML play-by-play verification must treat shootout `MISS` failed-attempt rows as equivalent to API `failed-shot-attempt` rows.
   - Missing right-rail or HTML play-by-play reports must create non-fatal review context rather than failing the core game import.
   - Right-rail availability and HTML play-by-play report availability must be stored as separate source status rows; right-rail payloads without context use `right_rail_missing_context`, while missing `playByPlay` report URLs use `html-pbp` with `missing_play_by_play_report`.
@@ -171,6 +172,8 @@ public_interface:
   - NhlHtmlPbpReportLocator
   - NhlHtmlPbpReportParser
   - VerifyNhlHtmlPlayByPlay
+  - VerifyNhlHtmlPlayByPlay.participantFingerprint
+  - VerifyNhlHtmlPlayByPlay.participantRosterFingerprint
   - SumNhlGameUnits
   - SumNhlGameStrengthUnits
   - SumNhlSeasonStats

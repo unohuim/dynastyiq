@@ -16,6 +16,8 @@ use Illuminate\Support\Facades\Http;
  */
 class VerifyNhlHtmlPlayByPlay
 {
+    public const PARTICIPANT_EVIDENCE_VERSION = 'html_on_ice_v1';
+
     public function __construct(
         private readonly NhlHtmlPbpReportLocator $locator,
         private readonly NhlHtmlPbpReportParser $parser,
@@ -81,7 +83,7 @@ class VerifyNhlHtmlPlayByPlay
             $htmlEvents === [] ? NhlGameSourceStatus::STATUS_EMPTY : NhlGameSourceStatus::STATUS_AVAILABLE,
             $sourceUrl,
             $htmlEvents === [] ? 'html_pbp_no_events' : null,
-            ['events_count' => count($htmlEvents)]
+            ['events_count' => count($htmlEvents), 'report_sha256' => hash('sha256', $html)]
         );
 
         if ($htmlEvents === []) {
@@ -97,6 +99,7 @@ class VerifyNhlHtmlPlayByPlay
             ->get();
 
         $context = $this->comparisonContext($gameId, $apiEvents, $htmlEvents);
+        $context['report_sha256'] = hash('sha256', $html);
         $htmlToiShifts = $this->htmlToiShifts($reportUrls, $context);
         $mismatches = $this->compareAndEnrich($apiEvents, $htmlEvents, $sourceUrl, $htmlToiShifts, $context);
 
@@ -128,6 +131,9 @@ class VerifyNhlHtmlPlayByPlay
         $mismatches = [];
         $matchedApiEventKeys = [];
         $positions = [];
+        $participantEvidence = [];
+        $apiCounts = $apiEvents->countBy(fn ($event) => $this->participantMatchKey($event->period, $event->time_in_period, $event->type_desc_key));
+        $htmlCounts = collect($htmlEvents)->countBy(fn ($event) => $this->participantMatchKey($event['period'] ?? 0, $event['time_in_period'] ?? '', $event['type'] ?? ''));
 
         foreach ($htmlEvents as $htmlEvent) {
             $apiEvent = $this->matchApiEvent($apiEvents, $htmlEvent, $matchedApiEventKeys);
@@ -147,6 +153,13 @@ class VerifyNhlHtmlPlayByPlay
             }
 
             $resolvedHtmlPlayers = $this->resolvedHtmlOnIcePlayers($htmlEvent, $context);
+            $key = $this->participantMatchKey($apiEvent->period, $apiEvent->time_in_period, $apiEvent->type_desc_key);
+            if ($eventMismatches === [] && ($apiCounts[$key] ?? 0) === 1 && ($htmlCounts[$key] ?? 0) === 1) {
+                $evidence = $this->participantEvidence($apiEvent, $htmlEvent, $resolvedHtmlPlayers, $sourceUrl, $context);
+                if ($evidence !== null) {
+                    $participantEvidence[(int) $apiEvent->id] = $evidence;
+                }
+            }
 
             $this->collectPositions($apiEvent, $resolvedHtmlPlayers, $context, $positions);
             $onIceMismatch = $this->onIceMismatch(
@@ -164,8 +177,127 @@ class VerifyNhlHtmlPlayByPlay
         }
 
         $this->writePositions($positions);
+        $this->writeParticipantEvidence($apiEvents, $participantEvidence);
 
         return $mismatches;
+    }
+
+    /** Stable identity for one provider event, independent of derived strength and verification metadata. */
+    public static function participantFingerprint(object $event): string
+    {
+        $metadata = $event->metadata ?? [];
+        $metadata = is_string($metadata) ? (json_decode($metadata, true) ?: []) : $metadata;
+        $identity = [];
+        foreach (['id', 'nhl_game_id', 'nhl_event_id', 'period', 'period_type', 'time_in_period',
+            'seconds_in_game', 'sort_order', 'type_desc_key', 'event_owner_team_id', 'situation_code'] as $field) {
+            $identity[$field] = isset($event->{$field}) ? (string) $event->{$field} : null;
+        }
+        $identity['provider_event'] = $metadata['event'] ?? null;
+
+        return hash('sha256', json_encode($identity, JSON_THROW_ON_ERROR));
+    }
+
+    /** Fingerprint the game's jersey-to-canonical-player mapping, not the derived event links. */
+    public static function participantRosterFingerprint(iterable $rows): string
+    {
+        $identities = [];
+        foreach ($rows as $row) {
+            $identities[] = [(int) $row->nhl_team_id, (int) $row->sweater_number, (int) $row->nhl_player_id];
+        }
+        sort($identities);
+
+        return hash('sha256', json_encode($identities, JSON_THROW_ON_ERROR));
+    }
+
+    /** Normalize the matching fields without treating ambiguous same-clock source rows as unique. */
+    private function participantMatchKey(mixed $period, mixed $clock, mixed $type): string
+    {
+        return (int) $period.':'.$this->normalizeClock((string) $clock).':'.(string) $type;
+    }
+
+    /**
+     * Retain independent, fully resolved provider rosters even when saved links disagree.
+     *
+     * @param array<string,mixed> $htmlEvent
+     * @param \Illuminate\Support\Collection<int,array<string,mixed>> $players
+     * @param array<string,mixed> $context
+     * @return array<string,mixed>|null
+     */
+    private function participantEvidence(PlayByPlay $event, array $htmlEvent, \Illuminate\Support\Collection $players, string $url, array $context): ?array
+    {
+        if ($this->skipsOnIceComparison($event) || $event->period_type === 'SO'
+            || (int) $event->period <= 0 || $event->seconds_in_game === null
+            || empty($context['boundary_players'][(int) $event->seconds_in_game])
+            || $players->isEmpty() || $players->count() !== count($htmlEvent['on_ice_players'] ?? [])
+            || $players->count() !== $this->htmlIdentityCandidates($htmlEvent)->count()) {
+            return null;
+        }
+        $roster = [];
+        foreach ($players as $player) {
+            $id = (int) $player['nhl_player_id'];
+            $team = $context['team_ids'][strtoupper((string) $player['team_abbrev'])] ?? null;
+            if ($team === null || isset($roster[$id]) || ($context['participant_teams'][$id] ?? null) !== $team) {
+                return null;
+            }
+            $roster[$id] = ['nhl_player_id' => $id, 'team_id' => $team];
+        }
+        $counts = collect($roster)->countBy('team_id');
+        if (count($context['team_ids']) !== 2 || $counts->count() !== 2
+            || $counts->contains(fn ($count) => $count < 3 || $count > 7)) {
+            return null;
+        }
+        $code = (string) $event->situation_code;
+        if (preg_match('/^[01][3-6][3-6][01]$/', $code)) {
+            $game = $context['game'];
+            if ($counts[(int) $game->away_team_id] !== (int) $code[0] + (int) $code[1]
+                || $counts[(int) $game->home_team_id] !== (int) $code[2] + (int) $code[3]) {
+                return null;
+            }
+        }
+        ksort($roster, SORT_NUMERIC);
+
+        return ['version' => self::PARTICIPANT_EVIDENCE_VERSION, 'game_id' => (int) $event->nhl_game_id,
+            'event_id' => (int) $event->id, 'fingerprint' => self::participantFingerprint($event),
+            'source_url' => $url, 'report_sha256' => $context['report_sha256'],
+            'roster_fingerprint' => $context['roster_fingerprint'],
+            'checked_at' => now()->toIso8601String(), 'players' => array_values($roster)];
+    }
+
+    /**
+     * Merge bounded metadata writes under row locks; clear obsolete confirmations on unmatched events.
+     *
+     * @param \Illuminate\Support\Collection<int,PlayByPlay> $events
+     * @param array<int,array<string,mixed>> $evidence
+     */
+    private function writeParticipantEvidence(\Illuminate\Support\Collection $events, array $evidence): void
+    {
+        foreach ($events->chunk(200) as $chunk) {
+            DB::transaction(function () use ($chunk, $evidence): void {
+                $snapshots = $chunk->keyBy('id');
+                $rows = [];
+                $current = DB::table('play_by_plays')->where('nhl_game_id', $chunk->first()->nhl_game_id)
+                    ->whereIn('id', $chunk->pluck('id'))->whereNull('withdrawn_at')->orderBy('id')->lockForUpdate()->get();
+                foreach ($current as $event) {
+                    if (self::participantFingerprint($event) !== self::participantFingerprint($snapshots[$event->id])) {
+                        continue;
+                    }
+                    $metadata = is_string($event->metadata) ? (json_decode($event->metadata, true) ?: []) : ($event->metadata ?? []);
+                    $previous = $metadata;
+                    unset($metadata['html_on_ice']);
+                    if (isset($evidence[$event->id])) {
+                        $metadata['html_on_ice'] = $evidence[$event->id];
+                    }
+                    if ($metadata !== $previous) {
+                        $rows[] = ['id' => $event->id, 'nhl_game_id' => $event->nhl_game_id,
+                            'nhl_event_id' => $event->nhl_event_id, 'metadata' => json_encode($metadata, JSON_THROW_ON_ERROR),
+                            'created_at' => $event->created_at, 'updated_at' => $event->updated_at];
+                    }
+                }
+                if ($rows !== []) {
+                    DB::table('play_by_plays')->upsert($rows, ['id'], ['metadata']);
+                }
+            });
+        }
     }
 
     /**
@@ -658,6 +790,8 @@ class VerifyNhlHtmlPlayByPlay
         unset($players);
 
         return ['game' => $game, 'boxscores' => $boxscores, 'team_ids' => $teamIds, 'jerseys' => $jerseys,
+            'roster_fingerprint' => self::participantRosterFingerprint($boxscores),
+            'participant_teams' => $boxscores->mapWithKeys(fn ($row) => [(int) $row->nhl_player_id => (int) $row->nhl_team_id])->all(),
             'player_ids' => $playerIds, 'event_players' => $eventPlayers, 'position_shifts' => $positionShifts,
             'boundary_players' => $boundaries];
     }
