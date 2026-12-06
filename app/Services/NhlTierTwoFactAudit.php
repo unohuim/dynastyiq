@@ -555,13 +555,13 @@ class NhlTierTwoFactAudit
             }
             $second = (int) $event->seconds_in_game;
             $stoppage = in_array($event->type_desc_key, ['goal', 'penalty'], true);
-            $startEvent = $event->type_desc_key === 'faceoff';
             $expected = [];
             foreach ($shifts as $shift) {
                 $from = (int) $shift->shift_start_seconds;
                 $to = (int) $shift->shift_end_seconds;
+                // Match the linker's start-inclusive ordinary-event intervals.
                 if (($stoppage ? $from < $second && $to >= $second
-                    : ($startEvent ? $from <= $second && $to > $second : $from < $second && $to > $second))) {
+                    : $from <= $second && $to > $second)) {
                     $expected[(int) $shift->nhl_player_id] = true;
                 }
             }

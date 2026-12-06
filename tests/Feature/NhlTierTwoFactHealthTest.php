@@ -905,6 +905,100 @@ it('publishes the explicit cross-period finding through checker progress and the
             ->where('games.0.issues', fn ($issues): bool => str_contains(collect($issues)->implode(' '), 'from period 2.'))->etc());
 });
 
+beforeEach(function (): void {
+    $this->boundaryParticipant = function (string $type = 'shot-on-goal', bool $ending = false): array {
+        [$event, $players, $units] = ($this->graph)();
+        DB::table('play_by_plays')->where('id', $event)->update(['type_desc_key' => $type]);
+        $from = $ending ? 0 : 30;
+        $to = $ending ? 30 : 60;
+        DB::table('nhl_shifts')->where('nhl_game_id', 2026020001)->where('nhl_player_id', 101)
+            ->update(['shift_start_seconds' => $from, 'shift_end_seconds' => $to,
+                'start_time' => $ending ? '00:00' : '00:30', 'end_time' => $ending ? '00:30' : '01:00',
+                'shift_duration_seconds' => 30]);
+        DB::table('nhl_unit_shifts')->where('nhl_game_id', 2026020001)->where('unit_id', $units[101]->id)
+            ->update(['start_game_seconds' => $from, 'end_game_seconds' => $to, 'seconds' => 30,
+                'start_time' => $ending ? '00:00' : '00:30', 'end_time' => $ending ? '00:30' : '01:00']);
+        DB::table('nhl_player_game_strength_summaries')->where('nhl_game_id', 2026020001)->where('nhl_player_id', 101)
+            ->update(['toi' => 30]);
+        foreach (['nhl_unit_game_strength_summaries', 'nhl_unit_game_summaries'] as $table) {
+            DB::table($table)->where('nhl_game_id', 2026020001)->where('unit_id', $units[101]->id)->update(['toi' => 30]);
+        }
+
+        return compact('event', 'players', 'units');
+    };
+});
+
+it('confirms a linked shot participant whose raw shift starts at the event clock', function (): void {
+    ($this->boundaryParticipant)();
+    $result = app(NhlTierTwoFactAudit::class)->assess(2026020001, 'units');
+    expect($result['quality'])->toBe('pass')->and($result['unchecked'])->toBe([]);
+});
+
+it('confirms stored on-ice summaries for a start-boundary shot participant', function (): void {
+    ($this->boundaryParticipant)();
+    $result = app(NhlTierTwoFactAudit::class)->assess(2026020001, 'on_ice');
+    expect($result['quality'])->toBe('pass')->and($result['coverage'])->toBe('complete');
+});
+
+it('confirms a linked hit participant whose shift starts at that second', function (): void {
+    ($this->boundaryParticipant)('hit');
+    expect(app(NhlTierTwoFactAudit::class)->assess(2026020001, 'units')['quality'])->toBe('pass');
+});
+
+it('keeps ordinary event participants linked only to ending shifts unconfirmed', function (): void {
+    ($this->boundaryParticipant)(ending: true);
+    $result = app(NhlTierTwoFactAudit::class)->assess(2026020001, 'units');
+    expect($result['quality'])->toBe('unchecked')
+        ->and(implode(' ', $result['unchecked']))->toContain('ambiguous shift-boundary participant 101');
+});
+
+it('preserves ending-shift participation for a goal at that exact endpoint', function (): void {
+    ($this->boundaryParticipant)('goal', ending: true);
+    expect(app(NhlTierTwoFactAudit::class)->assess(2026020001, 'units')['quality'])->toBe('pass');
+});
+
+it('does not certify a goal participant whose only shift begins at the goal clock', function (): void {
+    ($this->boundaryParticipant)('goal');
+    $result = app(NhlTierTwoFactAudit::class)->assess(2026020001, 'units');
+    expect($result['quality'])->toBe('unchecked')
+        ->and(implode(' ', $result['unchecked']))->toContain('ambiguous shift-boundary participant 101');
+});
+
+it('preserves start-inclusive faceoff participation', function (): void {
+    ($this->boundaryParticipant)('faceoff');
+    expect(app(NhlTierTwoFactAudit::class)->assess(2026020001, 'units')['quality'])->toBe('pass');
+});
+
+it('keeps faceoff participants linked only to an ending shift unconfirmed', function (): void {
+    ($this->boundaryParticipant)('faceoff', ending: true);
+    $result = app(NhlTierTwoFactAudit::class)->assess(2026020001, 'units');
+    expect($result['quality'])->toBe('unchecked')
+        ->and(implode(' ', $result['unchecked']))->toContain('ambiguous shift-boundary participant 101');
+});
+
+it('still detects a missing link for a player starting at an ordinary event clock', function (): void {
+    $fixture = ($this->boundaryParticipant)();
+    $shift = DB::table('nhl_unit_shifts')->where('nhl_game_id', 2026020001)
+        ->where('unit_id', $fixture['units'][101]->id)->value('id');
+    DB::table('event_unit_shifts')->where('event_id', $fixture['event'])->where('unit_shift_id', $shift)->delete();
+    $result = app(NhlTierTwoFactAudit::class)->assess(2026020001, 'units');
+    expect($result['quality'])->toBe('fail')->and($result['coverage'])->toBe('partial')
+        ->and(implode(' ', $result['issues']))->toContain('Player 101 is missing an on-ice link for event 1.');
+});
+
+it('publishes confirmed starting participants through the checker action and saved HTTP findings', function (): void {
+    ($this->boundaryParticipant)();
+    $this->actingAs($this->admin)->putJson($this->base.'/monitor', [
+        'season' => '20262027', 'fact_type' => 'units', 'enabled' => true,
+    ])->assertOk();
+    $monitor = NhlTierTwoFactMonitor::where('fact_type', 'units')->whereNotNull('lease_token')->firstOrFail();
+    ($this->work)($monitor);
+    $this->assertDatabaseHas('nhl_tier_two_fact_monitors', ['id' => $monitor->id, 'processed' => 1]);
+    ($this->read)(['fact_type' => 'units', 'game_id' => 2026020001])->assertOk()
+        ->assertJsonPath('games.0.quality', 'pass')->assertJsonPath('games.0.coverage', 'complete')
+        ->assertJsonCount(0, 'games.0.unchecked');
+});
+
 it('detects a raw participant missing from event links', function (): void {
     ($this->graph)();
     DB::table('event_unit_shifts')->delete();
