@@ -372,7 +372,7 @@ class NhlPregameWorkstreams
             if (! data_get($run->options, 'workstream_seeded')) {
                 $this->seed($run);
             }
-            $expected = 5 * (int) $run->total_games + 2 * $run->days()->count();
+            $expected = $this->expectedTaskCount($run);
             if ($this->tasks($run)->count() !== $expected) {
                 $run->update(['status' => 'failed', 'last_error' => 'Workstream task inventory is incomplete. Start a fresh missing-context repair.',
                     'options' => array_merge($run->options ?? [], ['workstream_inventory_failed' => true])]);
@@ -384,6 +384,9 @@ class NhlPregameWorkstreams
                 $run->update(['status' => 'paused']);
             }
             if (in_array($run->status, ['running', 'pausing'], true)) {
+                if ($run->status === 'running') {
+                    $this->recheckVerifiedSources($run);
+                }
                 $this->blockDependents($run);
                 if ($run->status === 'running') {
                     foreach (DB::table(self::GOALS)->where('model_run_id', $modelId)->orderBy('id')->get() as $goal) {
@@ -403,6 +406,10 @@ class NhlPregameWorkstreams
                                     ->whereColumn('priority_day.id', 't.run_day_id')->select('priority_day.game_date'));
                             }
                             foreach ($ready->orderBy('t.id')->limit($slots)->lockForUpdate()->get('t.*') as $task) {
+                                if ($task->kind === 'reference' && $this->tasks($run)->where('run_day_id', $task->run_day_id)
+                                    ->whereIn('state', ['claimed', 'working'])->exists()) {
+                                    continue;
+                                }
                                 $token = (string) Str::uuid();
                                 DB::table(self::TASKS)->where('id', $task->id)->update(['state' => 'claimed', 'claim_token' => $token,
                                     'lease_expires_at' => now()->addMinutes(30), 'attempts' => DB::raw('attempts + 1'), 'updated_at' => now()]);
@@ -432,22 +439,135 @@ class NhlPregameWorkstreams
         }
     }
 
+    /** Count original units plus explicitly isolated source-recovery populations. */
+    private function expectedTaskCount(NhlPregameContextRun $run): int
+    {
+        return 5 * (int) $run->total_games + 2 * (int) $run->total_days
+            + $this->tasks($run)->where('kind', 'reference')->count();
+    }
+
+    /** Reassess a bounded set of legacy exclusions after upstream verification, without restarting the run. */
+    public function recheckVerifiedSources(NhlPregameContextRun $run): int
+    {
+        $pilot = app(NhlSatPregameWorkspace::class)->pilot();
+        if ($pilot === null || (int) $pilot->id !== (int) $run->model_run_id || $run->fresh()->status !== 'running'
+            || ! data_get($run->options, 'workstream_seeded') || ! data_get($run->options, 'workstream_pipeline')
+            || (int) NhlPregameContextRun::latestForModel((int) $pilot->id)?->id !== (int) $run->id) {
+            return 0;
+        }
+        $one = app(NhlTierOneHealth::class);
+        $two = app(NhlTierTwoFactHealth::class);
+        $dependencies = app(NhlPregameDependencies::class);
+        $assessments = [];
+        $admitted = 0;
+        $blocked = DB::table('nhl_pregame_context_run_games')->where('run_id', $run->id)->where('state', 'blocked')
+            ->where('updated_at', '<', now()->subMinute())->orderBy('updated_at')->orderBy('id')->limit(4)->get();
+        foreach ($blocked as $work) {
+            DB::table('nhl_pregame_context_run_games')->where('id', $work->id)->where('state', 'blocked')
+                ->update(['updated_at' => now()]);
+            $game = DB::table('nhl_games')->where('nhl_game_id', $work->nhl_game_id)->first();
+            if ($game === null || ! in_array($game->game_state, ['FINAL', 'OFF'], true)) {
+                continue;
+            }
+            $season = (string) $game->season_id;
+            $assessments[$season] ??= [
+                $one->cache()->get($one->key($season, 2), []),
+                $two->cache()->get($two->key($season, 2), []),
+            ];
+            [$sources, $facts] = $assessments[$season];
+            $changed = $one->cache()->get('pregame-dependency-change:'.$work->nhl_game_id);
+            $verified = true;
+            foreach (NhlTierOneHealth::SOURCES as $source) {
+                $verified = $verified && $dependencies->verified($sources['rows'][$work->nhl_game_id]['sources'][$source] ?? null, $changed);
+            }
+            foreach (NhlTierTwoFactHealth::TYPES as $fact) {
+                $verified = $verified && $dependencies->verified($facts['rows'][$work->nhl_game_id][$fact] ?? null, $changed);
+                if (in_array($two->repairState((int) $work->nhl_game_id, $fact)['status'] ?? null, ['queued', 'running'], true)) {
+                    $verified = false;
+                }
+            }
+            $token = hash('sha256', 'source-recovery-v1|'.$work->nhl_game_id.'|'.($changed ?? 'legacy'));
+            $readiness = json_decode($work->readiness ?? '{}', true);
+            if (! $verified || ($readiness['source_recovery']['token'] ?? null) === $token
+                || in_array($one->cache()->get('nhl-tier-one-repair:'.$work->nhl_game_id)['status'] ?? null, ['queued', 'running'], true)
+                || DB::table('nhl_import_progress')->where('game_id', (string) $work->nhl_game_id)->where('status', 'running')->exists()
+                || app(NhlPregameSourceRepairs::class)->auditGames(collect([$game])) !== []) {
+                continue;
+            }
+            $admitted += DB::transaction(function () use ($run, $work, $token, $one, $changed): int {
+                $owner = NhlPregameContextRun::whereKey($run->id)->lockForUpdate()->firstOrFail();
+                $current = DB::table('nhl_pregame_context_run_games')->where('id', $work->id)->lockForUpdate()->first();
+                $day = NhlPregameContextRunDay::where('run_id', $run->id)->whereDate('game_date', $work->game_date)->firstOrFail();
+                if ($owner->status !== 'running' || $current->state !== 'blocked'
+                    || (int) NhlPregameContextRun::latestForModel((int) $run->model_run_id)?->id !== (int) $run->id
+                    || $one->cache()->get('pregame-dependency-change:'.$work->nhl_game_id) !== $changed
+                    || $this->tasks($run)->where('run_day_id', $day->id)->whereIn('state', ['claimed', 'working'])->exists()) {
+                    return 0;
+                }
+                $readiness = json_decode($current->readiness ?? '{}', true);
+                if (($readiness['source_recovery']['token'] ?? null) === $token) {
+                    return 0;
+                }
+                unset($readiness['comparison_progress'], $readiness['incomplete_player_ids']);
+                $readiness['source_recovery'] = ['token' => $token, 'pending' => true, 'references_ready' => false,
+                    'excluded_at_seed' => ! empty($readiness['source_blockers']) || ! empty($readiness['source_recovery']['excluded_at_seed']),
+                    'original_error' => $work->last_error, 'verified_at' => now()->toIso8601String(),
+                    'league' => ['cursor' => 0, 'entity_cursor' => 0, 'seconds' => 0]];
+                DB::table('nhl_pregame_context_run_games')->where('id', $work->id)->update([
+                    'state' => 'pending', 'readiness' => json_encode($readiness, JSON_THROW_ON_ERROR), 'updated_at' => now()]);
+                $this->tasks($run)->where('nhl_game_id', $work->nhl_game_id)->where('kind', 'game')->update([
+                    'state' => 'blocked', 'cursor' => 0, 'completed_units' => 0, 'total_units' => null,
+                    'attempts' => 0, 'claim_token' => null, 'lease_expires_at' => null,
+                    'started_at' => null, 'completed_at' => null, 'server' => null, 'worker_pid' => null,
+                    'last_error' => 'Waiting for verified source recovery references.', 'updated_at' => now()]);
+                $league = DB::table(self::GOALS)->where('model_run_id', $run->model_run_id)->where('area', 'league')->value('id');
+                DB::table(self::TASKS)->upsert([['run_id' => $run->id, 'goal_id' => $league, 'run_day_id' => $day->id,
+                    'nhl_game_id' => $work->nhl_game_id, 'unit_key' => 'reference:'.$work->nhl_game_id, 'kind' => 'reference',
+                    'state' => 'pending', 'cursor' => 0, 'completed_units' => 0, 'attempts' => 0,
+                    'claim_token' => null, 'lease_expires_at' => null, 'last_error' => null, 'completed_at' => null,
+                    'created_at' => now(), 'updated_at' => now()]], ['run_id', 'goal_id', 'unit_key'],
+                    ['state', 'cursor', 'completed_units', 'attempts', 'claim_token', 'lease_expires_at', 'last_error', 'completed_at', 'updated_at']);
+                $this->tasks($run)->where('run_day_id', $day->id)->where('kind', 'cleanup')->whereIn('state', ['blocked', 'complete'])
+                    ->update(['state' => 'pending', 'last_error' => null, 'completed_at' => null, 'updated_at' => now()]);
+                $day->update(['context_state' => 'pending', 'context_completed_at' => null]);
+                if (! app(NhlPregameLeagueResults::class)->hasOriginalCutoffs($run, $day)) {
+                    $this->tasks($run)->where('run_day_id', $day->id)->where('kind', 'date')->where('state', 'blocked')
+                        ->update(['state' => 'complete', 'last_error' => null, 'completed_at' => now(), 'updated_at' => now()]);
+                    $day->update(['league_state' => 'complete', 'league_completed_at' => now()]);
+                }
+
+                return 1;
+            });
+        }
+
+        return $admitted;
+    }
+
     /** Read dependency-ready work without counting claimed jobs as executing workers. */
     private function ready(NhlPregameContextRun $run, object $goal): Builder
     {
         $query = DB::table(self::TASKS.' as t')->where('t.run_id', $run->id)->where('t.goal_id', $goal->id)->where('t.state', 'pending');
+        if ($goal->area === 'league') {
+            $query->where(fn ($tasks) => $tasks->where('t.kind', '<>', 'reference')->orWhereExists(
+                fn ($date) => $date->selectRaw('1')->from(self::TASKS.' as original')->whereColumn('original.run_id', 't.run_id')
+                    ->whereColumn('original.run_day_id', 't.run_day_id')->where('original.kind', 'date')->whereIn('original.state', ['complete', 'blocked'])));
+        }
         if (in_array($goal->area, ['players', 'goalies', 'travel'], true)) {
             $query->whereExists(fn ($dep) => $dep->selectRaw('1')->from(self::TASKS.' as d')->join(self::GOALS.' as g', 'g.id', '=', 'd.goal_id')
                 ->whereColumn('d.run_id', 't.run_id')->whereColumn('d.nhl_game_id', 't.nhl_game_id')->where('g.area', 'teams')->where('d.state', 'complete'));
         }
         if ($goal->area === 'rankings') {
+            $query->whereNotExists(fn ($reference) => $reference->selectRaw('1')->from(self::TASKS.' as recovery')
+                ->whereColumn('recovery.run_id', 't.run_id')->whereColumn('recovery.run_day_id', 't.run_day_id')
+                ->where('recovery.kind', 'reference')->where('recovery.state', '<>', 'complete'));
             $query->where(function ($kinds): void {
                 $kinds->where(function ($games): void {
                     $games->where('t.kind', 'game')->whereNotExists(fn ($dep) => $dep->selectRaw('1')->from(self::TASKS.' as d')
                         ->join(self::GOALS.' as g', 'g.id', '=', 'd.goal_id')->whereColumn('d.run_id', 't.run_id')
                         ->whereColumn('d.nhl_game_id', 't.nhl_game_id')->whereIn('g.area', ['teams', 'players', 'goalies', 'travel'])->where('d.state', '!=', 'complete'))
                         ->whereExists(fn ($dep) => $dep->selectRaw('1')->from(self::TASKS.' as d')->join(self::GOALS.' as g', 'g.id', '=', 'd.goal_id')
-                            ->whereColumn('d.run_id', 't.run_id')->whereColumn('d.run_day_id', 't.run_day_id')->where('g.area', 'league')->where('d.state', 'complete'));
+                            ->whereColumn('d.run_id', 't.run_id')->whereColumn('d.run_day_id', 't.run_day_id')->where('g.area', 'league')->where('d.state', 'complete')
+                            ->where(fn ($reference) => $reference->where('d.kind', 'date')->orWhereColumn('d.nhl_game_id', 't.nhl_game_id')));
                 })->orWhere(function ($cleanup): void {
                     $cleanup->where('t.kind', 'cleanup')->whereNotExists(fn ($dep) => $dep->selectRaw('1')->from(self::TASKS.' as d')
                         ->whereColumn('d.run_id', 't.run_id')->whereColumn('d.run_day_id', 't.run_day_id')
@@ -487,7 +607,9 @@ class NhlPregameWorkstreams
                 $day = NhlPregameContextRunDay::findOrFail($task->run_day_id);
                 $results = app(NhlPregameLeagueResults::class);
                 $page = ['complete' => false, 'processed' => 0, 'cursor' => $task->cursor, 'total' => null];
-                if ($goal->area === 'league') {
+                if ($task->kind === 'reference') {
+                    $page['complete'] = $results->buildRecoveryAverages($run, $day, (int) $task->nhl_game_id, $check);
+                } elseif ($goal->area === 'league') {
                     $page['complete'] = $results->buildNextAverages($run, $day, $check);
                 } elseif ($task->kind === 'cleanup') {
                     $page['complete'] = ! $results->releaseDayPeerPage($run, $day, $check);
@@ -516,14 +638,36 @@ class NhlPregameWorkstreams
                     DB::table('nhl_pregame_context_run_games')->where('id', $work->id)->update([
                         'readiness' => json_encode($readiness, JSON_THROW_ON_ERROR), 'updated_at' => now()]);
                 }
-                if ($page['complete'] && $goal->area === 'league') {
+                if ($page['complete'] && $task->kind === 'reference') {
+                    $work = DB::table('nhl_pregame_context_run_games')->where('run_id', $run->id)
+                        ->where('nhl_game_id', $task->nhl_game_id)->lockForUpdate()->first();
+                    $readiness = json_decode($work->readiness ?? '{}', true);
+                    $readiness['source_recovery']['references_ready'] = true;
+                    DB::table('nhl_pregame_context_run_games')->where('id', $work->id)
+                        ->update(['readiness' => json_encode($readiness, JSON_THROW_ON_ERROR), 'updated_at' => now()]);
+                    $this->tasks($run)->where('nhl_game_id', $task->nhl_game_id)->where('kind', 'game')->where('state', 'blocked')
+                        ->update(['state' => 'pending', 'last_error' => null, 'updated_at' => now()]);
+                } elseif ($page['complete'] && $goal->area === 'league') {
                     $day->update(['league_state' => 'complete', 'league_completed_at' => now()]);
                 } elseif ($page['complete'] && $task->kind === 'cleanup') {
                     $day->update(['context_state' => 'complete', 'context_completed_at' => now()]);
                 } elseif ($page['complete'] && $goal->area === 'rankings') {
+                    $work = DB::table('nhl_pregame_context_run_games')->where('run_id', $run->id)
+                        ->where('nhl_game_id', $task->nhl_game_id)->lockForUpdate()->first();
+                    $readiness = json_decode($work->readiness ?? '{}', true);
+                    if (! empty($readiness['source_recovery']['pending'])) {
+                        $readiness['source_recovery']['pending'] = false;
+                        $readiness['source_recovery']['completed_at'] = now()->toIso8601String();
+                        unset($readiness['source_blockers'], $readiness['source_diagnostics']);
+                        DB::afterCommit(fn () => app(NhlSatPregameWorkspace::class)->afterMaintenance((int) $run->model_run_id));
+                    }
                     DB::table('nhl_pregame_context_run_games')->where('run_id', $run->id)->where('nhl_game_id', $task->nhl_game_id)
                         ->update(['state' => 'complete', 'snapshot_completed_at' => now(), 'comparisons_completed_at' => now(),
-                            'completed_at' => now(), 'last_error' => null, 'updated_at' => now()]);
+                            'completed_at' => now(), 'last_error' => null, 'readiness' => json_encode($readiness, JSON_THROW_ON_ERROR), 'updated_at' => now()]);
+                    if (! $this->tasks($run)->where('run_day_id', $task->run_day_id)->where('kind', 'game')->where('state', '<>', 'complete')->exists()) {
+                        $this->tasks($run)->where('run_day_id', $task->run_day_id)->where('kind', 'cleanup')->where('state', 'blocked')
+                            ->update(['state' => 'pending', 'last_error' => null, 'updated_at' => now()]);
+                    }
                 }
             });
         } catch (NhlPregameContextDataUnavailable $error) {
@@ -555,7 +699,7 @@ class NhlPregameWorkstreams
                 ->whereIn('game.state', ['failed', 'blocked', 'stopped']))->exists();
     }
 
-    /** Resume only unfinished task checkpoints; a new repair handles newly imported source blockers. */
+    /** Resume unfinished checkpoints; verified source blockers are reconsidered by the coordinator. */
     public function resume(NhlPregameContextRun $run): NhlPregameContextRun
     {
         if (data_get($run->options, 'repair_sources') && ! data_get($run->options, 'workstream_seeded')
@@ -565,7 +709,7 @@ class NhlPregameWorkstreams
             CoordinateNhlPregameWorkstreamsJob::dispatch((int) $run->model_run_id);
             return $run->fresh();
         }
-        if ($this->tasks($run)->count() !== 5 * (int) $run->total_games + 2 * $run->days()->count()) {
+        if ($this->tasks($run)->count() !== $this->expectedTaskCount($run)) {
             throw ValidationException::withMessages(['pregame' => 'Task inventory is incomplete. Start a fresh missing-context repair.']);
         }
         if (! in_array($run->status, ['paused', 'pausing', 'failed'], true)) {
@@ -826,20 +970,29 @@ class NhlPregameWorkstreams
                 ->selectRaw('state, COUNT(*) AS qty')->groupBy('state')->pluck('qty', 'state');
             $workers = $goal === null ? collect() : DB::table(self::TASKS.' as task')
                 ->join('nhl_pregame_context_run_days as day', 'day.id', '=', 'task.run_day_id')
+                ->leftJoin('nhl_pregame_context_run_games as game', fn ($join) => $join->on('game.run_id', '=', 'task.run_id')
+                    ->on('game.nhl_game_id', '=', 'task.nhl_game_id'))
                 ->where('task.goal_id', $goal->id)->where('task.run_id', $goal->run_id)
                 ->where('task.state', 'working')->where('task.lease_expires_at', '>', now())->orderBy('task.id')->limit(25)->get([
-                    'task.*', 'day.game_date', 'day.league_cursor', 'day.league_entity_cursor',
+                    'task.*', 'day.game_date', 'day.league_cursor', 'day.league_entity_cursor', 'game.readiness as game_readiness',
                 ])->map(function ($task) use ($area, $name): array {
                     $progress = null;
                     if ($task->total_units > 0) {
                         $progress = ['percent' => min(100, round(100 * $task->completed_units / $task->total_units, 1)),
                             'label' => $task->completed_units.' / '.$task->total_units.' entities processed'];
                     } elseif ($area === 'league') {
-                        $progress = ['percent' => null, 'label' => $task->league_cursor.' league populations completed · '
-                            .((int) $task->league_entity_cursor === PHP_INT_MAX ? 'finalizing metric groups' : 'reading peer histories')];
+                        $recovery = json_decode($task->game_readiness ?? '{}', true)['source_recovery']['league'] ?? [];
+                        $cursor = $task->kind === 'reference' ? (int) ($recovery['cursor'] ?? 0) : (int) $task->league_cursor;
+                        $entityCursor = $task->kind === 'reference' ? (int) ($recovery['entity_cursor'] ?? 0) : (int) $task->league_entity_cursor;
+                        $progress = ['percent' => null, 'label' => $cursor.' league populations completed · '
+                            .($entityCursor === PHP_INT_MAX ? 'finalizing metric groups' : 'reading peer histories')];
                     }
                     return ['job_id' => 'workstream-task-'.$task->id, 'run_id' => (int) $task->run_id,
-                        'task_id' => (int) $task->id, 'task' => $task->kind === 'cleanup' ? 'Releasing completed ranking references' : 'Updating '.strtolower($name),
+                        'task_id' => (int) $task->id, 'task' => match ($task->kind) {
+                            'cleanup' => 'Releasing completed ranking references',
+                            'reference' => 'Preparing repaired game references',
+                            default => 'Updating '.strtolower($name),
+                        },
                         'game_id' => $task->nhl_game_id, 'game_date' => $task->game_date, 'pool' => $area,
                         'server' => $task->server, 'pid' => $task->worker_pid, 'attempt' => (int) $task->attempts,
                         'queue' => 'projections', 'state' => 'running',

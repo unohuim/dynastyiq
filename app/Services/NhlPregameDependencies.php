@@ -477,15 +477,20 @@ class NhlPregameDependencies
     public function published(int $gameId): void
     {
         $this->evidence = [];
-        if (! $this->available() || ! DB::table(self::TABLE)->whereJsonContains('source_game_ids', $gameId)->exists()) {
-            return;
-        }
-        DB::afterCommit(function (): void {
+        $consumers = $this->available() && DB::table(self::TABLE)->whereJsonContains('source_game_ids', $gameId)->exists();
+        DB::afterCommit(function () use ($gameId, $consumers): void {
             try {
                 $workspace = app(NhlSatPregameWorkspace::class);
-                $workspace->queueHealthRefresh();
                 $pilot = $workspace->pilot();
-                if ($pilot !== null && data_get($pilot->run_config, 'pregame_hygiene.enabled')) {
+                $run = $pilot === null ? null : \App\Models\NhlPregameContextRun::latestForModel((int) $pilot->id);
+                $blocked = $run?->status === 'running' && data_get($run->options, 'workstream_seeded')
+                    && data_get($run->options, 'workstream_pipeline')
+                    && DB::table('nhl_pregame_context_run_games')->where('run_id', $run->id)
+                        ->where('nhl_game_id', $gameId)->where('state', 'blocked')->exists();
+                if ($consumers || $blocked) {
+                    $workspace->queueHealthRefresh();
+                }
+                if ($pilot !== null && ($blocked || $consumers && data_get($pilot->run_config, 'pregame_hygiene.enabled'))) {
                     \App\Jobs\CoordinateNhlPregameWorkstreamsJob::dispatch((int) $pilot->id);
                 }
             } catch (\Throwable $error) {

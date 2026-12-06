@@ -325,8 +325,7 @@ class NhlPregameLeagueResults
                 if (! in_array($owner->status, ['running', 'pausing'], true)) {
                     throw new NhlPregameContextRunStopped('Pregame work is no longer active.');
                 }
-                $updated = NhlPregameContextRunDay::query()->whereKey($day->id)->where('league_cursor', $cursor)
-                    ->where('league_entity_cursor', 0)->update(['league_cursor' => $cursor + 1]);
+                $updated = $this->advanceLeagueCheckpoint($day, $cursor, 0, ['league_cursor' => $cursor + 1]);
                 if ($updated !== 1) {
                     throw new NhlPregameContextRunStopped('The league checkpoint has changed.');
                 }
@@ -421,11 +420,9 @@ class NhlPregameLeagueResults
                     throw new NhlPregameContextRunStopped('Pregame work is no longer active.');
                 }
                 $this->assertActive($isStopped);
-                $updated = NhlPregameContextRunDay::query()->whereKey($day->id)->where('league_cursor', $cursor)
-                    ->where('league_entity_cursor', $day->league_entity_cursor)->update([
+                $updated = $this->advanceLeagueCheckpoint($day, $cursor, (int) $day->league_entity_cursor, [
                     'league_entity_cursor' => $populationComplete ? self::FINALIZING_ENTITY_CURSOR : (int) $entities->last()->entity_id,
-                    'league_seconds' => DB::raw('league_seconds + '.round((hrtime(true) - $started) / 1e9, 3)),
-                ]);
+                ], round((hrtime(true) - $started) / 1e9, 3));
                 if ($updated !== 1) {
                     throw new NhlPregameContextRunStopped('The league checkpoint has changed.');
                 }
@@ -486,12 +483,10 @@ class NhlPregameLeagueResults
                 throw new NhlPregameContextRunStopped('Pregame work is no longer active.');
             }
             $this->assertActive($isStopped);
-            $updated = NhlPregameContextRunDay::query()->whereKey($day->id)->where('league_cursor', $day->league_cursor)
-                ->where('league_entity_cursor', self::FINALIZING_ENTITY_CURSOR)->update([
-                    'league_cursor' => $more ? $day->league_cursor : (int) $day->league_cursor + 1,
-                    'league_entity_cursor' => $more ? self::FINALIZING_ENTITY_CURSOR : 0,
-                    'league_seconds' => DB::raw('league_seconds + '.round((hrtime(true) - $started) / 1e9, 3)),
-                ]);
+            $updated = $this->advanceLeagueCheckpoint($day, (int) $day->league_cursor, self::FINALIZING_ENTITY_CURSOR, [
+                'league_cursor' => $more ? $day->league_cursor : (int) $day->league_cursor + 1,
+                'league_entity_cursor' => $more ? self::FINALIZING_ENTITY_CURSOR : 0,
+            ], round((hrtime(true) - $started) / 1e9, 3));
             if ($updated !== 1) {
                 throw new NhlPregameContextRunStopped('The league checkpoint has changed.');
             }
@@ -794,7 +789,7 @@ class NhlPregameLeagueResults
         $limit = max(1, (int) config('nhl-pregame.peer_cleanup_page_size', 10000));
         // The run/cutoff prefix reuses the existing average-group index; no schema change is needed.
         $averages = DB::table('nhl_pregame_context_league_averages')->where('run_id', $run->id)
-            ->where('run_day_id', $day->id)->whereIn('source_cutoff_at', collect($this->cutoffs($run, $day))->pluck('start_time_utc'))
+            ->where('run_day_id', $day->id)
             ->select('id');
         $page = DB::table('nhl_pregame_context_league_peers')->whereIn('league_average_id', $averages)
             ->limit($limit)->select(['league_average_id', 'entity_id']);
@@ -820,17 +815,82 @@ class NhlPregameLeagueResults
     /** Obtain each distinct scheduled cutoff from run games, independently of saved context. */
     private function cutoffs(NhlPregameContextRun $run, NhlPregameContextRunDay $day): array
     {
+        if (isset($day->source_recovery_game_id)) {
+            $game = DB::table('nhl_games')->where('nhl_game_id', $day->source_recovery_game_id)->first();
+
+            return $game === null ? [] : [$this->builder->contextGame($run, $game)];
+        }
         return DB::table('nhl_games as game')->join('nhl_pregame_context_run_games as work', 'work.nhl_game_id', '=', 'game.nhl_game_id')
             ->where('work.run_id', $run->id)->whereDate('work.game_date', $day->game_date)
             ->when((bool) data_get($run->options, 'source_preflight', false),
                 fn ($query) => $query->where(fn ($source) => $source
-                    ->whereJsonLength('work.readiness->source_blockers', 0)->orWhereNull('work.readiness->source_blockers')))
+                    ->whereJsonLength('work.readiness->source_blockers', 0)->orWhereNull('work.readiness->source_blockers'))
+                    ->where(fn ($source) => $source->whereNull('work.readiness->source_recovery->excluded_at_seed')
+                        ->orWhere('work.readiness->source_recovery->excluded_at_seed', false)))
             ->where(fn ($query) => $query->whereNotNull('game.start_time_utc')
                 ->orWhereIn('game.nhl_game_id', array_keys(data_get($run->options, 'prediction_evidence', []))))
             ->orderBy('game.start_time_utc')->orderBy('game.nhl_game_id')
             ->get(['game.nhl_game_id', 'game.season_id', 'game.game_date', 'game.start_time_utc'])
             ->map(fn (object $game): object => $this->builder->contextGame($run, $game))
             ->unique('start_time_utc')->values()->all();
+    }
+
+    /** Existing date populations remain frozen when a formerly excluded game becomes usable. */
+    public function hasOriginalCutoffs(NhlPregameContextRun $run, NhlPregameContextRunDay $day): bool
+    {
+        return $this->cutoffs($run, $day) !== [];
+    }
+
+    /** Advance one repaired game's reference population without moving the original date cursor. */
+    public function buildRecoveryAverages(NhlPregameContextRun $run, NhlPregameContextRunDay $day, int $gameId, ?Closure $isStopped = null): bool
+    {
+        $work = DB::table('nhl_pregame_context_run_games')->where('run_id', $run->id)->where('nhl_game_id', $gameId)->first();
+        $readiness = json_decode($work->readiness ?? '{}', true);
+        $recovery = $readiness['source_recovery'] ?? [];
+        if (empty($recovery['pending']) || empty($recovery['token'])) {
+            throw new NhlPregameContextRunStopped('The source recovery checkpoint is no longer active.');
+        }
+        $isolated = clone $day;
+        $isolated->source_recovery_game_id = $gameId;
+        $isolated->source_recovery_token = $recovery['token'];
+        $isolated->league_cursor = $recovery['league']['cursor'] ?? 0;
+        $isolated->league_entity_cursor = $recovery['league']['entity_cursor'] ?? 0;
+
+        return $this->buildNextAverages($run, $isolated, $isStopped);
+    }
+
+    /**
+     * Compare and advance either an original date checkpoint or a fenced game-recovery checkpoint.
+     *
+     * @param array<string,int> $values
+     */
+    private function advanceLeagueCheckpoint(NhlPregameContextRunDay $day, int $cursor, int $entityCursor, array $values, float $seconds = 0): int
+    {
+        if (! isset($day->source_recovery_game_id)) {
+            if ($seconds > 0) {
+                $values['league_seconds'] = DB::raw('league_seconds + '.$seconds);
+            }
+
+            return NhlPregameContextRunDay::query()->whereKey($day->id)->where('league_cursor', $cursor)
+                ->where('league_entity_cursor', $entityCursor)->update($values);
+        }
+        $work = DB::table('nhl_pregame_context_run_games')->where('run_id', $day->run_id)
+            ->where('nhl_game_id', $day->source_recovery_game_id)->lockForUpdate()->first();
+        $readiness = json_decode($work->readiness ?? '{}', true);
+        $recovery = $readiness['source_recovery'] ?? [];
+        $league = $recovery['league'] ?? [];
+        if ($work === null || empty($recovery['pending']) || ($recovery['token'] ?? null) !== $day->source_recovery_token
+            || (int) ($league['cursor'] ?? 0) !== $cursor || (int) ($league['entity_cursor'] ?? 0) !== $entityCursor) {
+            return 0;
+        }
+        $readiness['source_recovery']['league'] = [
+            'cursor' => $values['league_cursor'] ?? $cursor,
+            'entity_cursor' => $values['league_entity_cursor'] ?? $entityCursor,
+            'seconds' => (float) ($league['seconds'] ?? 0) + $seconds,
+        ];
+
+        return DB::table('nhl_pregame_context_run_games')->where('id', $work->id)
+            ->update(['readiness' => json_encode($readiness, JSON_THROW_ON_ERROR), 'updated_at' => now()]);
     }
 
     /** Persist one bounded comparison page, preserving entity metric values and sample counts. */

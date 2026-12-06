@@ -144,6 +144,9 @@ checkpoints and recover lost deliveries. Area blockers remain visible; source
 events invalidate later historical cutoffs only for enrolled pilot goals. Legacy
 runs retain their workflow and production models remain independent. Two empty
 operational tables require migrations before area controls can be used.
+Verified source repairs can release a blocked game in the current running pilot
+without restarting history. Isolated exact-cutoff reference tasks preserve the
+original date checkpoint; blockers clear only after context and comparisons save.
 Authority: `docs/architecture/stats/NhlPregameWorkstreamGoals.yaml`.
 
 View issues can replace an obsolete authored pilot repair through one confirmed

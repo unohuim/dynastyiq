@@ -1229,11 +1229,12 @@ class NhlPregameContextOrchestrator
     /** Update cached counters from durable work rows. */
     public function refreshRunCounts(NhlPregameContextRun $run): void
     {
+        $recovery = DB::connection()->getQueryGrammar()->wrap('readiness->source_recovery->pending');
         $counts = NhlPregameContextRunGame::query()->where('run_id', $run->id)
             ->selectRaw('SUM(CASE WHEN state = ? THEN 1 ELSE 0 END) as ready_games', [NhlPregameContextRunGame::STATE_READY])
             ->selectRaw('SUM(CASE WHEN state = ? THEN 1 ELSE 0 END) as processing_games', [NhlPregameContextRunGame::STATE_PROCESSING])
             ->selectRaw('SUM(CASE WHEN state = ? THEN 1 ELSE 0 END) as completed_games', [NhlPregameContextRunGame::STATE_COMPLETE])
-            ->selectRaw('SUM(CASE WHEN state = ? THEN 1 ELSE 0 END) as blocked_games', [NhlPregameContextRunGame::STATE_BLOCKED])
+            ->selectRaw("SUM(CASE WHEN state = ? OR (state NOT IN ('complete', 'failed', 'stopped') AND CAST({$recovery} AS VARCHAR(8)) IN ('true', '1')) THEN 1 ELSE 0 END) as blocked_games", [NhlPregameContextRunGame::STATE_BLOCKED])
             ->selectRaw('SUM(CASE WHEN state = ? THEN 1 ELSE 0 END) as failed_games', [NhlPregameContextRunGame::STATE_FAILED])
             ->first();
 

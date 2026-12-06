@@ -23,8 +23,9 @@ beforeEach(function (): void {
     $this->withoutVite();
     Bus::fake();
     Http::preventStrayRequests();
-    config(['cache.default' => 'array', 'cache.stores.redis.driver' => 'array', 'nhl-pregame.health_cache_store' => 'array', 'nhl-pregame.workspace_model_name' => 'Sep2026']);
+    config(['cache.default' => 'array', 'cache.stores.redis.driver' => 'array', 'cache.stores.database.driver' => 'array', 'nhl-pregame.health_cache_store' => 'array', 'nhl-pregame.workspace_model_name' => 'Sep2026']);
     Cache::flush();
+    Cache::store('database')->flush();
     $this->mock(\App\Services\PlatformState::class)->shouldReceive('seeded')->andReturn(true);
     $this->mock(\App\Services\NhlSeasonGameEvaluation::class)->shouldReceive('readiness')->andReturn(['ready' => false, 'reasons' => []]);
     $this->mock(\App\Services\NhlPregameWorkerActivity::class)->shouldReceive('snapshot', 'sourceSnapshot')->andReturn(['available' => true, 'workers' => []]);
@@ -101,11 +102,261 @@ beforeEach(function (): void {
         $run->update(['options' => $options]);
         return $run->fresh();
     };
+    $this->recovery = function (): NhlPregameContextRun {
+        ($this->game)();
+        $run = ($this->start)();
+        DB::table('nhl_pregame_context_run_games')->where('run_id', $run->id)->update(['state' => 'blocked',
+            'last_error' => 'Shot strength lacks matching player exposure in this historical game.',
+            'readiness' => json_encode(['source_blockers' => ['Missing exposure'], 'source_diagnostics' => [['code' => 'exposure']]]),
+            'updated_at' => now()->subMinutes(2)]);
+        DB::table('nhl_pregame_workstream_tasks')->where('run_id', $run->id)->update(['state' => 'blocked']);
+        DB::table('nhl_pregame_context_run_days')->where('run_id', $run->id)->update(['league_cursor' => 7, 'league_entity_cursor' => 91]);
+        $run->update(['status' => 'running', 'options' => [...$run->options, 'source_preflight' => true]]);
+        $finding = ['coverage' => 'complete', 'quality' => 'pass', 'checked_at' => now()->toIso8601String()];
+        $one = app(\App\Services\NhlTierOneHealth::class);
+        $two = app(\App\Services\NhlTierTwoFactHealth::class);
+        $one->cache()->forever($one->key('20222023', 2), ['rows' => [2022020001 => ['sources' => array_fill_keys($one::SOURCES, $finding)]]]);
+        $two->cache()->forever($two->key('20222023', 2), ['rows' => [2022020001 => array_fill_keys($two::TYPES, $finding)]]);
+
+        return $run->fresh();
+    };
 });
 
 afterEach(function (): void {
     Http::assertNothingSent();
     $this->travelBack();
+});
+
+it('admits a verified legacy source blocker without restarting its maintenance run', function (): void {
+    $run = ($this->recovery)();
+    expect($this->service->recheckVerifiedSources($run))->toBe(1);
+    $this->assertDatabaseHas('nhl_pregame_workstream_tasks', ['run_id' => $run->id, 'kind' => 'reference', 'state' => 'pending', 'nhl_game_id' => 2022020001]);
+    expect(NhlPregameContextRun::latestForModel($this->model->id)->id)->toBe($run->id);
+    expect(data_get($this->model->fresh()->run_config, 'pregame_hygiene.enabled'))->toBeNull();
+});
+
+it('keeps the original date population checkpoint unchanged during source readmission', function (): void {
+    $run = ($this->recovery)();
+    $this->service->recheckVerifiedSources($run);
+    $day = DB::table('nhl_pregame_context_run_days')->where('run_id', $run->id)->first();
+    expect((int) $day->league_cursor)->toBe(7)->and((int) $day->league_entity_cursor)->toBe(91);
+    expect(app(NhlPregameLeagueResults::class)->hasOriginalCutoffs($run, \App\Models\NhlPregameContextRunDay::find($day->id)))->toBeFalse();
+});
+
+it('retains a source blocker in run counts until recovered comparisons have committed', function (): void {
+    $run = ($this->recovery)();
+    $this->service->recheckVerifiedSources($run);
+    app(NhlPregameContextOrchestrator::class)->refreshRunCounts($run);
+    expect($run->fresh()->blocked_games)->toBe(1)->and($run->fresh()->completed_games)->toBe(0);
+    $work = DB::table('nhl_pregame_context_run_games')->where('run_id', $run->id)->first();
+    expect(json_decode($work->readiness, true)['source_blockers'])->toBe(['Missing exposure']);
+});
+
+it('requires passing prepared evidence for all source and fact datasets', function (): void {
+    $run = ($this->recovery)();
+    $two = app(\App\Services\NhlTierTwoFactHealth::class);
+    $saved = $two->cache()->get($two->key('20222023', 2));
+    $saved['rows'][2022020001]['units']['quality'] = 'fail';
+    $two->cache()->forever($two->key('20222023', 2), $saved);
+    expect($this->service->recheckVerifiedSources($run))->toBe(0);
+    $this->assertDatabaseMissing('nhl_pregame_workstream_tasks', ['kind' => 'reference']);
+});
+
+it('does not invent verification when a prepared source dataset is missing', function (): void {
+    $run = ($this->recovery)();
+    $one = app(\App\Services\NhlTierOneHealth::class);
+    $saved = $one->cache()->get($one->key('20222023', 2));
+    unset($saved['rows'][2022020001]['sources']['arenas']);
+    $one->cache()->forever($one->key('20222023', 2), $saved);
+    expect($this->service->recheckVerifiedSources($run))->toBe(0);
+});
+
+it('rejects source verification from before or during a mutation', function (): void {
+    $run = ($this->recovery)();
+    app(\App\Services\NhlTierOneHealth::class)->cache()->forever('pregame-dependency-change:2022020001', now()->toIso8601String());
+    expect($this->service->recheckVerifiedSources($run))->toBe(0);
+});
+
+it('performs a fresh source readiness audit after passing cached checks', function (): void {
+    $run = ($this->recovery)();
+    DB::table('nhl_player_game_strength_summaries')->where('nhl_player_id', 101)->delete();
+    expect($this->service->recheckVerifiedSources($run))->toBe(0);
+    $this->assertDatabaseHas('nhl_pregame_context_run_games', ['run_id' => $run->id, 'state' => 'blocked']);
+});
+
+it('never resumes paused pausing stopped failed or completed maintenance from source verification', function (string $status): void {
+    $run = ($this->recovery)();
+    $run->update(['status' => $status]);
+    expect($this->service->recheckVerifiedSources($run))->toBe(0);
+    expect($run->fresh()->status)->toBe($status);
+})->with(['paused', 'pausing', 'stopped', 'failed', 'completed']);
+
+it('does not readmit source blockers from a superseded pilot run', function (): void {
+    $run = ($this->recovery)();
+    $newer = $run->replicate();
+    $newer->status = 'running';
+    $newer->save();
+    expect($this->service->recheckVerifiedSources($run))->toBe(0);
+});
+
+it('does not enroll supplemental production models in source recovery', function (): void {
+    $run = ($this->recovery)();
+    $production = NhlModelRun::create(['run_key' => 'recovery-production', 'name' => 'sat_v2', 'model_family' => 'sat',
+        'workflow_stage' => 'training', 'model_version' => 'sat_v2', 'status' => 'complete', 'train_season_ids' => ['20222023']]);
+    $run->update(['model_run_id' => $production->id]);
+    expect($this->service->recheckVerifiedSources($run))->toBe(0);
+});
+
+it('defers reference recovery while another task on the date owns a live claim', function (): void {
+    $run = ($this->recovery)();
+    DB::table('nhl_pregame_workstream_tasks')->where('id', ($this->task)('teams')->id)
+        ->update(['state' => 'working', 'claim_token' => 'other-page', 'lease_expires_at' => now()->addMinute()]);
+    expect($this->service->recheckVerifiedSources($run))->toBe(0);
+});
+
+it('does not readmit a game during an active source repair', function (): void {
+    $run = ($this->recovery)();
+    app(\App\Services\NhlTierOneHealth::class)->cache()->forever('nhl-tier-one-repair:2022020001', ['status' => 'running']);
+    expect($this->service->recheckVerifiedSources($run))->toBe(0);
+});
+
+it('keeps recovered component tasks blocked until isolated league references finish', function (): void {
+    $run = ($this->recovery)();
+    $this->service->coordinate($this->model->id);
+    expect(DB::table('nhl_pregame_workstream_tasks')->where('run_id', $run->id)->where('kind', 'game')->where('state', 'blocked')->count())->toBe(5);
+    $this->assertDatabaseHas('nhl_pregame_workstream_tasks', ['run_id' => $run->id, 'kind' => 'reference', 'state' => 'claimed']);
+});
+
+it('honors a zero league allocation when a verified source game becomes ready', function (): void {
+    $run = ($this->recovery)();
+    DB::table('nhl_pregame_workstream_goals')->where('area', 'league')->update(['worker_limit' => 0]);
+    $this->service->coordinate($this->model->id);
+    $this->assertDatabaseHas('nhl_pregame_workstream_tasks', ['run_id' => $run->id, 'kind' => 'reference', 'state' => 'pending']);
+    Bus::assertNotDispatched(WorkNhlPregameWorkstreamTaskJob::class);
+});
+
+it('releases component tasks after reference completion while keeping the game unresolved', function (): void {
+    $run = ($this->recovery)();
+    $this->service->coordinate($this->model->id);
+    $reference = DB::table('nhl_pregame_workstream_tasks')->where('run_id', $run->id)->where('kind', 'reference')->first();
+    $this->mock(NhlPregameLeagueResults::class)->shouldReceive('buildRecoveryAverages')->once()->andReturn(true);
+    $this->service->execute($reference->id, $reference->claim_token);
+    expect(DB::table('nhl_pregame_workstream_tasks')->where('run_id', $run->id)->where('kind', 'game')->where('state', 'pending')->count())->toBe(5);
+    expect($run->fresh()->completed_games)->toBe(0);
+});
+
+it('prevents unchanged verified evidence from retrying the same failed recovery indefinitely', function (): void {
+    $run = ($this->recovery)();
+    expect($this->service->recheckVerifiedSources($run))->toBe(1);
+    DB::table('nhl_pregame_context_run_games')->where('run_id', $run->id)->update(['state' => 'blocked', 'updated_at' => now()->subMinutes(2)]);
+    expect($this->service->recheckVerifiedSources($run))->toBe(0);
+    expect(DB::table('nhl_pregame_workstream_tasks')->where('kind', 'reference')->count())->toBe(1);
+});
+
+it('permits one new recovery after a real source correction and newer verification', function (): void {
+    $run = ($this->recovery)();
+    $this->service->recheckVerifiedSources($run);
+    DB::table('nhl_pregame_context_run_games')->where('run_id', $run->id)->update(['state' => 'blocked', 'updated_at' => now()->subMinutes(2)]);
+    app(\App\Services\NhlTierOneHealth::class)->cache()->forever('pregame-dependency-change:2022020001', now()->subSecond()->toIso8601String());
+    expect($this->service->recheckVerifiedSources($run))->toBe(1);
+    expect(DB::table('nhl_pregame_workstream_tasks')->where('kind', 'reference')->count())->toBe(1);
+});
+
+it('advances isolated recovery reference checkpoints without shifting the original date cursor', function (): void {
+    $run = ($this->recovery)();
+    $this->service->recheckVerifiedSources($run);
+    $builder = $this->mock(NhlPregameContextBuilder::class);
+    $builder->shouldReceive('contextGame')->andReturnUsing(fn ($run, $game) => $game);
+    $builder->shouldReceive('leagueEntities')->andReturn(collect([(object) ['entity_id' => 101]]));
+    $builder->shouldReceive('leagueResultRows')->andReturnUsing(function (): \Generator {
+        yield ['entity_id' => 101, 'metric_key' => 'goals', 'window_key' => 'last_5', 'strength' => 'EV', 'value' => 2.5];
+    });
+    $results = new NhlPregameLeagueResults($builder);
+    $day = \App\Models\NhlPregameContextRunDay::where('run_id', $run->id)->firstOrFail();
+    for ($page = 0; $page < 4; $page++) {
+        $complete = $results->buildRecoveryAverages($run, $day, 2022020001);
+    }
+    expect($complete)->toBeTrue();
+    expect((int) $day->fresh()->league_cursor)->toBe(7)->and((int) $day->fresh()->league_entity_cursor)->toBe(91);
+    expect(DB::table('nhl_pregame_context_league_averages')->where('run_id', $run->id)->where('rank_population', 1)->count())->toBe(2);
+    expect((float) DB::table('nhl_pregame_context_league_averages')->where('run_id', $run->id)->value('league_average'))->toBe(2.5);
+});
+
+it('clears recovered blockers only after canonical area work and comparisons succeed', function (): void {
+    $run = ($this->recovery)();
+    $this->service->recheckVerifiedSources($run);
+    $results = $this->mock(NhlPregameLeagueResults::class);
+    $results->shouldReceive('buildRecoveryAverages')->andReturn(true);
+    $results->shouldReceive('attachGameComparisonsPage')->andReturn(true);
+    $results->shouldReceive('releaseDayPeerPage')->andReturn(false);
+    for ($step = 0; $step < 30 && $run->fresh()->status !== 'completed'; $step++) {
+        $this->service->coordinate($this->model->id);
+        foreach (DB::table('nhl_pregame_workstream_tasks')->where('run_id', $run->id)->where('state', 'claimed')->get() as $task) {
+            $this->service->execute($task->id, $task->claim_token);
+        }
+    }
+    expect($run->fresh()->completed_games)->toBe(1)->and($run->fresh()->blocked_games)->toBe(0);
+    expect(DB::table('nhl_player_game_pregame_contexts')->count())->toBe(4);
+    $work = DB::table('nhl_pregame_context_run_games')->where('run_id', $run->id)->first();
+    expect(json_decode($work->readiness, true)['source_recovery']['pending'])->toBeFalse();
+    expect(json_decode($work->readiness, true))->not->toHaveKey('source_blockers');
+    ($this->read)()->assertOk()->assertJsonPath('props.pregame.workstream_goals.areas.0.state', 'complete');
+});
+
+it('wakes the current legacy pilot blocker after verification without requiring a dependency manifest', function (): void {
+    ($this->recovery)();
+    $workspace = $this->partialMock(\App\Services\NhlSatPregameWorkspace::class);
+    $workspace->shouldReceive('queueHealthRefresh')->once()->andReturn(true);
+    DB::partialMock()->shouldReceive('afterCommit')->once()->andReturnUsing(fn ($callback) => $callback());
+    app(\App\Services\NhlPregameDependencies::class)->published(2022020001);
+    Bus::assertDispatched(CoordinateNhlPregameWorkstreamsJob::class, fn ($job): bool => $job->modelId === $this->model->id);
+});
+
+it('restarts only the repaired games comparison pages rather than reusing their old completed cursor', function (): void {
+    $run = ($this->recovery)();
+    $work = DB::table('nhl_pregame_context_run_games')->where('run_id', $run->id)->first();
+    $readiness = json_decode($work->readiness, true);
+    $readiness['comparison_progress'] = ['version' => 1, 'completed_types' => ['team', 'player'], 'after_metric_ids' => []];
+    $readiness['incomplete_player_ids'] = [101];
+    DB::table('nhl_pregame_context_run_games')->where('id', $work->id)->update(['readiness' => json_encode($readiness)]);
+    expect($this->service->recheckVerifiedSources($run))->toBe(1);
+    $saved = json_decode(DB::table('nhl_pregame_context_run_games')->where('id', $work->id)->value('readiness'), true);
+    expect($saved)->not->toHaveKeys(['comparison_progress', 'incomplete_player_ids']);
+    expect($saved['source_blockers'])->toBe(['Missing exposure']);
+});
+
+it('reports the repaired games reference progress instead of the unrelated original date cursor', function (): void {
+    $run = ($this->recovery)();
+    $this->service->coordinate($this->model->id);
+    $reference = DB::table('nhl_pregame_workstream_tasks')->where('run_id', $run->id)->where('kind', 'reference')->first();
+    DB::table('nhl_pregame_workstream_tasks')->where('id', $reference->id)->update(['state' => 'working',
+        'server' => 'repair-fixture', 'worker_pid' => 99, 'started_at' => now(), 'lease_expires_at' => now()->addMinute()]);
+    $this->actingAs($this->admin)->getJson('/admin/nhl-sat-models/pregame/activity')->assertOk()
+        ->assertJsonPath('workstream_goals.areas.3.workers.0.task', 'Preparing repaired game references')
+        ->assertJsonPath('workstream_goals.areas.3.workers.0.work_progress.label', '0 league populations completed · reading peer histories');
+});
+
+it('preserves other games task checkpoints when readmitting one repaired source game', function (): void {
+    $run = ($this->recovery)();
+    ($this->game)(2022020002, '2022-10-11');
+    DB::table('nhl_pregame_workstream_tasks')->insert(['run_id' => $run->id,
+        'goal_id' => ($this->task)('players')->goal_id, 'run_day_id' => ($this->task)('players')->run_day_id,
+        'nhl_game_id' => 2022020002, 'unit_key' => 'game:2022020002', 'kind' => 'game',
+        'state' => 'complete', 'cursor' => 104, 'completed_units' => 4, 'created_at' => now(), 'updated_at' => now()]);
+    expect($this->service->recheckVerifiedSources($run))->toBe(1);
+    $this->assertDatabaseHas('nhl_pregame_workstream_tasks', ['run_id' => $run->id,
+        'nhl_game_id' => 2022020002, 'state' => 'complete', 'cursor' => 104, 'completed_units' => 4]);
+});
+
+it('keeps reference failures blocked without releasing component work', function (): void {
+    $run = ($this->recovery)();
+    $this->service->coordinate($this->model->id);
+    $reference = DB::table('nhl_pregame_workstream_tasks')->where('run_id', $run->id)->where('kind', 'reference')->first();
+    $this->mock(NhlPregameLeagueResults::class)->shouldReceive('buildRecoveryAverages')
+        ->once()->andThrow(new \App\Exceptions\NhlPregameContextDataUnavailable('Historical source still unavailable.'));
+    $this->service->execute($reference->id, $reference->claim_token);
+    $this->assertDatabaseHas('nhl_pregame_context_run_games', ['run_id' => $run->id, 'state' => 'blocked']);
+    expect(DB::table('nhl_pregame_workstream_tasks')->where('run_id', $run->id)->where('kind', 'game')->where('state', 'blocked')->count())->toBe(5);
 });
 
 it('blocks unauthenticated area allocations', function (): void {
