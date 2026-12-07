@@ -26,6 +26,7 @@ class NhlPregameWorkstreams
         'league' => 'League averages', 'rankings' => 'Rankings', 'travel' => 'Travel'];
     private const GOALS = 'nhl_pregame_workstream_goals';
     private const TASKS = 'nhl_pregame_workstream_tasks';
+    private const INVENTORY_ERROR = 'Workstream task inventory is incomplete. Start a fresh missing-context repair.';
 
     /** A rolling deployment can still inspect legacy work before the human runs migrations. */
     public function available(): bool
@@ -374,11 +375,12 @@ class NhlPregameWorkstreams
             }
             $expected = $this->expectedTaskCount($run);
             if ($this->tasks($run)->count() !== $expected) {
-                $run->update(['status' => 'failed', 'last_error' => 'Workstream task inventory is incomplete. Start a fresh missing-context repair.',
+                $run->update(['status' => 'failed', 'last_error' => self::INVENTORY_ERROR,
                     'options' => array_merge($run->options ?? [], ['workstream_inventory_failed' => true])]);
                 $this->refreshGoals($run->fresh());
                 return;
             }
+            $this->recoverInventoryCountFailure($run);
             $this->recover($run);
             if ($run->status === 'pausing' && ! $this->tasks($run)->whereIn('state', ['claimed', 'working'])->exists()) {
                 $run->update(['status' => 'paused']);
@@ -401,6 +403,9 @@ class NhlPregameWorkstreams
                             $slots = max(0, (int) $current->worker_limit - $active);
                             $deliveries = [];
                             $ready = $this->ready($run, $goal);
+                            if ($goal->area === 'league') {
+                                $ready->orderByRaw('CASE WHEN t.kind = ? THEN 0 ELSE 1 END', ['reference']);
+                            }
                             if ($newestFirst) {
                                 $ready->orderByDesc(DB::table('nhl_pregame_context_run_days as priority_day')
                                     ->whereColumn('priority_day.id', 't.run_day_id')->select('priority_day.game_date'));
@@ -442,8 +447,37 @@ class NhlPregameWorkstreams
     /** Count original units plus explicitly isolated source-recovery populations. */
     private function expectedTaskCount(NhlPregameContextRun $run): int
     {
-        return 5 * (int) $run->total_games + 2 * (int) $run->total_days
+        return 5 * (int) $run->total_games + 2 * $run->days()->count()
             + $this->tasks($run)->where('kind', 'reference')->count();
+    }
+
+    /** Recover only an intact latest pilot run falsely failed by inventory counting, preserving all task checkpoints. */
+    private function recoverInventoryCountFailure(NhlPregameContextRun $run): void
+    {
+        if ($run->status !== 'failed' || $run->last_error !== self::INVENTORY_ERROR
+            || ! data_get($run->options, 'workstream_inventory_failed') || ! data_get($run->options, 'workstream_seeded')) {
+            return;
+        }
+        $recovered = DB::transaction(function () use ($run): bool {
+            $owner = NhlPregameContextRun::whereKey($run->id)->lockForUpdate()->firstOrFail();
+            if ($owner->status !== 'failed' || $owner->last_error !== self::INVENTORY_ERROR
+                || ! data_get($owner->options, 'workstream_inventory_failed')
+                || (int) NhlPregameContextRun::latestForModel((int) $owner->model_run_id)?->id !== (int) $owner->id
+                || $this->tasks($owner)->count() !== $this->expectedTaskCount($owner)
+                || $this->tasks($owner)->whereIn('state', ['failed', 'stopped'])->exists()
+                || $owner->games()->whereIn('state', ['failed', 'stopped'])->exists()) {
+                return false;
+            }
+            $options = $owner->options;
+            unset($options['workstream_inventory_failed']);
+            $owner->update(['status' => 'running', 'last_error' => null, 'options' => $options]);
+
+            return true;
+        });
+        $run->refresh();
+        if ($recovered) {
+            app(NhlSatPregameWorkspace::class)->afterMaintenance((int) $run->model_run_id);
+        }
     }
 
     /** Reassess a bounded set of legacy exclusions after upstream verification, without restarting the run. */

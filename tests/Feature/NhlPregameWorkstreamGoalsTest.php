@@ -120,6 +120,11 @@ beforeEach(function (): void {
 
         return $run->fresh();
     };
+    $this->inventoryFailure = function (NhlPregameContextRun $run): void {
+        $run->update(['status' => 'failed',
+            'last_error' => 'Workstream task inventory is incomplete. Start a fresh missing-context repair.',
+            'options' => [...$run->options, 'workstream_inventory_failed' => true]]);
+    };
 });
 
 afterEach(function (): void {
@@ -791,6 +796,119 @@ it('does not report completion when task records disappear', function (): void {
     DB::table('nhl_pregame_workstream_tasks')->where('id', ($this->task)('players')->id)->delete();
     $this->service->coordinate($this->model->id);
     expect($run->fresh()->status)->toBe('failed')->and($run->fresh()->last_error)->toContain('inventory');
+});
+
+it('counts actual saved game days when validating workstream inventory', function (array $dates, int $expected): void {
+    foreach ($dates as $index => $date) {
+        ($this->game)(2022020001 + $index, $date);
+    }
+    $run = ($this->start)();
+    $this->service->coordinate($this->model->id);
+    expect(DB::table('nhl_pregame_workstream_tasks')->where('run_id', $run->id)->count())->toBe($expected);
+    expect($run->fresh()->status)->toBe('running');
+    expect(data_get($run->fresh()->options, 'workstream_inventory_failed'))->toBeNull();
+})->with([
+    'one game one day' => [['2022-10-10'], 7],
+    'two games one day' => [['2022-10-10', '2022-10-10'], 12],
+    'three games two days' => [['2022-10-10', '2022-10-10', '2022-10-11'], 19],
+]);
+
+it('automatically recovers an intact latest pilot falsely failed by inventory counting', function (): void {
+    ($this->game)();
+    $run = ($this->start)();
+    ($this->inventoryFailure)($run);
+    $this->service->coordinate($this->model->id);
+    expect($run->fresh()->status)->toBe('running')->and($run->fresh()->last_error)->toBeNull();
+    expect($run->fresh()->options)->not->toHaveKey('workstream_inventory_failed');
+    expect(NhlPregameContextRun::latestForModel($this->model->id)->id)->toBe($run->id);
+    $this->actingAs($this->admin)->getJson('/admin/nhl-sat-models/pregame/activity')->assertOk()
+        ->assertJsonPath('run.status', 'running');
+});
+
+it('preserves completed game and date task checkpoints during false inventory failure recovery', function (): void {
+    ($this->game)();
+    $run = ($this->start)();
+    $team = ($this->task)('teams');
+    DB::table('nhl_pregame_workstream_tasks')->where('id', $team->id)
+        ->update(['state' => 'complete', 'cursor' => 104, 'completed_units' => 2, 'completed_at' => now()]);
+    DB::table('nhl_pregame_context_run_days')->where('run_id', $run->id)->update(['league_cursor' => 1, 'league_entity_cursor' => 91]);
+    $checkpoint = (array) DB::table('nhl_pregame_workstream_tasks')->where('id', $team->id)->first();
+    ($this->inventoryFailure)($run);
+    $this->service->coordinate($this->model->id);
+    expect((array) DB::table('nhl_pregame_workstream_tasks')->where('id', $team->id)->first())->toBe($checkpoint);
+    $this->assertDatabaseHas('nhl_pregame_context_run_days', ['run_id' => $run->id, 'league_cursor' => 1, 'league_entity_cursor' => 91]);
+});
+
+it('picks up verified source repairs after recovering the false inventory failure', function (): void {
+    $run = ($this->recovery)();
+    ($this->inventoryFailure)($run);
+    $this->service->coordinate($this->model->id);
+    expect($run->fresh()->status)->toBe('running')->and($run->fresh()->blocked_games)->toBe(1);
+    $this->assertDatabaseHas('nhl_pregame_workstream_tasks', ['run_id' => $run->id,
+        'nhl_game_id' => 2022020001, 'kind' => 'reference', 'state' => 'claimed']);
+    expect(DB::table('nhl_pregame_workstream_tasks')->where('run_id', $run->id)->count())->toBe(8);
+    $this->service->coordinate($this->model->id);
+    expect($run->fresh()->status)->toBe('running');
+});
+
+it('prioritizes ready repaired game references ahead of the bulk historical league backlog', function (): void {
+    ($this->game)(2022020002, '2022-10-11');
+    $run = ($this->recovery)();
+    $otherDay = \App\Models\NhlPregameContextRunDay::where('run_id', $run->id)->whereDate('game_date', '2022-10-11')->firstOrFail();
+    $otherDay->update(['league_cursor' => 0, 'league_entity_cursor' => 0]);
+    DB::table('nhl_pregame_context_run_games')->where('run_id', $run->id)->where('nhl_game_id', 2022020002)
+        ->update(['state' => 'pending', 'readiness' => '{}', 'last_error' => null]);
+    DB::table('nhl_pregame_workstream_tasks')->where('run_id', $run->id)->where('run_day_id', $otherDay->id)
+        ->update(['state' => 'pending', 'last_error' => null]);
+    ($this->inventoryFailure)($run);
+    $this->service->coordinate($this->model->id);
+    $this->assertDatabaseHas('nhl_pregame_workstream_tasks', ['run_id' => $run->id,
+        'kind' => 'reference', 'nhl_game_id' => 2022020001, 'state' => 'claimed']);
+    $this->assertDatabaseHas('nhl_pregame_workstream_tasks', ['run_id' => $run->id,
+        'kind' => 'date', 'run_day_id' => $otherDay->id, 'state' => 'pending']);
+});
+
+it('does not automatically recover intentionally paused or stopped inventory flagged runs', function (string $status): void {
+    ($this->game)();
+    $run = ($this->start)();
+    ($this->inventoryFailure)($run);
+    $run->update(['status' => $status]);
+    $this->service->coordinate($this->model->id);
+    expect($run->fresh()->status)->toBe($status);
+    Bus::assertNotDispatched(WorkNhlPregameWorkstreamTaskJob::class);
+})->with(['paused', 'stopped']);
+
+it('keeps real task failures failed even if an inventory error subsequently masked them', function (): void {
+    ($this->game)();
+    $run = ($this->start)();
+    DB::table('nhl_pregame_workstream_tasks')->where('id', ($this->task)('players')->id)
+        ->update(['state' => 'failed', 'last_error' => 'Actual calculation failed']);
+    ($this->inventoryFailure)($run);
+    $this->service->coordinate($this->model->id);
+    expect($run->fresh()->status)->toBe('failed');
+    $this->assertDatabaseHas('nhl_pregame_workstream_tasks', ['run_id' => $run->id, 'state' => 'failed', 'last_error' => 'Actual calculation failed']);
+    Bus::assertNotDispatched(WorkNhlPregameWorkstreamTaskJob::class);
+});
+
+it('keeps an actually incomplete inventory failed under the corrected day count', function (): void {
+    ($this->game)();
+    $run = ($this->start)();
+    DB::table('nhl_pregame_workstream_tasks')->where('id', ($this->task)('players')->id)->delete();
+    ($this->inventoryFailure)($run);
+    $this->service->coordinate($this->model->id);
+    expect($run->fresh()->status)->toBe('failed');
+    expect(data_get($run->fresh()->options, 'workstream_inventory_failed'))->toBeTrue();
+    Bus::assertNotDispatched(WorkNhlPregameWorkstreamTaskJob::class);
+});
+
+it('does not automatically resume a genuine run failure without the exact inventory failure reason', function (): void {
+    ($this->game)();
+    $run = ($this->start)();
+    ($this->inventoryFailure)($run);
+    $run->update(['last_error' => 'A workstream task failed. View issues for the specific task and repair action.']);
+    $this->service->coordinate($this->model->id);
+    expect($run->fresh()->status)->toBe('failed')->and($run->fresh()->last_error)->toContain('A workstream task failed');
+    Bus::assertNotDispatched(WorkNhlPregameWorkstreamTaskJob::class);
 });
 
 it('retains the earliest dirty cutoff across several committed source changes', function (): void {

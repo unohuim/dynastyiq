@@ -147,6 +147,9 @@ operational tables require migrations before area controls can be used.
 Verified source repairs can release a blocked game in the current running pilot
 without restarting history. Isolated exact-cutoff reference tasks preserve the
 original date checkpoint; blockers clear only after context and comparisons save.
+Inventory validation counts actual persisted run days. An intact latest pilot run
+falsely failed by inventory counting can recover without resetting checkpoints;
+genuine failures and paused/stopped work retain their existing controls.
 Authority: `docs/architecture/stats/NhlPregameWorkstreamGoals.yaml`.
 
 View issues can replace an obsolete authored pilot repair through one confirmed

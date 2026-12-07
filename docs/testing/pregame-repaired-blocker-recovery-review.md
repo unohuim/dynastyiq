@@ -20,11 +20,11 @@ migrations or operational commands were run for this change.
 
 | Category | Status | Evidence |
 | --- | --- | --- |
-| A — validation | COVERED | Missing/failed/stale upstream checks, actual missing exposure, active repair, date claim, inactive/superseded run and production-source rejection. |
+| A — validation | COVERED | Missing/failed/stale upstream checks, actual missing exposure, active repair, date claim, inactive/superseded run and production-source rejection. Added inventory correction cases retain actual missing-task and calculation failures. |
 | B — normalization | COVERED | Source mutation determines retry identity; newer routine check timestamps do not reset an unchanged failed recovery. Legacy missing mutation stamps retain one stable identity. |
-| C — persistence | COVERED | Exact game reference task, retained source diagnostics/count, independent population cursor, reset comparison cursor, unaffected other-game checkpoint, actual average/rank population assertions. |
+| C — persistence | COVERED | Exact game reference task, retained source diagnostics/count, independent population cursor, reset comparison cursor, unaffected other-game checkpoint, actual average/rank population assertions. Inventory correction additionally covers one/multiple actual saved days, admitted references, removal of the false-failure flag and unchanged completed task/date checkpoints. |
 | D — payload | COVERED | Reference task worker caption and isolated population progress use the recovered game rather than the original date cursor. |
-| E — action → DB → HTTP | COVERED | `clears recovered blockers only after canonical area work and comparisons succeed`: repair POST fixture → coordinator/area execution → context/run DB assertions → workspace GET completion state. |
+| E — action → DB → HTTP | COVERED | `clears recovered blockers only after canonical area work and comparisons succeed`: repair POST fixture → coordinator/area execution → context/run DB assertions → workspace GET completion state. `automatically recovers an intact latest pilot falsely failed by inventory counting`: repair POST → false-failure fixture → coordinator → DB assertions → activity GET `run.status`. |
 | F — asynchronous | COVERED | Publication wakes legacy manifest-free blockers, references precede components, zero allocation prevents delivery, failed references retain component blockers, completion releases cleanup. |
 | G — frontend | Not applicable | No Vue/JS/CSS components or browser interactions changed. Existing activity payload shape is preserved. |
 
@@ -38,6 +38,8 @@ migrations or operational commands were run for this change.
 6. SATISFIED in authored code — Honor pause/stop, source ownership, allocation and lease fences; do not restart unrelated games or change prediction formulas.
 7. SATISFIED in authored code — Unchanged evidence cannot loop indefinitely; a real correction with newer checks permits one subsequent recovery.
 8. SATISFIED — No migration, new queue, production data operation or dependency change.
+9. SATISFIED in authored code — Use the actual run-day relationship count rather than a nonexistent `total_days` attribute. Recover only the exact falsely reported inventory failure after validating the current latest run, task count and absence of failed/stopped game/task records. Preserve all calculation checkpoints, intentional pause/stop and genuine failures.
+10. SATISFIED in authored code — Claim eligible repaired-game references ahead of ordinary historical league backlog within the existing allocation and prerequisite fences.
 
 ## Endpoint × verb authorization/scope
 
@@ -62,8 +64,9 @@ cover the existing UI contract; no new global state or DOM movement.
 
 ## Per-file test count
 
-`tests/Feature/NhlPregameWorkstreamGoalsTest.php`: **141 `it(...)` declarations**,
-including **24 added declarations**; parameterized lifecycle cases expand further.
+`tests/Feature/NhlPregameWorkstreamGoalsTest.php`: **150 `it(...)` declarations**,
+including **24 original recovery declarations and 9 inventory-correction declarations**;
+parameterized lifecycle and saved-day cases expand further.
 Counts are static declarations, not passed tests. Frozen time, array cache stores,
 fake dispatch and blocked external HTTP keep these cases deterministic.
 
@@ -79,3 +82,6 @@ After deployment, the existing minute coordinator can reconsider already-verifie
 blocked games in the active pilot run. A repaired game's exclusion disappears only
 after its reference, context and comparison work succeeds; other unresolved games
 remain visible. This code change does not manually resume or requeue production.
+The coordinator first recovers the narrowly identified false inventory failure
+when the actual task inventory is intact. A completed source repair still cannot
+clear the pregame blocker until the recovered calculations succeed.
