@@ -10,6 +10,7 @@ use App\Models\NhlTierOneSourceMonitor;
 use Illuminate\Contracts\Cache\Repository;
 use Illuminate\Support\Facades\Cache;
 use Illuminate\Support\Facades\DB;
+use Illuminate\Support\Collection;
 use Illuminate\Support\Str;
 
 /** Inspect imported NHL evidence independently of models and downstream processing. */
@@ -400,7 +401,7 @@ class NhlTierOneHealth
         $checkStartedAt = now()->format('Y-m-d\TH:i:s.vP');
         $id = (int) $game->nhl_game_id;
         $importing = $this->sourceWriting($id, $ignoreRepairId);
-        $plays = $onlySource === null || in_array($onlySource, ['pbp', 'players'], true)
+        $plays = $onlySource === null || in_array($onlySource, ['pbp', 'boxscore', 'players'], true)
             ? DB::table('play_by_plays')->where('nhl_game_id', $id)->whereNull('withdrawn_at')->get([
             'nhl_event_id', 'period', 'period_type', 'type_desc_key', 'event_owner_team_id', 'shooting_player_id',
             'scoring_player_id', 'goalie_in_net_player_id', 'assist1_player_id', 'assist2_player_id', 'blocking_player_id',
@@ -440,6 +441,7 @@ class NhlTierOneHealth
         $boxUnknown = $playUnknown = $shiftUnknown = [];
         $boxIncomplete = $playIncomplete = $shiftIncomplete = false;
         $normalizer = app(NhlPbpEventNormalizer::class);
+        $boxscoreEvents = $this->acceptedBoxscoreEvents($id, $plays, $state, $snapshot);
         $roster = collect($snapshot['rosterSpots'] ?? [])->filter(fn ($player): bool => isset($player['playerId'], $player['teamId']));
         foreach ([$game->home_team_id, $game->away_team_id] as $teamId) {
             $expectedRoster = $roster->where('teamId', $teamId);
@@ -470,7 +472,14 @@ class NhlTierOneHealth
             if ($teamBoxes->contains(fn ($box): bool => empty($box->position))) {
                 $boxUnknown[] = 'Player positions are missing; skater/goalie reconciliation is incomplete.';
             } elseif ($teamBoxes->isNotEmpty()) {
-                if ($game->{$side.'_team_sog'} !== null && (int) $skaters->sum('sog') !== (int) $game->{$side.'_team_sog'}) {
+                $goalieShots = $goalies->sum(function ($goalie) use ($boxscoreEvents, $normalizer, $team): int {
+                    // The goalie boxscore feed omits offensive SOG. Retain a supplied total;
+                    // otherwise use exact, accepted PBP evidence for this team's goalie.
+                    return (int) $goalie->sog > 0 ? (int) $goalie->sog : $boxscoreEvents
+                        ->where('event_owner_team_id', $team)->filter(fn ($play): bool => $normalizer->isShotOnGoal($play)
+                            && (int) ($play->shooting_player_id ?? $play->scoring_player_id) === (int) $goalie->nhl_player_id)->count();
+                });
+                if ($game->{$side.'_team_sog'} !== null && (int) $skaters->sum('sog') + $goalieShots !== (int) $game->{$side.'_team_sog'}) {
                     $boxIssues[] = $side.' skater SOG do not match the game total.';
                 }
                 $expected = (int) $game->{$side.'_team_score'} - ($shootout && $game->{$side.'_team_score'} > $game->{($side === 'home' ? 'away' : 'home').'_team_score'} ? 1 : 0);
@@ -495,8 +504,14 @@ class NhlTierOneHealth
                 $boxIssues[] = 'Missing player identity/time or invalid boxscore totals.';
                 $boxIncomplete = $boxIncomplete || $box->nhl_player_id === null || $box->toi_seconds === null;
             }
-            if (strtoupper((string) $box->position) === 'G' && $box->saves + $box->goals_against !== $box->shots_against) {
-                $boxIssues[] = 'Goalie '.$box->nhl_player_id.': saves plus goals against differ from shots against.';
+            if (strtoupper((string) $box->position) === 'G') {
+                $opponent = (int) $box->nhl_team_id === (int) $game->home_team_id ? (int) $game->away_team_id : (int) $game->home_team_id;
+                $nonShotGoals = $boxscoreEvents->where('goalie_in_net_player_id', $box->nhl_player_id)
+                    ->where('event_owner_team_id', $opponent)->where('type_desc_key', 'goal')
+                    ->filter(fn ($play): bool => $normalizer->isBoxscoreComparable($play) && ! $normalizer->isShotOnGoal($play))->count();
+                if ($box->saves + $box->goals_against !== $box->shots_against + $nonShotGoals) {
+                    $boxIssues[] = 'Goalie '.$box->nhl_player_id.': saves plus goals against differ from shots against.';
+                }
             }
         }
         if ($plays->contains(fn ($play): bool => $play->nhl_event_id === null || $play->period === null || empty($play->type_desc_key))
@@ -590,6 +605,47 @@ class NhlTierOneHealth
         return ['game_id' => $id, 'date' => $game->game_date, 'away' => $game->away_team_abbrev ?? (string) $game->away_team_id,
             'home' => $game->home_team_abbrev ?? (string) $game->home_team_id, 'checked_at' => $checkStartedAt,
             'importing' => $importing, 'sources' => $sources];
+    }
+
+    /**
+     * Admit boxscore exceptions only from settled, same-game provider events matching active stored PBP.
+     *
+     * @param Collection<int,object> $plays
+     * @param array<string,mixed> $snapshot
+     * @return Collection<int,object>
+     */
+    private function acceptedBoxscoreEvents(int $gameId, Collection $plays, ?object $state, array $snapshot): Collection
+    {
+        if ($state === null || (int) $state->pending_version <= 0 || (int) $state->processed_version !== (int) $state->pending_version
+            || $state->removal_candidate !== null || $state->last_error !== null || (int) ($snapshot['id'] ?? 0) !== $gameId) {
+            return collect();
+        }
+        $events = collect($snapshot['plays'] ?? []);
+        $ids = $events->pluck('eventId')->map('strval');
+        if ($ids->isEmpty() || $ids->contains('') || $ids->duplicates()->isNotEmpty()
+            || $ids->sort()->values()->all() !== $plays->pluck('nhl_event_id')->map('strval')->sort()->values()->all()) {
+            return collect();
+        }
+        $events = $events->keyBy('eventId');
+
+        return $plays->filter(function ($play) use ($events): bool {
+            $event = $events->get($play->nhl_event_id);
+            if (! is_array($event) || ($event['typeDescKey'] ?? null) !== $play->type_desc_key
+                || ! in_array($play->period_type, ['REG', 'OT'], true)
+                || (int) data_get($event, 'periodDescriptor.number') !== (int) $play->period
+                || data_get($event, 'periodDescriptor.periodType') !== $play->period_type
+                || data_get($event, 'details.shotType') !== $play->shot_type) {
+                return false;
+            }
+            foreach (['event_owner_team_id' => 'eventOwnerTeamId', 'shooting_player_id' => 'shootingPlayerId',
+                'scoring_player_id' => 'scoringPlayerId', 'goalie_in_net_player_id' => 'goalieInNetId'] as $stored => $raw) {
+                if ((int) ($play->{$stored} ?? 0) !== (int) data_get($event, 'details.'.$raw, 0)) {
+                    return false;
+                }
+            }
+
+            return true;
+        });
     }
 
     /** Source mutation makes an assessment provisional; derived-stage activity is separate. */

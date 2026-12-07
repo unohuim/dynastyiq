@@ -4843,3 +4843,9 @@ cached per game with targeted dependency invalidation and bounded reconciliation
 Canonical contracts: `admin/NhlSatWorkspace.yaml`,
 `stats/NhlPregameHygiene.yaml`, `stats/NhlPregameWorkstreamGoals.yaml`,
 `stats/NhlPregameDependencies.yaml` and `imports/NhlTierTwoFactHealth.yaml`.
+
+
+Tier One boxscore verification includes source-backed goalie offensive SOG and
+canonical goals awarded without a shot. Exceptions require a settled same-game
+accepted PBP manifest and exact matching active events; official boxscore rows
+remain unchanged. Authority: `imports/NhlTierOneSourceHealth.yaml`.

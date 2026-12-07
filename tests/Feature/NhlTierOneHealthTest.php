@@ -67,6 +67,51 @@ beforeEach(function (): void {
         DB::table('nhl_arena_locations')->insert(['nhl_team_id' => 1, 'venue_name' => 'Arena',
             'latitude' => 45, 'longitude' => -75, 'effective_from' => '2022-01-01', 'updated_at' => now()]);
     };
+    // Compact accepted NHL event fixtures keep boxscore exceptions independent of derived facts.
+    $this->boxEvent = function (int $id, string $type, array $details): array {
+        DB::table('play_by_plays')->insert(['nhl_game_id' => 2026020001, 'nhl_event_id' => (string) $id,
+            'period' => 1, 'period_type' => 'REG', 'type_desc_key' => $type, 'event_owner_team_id' => $details['eventOwnerTeamId'] ?? null,
+            'shooting_player_id' => $details['shootingPlayerId'] ?? null, 'scoring_player_id' => $details['scoringPlayerId'] ?? null,
+            'goalie_in_net_player_id' => $details['goalieInNetId'] ?? null, 'shot_type' => $details['shotType'] ?? null, 'updated_at' => now()]);
+
+        return ['eventId' => $id, 'typeDescKey' => $type,
+            'periodDescriptor' => ['number' => 1, 'periodType' => 'REG'], 'details' => $details];
+    };
+    $this->acceptBoxEvents = function (array $events): void {
+        $payload = json_decode(DB::table('nhl_pbp_processing_states')->where('nhl_game_id', 2026020001)->value('pending_payload'), true);
+        $payload['id'] = 2026020001;
+        $payload['plays'] = [['eventId' => 1], ...$events];
+        DB::table('nhl_pbp_processing_states')->where('nhl_game_id', 2026020001)->update(['pending_payload' => json_encode($payload)]);
+    };
+    $this->goalieShotCase = function (int $skaterShots = 26, int $goalieEvent = 693): void {
+        ($this->ready)();
+        DB::table('nhl_games')->update(['away_team_sog' => $skaterShots + 1]);
+        DB::table('nhl_boxscores')->where('nhl_player_id', 201)->update(['sog' => $skaterShots]);
+        $events = [];
+        for ($shot = 0; $shot < $skaterShots; $shot++) {
+            $events[] = ($this->boxEvent)(1000 + $shot, 'shot-on-goal', ['eventOwnerTeamId' => 2,
+                'shootingPlayerId' => 201, 'goalieInNetId' => 102, 'shotType' => 'wrist']);
+        }
+        $events[] = ($this->boxEvent)($goalieEvent, 'shot-on-goal', ['eventOwnerTeamId' => 2,
+            'shootingPlayerId' => 202, 'goalieInNetId' => 102, 'shotType' => 'wrist']);
+        ($this->acceptBoxEvents)($events);
+    };
+    $this->awardedGoalCase = function (): void {
+        ($this->ready)();
+        DB::table('nhl_games')->update(['away_team_sog' => 39, 'away_team_score' => 2]);
+        DB::table('nhl_boxscores')->where('nhl_player_id', 201)->update(['sog' => 39, 'goals' => 2]);
+        DB::table('nhl_boxscores')->where('nhl_player_id', 102)->update(['saves' => 38, 'shots_against' => 39, 'goals_against' => 2]);
+        $events = [];
+        for ($shot = 0; $shot < 38; $shot++) {
+            $events[] = ($this->boxEvent)(1000 + $shot, 'shot-on-goal', ['eventOwnerTeamId' => 2,
+                'shootingPlayerId' => 201, 'goalieInNetId' => 102, 'shotType' => 'wrist']);
+        }
+        $events[] = ($this->boxEvent)(575, 'goal', ['eventOwnerTeamId' => 2,
+            'scoringPlayerId' => 201, 'goalieInNetId' => 102, 'shotType' => 'snap']);
+        $events[] = ($this->boxEvent)(59, 'goal', ['eventOwnerTeamId' => 2, 'scoringPlayerId' => 201, 'goalieInNetId' => 102]);
+        ($this->acceptBoxEvents)($events);
+    };
+    $this->boxCheck = fn () => $this->health->assessGame(DB::table('nhl_games')->where('nhl_game_id', 2026020001)->first(), onlySource: 'boxscore')['sources']['boxscore'];
     $this->assess = function (): array {
         $response = $this->actingAs($this->admin)->postJson($this->base.'/assess', $this->scope)->assertAccepted();
         $id = $response->json('assessment.id');
@@ -572,4 +617,135 @@ it('refuses to match a changed manifest population to the older headline count',
     $saved['data_health']['completeness']['eligible_games'] = 2;
     $workspace->healthCache()->forever($workspace->healthKey($pilot), $saved);
     expect($workspace->tierOneInventory())->toBeNull();
+});
+
+
+it('accepts the Quick and Stalock goalie shots in published team totals', function (int $skaterShots, int $event): void {
+    ($this->goalieShotCase)($skaterShots, $event);
+    ($this->assess)();
+    $this->assertDatabaseHas('nhl_boxscores', ['nhl_game_id' => 2026020001, 'nhl_player_id' => 202, 'sog' => 0]);
+    ($this->get)(['filter' => 'all'])->assertOk()->assertJsonPath('games.0.sources.boxscore.quality', 'pass')
+        ->assertJsonPath('games.0.sources.pbp.quality', 'pass')->assertJsonPath('games.0.sources.boxscore.issues', []);
+    Bus::assertNotDispatched(RepairNhlTierOneSourceJob::class);
+})->with(['Quick 26 plus 1' => [26, 693], 'Stalock 27 plus 1' => [27, 423]]);
+
+it('accepts Hills awarded non-shot goal without rewriting his official goalie totals', function (): void {
+    ($this->awardedGoalCase)();
+    ($this->assess)();
+    ($this->get)(['filter' => 'all'])->assertJsonPath('games.0.sources.boxscore.quality', 'pass')
+        ->assertJsonPath('games.0.sources.pbp.quality', 'pass');
+    $this->assertDatabaseHas('nhl_boxscores', ['nhl_game_id' => 2026020001, 'nhl_player_id' => 102,
+        'saves' => 38, 'shots_against' => 39, 'goals_against' => 2]);
+});
+
+it('applies boxscore exceptions during a source-specific check as well as a full assessment', function (): void {
+    ($this->goalieShotCase)();
+    expect(($this->boxCheck)()['quality'])->toBe('pass');
+    $all = $this->health->assessGame(DB::table('nhl_games')->first());
+    expect($all['sources']['boxscore']['quality'])->toBe('pass');
+});
+
+it('does not count goalie SOG twice when already supplied in the boxscore', function (): void {
+    ($this->goalieShotCase)();
+    DB::table('nhl_boxscores')->where('nhl_player_id', 202)->update(['sog' => 1]);
+    expect(($this->boxCheck)()['quality'])->toBe('pass');
+});
+
+it('retains a genuine team shot discrepancy after including a verified goalie shot', function (): void {
+    ($this->goalieShotCase)();
+    DB::table('nhl_games')->update(['away_team_sog' => 28]);
+    expect(($this->boxCheck)()['issues'])->toContain('away skater SOG do not match the game total.');
+});
+
+it('retains a genuine goalie arithmetic discrepancy after excluding an awarded non-shot goal', function (): void {
+    ($this->awardedGoalCase)();
+    DB::table('nhl_boxscores')->where('nhl_player_id', 102)->update(['saves' => 37]);
+    expect(($this->boxCheck)()['issues'])->toContain('Goalie 102: saves plus goals against differ from shots against.');
+});
+
+it('does not use unsettled or wrong-game accepted snapshots to excuse either discrepancy', function (string $mutation): void {
+    ($this->awardedGoalCase)();
+    $query = DB::table('nhl_pbp_processing_states')->where('nhl_game_id', 2026020001);
+    if ($mutation === 'missing') {
+        $query->delete();
+    } elseif ($mutation === 'pending') {
+        $query->update(['pending_version' => 2]);
+    } elseif ($mutation === 'removal') {
+        $query->update(['removal_candidate' => json_encode(['eventId' => 59])]);
+    } elseif ($mutation === 'error') {
+        $query->update(['last_error' => 'Provider revision pending']);
+    } else {
+        $payload = json_decode($query->value('pending_payload'), true);
+        if ($mutation === 'wrong_game') {
+            $payload['id'] = 2026020999;
+        } elseif ($mutation === 'duplicate') {
+            $payload['plays'][] = $payload['plays'][count($payload['plays']) - 1];
+        } elseif ($mutation === 'missing_event') {
+            array_pop($payload['plays']);
+        }
+        $query->update(['pending_payload' => json_encode($payload)]);
+    }
+    expect(($this->boxCheck)()['quality'])->toBe('fail');
+})->with(['missing', 'pending', 'removal', 'error', 'wrong_game', 'duplicate', 'missing_event']);
+
+it('does not excuse a goalie shot when its stored evidence disagrees with the accepted event', function (string $field, mixed $value): void {
+    ($this->goalieShotCase)();
+    DB::table('play_by_plays')->where('nhl_event_id', '693')->update([$field => $value]);
+    expect(($this->boxCheck)()['issues'])->toContain('away skater SOG do not match the game total.');
+})->with([
+    'different shooter' => ['shooting_player_id', 201], 'different team' => ['event_owner_team_id', 1],
+    'different period' => ['period', 2], 'different type' => ['type_desc_key', 'missed-shot'],
+    'different shot type' => ['shot_type', 'snap'], 'withdrawn' => ['withdrawn_at', '2026-12-02 11:00:00'],
+]);
+
+it('does not use another goalies or the wrong teams non-shot goal to repair save arithmetic', function (string $field, int $value): void {
+    ($this->awardedGoalCase)();
+    DB::table('play_by_plays')->where('nhl_event_id', '59')->update([$field => $value]);
+    $query = DB::table('nhl_pbp_processing_states')->where('nhl_game_id', 2026020001);
+    $payload = json_decode($query->value('pending_payload'), true);
+    $key = $field === 'goalie_in_net_player_id' ? 'goalieInNetId' : 'eventOwnerTeamId';
+    foreach ($payload['plays'] as &$event) {
+        if ($event['eventId'] === 59) {
+            $event['details'][$key] = $value;
+        }
+    }
+    unset($event);
+    $query->update(['pending_payload' => json_encode($payload)]);
+    expect(($this->boxCheck)()['issues'])->toContain('Goalie 102: saves plus goals against differ from shots against.');
+})->with([['goalie_in_net_player_id', 202], ['event_owner_team_id', 1]]);
+
+it('does not use a shootout event as a goalie shot or an awarded normal-game goal', function (string $scenario): void {
+    if ($scenario === 'goal') {
+        ($this->awardedGoalCase)();
+        $id = 59;
+    } else {
+        ($this->goalieShotCase)();
+        $id = 693;
+    }
+    DB::table('play_by_plays')->where('nhl_event_id', (string) $id)->update(['period_type' => 'SO', 'period' => 5]);
+    $query = DB::table('nhl_pbp_processing_states')->where('nhl_game_id', 2026020001);
+    $payload = json_decode($query->value('pending_payload'), true);
+    foreach ($payload['plays'] as &$event) {
+        if ($event['eventId'] === $id) {
+            $event['periodDescriptor'] = ['number' => 5, 'periodType' => 'SO'];
+        }
+    }
+    unset($event);
+    $query->update(['pending_payload' => json_encode($payload)]);
+    expect(($this->boxCheck)()['quality'])->toBe('fail');
+})->with(['goal', 'shot']);
+
+it('does not treat an ordinary shot goal as an awarded-goal exception', function (): void {
+    ($this->awardedGoalCase)();
+    DB::table('play_by_plays')->where('nhl_event_id', '59')->update(['shot_type' => 'wrist']);
+    $query = DB::table('nhl_pbp_processing_states')->where('nhl_game_id', 2026020001);
+    $payload = json_decode($query->value('pending_payload'), true);
+    foreach ($payload['plays'] as &$event) {
+        if ($event['eventId'] === 59) {
+            $event['details']['shotType'] = 'wrist';
+        }
+    }
+    unset($event);
+    $query->update(['pending_payload' => json_encode($payload)]);
+    expect(($this->boxCheck)()['issues'])->toContain('Goalie 102: saves plus goals against differ from shots against.');
 });
