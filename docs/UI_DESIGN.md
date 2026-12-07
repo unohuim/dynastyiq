@@ -1101,7 +1101,8 @@ action. Distinguish an area repair from global maintenance. Retain completed
 checkpoints and make required source imports explicit when repair cannot proceed.
 Within an expanded Tier 3 blocker list, place a compact Repair workers panel
 immediately after the findings and before worker allocation and metric/window/
-strength controls. Show the relevant run number, observed workers, current task,
+strength controls. Label the tracking identifier **Worker #<run_id>** in this panel,
+using the existing run ID without changing its stored meaning. Show observed workers, current task,
 game/date, host/PID and available progress. Match only the selected games and
 their recorded prerequisites; exclude unrelated work and other context runs.
 Show queued/blocked/paused/stopped/finished states with their reason when idle.

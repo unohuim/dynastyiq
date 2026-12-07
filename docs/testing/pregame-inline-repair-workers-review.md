@@ -50,6 +50,7 @@ These remain super-admin pilot operations, not organization/owner-scoped routes.
 ## Frontend contract checklist
 
 - COVERED — Explicit blocker-count action opens the panel in the requested position; closing findings closes it without removing filters.
+- COVERED — The panel labels its existing tracking ID `Worker #253`; placement and changed-run retention assertions use that approved display wording.
 - COVERED — Matching context workers, date prerequisites and recorded source workers are included; other games/runs/dates are excluded.
 - COVERED — Progress values/labels and executing counts respond to reactive activity changes without replacing the open panel.
 - COVERED — Queue, allocation, run lifecycle, failure and unavailable states remain distinct.

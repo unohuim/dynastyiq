@@ -295,7 +295,7 @@ it('places repair workers after the expanded findings and before metric window f
     const filters = root.querySelector('[aria-label="Skaters time window"]');
     expect(Boolean(findings.compareDocumentPosition(panel()) & Node.DOCUMENT_POSITION_FOLLOWING)).toBe(true);
     expect(Boolean(panel().compareDocumentPosition(filters) & Node.DOCUMENT_POSITION_FOLLOWING)).toBe(true);
-    expect(panel().textContent).toContain('Run #253');
+    expect(panel().textContent).toContain('Worker #253');
 });
 
 it('does not show the repair worker panel before blockers are opened', async () => {
@@ -422,7 +422,7 @@ it('does not attach a new maintenance runs workers to a previously selected repa
     const { props, panel } = await openRepair();
     props.goals.repair_activity.run_id = 254;
     await nextTick(); expect(panel().querySelector('[data-repair-reason]').textContent).toContain('run changed');
-    expect(panel().textContent).toContain('Run #253');
+    expect(panel().textContent).toContain('Worker #253');
 });
 
 it('marks bounded or missing repair details unavailable rather than inventing completion', async () => {
