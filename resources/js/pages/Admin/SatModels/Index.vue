@@ -901,6 +901,7 @@ const findingDescription = computed(() => {
                                 <template v-else-if="layer.key === 'hygiene'">
                                     <TierThreePregameHygiene :health="dataHealth.hygiene ?? {}" :goals="pregame.workstream_goals ?? {}" :busy="busy || !pilot"
                                         :activity-available="!activityUnavailable && lastActivity?.source_id === pilot?.id && managedGoals"
+                                        :source-activity="pregame.layer_activity?.sources ?? { available: false, workers: [] }"
                                         :checked-at="pregame.health_snapshot?.checked_at" :pilot-id="pilot?.id" :confirmation="hygieneConfirmation"
                                         @allocate="allocateHygiene" @play="playHygiene" @pause="pauseHygiene" @inspect="inspectHygiene" @repair="repairHygiene"
                                         @facts="openTierTwo('game_summaries')" @navigate="navigateFinding"

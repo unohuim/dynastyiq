@@ -1099,6 +1099,17 @@ Idle — goal satisfied; an unassessed goal explicitly asks for assessment.
 Area investigation shows bounded date/game/task-specific blockers and one repair
 action. Distinguish an area repair from global maintenance. Retain completed
 checkpoints and make required source imports explicit when repair cannot proceed.
+Within an expanded Tier 3 blocker list, place a compact Repair workers panel
+immediately after the findings and before worker allocation and metric/window/
+strength controls. Show the relevant run number, observed workers, current task,
+game/date, host/PID and available progress. Match only the selected games and
+their recorded prerequisites; exclude unrelated work and other context runs.
+Show queued/blocked/paused/stopped/finished states with their reason when idle.
+Queued deliveries are not executing workers, and unknown telemetry is not zero.
+Keep the selected repair scope through quiet updates so completion remains visible
+after its finding clears; a replacement run requires reopening the findings.
+Use compact graphite styling, a reserved scrollable activity region, accessible
+progress values and reduced-motion transitions; no new refresh banner or loader.
 For explicit source repairs, keep per-game discovery/import/context progress inside
 each area's Investigate drawer. Show overall repaired/total, imported, remaining
 and failed counts; compact date/matchup rows, current step, canonical import-stage

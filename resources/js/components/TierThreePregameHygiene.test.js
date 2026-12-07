@@ -277,3 +277,178 @@ it('does not guess a dataset for a generic operational prerequisite', async () =
     root.querySelector('[data-hygiene-finding]').click();
     expect(events[0][1]).toMatchObject({ tier: 2, dataset: '', game_id: 2022020120 });
 });
+
+async function openRepair(finding = {}) {
+    const mounted = await mount();
+    mounted.props.goals.areas[0].blockers = [{ id: 1, nhl_game_id: 2022020120, game_date: '2022-10-27', last_error: 'Missing historical exposure.', ...finding }];
+    mounted.props.goals.repair_activity = { available: true, run_id: 253, run_status: 'running', truncated: false,
+        games: [{ game_id: 2022020120, game_date: '2022-10-27', state: 'blocked', context_saved: false }],
+        tasks: [{ task_id: 1, area: 'players', kind: 'game', game_id: 2022020120, game_date: '2022-10-27',
+            state: 'blocked', reason: 'Missing historical exposure.', worker_limit: 1 }] };
+    await nextTick(); root.querySelector('[data-metric="blockers"]').click(); await nextTick();
+    return { ...mounted, panel: () => root.querySelector('[data-hygiene-repair-workers]') };
+}
+
+it('places repair workers after the expanded findings and before metric window filters', async () => {
+    const { panel } = await openRepair();
+    const findings = root.querySelector('[data-hygiene-findings]');
+    const filters = root.querySelector('[aria-label="Skaters time window"]');
+    expect(Boolean(findings.compareDocumentPosition(panel()) & Node.DOCUMENT_POSITION_FOLLOWING)).toBe(true);
+    expect(Boolean(panel().compareDocumentPosition(filters) & Node.DOCUMENT_POSITION_FOLLOWING)).toBe(true);
+    expect(panel().textContent).toContain('Run #253');
+});
+
+it('does not show the repair worker panel before blockers are opened', async () => {
+    await mount(); expect(root.querySelector('[data-hygiene-repair-workers]')).toBeNull();
+});
+
+it('shows the saved blocking reason when no repair worker is executing', async () => {
+    const { panel } = await openRepair();
+    expect(panel().querySelector('[data-repair-status]').textContent).toBe('Blocked');
+    expect(panel().querySelector('[data-repair-reason]').textContent).toBe('Missing historical exposure.');
+    expect(panel().querySelector('[data-repair-executing]').textContent).toBe('0 executing');
+});
+
+it('shows prerequisite workers from another area only for the selected repair game', async () => {
+    const { props, panel } = await openRepair();
+    props.goals.areas.push({ key: 'league', workers: [
+        { task_id: 10, run_id: 253, game_id: 2022020120, game_date: '2022-10-27', state: 'running', server: 'repair-host', pid: 42,
+            task: 'Preparing repaired game references', work_progress: { percent: 25, label: '25 / 100 entities processed' } },
+        { task_id: 11, run_id: 253, game_id: 2022020999, game_date: '2023-03-01', state: 'running', server: 'unrelated-host', pid: 99, task: 'Unrelated league task' },
+    ] });
+    await nextTick();
+    expect(panel().querySelectorAll('[data-repair-worker]')).toHaveLength(1);
+    expect(panel().textContent).toContain('Preparing repaired game references');
+    expect(panel().textContent).toContain('repair-host / 42');
+    expect(panel().textContent).toContain('25 / 100 entities processed');
+    expect(panel().querySelector('[role="progressbar"]').getAttribute('aria-valuenow')).toBe('25');
+    expect(panel().textContent).not.toContain('unrelated-host');
+});
+
+it('excludes workers from another context run even for the same game', async () => {
+    const { props, panel } = await openRepair();
+    props.goals.areas[0].workers = [{ task_id: 10, run_id: 227, game_id: 2022020120, state: 'running', server: 'old-run', pid: 42 }];
+    await nextTick(); expect(panel().querySelectorAll('[data-repair-worker]')).toHaveLength(0);
+});
+
+it('includes shared date reference workers but excludes other dates', async () => {
+    const { props, panel } = await openRepair();
+    props.goals.areas.push({ key: 'league', workers: [
+        { task_id: 10, run_id: 253, game_id: null, game_date: '2022-10-27', state: 'running', server: 'shared-date', pid: 42, task: 'Updating league averages' },
+        { task_id: 11, run_id: 253, game_id: null, game_date: '2022-10-28', state: 'running', server: 'other-date', pid: 43 },
+    ] });
+    await nextTick(); expect(panel().textContent).toContain('shared-date');
+    expect(panel().textContent).not.toContain('other-date');
+});
+
+it('shows source repair workers for the affected game without importing other games activity', async () => {
+    const { props, panel } = await openRepair();
+    props.sourceActivity = { available: true, workers: [
+        { job_id: 'fix-1', run_id: 599, game_id: 2022020120, state: 'running', server: 'source-host', pid: 8, task: 'Rebuilding on-ice summaries' },
+        { job_id: 'fix-2', game_id: 2022020999, state: 'running', server: 'unrelated-source', pid: 9, task: 'Importing play-by-play' },
+    ] };
+    await nextTick(); expect(panel().textContent).toContain('Rebuilding on-ice summaries');
+    expect(panel().textContent).not.toContain('unrelated-source');
+});
+
+it('shows a recorded historical dependency worker without treating that source as another context repair', async () => {
+    const { props, panel } = await openRepair({ dependency: { state: 'blocked', sources: [{ tier: 2, dataset: 'on_ice', game_id: 2022020009 }] } });
+    props.sourceActivity = { available: true, workers: [{ job_id: 'historical-fix', game_id: 2022020009,
+        state: 'running', server: 'history-host', pid: 44, task: 'Rebuilding historical on-ice summaries' }] };
+    await nextTick(); expect(panel().textContent).toContain('Rebuilding historical on-ice summaries');
+    expect(panel().querySelector('[data-repair-updated]').textContent).toBe('0 / 1 games updated');
+});
+
+it('counts a matching worker once when shared telemetry repeats its host and process', async () => {
+    const { props, panel } = await openRepair();
+    const worker = { task_id: 1, run_id: 253, game_id: 2022020120, state: 'running', server: 'shared-host', pid: 42, task: 'Updating players' };
+    props.goals.areas[0].workers = [worker];
+    props.sourceActivity = { available: true, workers: [worker] };
+    await nextTick(); expect(panel().querySelectorAll('[data-repair-worker]')).toHaveLength(1);
+    expect(panel().querySelector('[data-repair-executing]').textContent).toBe('1 executing');
+});
+
+it('does not count a queued delivery as an executing repair worker', async () => {
+    const { props, panel } = await openRepair();
+    props.goals.repair_activity.tasks[0].state = 'claimed';
+    await nextTick(); expect(panel().querySelector('[data-repair-status]').textContent).toBe('Queued');
+    expect(panel().querySelector('[data-repair-executing]').textContent).toBe('0 executing');
+});
+
+it('shows zero allocation as the reason a queued repair is paused', async () => {
+    const { props, panel } = await openRepair();
+    Object.assign(props.goals.repair_activity.tasks[0], { state: 'pending', worker_limit: 0 });
+    await nextTick(); expect(panel().querySelector('[data-repair-status]').textContent).toBe('Paused');
+    expect(panel().querySelector('[data-repair-reason]').textContent).toContain('allocation is 0');
+});
+
+it.each(['paused', 'pausing', 'stopped'])('reflects an intentionally %s maintenance run in the repair panel', async status => {
+    const { props, panel } = await openRepair();
+    props.goals.repair_activity.run_status = status;
+    await nextTick(); expect(panel().querySelector('[data-repair-status]').textContent.toLowerCase()).toBe(status);
+});
+
+it('shows the actual run failure reason rather than silently calling the repair queued', async () => {
+    const { props, panel } = await openRepair();
+    Object.assign(props.goals.repair_activity, { run_status: 'failed', run_reason: 'Task inventory is incomplete.' });
+    await nextTick(); expect(panel().querySelector('[data-repair-status]').textContent).toBe('Blocked');
+    expect(panel().querySelector('[data-repair-reason]').textContent).toBe('Task inventory is incomplete.');
+});
+
+it('retains the selected repair as it finishes and disappears from the blockers list', async () => {
+    const { props, panel } = await openRepair();
+    props.goals.areas[0].blockers = [];
+    props.goals.repair_activity.games[0].state = 'complete';
+    props.goals.repair_activity.games[0].context_saved = true;
+    props.goals.repair_activity.tasks[0].state = 'complete';
+    await nextTick(); expect(panel().querySelector('[data-repair-status]').textContent).toBe('Finished');
+    expect(panel().querySelector('[data-repair-updated]').textContent).toBe('1 / 1 games updated');
+});
+
+it('does not call a source repair finished before pregame context and comparisons are saved', async () => {
+    const { props, panel } = await openRepair();
+    props.goals.repair_activity.games[0].state = 'complete';
+    await nextTick(); expect(panel().querySelector('[data-repair-status]').textContent).not.toBe('Finished');
+});
+
+it('preserves unavailable worker evidence as unknown instead of showing zero', async () => {
+    const { props, panel } = await openRepair();
+    props.activityAvailable = false;
+    await nextTick(); expect(panel().querySelector('[data-repair-status]').textContent).toBe('Unavailable');
+    expect(panel().querySelector('[data-repair-executing]').textContent).toBe('— executing');
+});
+
+it('does not attach a new maintenance runs workers to a previously selected repair', async () => {
+    const { props, panel } = await openRepair();
+    props.goals.repair_activity.run_id = 254;
+    await nextTick(); expect(panel().querySelector('[data-repair-reason]').textContent).toContain('run changed');
+    expect(panel().textContent).toContain('Run #253');
+});
+
+it('marks bounded or missing repair details unavailable rather than inventing completion', async () => {
+    const { props, panel } = await openRepair();
+    props.goals.repair_activity.games = [];
+    props.goals.repair_activity.tasks = [];
+    props.goals.repair_activity.truncated = true;
+    await nextTick(); expect(panel().querySelector('[data-repair-status]').textContent).toBe('Unavailable');
+    expect(panel().textContent).toContain('bounded');
+});
+
+it('updates repair progress quietly without emitting a repair or navigation action', async () => {
+    const { props, events, panel } = await openRepair();
+    props.goals.areas[0].workers = [{ task_id: 1, run_id: 253, game_id: 2022020120, state: 'running', server: 'live-host', pid: 42,
+        task: 'Updating players', work_progress: { percent: 10, label: '1 / 10 players' } }];
+    await nextTick(); const element = panel();
+    props.goals.areas[0].workers[0].work_progress = { percent: 20, label: '2 / 10 players' };
+    await nextTick(); expect(panel()).toBe(element);
+    expect(panel().textContent).toContain('2 / 10 players');
+    expect(events).toEqual([]);
+});
+
+it('closes repair workers with its findings without changing metric filters or queue controls', async () => {
+    const { panel } = await openRepair();
+    expect(panel()).not.toBeNull();
+    root.querySelector('[data-hygiene-findings] button').click(); await nextTick();
+    expect(panel()).toBeNull();
+    expect(root.querySelector('[aria-label="Skaters time window"]')).not.toBeNull();
+});

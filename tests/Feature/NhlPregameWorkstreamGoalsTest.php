@@ -341,6 +341,73 @@ it('reports the repaired games reference progress instead of the unrelated origi
         ->assertJsonPath('workstream_goals.areas.3.workers.0.work_progress.label', '0 league populations completed · reading peer histories');
 });
 
+it('exposes scoped repair task evidence through the read only activity endpoint after a repair action', function (): void {
+    $run = ($this->recovery)();
+    $this->assertDatabaseHas('nhl_pregame_context_run_games', ['run_id' => $run->id, 'nhl_game_id' => 2022020001, 'state' => 'blocked']);
+    $this->actingAs($this->admin)->getJson('/admin/nhl-sat-models/pregame/activity')->assertOk()
+        ->assertJsonPath('workstream_goals.repair_activity.run_id', $run->id)
+        ->assertJsonPath('workstream_goals.repair_activity.run_status', 'running')
+        ->assertJsonPath('workstream_goals.repair_activity.games.0.game_id', 2022020001)
+        ->assertJsonPath('workstream_goals.repair_activity.games.0.context_saved', false)
+        ->assertJsonCount(7, 'workstream_goals.repair_activity.tasks');
+});
+
+it('retains recently recovered game evidence after its blocker clears', function (): void {
+    $run = ($this->recovery)();
+    DB::table('nhl_pregame_context_run_games')->where('run_id', $run->id)->update(['state' => 'complete',
+        'snapshot_completed_at' => now(), 'comparisons_completed_at' => now(), 'last_error' => null,
+        'readiness' => json_encode(['source_recovery' => ['token' => 'private-recovery-token', 'pending' => false]])]);
+    DB::table('nhl_pregame_workstream_tasks')->where('run_id', $run->id)->update(['state' => 'complete']);
+    $this->actingAs($this->admin)->getJson('/admin/nhl-sat-models/pregame/activity')->assertOk()
+        ->assertJsonPath('workstream_goals.repair_activity.games.0.state', 'complete')
+        ->assertJsonPath('workstream_goals.repair_activity.games.0.context_saved', true);
+});
+
+it('does not mix another runs game evidence into the repair worker payload', function (): void {
+    $run = ($this->recovery)();
+    $other = $run->replicate();
+    $other->model_run_id = null;
+    $other->save();
+    DB::table('nhl_pregame_context_run_games')->insert(['run_id' => $other->id, 'nhl_game_id' => 2022020999,
+        'game_date' => '2023-03-01', 'sequence' => 1, 'state' => 'blocked']);
+    $response = $this->actingAs($this->admin)->getJson('/admin/nhl-sat-models/pregame/activity')->assertOk();
+    expect(array_column($response->json('workstream_goals.repair_activity.games'), 'game_id'))->toBe([2022020001]);
+    expect($response->json('workstream_goals.repair_activity.run_id'))->toBe($run->id);
+});
+
+it('never exposes repair claim tokens or private recovery metadata in task activity', function (): void {
+    $run = ($this->recovery)();
+    DB::table('nhl_pregame_workstream_tasks')->where('id', ($this->task)('players')->id)
+        ->update(['state' => 'claimed', 'claim_token' => '00000000-0000-4000-8000-000000000099', 'lease_expires_at' => now()->addMinute()]);
+    $response = $this->actingAs($this->admin)->getJson('/admin/nhl-sat-models/pregame/activity')->assertOk();
+    $tasks = $response->json('workstream_goals.repair_activity.tasks');
+    expect(collect($tasks)->firstWhere('state', 'claimed'))->not->toBeNull();
+    expect(json_encode($response->json('workstream_goals.repair_activity')))->not->toContain('00000000-0000-4000-8000-000000000099');
+    expect($response->json('workstream_goals.areas.0.workers'))->toBe([]);
+});
+
+it('bounds repair activity games and marks omitted scope explicitly', function (): void {
+    $run = ($this->recovery)();
+    $rows = [];
+    for ($index = 0; $index < 101; $index++) {
+        $rows[] = ['run_id' => $run->id, 'nhl_game_id' => 2022021000 + $index,
+            'game_date' => '2023-01-01', 'sequence' => 2 + $index, 'state' => 'blocked'];
+    }
+    DB::table('nhl_pregame_context_run_games')->insert($rows);
+    $this->actingAs($this->admin)->getJson('/admin/nhl-sat-models/pregame/activity')->assertOk()
+        ->assertJsonCount(100, 'workstream_goals.repair_activity.games')
+        ->assertJsonPath('workstream_goals.repair_activity.truncated', true);
+});
+
+it('does not admit queue work or alter repair task checkpoints when reading worker activity', function (): void {
+    $run = ($this->recovery)();
+    $before = DB::table('nhl_pregame_workstream_tasks')->where('run_id', $run->id)->orderBy('id')->get()->toJson();
+    Bus::fake();
+    $this->actingAs($this->admin)->getJson('/admin/nhl-sat-models/pregame/activity')->assertOk();
+    expect(DB::table('nhl_pregame_workstream_tasks')->where('run_id', $run->id)->orderBy('id')->get()->toJson())->toBe($before);
+    Bus::assertNothingDispatched();
+});
+
 it('preserves other games task checkpoints when readmitting one repaired source game', function (): void {
     $run = ($this->recovery)();
     ($this->game)(2022020002, '2022-10-11');

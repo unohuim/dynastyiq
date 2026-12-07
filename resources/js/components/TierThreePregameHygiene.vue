@@ -5,12 +5,14 @@ import { blockerFindings, errorFindings, findingTargets } from '../admin/pregame
 
 const props = defineProps({ health: { type: Object, default: () => ({}) }, goals: { type: Object, default: () => ({}) },
     busy: { type: Boolean, default: false }, checkedAt: { type: String, default: null }, pilotId: { type: Number, default: null },
-    confirmation: { type: Number, default: null }, activityAvailable: { type: Boolean, default: true } });
+    confirmation: { type: Number, default: null }, activityAvailable: { type: Boolean, default: true },
+    sourceActivity: { type: Object, default: () => ({ available: true, workers: [] }) } });
 const emit = defineEmits(['allocate', 'play', 'pause', 'refresh', 'repair', 'inspect', 'facts', 'navigate']);
 const familiesOpen = reactive({});
 const familiesVisited = reactive({});
 const filters = reactive({});
 const findingsOpen = reactive({});
+const repairScopes = reactive({});
 const areaCards = new Map();
 const showOnlyIssues = ref(false);
 const names = { players: 'Skaters', teams: 'Teams', goalies: 'Goalies', league: 'League averages', rankings: 'Rankings & comparisons', travel: 'Travel & rest' };
@@ -53,7 +55,55 @@ function inspectAreaIssues(area, kind = 'errors') {
     findingsOpen[area.key] = kind;
     showOnlyIssues.value = true;
     filters[area.key] = { window: '*', strength: '*' };
+    if (kind === 'blockers') {
+        const findings = blockerFindings(area);
+        repairScopes[area.key] = { run_id: props.goals.repair_activity?.run_id ?? null,
+            games: [...new Set(findings.map(finding => Number(finding.game_id)).filter(id => id > 0))],
+            sourceGames: [...new Set(findings.flatMap(finding => findingTargets(finding).map(target => Number(target.game_id))))],
+            dates: [...new Set(findings.map(finding => finding.date).filter(Boolean))] };
+    }
 }
+const repairStates = { running: 'Working', queued: 'Queued', blocked: 'Blocked', paused: 'Paused', pausing: 'Pausing',
+    stopped: 'Stopped', finished: 'Finished', waiting: 'Waiting', unavailable: 'Unavailable' };
+const repairPanels = computed(() => Object.fromEntries(areas.value.map(area => {
+    const scope = repairScopes[area.key];
+    const activity = props.goals.repair_activity;
+    const base = { run_id: scope?.run_id ?? activity?.run_id, workers: [], executing: null, updated: 0,
+        total: scope?.games.length ?? 0, queued: 0, blocked: 0, truncated: Boolean(activity?.truncated) };
+    const unavailable = reason => [area.key, { ...base, state: 'unavailable', reason }];
+    if (!scope || activity?.available !== true) return unavailable('Repair task activity is unavailable.');
+    if (scope.run_id != null && Number(scope.run_id) !== Number(activity.run_id)) return unavailable('The maintenance run changed. Reopen blockers to inspect its repairs.');
+    const gameIds = scope.games.length ? scope.games : (activity.games ?? []).filter(game => scope.dates.includes(game.game_date)).map(game => Number(game.game_id));
+    base.total = gameIds.length;
+    const matches = row => row.game_id != null ? gameIds.includes(Number(row.game_id)) : scope.dates.includes(row.game_date);
+    const tasks = (activity.tasks ?? []).filter(matches);
+    const games = (activity.games ?? []).filter(game => gameIds.includes(Number(game.game_id)));
+    const queued = tasks.filter(task => ['pending', 'claimed'].includes(task.state));
+    const blocked = tasks.filter(task => ['blocked', 'failed'].includes(task.state));
+    const sourceKnown = props.sourceActivity.available !== false;
+    const known = props.activityAvailable && sourceKnown;
+    const workers = [...(props.activityAvailable ? (props.goals.areas ?? []).flatMap(goal => (goal.workers ?? []).filter(worker =>
+        Number(worker.run_id) === Number(activity.run_id) && matches(worker))) : []),
+        ...(sourceKnown ? props.sourceActivity.workers ?? [] : []).filter(worker => [...gameIds, ...scope.sourceGames].includes(Number(worker.game_id)))]
+        .filter(worker => worker.state === 'running');
+    const uniqueWorkers = [...new Map(workers.map(worker => [`${worker.server}:${worker.pid}`, worker])).values()];
+    const updated = games.filter(game => game.state === 'complete' && game.context_saved).length;
+    const missing = gameIds.length === 0 || games.length < gameIds.length;
+    let state = 'waiting';
+    let reason = 'No executing worker is recorded for this repair.';
+    if (updated === gameIds.length && !missing) { state = 'finished'; reason = 'Pregame context and comparisons are saved.'; }
+    else if (['paused', 'pausing', 'stopped'].includes(activity.run_status)) {
+        state = activity.run_status; reason = state === 'pausing' ? 'Finishing claimed pages before pausing.' : 'This maintenance run is ' + state + '.';
+    } else if (uniqueWorkers.length) { state = 'running'; reason = null; }
+    else if (!known) { state = 'unavailable'; reason = 'Worker activity is unavailable; saved task details are retained.'; }
+    else if (activity.run_status === 'failed') { state = 'blocked'; reason = activity.run_reason || 'This maintenance run failed.'; }
+    else if (queued.length && queued.every(task => task.worker_limit === 0)) { state = 'paused'; reason = 'Worker allocation is 0 for the queued repair tasks.'; }
+    else if (queued.length) { state = 'queued'; reason = 'Waiting for an assigned worker or prerequisite.'; }
+    else if (blocked.length) { state = 'blocked'; reason = blocked.find(task => task.reason)?.reason || 'Repair prerequisites need attention.'; }
+    else if (missing) { state = 'unavailable'; reason = 'Matching repair task details are not available for every listed game.'; }
+    return [area.key, { ...base, run_id: activity.run_id, state, reason, workers: uniqueWorkers,
+        executing: known ? uniqueWorkers.length : null, updated, queued: queued.length, blocked: blocked.length, truncated: base.truncated || missing }];
+})));
 const findingsFor = area => findingsOpen[area.key] === 'blockers' ? blockerFindings(area) : errorFindings(area);
 const blockerCount = area => Math.max(Number(area.goal.counts?.blocked ?? 0) + Number(area.goal.counts?.failed ?? 0), blockerFindings(area).length);
 function followFinding(finding, target = null, area = null) {
@@ -111,15 +161,28 @@ const repairAllowed = sample => props.pilotId === sample.source_model_id && !sam
                         <p class="text-[8px] text-slate-500">Saved examples; repeated value checks can share one cause.<span v-if="area.goal.blockers_truncated"> First 50 task blockers shown.</span></p>
                         <p v-if="!findingsFor(area).length" class="text-slate-400">No matching individual findings are saved in this assessment yet.</p>
                     </section>
+                    <section v-if="findingsOpen[area.key] === 'blockers'" data-hygiene-repair-workers :aria-label="`${area.name} repair workers`" class="border-y border-cyan-300/20 bg-[#101d29] px-1.5 py-1.5 sm:px-2">
+                        <div class="flex items-center gap-2"><h4 class="min-w-0 flex-1 font-semibold text-slate-100">Repair workers<span v-if="repairPanels[area.key].run_id"> · Run #{{ repairPanels[area.key].run_id }}</span></h4><span data-repair-status class="text-cyan-200">{{ repairStates[repairPanels[area.key].state] }}</span></div>
+                        <p class="mt-1 grid grid-cols-2 gap-x-3 gap-y-0.5 text-[8px] text-slate-400 sm:grid-cols-4"><span data-repair-executing>{{ number(repairPanels[area.key].executing) }} executing</span><span>{{ repairPanels[area.key].queued }} queued tasks</span><span>{{ repairPanels[area.key].blocked }} blocked tasks</span><span data-repair-updated>{{ repairPanels[area.key].updated }} / {{ repairPanels[area.key].total }} games updated</span></p>
+                        <div class="mt-1 h-20 overflow-y-auto">
+                            <p v-if="repairPanels[area.key].reason" data-repair-reason class="text-slate-300">{{ repairPanels[area.key].reason }}</p>
+                            <article v-for="worker in repairPanels[area.key].workers" :key="`${worker.server}:${worker.pid}`" data-repair-worker class="border-b border-slate-700/60 py-1">
+                                <p class="font-semibold text-cyan-100">{{ worker.task }}</p><p class="text-[8px] text-slate-400">{{ worker.game_date }}<span v-if="worker.game_id"> · {{ worker.game_id }}</span> · {{ worker.server }} / {{ worker.pid }}</p>
+                                <p v-if="worker.work_progress" class="text-[8px] text-slate-300">{{ worker.work_progress.label }}</p>
+                                <div v-if="worker.work_progress?.percent != null" role="progressbar" :aria-label="`${worker.task} progress`" :aria-valuenow="worker.work_progress.percent" aria-valuemin="0" aria-valuemax="100" class="mt-1 h-1 overflow-hidden rounded bg-slate-700"><div class="h-full bg-cyan-300 transition-[width] duration-300 ease-out motion-reduce:transition-none" :style="{ width: `${Math.max(0, Math.min(100, worker.work_progress.percent))}%` }" /></div>
+                            </article>
+                            <p v-if="repairPanels[area.key].truncated" class="mt-1 text-[8px] text-amber-200">Activity details are bounded; unavailable games remain unverified.</p>
+                        </div>
+                    </section>
                     <label class="flex items-center gap-2 px-1.5 text-slate-300 sm:px-0">Worker allocation<input type="number" min="0" max="25" :aria-label="`${area.name} hygiene workers`" :value="area.goal.worker_limit" :disabled="busy || goals.available === false"
                         class="w-12 rounded border-slate-600 bg-[#101d29] px-1 py-0.5 text-[10px] text-white" @change="emit('allocate', { area: area.key, limit: Number($event.target.value) })" /></label>
                     <button type="button" class="px-1.5 text-sky-300 sm:px-0" @click="emit('inspect', area.key)">Inspect worker tasks</button>
-                    <div class="h-16 overflow-y-auto">
+                    <div v-if="findingsOpen[area.key] !== 'blockers'" class="h-16 overflow-y-auto">
                         <p class="px-1.5 text-slate-400 sm:px-0">{{ activityAvailable ? area.goal.workers?.length ?? 0 : '—' }} workers executing · {{ number(area.goal.remaining) }} tasks remaining · {{ area.goal.state }}</p>
                         <p v-for="worker in activityAvailable ? area.goal.workers ?? [] : []" :key="worker.task_id ?? worker.job_id" class="px-1.5 text-cyan-200 sm:px-0">{{ worker.game_date }} · {{ worker.game_id ?? 'League references' }} · {{ worker.server }} / {{ worker.pid }}<span v-if="worker.work_progress"> · {{ worker.work_progress.label }}</span></p>
                     </div>
                     <p v-if="area.not_captured?.length" class="px-1.5 text-amber-200 sm:px-0">Not captured: {{ area.not_captured.join('; ') }}. These require builder support; a repair cannot create them yet.</p>
-                    <div class="h-8 overflow-y-auto"><p v-if="area.goal.last_error" class="px-1.5 text-red-300 sm:px-0">{{ area.goal.last_error }}</p><p v-else-if="area.goal.state === 'waiting'" class="px-1.5 text-amber-200 sm:px-0">{{ area.key === 'rankings' ? 'Requires the game’s entity metrics and matching league references. Check those allocations.' : 'Requires same-game team context. Check the Teams allocation.' }}</p></div>
+                    <div v-if="findingsOpen[area.key] !== 'blockers'" class="h-8 overflow-y-auto"><p v-if="area.goal.last_error" class="px-1.5 text-red-300 sm:px-0">{{ area.goal.last_error }}</p><p v-else-if="area.goal.state === 'waiting'" class="px-1.5 text-amber-200 sm:px-0">{{ area.key === 'rankings' ? 'Requires the game’s entity metrics and matching league references. Check those allocations.' : 'Requires same-game team context. Check the Teams allocation.' }}</p></div>
                     <div class="flex gap-1 px-1.5 sm:px-0">
                         <select :aria-label="`${area.name} time window`" :value="selection(area.key).window" class="min-w-0 flex-1 rounded border-slate-700 bg-[#101d29] py-1 text-[9px]" @change="filter(area.key, 'window', $event.target.value)"><option value="*">All windows</option><option v-for="window in optionsFor(area, 'window')" :key="window" :value="window">{{ window }}</option></select>
                         <select :aria-label="`${area.name} strength`" :value="selection(area.key).strength" class="rounded border-slate-700 bg-[#101d29] py-1 text-[9px]" @change="filter(area.key, 'strength', $event.target.value)"><option value="*">All strengths</option><option v-for="strength in optionsFor(area, 'strength')" :key="strength" :value="strength">{{ strength }}</option></select>

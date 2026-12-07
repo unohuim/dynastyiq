@@ -1069,7 +1069,45 @@ class NhlPregameWorkstreams
                 'workers' => $workers->all(), 'checked_at' => $goal?->checked_at,
                 'blockers' => $blockers->take(50)->all(), 'blockers_truncated' => $blockers->count() > 50];
         }
-        return ['available' => true, 'areas' => $areas, 'hygiene_enabled' => (bool) data_get($model->run_config, 'pregame_hygiene.enabled'), 'legacy_active' => $latest !== null
+        return ['available' => true, 'areas' => $areas, 'repair_activity' => $this->repairActivity($latest),
+            'hygiene_enabled' => (bool) data_get($model->run_config, 'pregame_hygiene.enabled'), 'legacy_active' => $latest !== null
             && ! data_get($latest->options, 'workstream_pipeline') && in_array($latest->status, ['queued', 'running', 'pausing', 'paused'], true)];
+    }
+
+    /** Read bounded repair task evidence for the existing live activity payload, without admitting work. */
+    private function repairActivity(?NhlPregameContextRun $run): array
+    {
+        if ($run === null || ! data_get($run->options, 'workstream_pipeline')) {
+            return ['available' => false, 'run_id' => $run?->id, 'run_status' => $run?->status, 'run_reason' => $run?->last_error,
+                'games' => [], 'tasks' => [], 'truncated' => false];
+        }
+        $games = DB::table('nhl_pregame_context_run_games as game')->where('game.run_id', $run->id)
+            ->where(fn ($scope) => $scope->whereIn('game.state', ['blocked', 'failed'])
+                ->orWhereNotNull('game.readiness->source_recovery->token')
+                ->orWhereExists(fn ($tasks) => $tasks->selectRaw('1')->from(self::TASKS.' as task')
+                    ->whereColumn('task.run_id', 'game.run_id')->whereColumn('task.nhl_game_id', 'game.nhl_game_id')
+                    ->whereIn('task.state', ['blocked', 'failed'])))
+            ->orderByRaw("CASE WHEN game.state IN ('blocked', 'failed') THEN 0 ELSE 1 END")
+            ->orderBy('game.id')->limit(101)->get(['game.nhl_game_id', 'game.game_date', 'game.state', 'game.last_error',
+                'game.snapshot_completed_at', 'game.comparisons_completed_at']);
+        $selected = $games->take(100);
+        $tasks = DB::table(self::TASKS.' as task')->join(self::GOALS.' as goal', 'goal.id', '=', 'task.goal_id')
+            ->join('nhl_pregame_context_run_days as day', 'day.id', '=', 'task.run_day_id')->where('task.run_id', $run->id)
+            ->where(fn ($scope) => $scope->whereIn('task.nhl_game_id', $selected->pluck('nhl_game_id'))
+                ->orWhere(fn ($date) => $date->whereNull('task.nhl_game_id')->whereIn('day.game_date', $selected->pluck('game_date')->unique())))
+            ->orderBy('task.id')->limit(1001)->get(['task.id', 'task.nhl_game_id', 'task.kind', 'task.state', 'task.last_error',
+                'task.completed_units', 'task.total_units', 'goal.area', 'goal.worker_limit', 'day.game_date']);
+
+        return ['available' => true, 'run_id' => (int) $run->id, 'run_status' => $run->status, 'run_reason' => $run->last_error,
+            'games' => $selected->map(fn ($game): array => ['game_id' => (int) $game->nhl_game_id, 'game_date' => $game->game_date,
+                'state' => $game->state, 'reason' => $game->last_error,
+                'context_saved' => $game->snapshot_completed_at !== null && $game->comparisons_completed_at !== null,
+            ])->values()->all(),
+            'tasks' => $tasks->take(1000)->map(fn ($task): array => ['task_id' => (int) $task->id, 'area' => $task->area,
+                'kind' => $task->kind, 'game_id' => $task->nhl_game_id === null ? null : (int) $task->nhl_game_id,
+                'game_date' => $task->game_date, 'state' => $task->state, 'reason' => $task->last_error,
+                'worker_limit' => (int) $task->worker_limit, 'completed' => (int) $task->completed_units,
+                'total' => $task->total_units === null ? null : (int) $task->total_units,
+            ])->all(), 'truncated' => $games->count() > 100 || $tasks->count() > 1000];
     }
 }
