@@ -1,7 +1,7 @@
 <script setup>
 import { computed, reactive, ref } from 'vue';
 import TierOneSourceAccordion from './TierOneSourceAccordion.vue';
-import { blockerFindings, errorFindings, findingTargets } from '../admin/pregame-findings';
+import { blockerFindings, errorFindings, findingTargets, recoveryProgress } from '../admin/pregame-findings';
 
 const props = defineProps({ health: { type: Object, default: () => ({}) }, goals: { type: Object, default: () => ({}) },
     busy: { type: Boolean, default: false }, checkedAt: { type: String, default: null }, pilotId: { type: Number, default: null },
@@ -63,13 +63,13 @@ function inspectAreaIssues(area, kind = 'errors') {
             dates: [...new Set(findings.map(finding => finding.date).filter(Boolean))] };
     }
 }
-const repairStates = { running: 'Working', queued: 'Queued', blocked: 'Blocked', paused: 'Paused', pausing: 'Pausing',
+const repairStates = { running: 'Working', updating: 'Updating pregame', queued: 'Queued', blocked: 'Blocked', paused: 'Paused', pausing: 'Pausing',
     stopped: 'Stopped', finished: 'Finished', waiting: 'Waiting', unavailable: 'Unavailable' };
 const repairPanels = computed(() => Object.fromEntries(areas.value.map(area => {
     const scope = repairScopes[area.key];
     const activity = props.goals.repair_activity;
     const base = { run_id: scope?.run_id ?? activity?.run_id, workers: [], executing: null, updated: 0,
-        total: scope?.games.length ?? 0, queued: 0, blocked: 0, truncated: Boolean(activity?.truncated) };
+        total: scope?.games.length ?? 0, queued: 0, blocked: 0, savedProgress: [], truncated: Boolean(activity?.truncated) };
     const unavailable = reason => [area.key, { ...base, state: 'unavailable', reason }];
     if (!scope || activity?.available !== true) return unavailable('Repair task activity is unavailable.');
     if (scope.run_id != null && Number(scope.run_id) !== Number(activity.run_id)) return unavailable('The maintenance run changed. Reopen blockers to inspect its repairs.');
@@ -80,6 +80,8 @@ const repairPanels = computed(() => Object.fromEntries(areas.value.map(area => {
     const games = (activity.games ?? []).filter(game => gameIds.includes(Number(game.game_id)));
     const queued = tasks.filter(task => ['pending', 'claimed'].includes(task.state));
     const blocked = tasks.filter(task => ['blocked', 'failed'].includes(task.state));
+    const savedProgress = games.filter(game => game.state !== 'complete' && !game.references_ready && game.progress)
+        .map(game => ({ game_id: game.game_id, text: recoveryProgress(game.progress), updated_at: game.progress.updated_at }));
     const sourceKnown = props.sourceActivity.available !== false;
     const known = props.activityAvailable && sourceKnown;
     const workers = [...(props.activityAvailable ? (props.goals.areas ?? []).flatMap(goal => (goal.workers ?? []).filter(worker =>
@@ -98,11 +100,15 @@ const repairPanels = computed(() => Object.fromEntries(areas.value.map(area => {
     else if (!known) { state = 'unavailable'; reason = 'Worker activity is unavailable; saved task details are retained.'; }
     else if (activity.run_status === 'failed') { state = 'blocked'; reason = activity.run_reason || 'This maintenance run failed.'; }
     else if (queued.length && queued.every(task => task.worker_limit === 0)) { state = 'paused'; reason = 'Worker allocation is 0 for the queued repair tasks.'; }
-    else if (queued.length) { state = 'queued'; reason = 'Waiting for an assigned worker or prerequisite.'; }
+    else if (queued.length) {
+        const waiting = queued.find(task => task.reason)?.reason;
+        state = savedProgress.length && !waiting ? 'updating' : 'queued';
+        reason = waiting || (savedProgress.length ? 'Continuing from the saved checkpoint between worker pages.' : 'Queued for the assigned worker.');
+    }
     else if (blocked.length) { state = 'blocked'; reason = blocked.find(task => task.reason)?.reason || 'Repair prerequisites need attention.'; }
     else if (missing) { state = 'unavailable'; reason = 'Matching repair task details are not available for every listed game.'; }
     return [area.key, { ...base, run_id: activity.run_id, state, reason, workers: uniqueWorkers,
-        executing: known ? uniqueWorkers.length : null, updated, queued: queued.length, blocked: blocked.length, truncated: base.truncated || missing }];
+        executing: known ? uniqueWorkers.length : null, updated, queued: queued.length, blocked: blocked.length, savedProgress, truncated: base.truncated || missing }];
 })));
 const findingsFor = area => findingsOpen[area.key] === 'blockers' ? blockerFindings(area) : errorFindings(area);
 const blockerCount = area => Math.max(Number(area.goal.counts?.blocked ?? 0) + Number(area.goal.counts?.failed ?? 0), blockerFindings(area).length);
@@ -166,6 +172,7 @@ const repairAllowed = sample => props.pilotId === sample.source_model_id && !sam
                         <p class="mt-1 grid grid-cols-2 gap-x-3 gap-y-0.5 text-[8px] text-slate-400 sm:grid-cols-4"><span data-repair-executing>{{ number(repairPanels[area.key].executing) }} executing</span><span>{{ repairPanels[area.key].queued }} queued tasks</span><span>{{ repairPanels[area.key].blocked }} blocked tasks</span><span data-repair-updated>{{ repairPanels[area.key].updated }} / {{ repairPanels[area.key].total }} games updated</span></p>
                         <div class="mt-1 h-20 overflow-y-auto">
                             <p v-if="repairPanels[area.key].reason" data-repair-reason class="text-slate-300">{{ repairPanels[area.key].reason }}</p>
+                            <p v-for="progress in repairPanels[area.key].savedProgress" :key="progress.game_id" data-repair-saved-progress class="py-1 text-cyan-200">{{ progress.game_id }} · {{ progress.text }}<span v-if="progress.updated_at" class="block text-[8px] text-slate-400">Last progress {{ new Date(progress.updated_at).toLocaleString('en-CA', { month: 'short', day: 'numeric', hour: 'numeric', minute: '2-digit' }) }}</span></p>
                             <article v-for="worker in repairPanels[area.key].workers" :key="`${worker.server}:${worker.pid}`" data-repair-worker class="border-b border-slate-700/60 py-1">
                                 <p class="font-semibold text-cyan-100">{{ worker.task }}</p><p class="text-[8px] text-slate-400">{{ worker.game_date }}<span v-if="worker.game_id"> · {{ worker.game_id }}</span> · {{ worker.server }} / {{ worker.pid }}</p>
                                 <p v-if="worker.work_progress" class="text-[8px] text-slate-300">{{ worker.work_progress.label }}</p>

@@ -577,3 +577,49 @@ it('reports a native worker that stopped reporting beyond its execution window',
     ($this->read)()->assertJsonPath('games.0.status', 'attention');
     expect($this->sourceRequests)->toBe(['pbp']);
 });
+
+
+it('returns source verification and pregame completion as independent repair states', function (): void {
+    $repair = ($this->automatic)();
+    ($this->checkAutomatic)($repair->id);
+    app(NhlPregameSourceRepairs::class)->advanceAutomaticRepair($repair->id, 'initial');
+    $model = NhlModelRun::forceCreate(['id' => 777, 'run_key' => 'repair-context-pilot', 'name' => 'Sep2026',
+        'model_family' => 'sat', 'workflow_stage' => 'training', 'model_version' => 'sat_v1', 'status' => 'complete']);
+    $context = \App\Models\NhlPregameContextRun::create(['model_run_id' => $model->id, 'action' => 'backfill', 'status' => 'running']);
+    DB::table('nhl_pregame_context_run_games')->insert(['run_id' => $context->id, 'nhl_game_id' => 2026020001,
+        'game_date' => '2026-12-01', 'sequence' => 1, 'state' => 'blocked', 'readiness' => json_encode(['source_recovery' => [
+            'pending' => true, 'token' => 'private-token', 'league' => ['progress' => [
+                'stage' => 'finalizing', 'entity' => 'team', 'completed' => 96, 'total' => 214, 'updated_at' => now()->toIso8601String(),
+            ]],
+        ]])]);
+    ($this->read)()->assertOk()->assertJsonPath('games.0.status', 'passed')
+        ->assertJsonPath('games.0.pregame.run_id', $context->id)->assertJsonPath('games.0.pregame.state', 'blocked')->assertJsonPath('games.0.pregame.recovering', true)
+        ->assertJsonPath('games.0.pregame.progress.completed', 96)->assertJsonPath('games.0.pregame.progress.total', 214);
+    expect(json_encode(($this->read)()->json('games.0.pregame')))->not->toContain('private-token');
+    DB::table('nhl_pregame_context_run_games')->where('run_id', $context->id)->update([
+        'state' => 'complete', 'snapshot_completed_at' => now(), 'comparisons_completed_at' => now()]);
+    ($this->read)()->assertJsonPath('games.0.pregame.state', 'complete');
+});
+
+it('does not call old context complete after a newer source correction', function (): void {
+    $repair = ($this->automatic)();
+    ($this->checkAutomatic)($repair->id);
+    app(NhlPregameSourceRepairs::class)->advanceAutomaticRepair($repair->id, 'initial');
+    NhlModelRun::forceCreate(['id' => 777, 'run_key' => 'repair-context-old', 'name' => 'Sep2026',
+        'model_family' => 'sat', 'workflow_stage' => 'training', 'model_version' => 'sat_v1', 'status' => 'complete']);
+    $context = \App\Models\NhlPregameContextRun::create(['model_run_id' => 777, 'action' => 'backfill', 'status' => 'running']);
+    DB::table('nhl_pregame_context_run_games')->insert(['run_id' => $context->id, 'nhl_game_id' => 2026020001,
+        'game_date' => '2026-12-01', 'sequence' => 1, 'state' => 'complete', 'snapshot_completed_at' => now()->subMinute(),
+        'comparisons_completed_at' => now()->subMinute(), 'readiness' => '{}']);
+    Cache::store('array')->forever('pregame-dependency-change:2026020001', now()->toIso8601String());
+    ($this->read)()->assertJsonPath('games.0.status', 'passed')->assertJsonPath('games.0.pregame.state', 'awaiting_assessment');
+    DB::table('nhl_pregame_context_run_games')->where('run_id', $context->id)->update(['comparisons_completed_at' => now()->addSecond()]);
+    ($this->read)()->assertJsonPath('games.0.pregame.state', 'complete');
+});
+
+it('retains a source-only repair with no associated context as explicitly absent pregame metadata', function (): void {
+    $repair = ($this->automatic)();
+    ($this->checkAutomatic)($repair->id);
+    app(NhlPregameSourceRepairs::class)->advanceAutomaticRepair($repair->id, 'initial');
+    ($this->read)()->assertJsonPath('games.0.status', 'passed')->assertJsonPath('games.0.pregame', null);
+});

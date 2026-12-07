@@ -1177,3 +1177,22 @@ in a compact accessible disclosure with the standard caret, calm transition and
 reduced-motion support. Unassessed coverage stays unavailable. Explain legitimate
 empty history and zero exposure without treating them as missing games. Preserve
 rendered values, filter selection and disclosure state through quiet refresh.
+
+
+### Pregame repair completion and between-page progress
+
+Game Repairs keeps source-passed games visible as **Updating pregame** while their
+context or comparisons are unfinished. Fully completed repairs move into
+**Completed repairs · N**, collapsed by default; preserve that disclosure during
+quiet refreshes. A source-only repair without associated pregame work can enter
+that history when its source checks pass. Keep the count of open repairs separate.
+
+Inside the existing Tier 3 blocker repair-worker region, retain the last saved
+reference phase, team/player group counts and timestamp between worker pages.
+Show the exact date/task prerequisite when waiting. **Updating pregame** may have
+**0 executing**: saved checkpoints describe progress; server/PID observations
+describe execution. Do not invent overall repair percentages from phase groups.
+When references finish, describe saving context and comparisons instead of
+continuing to display reference finalization as the current step. Reuse the
+existing compact, fixed-height scrolling activity region and reduced-motion
+support; do not add status banners or shift the page during polling.

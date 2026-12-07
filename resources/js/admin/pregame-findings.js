@@ -11,6 +11,15 @@ const legacyOwners = [
 ];
 const datasets = { 1: ['schedule', 'pbp', 'boxscore', 'shifts', 'players', 'arenas'], 2: ['shot_facts', 'game_summaries', 'on_ice', 'units'] };
 
+export function recoveryProgress(progress) {
+    if (!progress) return null;
+    const entity = progress.entity === 'team' ? 'team' : 'player';
+    if (progress.stage === 'finalizing') return progress.total > 0
+        ? `Finalizing ${entity} references · ${progress.completed} / ${progress.total} groups`
+        : `${entity === 'team' ? 'Team' : 'Player'} references checked · no eligible groups`;
+    return `Reading ${entity} histories`;
+}
+
 export function findingTargets(finding) {
     const gameId = Number(finding.game_id ?? finding.nhl_game_id);
     const explicit = finding.dependency?.sources ?? finding.prerequisites ?? [];

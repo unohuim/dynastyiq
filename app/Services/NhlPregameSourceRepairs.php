@@ -342,13 +342,28 @@ class NhlPregameSourceRepairs
                 MIN(CASE WHEN status = 'running' THEN import_type ELSE NULL END) AS stage")->get()->keyBy('run_id');
         $games = DB::table('nhl_games')->whereIn('nhl_game_id', $runs->map(fn ($run) => data_get($run->payload, 'pregame_repair_game_id')))
             ->get()->keyBy('nhl_game_id');
+        $pilot = app(NhlSatPregameWorkspace::class)->pilot();
+        $contextRun = $pilot === null ? null : NhlPregameContextRun::latestForModel((int) $pilot->id);
+        $contexts = $contextRun === null ? collect() : DB::table('nhl_pregame_context_run_games')->where('run_id', $contextRun->id)
+            ->whereIn('nhl_game_id', $games->keys())->get(['nhl_game_id', 'state', 'readiness', 'comparisons_completed_at', 'snapshot_completed_at'])->keyBy('nhl_game_id');
+        $failedContextGames = $contextRun === null || ! data_get($contextRun->options, 'workstream_pipeline') ? collect()
+            : DB::table('nhl_pregame_workstream_tasks')->where('run_id', $contextRun->id)->whereIn('nhl_game_id', $games->keys())
+                ->where(fn ($task) => $task->where('state', 'failed')->orWhere(fn ($reference) => $reference->where('kind', 'reference')->where('state', 'blocked')))
+                ->distinct()->pluck('nhl_game_id')->flip();
+        $changes = app(NhlTierOneHealth::class)->cache()->many($games->keys()->map(fn ($id): string => 'pregame-dependency-change:'.$id)->all());
 
-        return $runs->map(function ($run) use ($progress, $games): array {
+        return $runs->map(function ($run) use ($progress, $games, $contexts, $contextRun, $changes, $failedContextGames): array {
             $id = (int) data_get($run->payload, 'pregame_repair_game_id');
             $repair = $run->payload['game_repair'];
             $game = $games->get($id);
             $imported = $run->status === 'completed' && data_get($run->payload, 'post_process_enrichment_completed_at') !== null;
             $automatic = (bool) ($repair['automatic'] ?? false);
+            $context = $contexts->get($id);
+            $readiness = json_decode($context?->readiness ?? '{}', true);
+            $contextComplete = $context?->state === 'complete' && $context->snapshot_completed_at !== null && $context->comparisons_completed_at !== null;
+            $changed = $changes['pregame-dependency-change:'.$id] ?? null;
+            $contextComplete = $contextComplete && ($changed === null
+                || \Carbon\CarbonImmutable::parse($context->comparisons_completed_at)->gt(\Carbon\CarbonImmutable::parse($changed)));
             $state = $automatic || $imported ? $repair['status'] : $run->status;
             if (! $automatic && ! $imported && $run->status === 'completed') {
                 $state = ! data_get($run->payload, 'processing_started_at') && (int) ($progress->get($run->id)?->total ?? 0) > 0
@@ -358,6 +373,12 @@ class NhlPregameSourceRepairs
                 'matchup' => ($game?->away_team_abbrev ?? '?').' @ '.($game?->home_team_abbrev ?? '?'),
                 'import_run_id' => (int) $run->id, 'status' => $state, 'imported' => $imported,
                 'automatic' => $automatic, 'phase' => $repair['phase'] ?? null, 'actions' => $repair['actions'] ?? [],
+                'pregame' => $context === null ? null : ['run_id' => (int) $contextRun->id,
+                    'state' => $failedContextGames->has($id) ? 'failed' : ($contextComplete ? 'complete' : ($context->state === 'complete' ? 'awaiting_assessment' : $context->state)),
+                    'run_status' => $contextRun->status,
+                    'recovering' => (bool) data_get($readiness, 'source_recovery.pending', false),
+                    'references_ready' => (bool) data_get($readiness, 'source_recovery.references_ready', false),
+                    'progress' => data_get($readiness, 'source_recovery.league.progress')],
                 'completed_stages' => (int) ($progress->get($run->id)?->completed ?? 0),
                 'total_stages' => (int) ($progress->get($run->id)?->total ?? 0),
                 'current_stage' => $automatic || $imported ? ($repair['current_dataset'] ?? null) : ($progress->get($run->id)?->stage),

@@ -455,6 +455,31 @@ class NhlPregameDependencies
             DB::table(self::TABLE)->where('is_stale', false)->whereJsonContains('source_game_ids', $gameId)
                 ->update(['is_stale' => true, 'updated_at' => now()]);
         }
+        $this->invalidateHealthConsumers($gameId);
+    }
+
+    /** Dirty exact observed consumers without discarding unrelated completed health observations. */
+    private function invalidateHealthConsumers(int $gameId): void
+    {
+        try {
+            $workspace = app(NhlSatPregameWorkspace::class);
+            $modelIds = $workspace->observedModelIds();
+            $ids = [$gameId];
+            if ($this->available()) {
+                $consumers = DB::table(self::TABLE)->whereIn('model_run_id', $modelIds)->whereJsonContains('source_game_ids', $gameId)
+                    ->get(['nhl_game_id', 'source_cutoff_at', 'entity_type']);
+                $ids = [...$ids, ...$consumers->pluck('nhl_game_id')->filter()->all()];
+                $cutoffs = $consumers->filter(fn ($row): bool => str_starts_with($row->entity_type, 'league_'))->pluck('source_cutoff_at')->filter()->unique();
+                if ($cutoffs->isNotEmpty()) {
+                    $ids = [...$ids, ...DB::table('nhl_team_game_pregame_contexts')->whereIn('model_run_id', $modelIds)
+                        ->whereIn('source_cutoff_at', $cutoffs)->distinct()->pluck('nhl_game_id')->all()];
+                }
+            }
+            $workspace->invalidateHealthGames($ids);
+        } catch (\Throwable $error) {
+            // Observability failure cannot turn a committed import into a failed business job.
+            report($error);
+        }
     }
 
     /** Fence bounded audits against a committed source correction during the page. */
@@ -481,6 +506,23 @@ class NhlPregameDependencies
         DB::afterCommit(function () use ($gameId, $consumers): void {
             try {
                 $workspace = app(NhlSatPregameWorkspace::class);
+                $season = DB::table('nhl_games')->where('nhl_game_id', $gameId)->value('season_id');
+                if ($season !== null) {
+                    $one = app(NhlTierOneHealth::class);
+                    $two = app(NhlTierTwoFactHealth::class);
+                    $sources = $one->cache()->get($one->key((string) $season, 2), [])['rows'][$gameId]['sources'] ?? [];
+                    $facts = $two->cache()->get($two->key((string) $season, 2), [])['rows'][$gameId] ?? [];
+                    ksort($sources);
+                    ksort($facts);
+                    $changed = $one->cache()->get('pregame-dependency-change:'.$gameId);
+                    $proof = fn ($row): array => [$row['coverage'] ?? null, $row['quality'] ?? null, $this->verified($row, $changed)];
+                    $signature = hash('sha256', serialize([array_map($proof, $sources), array_map($proof, $facts)]));
+                    $key = 'pregame-health-proof:'.$gameId;
+                    if ($one->cache()->get($key) !== $signature) {
+                        $one->cache()->put($key, $signature, now()->addDays(14));
+                        $this->invalidateHealthConsumers($gameId);
+                    }
+                }
                 $pilot = $workspace->pilot();
                 $run = $pilot === null ? null : \App\Models\NhlPregameContextRun::latestForModel((int) $pilot->id);
                 $blocked = $run?->status === 'running' && data_get($run->options, 'workstream_seeded')

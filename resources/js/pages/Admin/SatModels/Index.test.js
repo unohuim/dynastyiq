@@ -1622,10 +1622,11 @@ it('shows fresh verification results without a page reload', async () => {
     mocks.get.mockImplementation(async url => ({ data: url.endsWith('/game-repairs') ? { games: [row] } : {} }));
     mount(); await settle();
     row = gameRepair({ imported: true, status: 'passed', completed_stages: 9,
+        pregame: { state: 'pending', run_status: 'running', references_ready: false },
         checks: [...Array.from({ length: 6 }, (_, index) => ({ tier: 1, dataset: `source-${index}`, passed: true, issues: [] })),
             ...Array.from({ length: 4 }, (_, index) => ({ tier: 2, dataset: `fact-${index}`, passed: true, issues: [] }))] });
     await click('Refresh repairs');
-    expect(host.querySelector('[data-game-repair]').textContent).toContain('Checks passed');
+    expect(host.querySelector('[data-game-repair]').textContent).toContain('Updating pregame');
     expect(host.querySelector('[data-game-repair]').textContent).toContain('Tier 2 · 4/4 passed');
     expect(mocks.reload).not.toHaveBeenCalled();
 });
@@ -1673,4 +1674,52 @@ it('shows automatic source and fact repair choices without inventing Full import
     expect(row.textContent).toContain('Repair #40 · Refresh pbp → Rebuild on_ice');
     expect(row.textContent).not.toContain('Import #40');
     expect(row.querySelector('progress').getAttribute('aria-label')).toBe('Current verification progress');
+});
+
+
+it('moves completed source and pregame repairs into collapsed history', async () => {
+    window.history.replaceState({}, '', `${base}?tab=pregame`);
+    mocks.get.mockImplementation(async url => ({ data: url.endsWith('/game-repairs')
+        ? { games: [gameRepair({ status: 'passed', pregame: { state: 'complete', run_status: 'running' } })] } : {} }));
+    mount(); await settle();
+    expect(host.querySelector('[data-game-repair]')).toBeNull();
+    expect(host.querySelector('[aria-controls="completed-game-repairs"]').getAttribute('aria-expanded')).toBe('false');
+    expect(host.querySelector('[aria-label="Game Repairs"]').textContent).toContain('No open game repairs.');
+    await click('Completed repairs · 1');
+    expect(host.querySelector('[data-game-repair]').textContent).toContain('Completed');
+    expect(host.querySelector('[aria-controls="completed-game-repairs"]').getAttribute('aria-expanded')).toBe('true');
+});
+
+it('keeps source-passed repairs visible until context and comparisons finish', async () => {
+    window.history.replaceState({}, '', `${base}?tab=pregame`);
+    let row = gameRepair({ status: 'passed', pregame: { state: 'blocked', recovering: true, run_status: 'running',
+        progress: { stage: 'finalizing', entity: 'team', completed: 96, total: 214, updated_at: '2026-11-26T15:00:00Z' } } });
+    mocks.get.mockImplementation(async url => ({ data: url.endsWith('/game-repairs') ? { games: [row] } : {} }));
+    mount(); await settle();
+    expect(host.querySelector('[data-game-repair]').textContent).toContain('Updating pregame');
+    expect(host.querySelector('[data-game-pregame-progress]').textContent).toContain('Finalizing team references · 96 / 214 groups');
+    expect(host.querySelector('[data-game-pregame-progress]').textContent).toContain('Last progress');
+    expect(host.querySelector('[aria-label="Pregame reference progress"]').value).toBe(96);
+    row = { ...row, pregame: { ...row.pregame, state: 'complete' } };
+    await click('Refresh repairs');
+    expect(host.querySelector('[data-game-repair]')).toBeNull();
+    expect(host.querySelector('[aria-controls="completed-game-repairs"]').textContent).toContain('Completed repairs · 1');
+});
+
+it('retains completed-history disclosure during quiet repair refreshes', async () => {
+    window.history.replaceState({}, '', `${base}?tab=pregame`);
+    mocks.get.mockImplementation(async url => ({ data: url.endsWith('/game-repairs')
+        ? { games: [gameRepair({ status: 'passed', pregame: null })] } : {} }));
+    mount(); await settle(); await click('Completed repairs · 1'); await click('Refresh repairs');
+    expect(host.querySelector('[aria-controls="completed-game-repairs"]').getAttribute('aria-expanded')).toBe('true');
+    expect(host.querySelector('[data-game-repair]')).not.toBeNull();
+});
+
+it('does not hide context-blocked repairs merely because both source tiers pass', async () => {
+    window.history.replaceState({}, '', `${base}?tab=pregame`);
+    mocks.get.mockImplementation(async url => ({ data: url.endsWith('/game-repairs')
+        ? { games: [gameRepair({ status: 'passed', pregame: { state: 'blocked', run_status: 'running' } })] } : {} }));
+    mount(); await settle();
+    expect(host.querySelector('[data-game-repair]').textContent).toContain('Pregame needs attention');
+    expect(host.querySelector('[aria-controls="completed-game-repairs"]')).toBeNull();
 });

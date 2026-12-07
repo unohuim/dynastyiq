@@ -474,6 +474,12 @@ class NhlPregameLeagueResults
                 $this->cachePeerGroups($run, $game, $entityType, (clone $averages)->whereIn('id', $ids)->get());
             }
             $more = (clone $averages)->where('rank_population', 0)->exists();
+            if (isset($day->source_recovery_game_id)) {
+                $total = (clone $averages)->count();
+                $remaining = (clone $averages)->where('rank_population', 0)->count();
+                $day->source_recovery_progress = ['stage' => 'finalizing', 'entity' => $entityType,
+                    'completed' => $total - $remaining, 'total' => $total, 'updated_at' => now()->toIso8601String()];
+            }
             if (! $more) {
                 $this->cachePopulation($run, $day, $game, $entityType);
             }
@@ -884,9 +890,13 @@ class NhlPregameLeagueResults
             return 0;
         }
         $readiness['source_recovery']['league'] = [
+            ...$league,
             'cursor' => $values['league_cursor'] ?? $cursor,
             'entity_cursor' => $values['league_entity_cursor'] ?? $entityCursor,
             'seconds' => (float) ($league['seconds'] ?? 0) + $seconds,
+            'progress' => $day->source_recovery_progress ?? ['stage' => 'histories',
+                'entity' => $cursor % 2 === 0 ? 'team' : 'player', 'after_id' => $values['league_entity_cursor'] ?? $entityCursor,
+                'updated_at' => now()->toIso8601String()],
         ];
 
         return DB::table('nhl_pregame_context_run_games')->where('id', $work->id)

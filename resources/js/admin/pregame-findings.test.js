@@ -1,5 +1,5 @@
 import { expect, it } from 'vitest';
-import { blockerFindings, errorFindings, findingSeason, findingTargets, resolvePrerequisiteFinding } from './pregame-findings';
+import { blockerFindings, errorFindings, findingSeason, findingTargets, resolvePrerequisiteFinding, recoveryProgress } from './pregame-findings';
 
 it('preserves the exact historical source game from a dependency', () => {
     expect(findingTargets({ game_id: 2026020001, dependency: { sources: [{ tier: 2, dataset: 'on_ice', game_id: 2022020120 }] } })[0].game_id).toBe(2022020120);
@@ -188,4 +188,18 @@ it('rejects unknown dataset names rather than using them as navigation targets',
     const result = resolvePrerequisiteFinding(generic, { game_id: generic.game_id,
         checks: [savedCheck('unknown_table', { coverage: 'missing', verified: false })] });
     expect(result.targets).toEqual([]);
+});
+
+
+it('labels persisted reference group progress without claiming a running worker', () => {
+    expect(recoveryProgress({ stage: 'finalizing', entity: 'team', completed: 96, total: 214 })).toBe('Finalizing team references · 96 / 214 groups');
+});
+it('labels the player history phase separately from reference finalization', () => {
+    expect(recoveryProgress({ stage: 'histories', entity: 'player', after_id: 101 })).toBe('Reading player histories');
+});
+it('does not invent a reference percentage for absent progress', () => {
+    expect(recoveryProgress(null)).toBeNull();
+});
+it('describes a verified empty reference population without dividing by zero', () => {
+    expect(recoveryProgress({ stage: 'finalizing', entity: 'team', completed: 0, total: 0 })).toBe('Team references checked · no eligible groups');
 });

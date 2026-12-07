@@ -285,6 +285,13 @@ it('advances isolated recovery reference checkpoints without shifting the origin
     expect((int) $day->fresh()->league_cursor)->toBe(7)->and((int) $day->fresh()->league_entity_cursor)->toBe(91);
     expect(DB::table('nhl_pregame_context_league_averages')->where('run_id', $run->id)->where('rank_population', 1)->count())->toBe(2);
     expect((float) DB::table('nhl_pregame_context_league_averages')->where('run_id', $run->id)->value('league_average'))->toBe(2.5);
+    $readiness = json_decode(DB::table('nhl_pregame_context_run_games')->where('run_id', $run->id)->value('readiness'), true);
+    expect(data_get($readiness, 'source_recovery.league.progress'))->toMatchArray([
+        'stage' => 'finalizing', 'entity' => 'player', 'completed' => 1, 'total' => 1,
+    ]);
+    $this->actingAs($this->admin)->getJson('/admin/nhl-sat-models/pregame/activity')->assertOk()
+        ->assertJsonPath('workstream_goals.repair_activity.games.0.progress.total', 1)
+        ->assertJsonPath('workstream_goals.repair_activity.games.0.progress.completed', 1);
 });
 
 it('clears recovered blockers only after canonical area work and comparisons succeed', function (): void {
@@ -1690,4 +1697,32 @@ it('does not demand ordinary shift exposure for a penalty shot attempt', functio
     DB::table('nhl_shot_attempts_facts')->update(['strength' => 'PP', 'strength_bucket' => 'pp']);
     $run = ($this->start)();
     expect(app(\App\Services\NhlPregameSourceRepairs::class)->diagnoses($run))->toBe([]);
+});
+
+
+it('identifies an unfinished date prerequisite in repair activity without claiming an executing worker', function (): void {
+    $run = ($this->recovery)();
+    $this->service->recheckVerifiedSources($run);
+    $date = DB::table('nhl_pregame_workstream_tasks')->where('run_id', $run->id)->where('kind', 'date')->first();
+    DB::table('nhl_pregame_workstream_tasks')->where('id', $date->id)->update(['state' => 'pending']);
+    $response = $this->actingAs($this->admin)->getJson('/admin/nhl-sat-models/pregame/activity')->assertOk();
+    $reference = collect($response->json('workstream_goals.repair_activity.tasks'))->firstWhere('kind', 'reference');
+    expect($reference['reason'])->toBe('Waiting for 2022-10-10 league references (task #'.$date->id.').');
+    expect($response->json('workstream_goals.areas.3.workers'))->toBe([]);
+});
+
+it('prioritizes the pending date needed by repaired references over ordinary earlier dates', function (): void {
+    ($this->game)(2022020002, '2022-10-09');
+    $run = ($this->recovery)();
+    $this->service->recheckVerifiedSources($run);
+    $date = DB::table('nhl_pregame_context_run_days')->where('run_id', $run->id)->whereDate('game_date', '2022-10-10')->first();
+    DB::table('nhl_pregame_context_run_games')->where('run_id', $run->id)->where('nhl_game_id', 2022020002)
+        ->update(['state' => 'pending', 'readiness' => '{}', 'last_error' => null]);
+    DB::table('nhl_pregame_workstream_tasks')->where('run_id', $run->id)->where('kind', 'date')->update(['state' => 'pending']);
+    DB::table('nhl_pregame_context_run_days')->where('run_id', $run->id)->update(['league_state' => 'pending']);
+    $this->service->coordinate($this->model->id);
+    $this->assertDatabaseHas('nhl_pregame_workstream_tasks', ['run_id' => $run->id,
+        'kind' => 'date', 'run_day_id' => $date->id, 'state' => 'claimed']);
+    $this->assertDatabaseHas('nhl_pregame_workstream_tasks', ['run_id' => $run->id,
+        'kind' => 'reference', 'nhl_game_id' => 2022020001, 'state' => 'pending']);
 });

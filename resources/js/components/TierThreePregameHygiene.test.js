@@ -452,3 +452,32 @@ it('closes repair workers with its findings without changing metric filters or q
     expect(panel()).toBeNull();
     expect(root.querySelector('[aria-label="Skaters time window"]')).not.toBeNull();
 });
+
+
+it('retains persisted reference progress between executions without inventing an active worker', async () => {
+    const { props, panel } = await openRepair();
+    props.goals.repair_activity.games[0].progress = { stage: 'finalizing', entity: 'team', completed: 96, total: 214, updated_at: '2026-11-26T15:00:00Z' };
+    props.goals.repair_activity.tasks[0] = { ...props.goals.repair_activity.tasks[0], kind: 'reference', state: 'pending', reason: null };
+    await nextTick();
+    expect(panel().querySelector('[data-repair-status]').textContent).toBe('Updating pregame');
+    expect(panel().textContent).toContain('Finalizing team references · 96 / 214 groups');
+    expect(panel().textContent).toContain('0 executing');
+    expect(panel().textContent).toContain('Continuing from the saved checkpoint');
+});
+
+it('shows the exact date prerequisite when a reference task is waiting', async () => {
+    const { props, panel } = await openRepair();
+    props.goals.repair_activity.tasks[0] = { ...props.goals.repair_activity.tasks[0], kind: 'reference', state: 'pending', reason: 'Waiting for 2022-10-27 league references (task #9).' };
+    await nextTick();
+    expect(panel().querySelector('[data-repair-status]').textContent).toBe('Queued');
+    expect(panel().textContent).toContain('Waiting for 2022-10-27 league references (task #9).');
+});
+
+it('preserves the last reference checkpoint when repair worker telemetry becomes unavailable', async () => {
+    const { props, panel } = await openRepair();
+    props.goals.repair_activity.games[0].progress = { stage: 'histories', entity: 'player', updated_at: '2026-11-26T15:00:00Z' };
+    props.activityAvailable = false;
+    await nextTick();
+    expect(panel().textContent).toContain('Reading player histories');
+    expect(panel().querySelector('[data-repair-status]').textContent).toBe('Unavailable');
+});

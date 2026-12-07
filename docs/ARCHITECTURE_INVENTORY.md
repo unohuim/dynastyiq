@@ -4834,3 +4834,12 @@ source-game lineage, dependency-based confirmation and upstream priority feedbac
 Tier One/Two retain checking and repair ownership; pilot hygiene reuses existing
 area tasks after verified upstream evidence. Statistical values and prediction
 formulas remain in their existing owners.
+
+
+Pregame repair observability: source-check completion remains distinct from saved
+context/comparison completion. Completed repair history is collapsed; recovery
+checkpoints remain visible between executions. Shared health observations are
+cached per game with targeted dependency invalidation and bounded reconciliation.
+Canonical contracts: `admin/NhlSatWorkspace.yaml`,
+`stats/NhlPregameHygiene.yaml`, `stats/NhlPregameWorkstreamGoals.yaml`,
+`stats/NhlPregameDependencies.yaml` and `imports/NhlTierTwoFactHealth.yaml`.

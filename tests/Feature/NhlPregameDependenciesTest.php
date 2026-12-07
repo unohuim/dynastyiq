@@ -307,3 +307,39 @@ it('does not invent lineage for reused peers absent from the original capture', 
     $this->dependencies->inheritPopulation($run, $previous, $game, 'player', [999]);
     expect(DB::table('nhl_pregame_dependency_manifests')->where('nhl_game_id', 2025020100)->exists())->toBeFalse();
 });
+
+
+it('invalidates exact health consumers when their historical source changes', function (): void {
+    ($this->store)();
+    $workspace = $this->mock(\App\Services\NhlSatPregameWorkspace::class);
+    $workspace->shouldReceive('observedModelIds')->once()->andReturn([7]);
+    $workspace->shouldReceive('invalidateHealthGames')->once()->withArgs(fn ($ids): bool => $ids === [2025020001, 2025020100]);
+    $this->dependencies->changed(2025020001);
+    expect(DB::table('nhl_pregame_dependency_manifests')->value('is_stale'))->toBeTruthy();
+});
+
+it('does not invalidate unrelated health consumers when an unreferenced source changes', function (): void {
+    ($this->store)();
+    $workspace = $this->mock(\App\Services\NhlSatPregameWorkspace::class);
+    $workspace->shouldReceive('observedModelIds')->once()->andReturn([7]);
+    $workspace->shouldReceive('invalidateHealthGames')->once()->with([2025020099]);
+    $this->dependencies->changed(2025020099);
+    expect(DB::table('nhl_pregame_dependency_manifests')->value('is_stale'))->toBeFalsy();
+});
+
+
+it('does not invalidate identical passing proof merely because a routine check has a newer timestamp', function (): void {
+    ($this->store)();
+    DB::table('nhl_games')->insert(['nhl_game_id' => 2025020001, 'season_id' => '20252026', 'game_type' => 2,
+        'game_date' => '2025-10-10', 'game_dow' => 'Fri', 'game_month' => 'Oct', 'game_state' => 'FINAL']);
+    DB::partialMock()->shouldReceive('afterCommit')->andReturnUsing(fn ($callback) => $callback());
+    $workspace = $this->mock(\App\Services\NhlSatPregameWorkspace::class);
+    $workspace->shouldReceive('observedModelIds')->once()->andReturn([7]);
+    $workspace->shouldReceive('invalidateHealthGames')->once()->with([2025020001, 2025020100]);
+    $workspace->shouldReceive('pilot')->twice()->andReturnNull();
+    $workspace->shouldReceive('queueHealthRefresh')->twice()->andReturn(true);
+    ($this->publish)();
+    $this->dependencies->published(2025020001);
+    ($this->publish)(at: '2026-12-03T12:01:00Z');
+    $this->dependencies->published(2025020001);
+});
