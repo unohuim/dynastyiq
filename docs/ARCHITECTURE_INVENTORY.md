@@ -22,6 +22,9 @@ their ownership. Existing input/calculated/stored diagnostic keys remain compati
 Saved blockers/errors can now be followed through focused Tier Two and Tier One
 inspectors to the owning game/source, retaining the finding trail and existing
 explicit repair controls without triggering jobs during navigation.
+Generic prerequisite inspection reads the exact game's saved cause and prepared
+Tier One/Two checks, opens known failures and retains related findings. Resolved,
+stale and unassessed evidence remain distinct; no dataset guess or audit runs on read.
 Expanded Tier 3 blockers show bounded current-run repair workers before metric
 controls, matching only the selected games and recorded upstream dependencies.
 Quiet activity updates retain repair identity through completion and distinguish

@@ -1359,4 +1359,32 @@ class NhlSatPregameWorkspace
             'contexts' => $contexts, 'metrics' => $metrics->take(200)->values(), 'truncated' => $metrics->count() > 200,
             'entity' => $entity, 'game_id' => $gameId];
     }
+
+    /** Read a validated focused game's saved cause and upstream checks without auditing or dispatching work. */
+    public function prerequisiteEvidence(string $season, int $gameId): array
+    {
+        $pilot = $this->pilot();
+        $run = $pilot === null ? null : NhlPregameContextRun::latestForModel((int) $pilot->id);
+        $work = $run === null ? null : DB::table('nhl_pregame_context_run_games')->where('run_id', $run->id)
+            ->where('nhl_game_id', $gameId)->first(['last_error', 'readiness->source_recovery->original_error as prior_error']);
+        $one = app(NhlTierOneHealth::class);
+        $two = app(NhlTierTwoFactHealth::class);
+        $sources = $one->cache()->get($one->key($season, 2), [])['rows'][$gameId]['sources'] ?? [];
+        $facts = $two->cache()->get($two->key($season, 2), [])['rows'][$gameId] ?? [];
+        $changed = $one->cache()->get('pregame-dependency-change:'.$gameId);
+        $checks = [];
+        foreach ([1 => NhlTierOneHealth::SOURCES, 2 => NhlTierTwoFactHealth::TYPES] as $tier => $datasets) {
+            foreach ($datasets as $dataset) {
+                $finding = ($tier === 1 ? $sources : $facts)[$dataset] ?? null;
+                $checks[] = ['tier' => $tier, 'dataset' => $dataset, 'game_id' => $gameId,
+                    'coverage' => $finding['coverage'] ?? null, 'quality' => $finding['quality'] ?? null,
+                    'checked_at' => $finding['checked_at'] ?? null,
+                    'verified' => app(NhlPregameDependencies::class)->verified($finding, $changed),
+                    'stale' => $changed !== null && (empty($finding['checked_at']) || strtotime($finding['checked_at']) <= strtotime($changed)),
+                    'issues' => array_slice($finding['issues'] ?? [], 0, 5)];
+            }
+        }
+
+        return ['game_id' => $gameId, 'run_id' => $run?->id, 'original_error' => $work->last_error ?? $work->prior_error ?? null, 'checks' => $checks];
+    }
 }

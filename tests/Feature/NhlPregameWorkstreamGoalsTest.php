@@ -408,6 +408,85 @@ it('does not admit queue work or alter repair task checkpoints when reading work
     Bus::assertNothingDispatched();
 });
 
+it('reads a generic blockers original game failure and all prepared prerequisite checks without a dataset guess', function (): void {
+    $run = ($this->recovery)();
+    $cause = 'Completed goalies participants are missing for one or both teams. Import the game summaries first.';
+    DB::table('nhl_pregame_context_run_games')->where('run_id', $run->id)->update(['last_error' => $cause]);
+    $this->partialMock(\App\Services\NhlSatPregameWorkspace::class)->shouldReceive('tierOneInventory')->andReturn(['20222023' => [2022020001]]);
+    $two = app(\App\Services\NhlTierTwoFactHealth::class);
+    $saved = $two->cache()->get($two->key('20222023', 2));
+    $saved['rows'][2022020001]['on_ice'] = ['coverage' => 'partial', 'quality' => 'fail',
+        'checked_at' => now()->toIso8601String(), 'issues' => ['Event 36 belongs to another period.']];
+    $two->cache()->forever($two->key('20222023', 2), $saved);
+    $response = $this->actingAs($this->admin)->getJson('/admin/nhl-game-imports/facts?season=20222023&game_id=2022020001&resolve_prerequisite=1')
+        ->assertOk()->assertJsonPath('original_error', $cause)->assertJsonPath('run_id', $run->id)->assertJsonCount(10, 'checks');
+    expect(collect($response->json('checks'))->firstWhere('dataset', 'game_summaries')['verified'])->toBeTrue();
+    expect(collect($response->json('checks'))->firstWhere('dataset', 'on_ice')['issues'])->toBe(['Event 36 belongs to another period.']);
+});
+
+it('keeps prerequisite resolution read only and never dispatches checks or repairs', function (): void {
+    $run = ($this->recovery)();
+    $this->partialMock(\App\Services\NhlSatPregameWorkspace::class)->shouldReceive('tierOneInventory')->andReturn(['20222023' => [2022020001]]);
+    $before = DB::table('nhl_pregame_context_run_games')->where('run_id', $run->id)->first();
+    Bus::fake();
+    $this->actingAs($this->admin)->getJson('/admin/nhl-game-imports/facts?season=20222023&game_id=2022020001&resolve_prerequisite=1')->assertOk();
+    expect((array) DB::table('nhl_pregame_context_run_games')->where('run_id', $run->id)->first())->toBe((array) $before);
+    Bus::assertNothingDispatched();
+});
+
+it('requires authentication for prerequisite evidence resolution', function (): void {
+    $this->getJson('/admin/nhl-game-imports/facts?season=20222023&game_id=2022020001&resolve_prerequisite=1')->assertUnauthorized();
+});
+
+it('blocks ordinary members from prerequisite evidence resolution', function (): void {
+    $member = User::factory()->create();
+    $this->actingAs($member)->getJson('/admin/nhl-game-imports/facts?season=20222023&game_id=2022020001&resolve_prerequisite=1')->assertForbidden();
+});
+
+it('rejects prerequisite evidence for a game outside the shared season inventory', function (): void {
+    ($this->recovery)();
+    $this->partialMock(\App\Services\NhlSatPregameWorkspace::class)->shouldReceive('tierOneInventory')->andReturn(['20222023' => [2022020001]]);
+    $this->actingAs($this->admin)->getJson('/admin/nhl-game-imports/facts?season=20222023&game_id=2022020999&resolve_prerequisite=1')->assertUnprocessable();
+});
+
+it('returns absent saved prerequisite checks as unknown instead of passing them', function (): void {
+    ($this->recovery)();
+    $this->partialMock(\App\Services\NhlSatPregameWorkspace::class)->shouldReceive('tierOneInventory')->andReturn(['20222023' => [2022020001]]);
+    Cache::store('database')->flush();
+    $response = $this->actingAs($this->admin)->getJson('/admin/nhl-game-imports/facts?season=20222023&game_id=2022020001&resolve_prerequisite=1')->assertOk();
+    expect(collect($response->json('checks'))->where('verified', true))->toHaveCount(0);
+    expect(collect($response->json('checks'))->whereNotNull('quality'))->toHaveCount(0);
+});
+
+it('marks saved prerequisite proof stale after a later source mutation', function (): void {
+    ($this->recovery)();
+    $this->partialMock(\App\Services\NhlSatPregameWorkspace::class)->shouldReceive('tierOneInventory')->andReturn(['20222023' => [2022020001]]);
+    app(\App\Services\NhlTierOneHealth::class)->cache()->forever('pregame-dependency-change:2022020001', now()->addSecond()->toIso8601String());
+    $response = $this->actingAs($this->admin)->getJson('/admin/nhl-game-imports/facts?season=20222023&game_id=2022020001&resolve_prerequisite=1')->assertOk();
+    expect(collect($response->json('checks'))->where('stale', true))->toHaveCount(10);
+    expect(collect($response->json('checks'))->where('verified', true))->toHaveCount(0);
+});
+
+it('retains normal fact dataset validation when prerequisite resolution is off', function (): void {
+    $this->actingAs($this->admin)->getJson('/admin/nhl-game-imports/facts?season=20222023&game_id=2022020001&resolve_prerequisite=0')
+        ->assertUnprocessable()->assertJsonValidationErrors('fact_type');
+});
+
+it('validates the prerequisite resolution flag as a boolean', function (): void {
+    $this->actingAs($this->admin)->getJson('/admin/nhl-game-imports/facts?season=20222023&game_id=2022020001&resolve_prerequisite=invalid')
+        ->assertUnprocessable()->assertJsonValidationErrors('resolve_prerequisite');
+});
+
+it('retains the recorded recovery cause after the active game error has been cleared', function (): void {
+    $run = ($this->recovery)();
+    DB::table('nhl_pregame_context_run_games')->where('run_id', $run->id)->update(['last_error' => null,
+        'readiness' => json_encode(['source_recovery' => ['original_error' => 'Original source failure', 'token' => 'private-token']])]);
+    $this->partialMock(\App\Services\NhlSatPregameWorkspace::class)->shouldReceive('tierOneInventory')->andReturn(['20222023' => [2022020001]]);
+    $response = $this->actingAs($this->admin)->getJson('/admin/nhl-game-imports/facts?season=20222023&game_id=2022020001&resolve_prerequisite=1')
+        ->assertOk()->assertJsonPath('original_error', 'Original source failure');
+    expect($response->getContent())->not->toContain('private-token');
+});
+
 it('preserves other games task checkpoints when readmitting one repaired source game', function (): void {
     $run = ($this->recovery)();
     ($this->game)(2022020002, '2022-10-11');

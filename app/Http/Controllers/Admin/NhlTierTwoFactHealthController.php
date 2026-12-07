@@ -82,6 +82,17 @@ class NhlTierTwoFactHealthController extends Controller
     /** Read published findings; resolve current focused identities only when explicitly requested. */
     public function index(Request $request, NhlTierTwoFactHealth $health): JsonResponse
     {
+        $request->validate(['resolve_prerequisite' => ['sometimes', 'boolean']]);
+        if ($request->boolean('resolve_prerequisite')) {
+            $input = $request->validate(['season' => $this->rules()['season'], 'game_id' => ['required', 'integer', 'min:1']]);
+            $inventory = $this->inventory($input['season']);
+            $gameId = (int) $input['game_id'];
+            abort_unless(in_array($gameId, array_map('intval', $inventory[$input['season']]), true),
+                422, 'Choose a game in this shared season inventory.');
+
+            return response()->json(app(NhlSatPregameWorkspace::class)->prerequisiteEvidence($input['season'], $gameId))
+                ->header('Cache-Control', 'no-store');
+        }
         $input = $request->validate([...$this->rules(), 'filter' => ['sometimes', Rule::in(['all', 'issues', 'missing', 'partial', 'quality', 'unchecked'])],
             'page' => ['sometimes', 'integer', 'min:1'], 'game_id' => ['sometimes', 'integer', 'min:1'],
             'player_id' => ['sometimes', 'integer', 'min:1'], 'include_exposure_players' => ['sometimes', 'boolean'],

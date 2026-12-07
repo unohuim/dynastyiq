@@ -1235,6 +1235,108 @@ it('follows a blocker to its exact fact card and raw source while preserving the
     expect(host.querySelector('[data-hygiene-findings]')).not.toBeNull();
 });
 
+const prerequisiteEvidence = () => ({ game_id: 2022020467, run_id: 253,
+    original_error: 'Completed goalies participants are missing for one or both teams. Import the game summaries first.',
+    checks: [
+        ...['schedule', 'pbp', 'boxscore', 'shifts', 'players', 'arenas'].map(dataset => ({ tier: 1, dataset, game_id: 2022020467,
+            coverage: 'complete', quality: 'pass', verified: true, stale: false, issues: [] })),
+        ...['shot_facts', 'game_summaries', 'on_ice', 'units'].map(dataset => ({ tier: 2, dataset, game_id: 2022020467,
+            coverage: ['on_ice', 'units'].includes(dataset) ? 'partial' : 'complete',
+            quality: ['on_ice', 'units'].includes(dataset) ? 'fail' : 'pass', verified: !['on_ice', 'units'].includes(dataset), stale: false,
+            issues: ['on_ice', 'units'].includes(dataset) ? ['Event 36 in period 1 is linked to a period 2 shift.'] : [] })),
+    ] });
+async function openGenericPrerequisite(evidence = prerequisiteEvidence(), response = null) {
+    const goals = { available: true, areas: [{ key: 'players', enrolled: true, worker_limit: 1, workers: [], counts: { blocked: 1 },
+        blockers: [{ id: 1, nhl_game_id: 2022020467, game_date: '2022-12-14', last_error: 'A source or prerequisite task needs repair for this game.' }] }] };
+    mocks.get.mockImplementation((url, options) => {
+        if (url === '/admin/nhl-game-imports/facts' && options?.params?.resolve_prerequisite) return typeof response === 'function'
+            ? response() : response ?? Promise.resolve({ data: evidence });
+        return Promise.resolve({ data: { games: [{ game_id: 2022020467, date: '2022-12-14', coverage: 'partial', quality: 'fail', records: 40,
+            issues: ['Event 36 in period 1 is linked to a period 2 shift.'], unchecked: [], issue_count: 1, prerequisites: [] }],
+            total: 1, page: 1, last_page: 1, focus: { game_id: 2022020467, date: '2022-12-14', away: 'DET', home: 'MIN' } } });
+    });
+    mount({ pregame: pregame({ tier_one: ingestion({ seasons: [{ season: '20222023', total: 1 }] }),
+        tier_two: { available: true, seasons: [{ season: '20222023', total: 1 }], facts: {} }, workstream_goals: goals }),
+        pregameActivity: { source_id: 1, workstream_goals: goals } });
+    host.querySelector('[data-metric="blockers"]').click(); await settle();
+    host.querySelector('[data-hygiene-finding]').click(); await settle(); await settle();
+}
+
+it('resolves a generic blocker to the saved on ice failure without asking the user to choose a dataset', async () => {
+    await openGenericPrerequisite();
+    expect(mocks.get).toHaveBeenCalledWith('/admin/nhl-game-imports/facts', expect.objectContaining({ params: {
+        season: '20222023', game_id: 2022020467, resolve_prerequisite: 1 } }));
+    expect(mocks.get).toHaveBeenCalledWith('/admin/nhl-game-imports/facts', expect.objectContaining({ params: expect.objectContaining({ fact_type: 'on_ice', game_id: 2022020467 }) }));
+    expect(host.querySelector('[data-finding-heading]').textContent).toContain('Event 36');
+    expect(host.querySelector('[data-prerequisite-resolution]').textContent).toContain('Previous issue now passes');
+    expect(host.textContent).not.toContain('Choose the dataset');
+    expect(mocks.post).not.toHaveBeenCalled();
+});
+
+it('preserves every relevant saved dataset and opens the existing repair action for each', async () => {
+    await openGenericPrerequisite();
+    expect(host.querySelectorAll('[data-resolved-prerequisite]')).toHaveLength(2);
+    const units = [...host.querySelectorAll('[data-resolved-prerequisite]')].find(node => node.textContent.includes('Shift units'));
+    units.click(); await settle();
+    expect(mocks.get).toHaveBeenCalledWith('/admin/nhl-game-imports/facts', expect.objectContaining({ params: expect.objectContaining({ fact_type: 'units' }) }));
+    expect(host.querySelector('[data-game-repair-action]')).not.toBeNull();
+    expect(mocks.post).not.toHaveBeenCalled();
+});
+
+it('keeps source repair confirmation and canonical automatic repair admission after prerequisite resolution', async () => {
+    await openGenericPrerequisite();
+    host.querySelector('[data-game-repair-action]').click(); await settle();
+    expect(mocks.post).not.toHaveBeenCalled();
+    host.querySelector('[data-game-repair-action]').click(); await settle();
+    expect(mocks.post).toHaveBeenCalledWith('/admin/nhl-game-imports/facts/auto-repair', expect.objectContaining({
+        game_id: 2022020467, fact_type: 'on_ice', season: '20222023', confirmed: true }), expect.any(Object));
+});
+
+it('opens a recorded Tier One failure before dependent fact errors', async () => {
+    const evidence = prerequisiteEvidence();
+    Object.assign(evidence.checks.find(check => check.dataset === 'shifts'), { coverage: 'missing', quality: 'fail', verified: false, issues: ['Raw shifts are missing.'] });
+    await openGenericPrerequisite(evidence);
+    expect(host.querySelector('[data-tier-one-detail]').getAttribute('data-source')).toBe('shifts');
+    expect(host.querySelector('[data-tier-one-detail]').getAttribute('data-game')).toBe('2022020467');
+    expect(host.querySelector('[data-finding-heading]').textContent).toBe('Raw shifts are missing.');
+});
+
+it('replaces an obsolete generic error heading when every saved source check now passes', async () => {
+    const evidence = prerequisiteEvidence();
+    evidence.checks.forEach(check => Object.assign(check, { coverage: 'complete', quality: 'pass', verified: true, issues: [] }));
+    await openGenericPrerequisite(evidence);
+    expect(host.querySelector('[data-finding-heading]').textContent).toBe('Saved source checks passed');
+    expect(host.querySelector('[data-prerequisite-resolution]').textContent).toContain('All saved source checks pass');
+    expect(host.querySelectorAll('[data-resolved-prerequisite]')).toHaveLength(0);
+    expect(mocks.post).not.toHaveBeenCalled();
+});
+
+it('explains unassessed generic evidence instead of inventing a dataset choice', async () => {
+    await openGenericPrerequisite({ game_id: 2022020467, checks: [] });
+    expect(host.querySelector('[data-prerequisite-resolution]').textContent).toContain('unavailable or awaiting verification');
+    expect(host.textContent).not.toContain('Choose the dataset');
+    expect(host.querySelectorAll('[data-resolved-prerequisite]')).toHaveLength(0);
+});
+
+it('retains a retry for failed prerequisite reads without issuing repair writes', async () => {
+    await openGenericPrerequisite(null, () => Promise.reject({ response: { data: { message: 'Saved checks unavailable.' } } }));
+    expect(host.querySelector('[data-prerequisite-resolution]').textContent).toContain('Saved checks unavailable.');
+    expect(button('Refresh saved checks')).toBeDefined();
+    expect(mocks.post).not.toHaveBeenCalled();
+});
+
+it('ignores a prerequisite response after its drawer is closed', async () => {
+    let resolve;
+    const response = new Promise(done => { resolve = done; });
+    await openGenericPrerequisite(null, response);
+    expect(host.querySelector('[data-prerequisite-resolution]').textContent).toContain('Reading this game');
+    await click('Close panel');
+    const calls = mocks.get.mock.calls.length;
+    resolve({ data: prerequisiteEvidence() }); await settle();
+    expect(mocks.get).toHaveBeenCalledTimes(calls);
+    expect(host.querySelector('[data-fact-game]')).toBeNull();
+});
+
 it('puts the identified player and historical matchup immediately under the clicked blocker', async () => {
     const detail = 'Player 101 has missing EV exposure.';
     const goals = { available: true, areas: [{ key: 'players', enrolled: true, worker_limit: 1, workers: [], counts: { blocked: 1 },

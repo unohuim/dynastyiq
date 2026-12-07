@@ -1099,6 +1099,13 @@ Idle — goal satisfied; an unassessed goal explicitly asks for assessment.
 Area investigation shows bounded date/game/task-specific blockers and one repair
 action. Distinguish an area repair from global maintenance. Retain completed
 checkpoints and make required source imports explicit when repair cannot proceed.
+Clicking a generic prerequisite blocker reads that game's saved cause and latest
+prepared source/fact checks, then opens the relevant inspector automatically.
+Show additional failing datasets as related findings, distinguish a resolved old
+cause from the current saved failures, and label stale checks awaiting recheck.
+Do not ask the operator to guess a dataset. Unknown evidence stays explicit with
+a read-only Refresh saved checks action; navigation never starts a repair.
+Reuse the existing confirmed repair action once a relevant finding is open.
 Within an expanded Tier 3 blocker list, place a compact Repair workers panel
 immediately after the findings and before worker allocation and metric/window/
 strength controls. Label the tracking identifier **Worker #<run_id>** in this panel,

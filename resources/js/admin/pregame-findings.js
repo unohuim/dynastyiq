@@ -58,3 +58,30 @@ export function findingSeason(gameId) {
     const value = String(gameId);
     return /^20\d{8}$/.test(value) ? `${value.slice(0, 4)}${Number(value.slice(0, 4)) + 1}` : '';
 }
+
+/** Resolve a generic blocker only from the selected game's prepared upstream evidence. */
+export function resolvePrerequisiteFinding(finding, evidence) {
+    const gameId = Number(finding.game_id);
+    const matchingGame = Number(evidence.game_id) === gameId;
+    const original = (matchingGame ? evidence.original_error : null) ?? finding.detail ?? finding.cause ?? '';
+    const checks = [...new Map((matchingGame ? evidence.checks ?? [] : []).filter(check =>
+        Number(check.game_id) === gameId && datasets[check.tier]?.includes(check.dataset))
+        .map(check => [`${check.tier}:${check.dataset}`, check])).values()];
+    const priority = ['schedule', 'pbp', 'boxscore', 'shifts', 'players', 'arenas', 'shot_facts', 'on_ice', 'units', 'game_summaries'];
+    const attention = checks.filter(check => check.quality === 'fail' || ['missing', 'partial'].includes(check.coverage))
+        .sort((a, b) => Number(a.stale) - Number(b.stale) || a.tier - b.tier || priority.indexOf(a.dataset) - priority.indexOf(b.dataset));
+    const target = check => ({ tier: Number(check.tier), dataset: check.dataset, game_id: gameId,
+        detail: check.issues?.[0] ?? `Saved ${check.dataset.replaceAll('_', ' ')} check needs attention.`,
+        checked_at: check.checked_at, stale: Boolean(check.stale) });
+    const originalTarget = findingTargets({ game_id: gameId, detail: original })[0];
+    const originalCheck = originalTarget && checks.find(check => Number(check.tier) === originalTarget.tier && check.dataset === originalTarget.dataset);
+    const targets = attention.map(target);
+    if (!targets.length && originalTarget && originalCheck?.verified !== true) targets.push({ ...originalTarget,
+        stale: Boolean(originalCheck?.stale), checked_at: originalCheck?.checked_at ?? null });
+    const allVerified = checks.length === 10 && checks.every(check => check.verified === true);
+    return { status: attention.length ? 'attention' : allVerified ? 'ready' : 'unknown', original_error: original,
+        original_resolved: originalCheck?.verified === true, targets,
+        message: attention.length ? `${targets.length} saved source ${targets.length === 1 ? 'finding needs' : 'findings need'} attention.`
+            : allVerified ? 'All saved source checks pass. Pregame context can be recalculated.'
+                : 'Required source checks are unavailable or awaiting verification.' };
+}

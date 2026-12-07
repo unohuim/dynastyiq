@@ -8,7 +8,7 @@ import TierOneSourceIcon from '../../../components/TierOneSourceIcon.vue';
 import TierTwoFactFindings from '../../../components/TierTwoFactFindings.vue';
 import TierThreePregameHygiene from '../../../components/TierThreePregameHygiene.vue';
 import { tierOneMonitorBody } from '../../../admin/tier-one-monitor';
-import { findingSeason } from '../../../admin/pregame-findings';
+import { findingSeason, resolvePrerequisiteFinding } from '../../../admin/pregame-findings';
 import { DialogRoot, DialogPortal, DialogOverlay, DialogContent, DialogTitle, DialogDescription } from 'reka-ui';
 
 const props = defineProps({ models: { type: Array, default: () => [] }, pagination: { type: Array, default: () => [] },
@@ -92,6 +92,8 @@ const factFocusedGameId = ref(null);
 const findingTrail = ref([]);
 const eventContext = ref(null);
 const highlightedFinding = ref(null);
+const prerequisiteResolution = ref(null);
+let prerequisiteRequest = 0;
 const gameRepairs = ref([]);
 const gameRepairsError = ref('');
 let gameRepairsLoading = false;
@@ -573,10 +575,41 @@ async function navigateFinding(target, trailIndex = null) {
     const valid = Number(target.tier) === 1 ? !target.dataset || Object.hasOwn(tierOneNames, target.dataset)
         : !target.dataset || factDefinitions.some(row => row.key === target.dataset);
     if (!valid) return;
+    eventContext.value = null;
+    if (target.origin?.area && trailIndex == null && !target.resolution) clearFindingTrail();
+    const resolutionIdentity = ++prerequisiteRequest;
+    prerequisiteResolution.value = target.resolution ?? null;
     const destination = { ...target, tier: Number(target.tier), game_id: Number(target.game_id), origin: target.origin ?? findingTrail.value[0]?.origin };
     if (trailIndex != null) findingTrail.value = findingTrail.value.slice(0, trailIndex + 1);
     else if (!findingTrail.value.some(item => item.tier === destination.tier && item.dataset === destination.dataset && item.game_id === destination.game_id)) findingTrail.value.push(destination);
     highlightedFinding.value = destination;
+    if (destination.tier === 2 && !destination.dataset) {
+        openTierTwo('', destination.game_id);
+        prerequisiteResolution.value = { loading: true, targets: [] };
+        try {
+            const { data } = await axios.get(factEndpoint, { ...requestOptions, params: {
+                season: findingSeason(destination.game_id), game_id: destination.game_id, resolve_prerequisite: 1 }, timeout: 15000 });
+            if (disposed || resolutionIdentity !== prerequisiteRequest || panel.value !== 'tier-two'
+                || factFocusedGameId.value !== destination.game_id || factSelection.value) return;
+            const resolution = resolvePrerequisiteFinding(destination, data);
+            prerequisiteResolution.value = resolution;
+            const primary = resolution.targets[0];
+            if (primary) {
+                findingTrail.value.pop();
+                await navigateFinding({ ...primary, origin: destination.origin, resolution });
+            } else if (resolution.status === 'ready') {
+                const resolved = { ...destination, detail: 'Saved source checks passed', resolution };
+                findingTrail.value[findingTrail.value.length - 1] = resolved;
+                highlightedFinding.value = resolved;
+            }
+        } catch (error) {
+            if (!disposed && resolutionIdentity === prerequisiteRequest && panel.value === 'tier-two'
+                && factFocusedGameId.value === destination.game_id && !factSelection.value) {
+                prerequisiteResolution.value = { error: error.response?.data?.message ?? 'Unable to read this game’s saved prerequisite checks.', targets: [] };
+            }
+        }
+        return;
+    }
     const tierKey = destination.tier === 1 ? 'sources' : 'facts';
     expandedTiers[tierKey] = true;
     if (destination.tier === 1) openTierOne(destination.dataset, destination.game_id);
@@ -587,7 +620,7 @@ async function navigateFinding(target, trailIndex = null) {
     const node = card?.$el ?? document.querySelector(`[data-health-layer="${tierKey}"]`);
     node?.scrollIntoView?.({ block: 'start', behavior: window.matchMedia?.('(prefers-reduced-motion: reduce)').matches ? 'instant' : 'smooth' });
 }
-function clearFindingTrail() { findingTrail.value = []; highlightedFinding.value = null; }
+function clearFindingTrail() { prerequisiteRequest++; prerequisiteResolution.value = null; findingTrail.value = []; highlightedFinding.value = null; }
 function clearFactFocus() { factFocusedGameId.value = null; clearFindingTrail(); factFilter.value = 'issues'; factPage.value = 1; loadFactFindings(); }
 async function returnToFinding() {
     const origin = findingTrail.value[0]?.origin;
@@ -683,7 +716,7 @@ function loadInitialHealth() { if (!pregame.value) loadHealth(); if (!lastActivi
 watch(tab, value => { if (value === 'pregame') loadInitialHealth(); });
 onMounted(() => { tierViewport?.addEventListener('change', updateTierViewport); schedule(); if (tab.value === 'pregame') loadInitialHealth(); });
 onBeforeUnmount(() => { tierViewport?.removeEventListener('change', updateTierViewport); disposed = true; clearTimeout(timer); controller.abort(); });
-function closePanel() { if (busy.value) return; panel.value = null; panelModel.value = null; failure.value = ''; errors.value = {}; }
+function closePanel() { if (busy.value) return; prerequisiteRequest++; prerequisiteResolution.value = null; eventContext.value = null; panel.value = null; panelModel.value = null; failure.value = ''; errors.value = {}; }
 function openPanel(value, model = null) { healthLayer.value = 'stored'; completenessFilter.value = 'all'; sampleConfirmation.value = null; panel.value = value; panelModel.value = model; failure.value = ''; errors.value = {}; confirmation.value = null; }
 async function mutate(method, url, data = {}, after = null) {
     if (busy.value) return;
@@ -997,9 +1030,17 @@ const findingDescription = computed(() => {
             <Transition enter-active-class="transition-transform duration-500 ease-out motion-reduce:transition-none" leave-active-class="transition-transform duration-300 ease-in motion-reduce:transition-none" enter-from-class="translate-x-full" leave-to-class="translate-x-full"><DialogContent :id="panel === 'repair' ? 'sat-pregame-issues-panel' : undefined" class="fixed inset-y-0 right-0 z-[61] flex w-full max-w-xl flex-col border-l border-slate-700 bg-[#171d23] text-slate-100 shadow-xl focus:outline-none" @escape-key-down="event => { if (busy) event.preventDefault(); }" @interact-outside="event => { if (busy) event.preventDefault(); }">
                 <header class="flex items-start justify-between gap-4 border-b border-slate-800 p-5"><div><DialogTitle :data-finding-heading="findingHeading ? '' : undefined" class="text-lg font-semibold">{{ findingHeading || panelTitle }}</DialogTitle><DialogDescription :data-finding-context="findingHeading ? '' : undefined" class="mt-1 text-xs text-slate-400">{{ findingHeading ? findingDescription : panelModel ? panelModel.name : pilot ? 'Shared Pregame facts · source-aware maintenance' : 'SAT Models HQ' }}</DialogDescription><p v-if="findingHeading" class="mt-2 text-[10px] text-slate-500">{{ panelTitle }}</p></div><button type="button" :disabled="busy" aria-label="Close panel" class="rounded-md px-2 py-1 text-slate-400 disabled:opacity-40" @click="closePanel">✕</button></header>
                 <div class="min-h-0 flex-1 space-y-5 overflow-y-auto p-5 pb-24 sm:pb-5"><p v-if="failure" role="alert" class="rounded-lg border border-red-500/30 bg-red-500/10 p-3 text-xs text-red-200">{{ failure }}</p>
-                    <nav v-if="['tier-one', 'tier-two'].includes(panel) && findingTrail.length" aria-label="Finding trail" class="mb-3 flex flex-wrap gap-2 text-[10px] text-sky-200"><button type="button" class="underline" @click="returnToFinding">Tier 3 finding</button><button v-for="(target, index) in findingTrail" :key="`${target.tier}:${target.dataset}:${target.game_id}`" type="button" class="underline" @click="navigateFinding(target, index)">Tier {{ target.tier }} · {{ target.dataset || 'Choose dataset' }} · {{ target.game_id }}</button></nav>
+                    <nav v-if="['tier-one', 'tier-two'].includes(panel) && findingTrail.length" aria-label="Finding trail" class="mb-3 flex flex-wrap gap-2 text-[10px] text-sky-200"><button type="button" class="underline" @click="returnToFinding">Tier 3 finding</button><button v-for="(target, index) in findingTrail" :key="`${target.tier}:${target.dataset}:${target.game_id}`" type="button" class="underline" @click="navigateFinding(target, index)">Tier {{ target.tier }} · {{ target.dataset || 'Saved prerequisites' }} · {{ target.game_id }}</button></nav>
+                    <section v-if="['tier-one', 'tier-two'].includes(panel) && prerequisiteResolution" data-prerequisite-resolution class="rounded border border-slate-700 bg-[#101d29] p-2 text-[11px]">
+                        <p v-if="prerequisiteResolution.loading" role="status" class="text-sky-200">Reading this game’s saved prerequisite checks…</p>
+                        <p v-else-if="prerequisiteResolution.error" class="text-amber-200">{{ prerequisiteResolution.error }}</p>
+                        <template v-else><p class="text-slate-200">{{ prerequisiteResolution.message }}</p>
+                            <p v-if="prerequisiteResolution.original_error" class="mt-1 text-[10px]" :class="prerequisiteResolution.original_resolved ? 'text-emerald-300' : 'text-slate-400'">{{ prerequisiteResolution.original_resolved ? 'Previous issue now passes' : 'Recorded cause' }}: {{ prerequisiteResolution.original_error }}</p>
+                            <div class="mt-2 flex flex-wrap gap-2"><button v-for="target in prerequisiteResolution.targets" :key="`${target.tier}:${target.dataset}`" type="button" data-resolved-prerequisite class="text-left text-sky-200 underline decoration-dotted underline-offset-2" @click="navigateFinding({ ...target, origin: findingTrail[0]?.origin, resolution: prerequisiteResolution })">Tier {{ target.tier }} · {{ target.tier === 1 ? tierOneNames[target.dataset] : factDefinitions.find(row => row.key === target.dataset)?.name }}<span v-if="target.stale"> · awaiting recheck</span></button></div>
+                        </template>
+                        <button v-if="!prerequisiteResolution.loading" type="button" class="mt-2 text-sky-200 underline" @click="navigateFinding({ ...highlightedFinding, dataset: '', tier: 2, resolution: null }, findingTrail.length - 1)">Refresh saved checks</button>
+                    </section>
                     <SourceHealth v-if="panel === 'tier-one' && tierOneSeasons.length" :key="`${tierOneSource}:${sourceFocusedGameId}`" :initial-source="tierOneSource" :initial-game-id="sourceFocusedGameId" :initial-season="tierOneInitialSeason" :scope-seasons="tierOneSeasons" :workspace="true" @changed="loadHealth" @context-change="clearFindingTrail" />
-                    <div v-if="panel === 'tier-two' && !factSelection" class="mb-3 flex flex-wrap gap-2 text-xs"><span>Choose the dataset for game {{ factFocusedGameId }}:</span><button v-for="row in factDefinitions" :key="row.key" type="button" class="text-sky-300 underline" @click="navigateFinding({ tier: 2, dataset: row.key, game_id: factFocusedGameId })">{{ row.name }}</button></div>
                     <TierTwoFactFindings v-if="panel === 'tier-two' && factSelection" :name="factDefinitions.find(row => row.key === factSelection)?.name ?? 'Summarized facts'"
                         :fact-type="factSelection" :heading-in-drawer="true" :exposure-focus="exposureFindingActive" @event-context="eventContext = $event"
                         :seasons="factSeasons" :season="factSeason" :filter="factFilter" :data="factData" :loading="factLoading"
