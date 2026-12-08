@@ -8,7 +8,6 @@ use App\Models\PlatformLeague;
 use App\Support\FantraxLogoBrowserProfile;
 use RuntimeException;
 use Symfony\Component\Process\Process;
-use Illuminate\Support\Facades\Process as ProcessRunner;
 
 /**
  * Fetches raw Fantrax transaction history through the authenticated browser RPC endpoint.
@@ -71,41 +70,6 @@ final class FantraxTransactionHistoryBrowserRpc
         }
 
         return $payload;
-    }
-
-    /** Use the existing configured profile for one explicitly requested, read-only matchup period. */
-    public function fetchMatchup(PlatformLeague $league, array $body): array
-    {
-        $data = $body['msgs'][0]['data'] ?? [];
-        if ($league->platform !== 'fantrax' || count($body['msgs'] ?? []) !== 1
-            || ($body['msgs'][0]['method'] ?? null) !== 'getLiveScoringStats'
-            || ($data['leagueId'] ?? null) !== (string) $league->platform_league_id
-            || ! ctype_digit((string) ($data['period'] ?? '')) || (int) $data['period'] < 1
-            || ! preg_match('/^\d{4}-\d{2}-\d{2}$/', (string) ($data['date'] ?? ''))
-            || ! preg_match('/^[a-zA-Z0-9]+_[a-zA-Z0-9]+$/', (string) ($data['matchupId'] ?? ''))) {
-            throw new RuntimeException('Unsupported Fantrax matchup read.');
-        }
-        $path = $this->profile->path();
-        if ($path === null || ! is_dir($path)) {
-            return ['pageError' => ['code' => 'WARNING_NOT_LOGGED_IN']];
-        }
-        $command = [$this->nodePath(), base_path('scripts/fetch-fantrax-matchup-rpc.mjs'),
-            '--league-id', (string) $league->platform_league_id, '--profile', $path,
-            '--period', (string) $data['period'], '--date', $data['date'], '--matchup', $data['matchupId']];
-        if ($this->browserHeadless()) {
-            $command[] = '--headless';
-        }
-        try {
-            $result = ProcessRunner::timeout(45)->run($command);
-            $payload = json_decode(trim($result->output()), true);
-            if ($result->successful() && is_array($payload)) {
-                return $payload;
-            }
-        } catch (\Throwable) {
-            // Browser startup, contention and timeouts are availability failures, not missing sign-in.
-        }
-
-        return ['pageError' => ['code' => 'MATCHUP_BROWSER_UNAVAILABLE']];
     }
 
     private function nodePath(): string

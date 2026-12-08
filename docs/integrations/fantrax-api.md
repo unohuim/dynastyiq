@@ -304,11 +304,10 @@ now be benched or on another roster while retaining earlier ACTIVE credits), and
 is goalies. Do not use BENCH totals or current roster membership to invent earned
 performance. Never substitute NHL season totals for provider period results.
 
-Private responses may use the existing configured browser profile through
-`FantraxTransactionHistoryBrowserRpc::fetchMatchup()`. The helper runs only a fixed
-read method with a validated selection, uses existing cookies via the browser
-request context, and never initializes a profile or collects credentials.
-Unavailable/expired profiles produce a sign-in-needed state; scores remain usable.
+Matchup retrieval is API-only: no signed-in browser, stored session cookies, or
+configured browser profile is used. Provider sign-in/membership errors return
+`status: unavailable` with an API-availability message. Scores and pairing
+selection remain usable. An existing browser profile does not change this result.
 This read path stores no provider payloads or player stats and queues no imports.
 
 ## Local Payload Evaluation

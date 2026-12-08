@@ -6,7 +6,6 @@ use App\Models\IntegrationSecret;
 use App\Models\PlatformLeague;
 use App\Models\PlatformTeam;
 use App\Models\User;
-use App\Services\FantraxTransactionHistoryBrowserRpc;
 use Carbon\CarbonImmutable;
 use Illuminate\Support\Facades\Bus;
 use Illuminate\Support\Facades\Http;
@@ -128,26 +127,23 @@ it('rejects a returned different scoring period', function (): void {
 it('does not call browser support when public period stats are available', function (): void {
     ($this->read)()->assertOk()->assertJsonPath('status', 'available'); Process::assertNothingRan();
 });
-it('shows sign in required without an available private profile', function (): void {
+it('marks sign in gated API performance unavailable without launching a browser', function (): void {
     $this->rpc = ['pageError' => ['code' => 'WARNING_NOT_LOGGED_IN']];
-    ($this->read)()->assertOk()->assertJsonPath('status', 'sign_in_required')->assertJsonMissingPath('teams');
+    ($this->read)()->assertOk()->assertJsonPath('status', 'unavailable')
+        ->assertJsonPath('message', 'Player performance is not available from Fantrax’s API for this league.')
+        ->assertJsonMissingPath('teams');
     Process::assertNothingRan();
 });
-it('reuses the configured browser profile for the same authorized period', function (): void {
-    $data = $this->rpc;
+it('ignores an existing configured browser profile for matchup performance', function (): void {
     $this->rpc = ['pageError' => ['code' => 'WARNING_NOT_LOGGED_IN']];
     config(['apiurls.fantrax.browser_profile_path' => base_path('tests')]);
-    Process::fake(['*' => Process::result(output: json_encode($data))]);
-    ($this->read)()->assertOk()->assertJsonPath('status', 'available');
-    Process::assertRan(fn ($process) => is_array($process->command)
-        && in_array(base_path('scripts/fetch-fantrax-matchup-rpc.mjs'), $process->command, true)
-        && in_array('mine_opponent', $process->command, true) && in_array('11', $process->command, true));
+    ($this->read)()->assertOk()->assertJsonPath('status', 'unavailable');
+    Process::assertNothingRan(); Http::assertSentCount(2);
 });
-it('does not expose browser errors or profile paths to the viewer', function (): void {
-    $this->rpc = ['pageError' => ['code' => 'WARNING_NOT_LOGGED_IN']];
-    config(['apiurls.fantrax.browser_profile_path' => base_path('tests')]);
-    Process::fake(['*' => Process::result(output: 'private browser path: secret', exitCode: 1)]);
-    ($this->read)()->assertOk()->assertJsonPath('status', 'unavailable')->assertJsonMissing(['message' => 'private browser path: secret']);
+it('marks API membership rejection unavailable without exposing provider errors', function (): void {
+    $this->rpc = ['pageError' => ['code' => 'NOT_MEMBER_OF_LEAGUE', 'detail' => 'private provider detail']];
+    ($this->read)()->assertOk()->assertJsonPath('status', 'unavailable')->assertJsonMissingPath('pageError');
+    Process::assertNothingRan();
 });
 it('keeps missing team performance unavailable instead of inventing zero rows', function (): void {
     unset($this->rpc['responses'][0]['data']['statsPerTeam']['allTeamsStats']['opponent']);
@@ -170,14 +166,16 @@ it('keeps provider player failures nonfatal to matchup navigation', function ():
     Http::fake([$this->rpcUrl => Http::response('Unavailable', 503)]);
     ($this->read)()->assertOk()->assertJsonPath('status', 'unavailable');
 });
-it('does not let browser support execute an arbitrary RPC method', function (): void {
-    expect(fn () => app(FantraxTransactionHistoryBrowserRpc::class)->fetchMatchup($this->league,
-        ['msgs' => [['method' => 'setTeamRoster', 'data' => []]]]))->toThrow(RuntimeException::class);
+it('uses only the fixed read only method in the API request', function (): void {
+    ($this->read)()->assertOk();
+    Http::assertSent(fn ($request) => $request->url() === $this->rpcUrl
+        && count($request['msgs']) === 1 && $request['msgs'][0]['method'] === 'getLiveScoringStats');
     Process::assertNothingRan();
 });
-it('does not let browser support use another league identity', function (): void {
-    expect(fn () => app(FantraxTransactionHistoryBrowserRpc::class)->fetchMatchup($this->league,
-        ['msgs' => [['method' => 'getLiveScoringStats', 'data' => ['leagueId' => 'other']]]]))->toThrow(RuntimeException::class);
+it('does not attach saved browser credentials to player API requests', function (): void {
+    ($this->read)()->assertOk();
+    Http::assertSent(fn ($request) => $request->url() === $this->rpcUrl
+        && ! $request->hasHeader('Cookie') && ! $request->hasHeader('Authorization'));
     Process::assertNothingRan();
 });
 

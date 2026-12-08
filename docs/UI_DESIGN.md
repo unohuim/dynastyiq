@@ -1226,5 +1226,6 @@ and empty states, reserved loading and a Retry action. Select the first matchup
 automatically, with both teams’ earned period player tables beneath the cards;
 clicking another matchup changes those tables. Separate Skaters and Goalies,
 reuse provider metric columns and show FPts only in points leagues. Keep scores
-visible while player details load or need a signed-in Fantrax connection. Abort
+visible while player details load or are unavailable through the API. Matchup
+retrieval uses no signed-in browser or saved session. Abort
 stale selections and display provider scores directly without inventing totals.

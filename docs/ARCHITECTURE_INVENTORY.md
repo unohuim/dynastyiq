@@ -4872,7 +4872,7 @@ This phase performs no schedule persistence, cache build or league-sync job.
 
 Current Matchup scores use configured `getMatchupScores`; separately selected
 player performance uses website Period-view `getLiveScoringStats` with exact
-viewer/period/pair validation. The existing authenticated browser adapter can
-read private performance through a fixed script and an already configured
-profile; no profile initialization, lineup mutation or stat persistence occurs.
-Scores remain visible on player authentication failures.
+viewer/period/pair validation. Matchup reads use only unauthenticated APIs, with
+no signed-in browser, saved cookies or browser profile. Provider access rejection
+makes player performance unavailable while scores remain visible. No lineup
+mutation or stat persistence occurs.

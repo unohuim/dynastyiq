@@ -79,7 +79,7 @@ async function loadMatchupPlayers() {
         if (!response.ok) throw new Error(data?.message ?? 'Player performance could not be loaded. Please retry.');
         if (Number(data?.league_id) !== Number(leagueId) || data?.period !== Number(period) || String(data.away_team_id) !== String(pair.away.id)
             || String(data.home_team_id) !== String(pair.home.id)
-            || !['available', 'sign_in_required', 'unavailable'].includes(data.status)) throw new Error('Player performance does not match this matchup. Please retry.');
+            || !['available', 'unavailable'].includes(data.status)) throw new Error('Player performance does not match this matchup. Please retry.');
         if (data.status === 'available' && (!Array.isArray(data.teams?.away?.groups) || !Array.isArray(data.teams?.home?.groups)
             || String(data.teams.away.id) !== String(pair.away.id) || String(data.teams.home.id) !== String(pair.home.id))) throw new Error('Player performance could not be loaded. Please retry.');
         if (!disposed && version === playerVersion) matchupPlayers.data = data;

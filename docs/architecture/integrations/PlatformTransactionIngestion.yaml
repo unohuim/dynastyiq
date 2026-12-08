@@ -42,12 +42,11 @@ rules:
   - Player resolution must use existing platform identity rows and must not create canonical players.
   - Draft picks and unknown assets must be persisted as entries without requiring player identity resolution.
   - Unknown source views, transaction types, asset types, or actions must not be silently coerced into known values.
-  - Authenticated browser-profile transaction access must remain explicit and operator-controlled until a separate polling architecture is approved. The existing browser adapter also supports the separately authorized current Matchup read under FantraxLeagueSync.yaml; that fixed read-only method cannot accept arbitrary transaction or lineup mutations and does not initialize browser profiles.
+  - Authenticated browser-profile transaction access must remain explicit and operator-controlled until a separate polling architecture is approved.
 public_interface:
   - PlatformTransaction
   - PlatformTransactionEntry
   - FantraxTransactionHistoryBrowserRpc
-  - FantraxTransactionHistoryBrowserRpc.fetchMatchup
   - TradeTransactionCardRenderer
   - ClaimDropTransactionCardRenderer
   - community.leagues.options

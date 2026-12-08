@@ -572,13 +572,13 @@ it('does not refetch the already selected matchup while its performance is avail
     await click('Select matchup Calgary Gunners versus Arizona Diamondbacks');
     expect(mocks.fetch).toHaveBeenCalledTimes(count);
 });
-it('keeps matchup scores visible when private player details need a signed in session', async () => {
+it('keeps matchup scores visible when the API does not provide player details', async () => {
     await mountPerformance();
     await click('overview');
     mocks.fetch.mockImplementation(async url => ({ ok: true, json: async () => url.includes('matchup-players')
-        ? performanceResponse('one', 'two', { status: 'sign_in_required', message: 'Fantrax sign-in required.' }) : matchupResponse() }));
+        ? performanceResponse('one', 'two', { status: 'unavailable', message: 'Player performance is not available from Fantrax’s API for this league.' }) : matchupResponse() }));
     await click('matchup');
-    expect(host.textContent).toContain('Fantrax sign-in required.'); expect(host.querySelectorAll('[data-matchup-side]')).toHaveLength(2);
+    expect(host.textContent).toContain('Player performance is not available from Fantrax’s API for this league.'); expect(host.querySelectorAll('[data-matchup-side]')).toHaveLength(2);
 });
 it('hides fantasy points columns in category based leagues', async () => {
     await mountPerformance();

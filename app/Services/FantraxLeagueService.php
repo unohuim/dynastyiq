@@ -199,11 +199,8 @@ class FantraxLeagueService
                 ->throw()->json();
             $accessError = data_get($raw, 'pageError.code') ?? data_get($raw, 'responses.0.data.pageError.code');
             if (in_array($accessError, ['WARNING_NOT_LOGGED_IN', 'NOT_MEMBER_OF_LEAGUE'], true)) {
-                $message = ['status' => 'sign_in_required', 'message' => 'A signed-in Fantrax connection is required to view player performance.'];
-                $raw = app(FantraxTransactionHistoryBrowserRpc::class)->fetchMatchup($league, $body);
-                if (data_get($raw, 'pageError.code') === 'MATCHUP_BROWSER_UNAVAILABLE') {
-                    $message = ['status' => 'unavailable', 'message' => 'Player performance could not be loaded. Please retry.'];
-                }
+                return [...$selection, 'status' => 'unavailable',
+                    'message' => 'Player performance is not available from Fantrax’s API for this league.'];
             }
             if (! is_array($raw) || data_get($raw, 'pageError') !== null) {
                 return [...$selection, ...$message];
