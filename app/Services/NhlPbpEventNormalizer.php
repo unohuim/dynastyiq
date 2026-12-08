@@ -33,6 +33,17 @@ class NhlPbpEventNormalizer
         if ($unit->unit_type !== 'G' && $second === (int) $unit->end_game_seconds) {
             return max(0, $second - 1);
         }
+        // A linked attempt at the horn belongs to the ending period's goalie,
+        // even when a later period means this is not the game's final second.
+        if ($unit->unit_type === 'G' && $second > 0
+            && $second === (int) $unit->end_game_seconds && $unit->start_game_seconds < $second
+            && (int) ($event->period ?? 0) > 0
+            && (int) ($event->period ?? 0) === (int) ($unit->period ?? 0)
+            && (($event->time_remaining ?? null) === '00:00'
+                || $second === (int) $event->period * 1200)
+            && $this->isShotAttempt($event)) {
+            return $second - 1;
+        }
         if (! in_array($event->type_desc_key, self::END_EVENTS, true) || $second <= 0) {
             return $second;
         }
@@ -115,8 +126,15 @@ class NhlPbpEventNormalizer
             AND SUBSTR(p.situation_code,3,1) BETWEEN '3' AND '6'
             THEN CASE WHEN {$stored} = {$manpower} THEN {$stored} END ELSE {$stored} END)";
         $endEvents = "'".implode("','", self::END_EVENTS)."'";
+        $hornAttempt = $this->shotAttemptSqlPredicate('p');
 
-        return "(CASE WHEN p.type_desc_key IN ({$endEvents}) AND p.seconds_in_game > 0 AND
+        return "(CASE WHEN u.unit_type = 'G' AND {$hornAttempt}
+            AND p.period > 0 AND p.period = us.period AND p.seconds_in_game > 0
+            AND p.seconds_in_game = us.original_end_game_seconds
+            AND us.original_start_game_seconds < p.seconds_in_game
+            AND (p.time_remaining = '00:00' OR p.seconds_in_game = p.period * 1200)
+            THEN p.seconds_in_game - 1
+            WHEN p.type_desc_key IN ({$endEvents}) AND p.seconds_in_game > 0 AND
             ((p.seconds_in_game = us.original_end_game_seconds AND us.original_start_game_seconds < p.seconds_in_game)
             OR (u.unit_type = 'G' AND p.seconds_in_game = us.original_start_game_seconds)
             OR (u.unit_type = 'G' AND {$expected} IN ('EV','PP','PK') AND {$before} = {$expected}

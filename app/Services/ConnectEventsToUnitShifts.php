@@ -424,6 +424,17 @@ class ConnectEventsToUnitShifts
             : null;
         $strength = in_array($shift->unit_type, ['PP', 'PK'], true) ? $shift->unit_type : 'EV';
 
+        // A penalty recorded after a goal or expiry can have a different state from
+        // the players ending their shifts at this stoppage. Retain that preceding
+        // exposure without assigning the event to the incoming interval instead.
+        if ($expected !== null && $expected !== $strength
+            && in_array($event->type_desc_key, ['penalty', 'stoppage'], true)
+            && $second === (int) $shift->end_game_seconds
+            && (int) $shift->start_game_seconds < $second
+            && $this->penaltyTimeline?->at((int) $shift->team_id, $second - 1) === $strength) {
+            return true;
+        }
+
         return $expected === null || $expected === $strength;
     }
 

@@ -1402,3 +1402,101 @@ it('keeps later dataset publications independent and rejects older replacements'
     expect($summary['facts']['shot_facts']['confirmed_pct'])->toBe(100.0)
         ->and($summary['facts']['on_ice']['confirmed_pct'])->toBeNull();
 });
+
+describe('penalty stoppages at changing strength', function (): void {
+    beforeEach(function (): void {
+        $this->mock(\App\Services\NhlHtmlPbpReportLocator::class)->shouldReceive('reportUrls')->andReturn([]);
+        $this->stoppageLinks = function (bool $afterGoal = false, string $type = 'penalty'): array {
+            ($this->game)();
+            $second = $afterGoal ? 3587 : 1375;
+            $period = $afterGoal ? 3 : 2;
+            $plays = [
+                ['nhl_event_id' => '1', 'type_desc_key' => 'period-start', 'seconds_in_game' => 0, 'period' => 1, 'sort_order' => 1],
+                ['nhl_event_id' => '266', 'type_desc_key' => 'penalty', 'seconds_in_game' => $afterGoal ? 3521 : 1255,
+                    'period' => $period, 'sort_order' => 2, 'event_owner_team_id' => $afterGoal ? 1 : 2,
+                    'duration' => 2, 'penalty_type_code' => 'MIN', 'committed_by_player_id' => 900],
+            ];
+            if ($afterGoal) {
+                $plays[] = ['nhl_event_id' => '751', 'type_desc_key' => 'goal', 'seconds_in_game' => $second,
+                    'period' => $period, 'sort_order' => 3, 'event_owner_team_id' => 2, 'shot_type' => 'wrist'];
+            }
+            foreach ($plays as $play) {
+                DB::table('play_by_plays')->insert(['nhl_game_id' => 2026020001, 'period_type' => 'REG', ...$play]);
+            }
+            $event = DB::table('play_by_plays')->insertGetId(['nhl_game_id' => 2026020001,
+                'nhl_event_id' => $afterGoal ? '920' : '269', 'type_desc_key' => $type,
+                'seconds_in_game' => $second, 'period' => $period, 'period_type' => 'REG', 'sort_order' => 4,
+                'event_owner_team_id' => $afterGoal ? 1 : 2, 'duration' => 2, 'penalty_type_code' => 'MIN',
+                'committed_by_player_id' => 900]);
+            $shifts = [];
+            foreach ([101 => [1, 'BOS', $afterGoal ? 'PK' : 'PP', $second - 30, $second],
+                201 => [2, 'TOR', $afterGoal ? 'PP' : 'PK', $second - 30, $second],
+                102 => [1, 'BOS', $afterGoal ? 'PK' : 'PP', $second, $second + 13]] as $nhlId => [$team, $abbrev, $strength, $start, $end]) {
+                Player::withoutEvents(fn () => Player::create(['nhl_id' => $nhlId, 'first_name' => 'Boundary',
+                    'last_name' => 'Player'.$nhlId, 'position' => 'C', 'pos_type' => 'F']));
+                $unit = app(ResolveNhlUnit::class)->resolve($strength, [$nhlId], $abbrev);
+                $shifts[$nhlId] = DB::table('nhl_unit_shifts')->insertGetId(['nhl_game_id' => 2026020001,
+                    'unit_id' => $unit->id, 'team_id' => $team, 'team_abbrev' => $abbrev, 'period' => $period,
+                    'start_game_seconds' => $start, 'end_game_seconds' => $end, 'seconds' => $end - $start]);
+            }
+            $connect = fn () => (new \App\Services\ConnectEventsToUnitShifts(2026020001,
+                app(\App\Services\NhlHtmlPbpReportLocator::class), app(\App\Services\NhlHtmlPbpReportParser::class),
+                app(ResolveNhlUnit::class)))->connect();
+
+            return compact('event', 'shifts', 'connect');
+        };
+    });
+
+    it('retains both ending teams at the CHI CBJ penalty expiry timestamp', function (): void {
+        $fixture = ($this->stoppageLinks)();
+        $fixture['connect']();
+        foreach ([101, 201] as $player) {
+            $this->assertDatabaseHas('event_unit_shifts', ['event_id' => $fixture['event'], 'unit_shift_id' => $fixture['shifts'][$player]]);
+        }
+        $this->assertDatabaseMissing('event_unit_shifts', ['event_id' => $fixture['event'], 'unit_shift_id' => $fixture['shifts'][102]]);
+    });
+
+    it('retains ending players after the WSH PHI same clock power play goal', function (): void {
+        $fixture = ($this->stoppageLinks)(true);
+        $fixture['connect']();
+        foreach ([101, 201] as $player) {
+            $this->assertDatabaseHas('event_unit_shifts', ['event_id' => $fixture['event'], 'unit_shift_id' => $fixture['shifts'][$player]]);
+        }
+        $this->assertDatabaseMissing('event_unit_shifts', ['event_id' => $fixture['event'], 'unit_shift_id' => $fixture['shifts'][102]]);
+        $response = ($this->eventRead)(['fact_type' => 'on_ice', 'event_id' => 920])->assertOk()
+            ->assertJsonPath('event.penalty_state.teams.1', 'EV')->assertJsonCount(2, 'units');
+        expect(collect($response->json('units'))->flatMap(fn (array $unit) => $unit['members'])
+            ->pluck('nhl_player_id')->all())->toContain(101, 201)->not->toContain(102);
+    });
+
+    it('does not add duplicate stoppage links when the connector is repeated', function (): void {
+        $fixture = ($this->stoppageLinks)();
+        $fixture['connect']();
+        $fixture['connect']();
+        expect(DB::table('event_unit_shifts')->where('event_id', $fixture['event'])->count())->toBe(2);
+    });
+
+    it('still rejects ending units from another period', function (): void {
+        $fixture = ($this->stoppageLinks)();
+        DB::table('nhl_unit_shifts')->where('id', $fixture['shifts'][101])->update(['period' => 1]);
+        $fixture['connect']();
+        $this->assertDatabaseMissing('event_unit_shifts', ['event_id' => $fixture['event'], 'unit_shift_id' => $fixture['shifts'][101]]);
+    });
+
+    it('still rejects an ending unit inconsistent with the prior penalty exposure', function (): void {
+        $fixture = ($this->stoppageLinks)();
+        $unit = app(ResolveNhlUnit::class)->resolve('PK', [101], 'BOS');
+        DB::table('nhl_unit_shifts')->where('id', $fixture['shifts'][101])->update(['unit_id' => $unit->id]);
+        $fixture['connect']();
+        $this->assertDatabaseMissing('event_unit_shifts', ['event_id' => $fixture['event'], 'unit_shift_id' => $fixture['shifts'][101]]);
+    });
+
+    it('keeps faceoffs on incoming rather than ending units', function (): void {
+        $fixture = ($this->stoppageLinks)(type: 'faceoff');
+        $unit = app(ResolveNhlUnit::class)->resolve('F', [102], 'BOS');
+        DB::table('nhl_unit_shifts')->where('id', $fixture['shifts'][102])->update(['unit_id' => $unit->id]);
+        $fixture['connect']();
+        $this->assertDatabaseHas('event_unit_shifts', ['event_id' => $fixture['event'], 'unit_shift_id' => $fixture['shifts'][102]]);
+        $this->assertDatabaseMissing('event_unit_shifts', ['event_id' => $fixture['event'], 'unit_shift_id' => $fixture['shifts'][101]]);
+    });
+});

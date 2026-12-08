@@ -2344,3 +2344,56 @@ it('removes superseded strength keys only for the recalculated game', function (
     $this->assertDatabaseMissing('nhl_player_game_strength_summaries', ['nhl_game_id' => 2026020001, 'nhl_player_id' => 301, 'strength' => 'EV']);
     $this->assertDatabaseHas('nhl_player_game_strength_summaries', ['nhl_game_id' => 2026020001, 'nhl_player_id' => 301, 'strength' => 'PP', 'toi' => 60]);
 });
+
+it('counts a linked second period horn shot in both goalie summary paths', function (): void {
+    ($this->insertGame)();
+    ($this->makePlayer)(301, 'Jonathan Quick')->update(['is_goalie' => true, 'pos_type' => 'G', 'position' => 'G']);
+    $g = app(ResolveNhlUnit::class)->resolve('G', [301], 'TOR');
+    $shift = ($this->insertUnitShift)($g->id, 'G', 1868, 2400, ['period' => 2]);
+    ($this->insertUnitShift)($g->id, 'G', 2400, 3600, ['period' => 3]);
+    $event = ($this->insertEvent)('shot-on-goal', 2400, ['nhl_event_id' => '685', 'period' => 2,
+        'time_in_period' => '20:00', 'time_remaining' => '00:00', 'event_owner_team_id' => 2]);
+    DB::table('event_unit_shifts')->insert(['event_id' => $event, 'unit_shift_id' => $shift]);
+    (new SumNhlGameUnits(2026020001))->sum();
+    $this->assertDatabaseHas('nhl_unit_game_summaries', ['unit_id' => $g->id, 'sa' => 1, 'sata' => 1, 'fa' => 1]);
+    $this->assertDatabaseHas('nhl_unit_game_strength_summaries', ['unit_id' => $g->id, 'strength' => 'EV', 'sa' => 1, 'sata' => 1, 'fa' => 1]);
+    $this->assertDatabaseHas('nhl_player_game_strength_summaries', ['nhl_player_id' => 301, 'strength' => 'EV', 'sa' => 1]);
+    expect((int) DB::table('nhl_player_game_strength_summaries')->where('nhl_player_id', 301)->sum('toi'))->toBe(1732);
+});
+
+it('keeps a horn shot in the outgoing strength fragment without double counting on repeat', function (): void {
+    ($this->insertGame)();
+    ($this->makePlayer)(301)->update(['is_goalie' => true, 'pos_type' => 'G', 'position' => 'G']);
+    ($this->makePlayer)(302);
+    $g = app(ResolveNhlUnit::class)->resolve('G', [301], 'TOR');
+    $pk = app(ResolveNhlUnit::class)->resolve('PK', [302], 'TOR');
+    $shift = ($this->insertUnitShift)($g->id, 'G', 1200, 2400, ['period' => 2]);
+    ($this->insertUnitShift)($g->id, 'G', 2400, 3600, ['period' => 3]);
+    ($this->insertUnitShift)($pk->id, 'PK', 2300, 2400, ['period' => 2]);
+    $event = ($this->insertEvent)('shot-on-goal', 2400, ['period' => 2, 'event_owner_team_id' => 2, 'strength' => 'PP']);
+    DB::table('event_unit_shifts')->insert(['event_id' => $event, 'unit_shift_id' => $shift]);
+    $service = new SumNhlGameStrengthUnits(2026020001);
+    $service->sum();
+    $service->sum();
+    $this->assertDatabaseHas('nhl_player_game_strength_summaries', ['nhl_player_id' => 301, 'strength' => 'PK', 'sa' => 1, 'toi' => 100]);
+    $this->assertDatabaseHas('nhl_player_game_strength_summaries', ['nhl_player_id' => 301, 'strength' => 'EV', 'sa' => 0]);
+    expect((int) DB::table('nhl_player_game_strength_summaries')->where('nhl_player_id', 301)->sum('sa'))->toBe(1);
+});
+
+it('uses the same period ending second in the PHP audit normalizer', function (): void {
+    $event = (object) ['type_desc_key' => 'shot-on-goal', 'seconds_in_game' => 2400, 'period' => 2];
+    $unit = (object) ['unit_type' => 'G', 'period' => 2, 'start_game_seconds' => 1200, 'end_game_seconds' => 2400];
+    expect((new \App\Services\NhlPbpEventNormalizer())->exposureSecond($event, $unit, []))->toBe(2399);
+});
+
+it('does not move ordinary nonhorn shots or cross period attempts into prior goalie exposure', function (array $event, array $unit): void {
+    $play = (object) [...['type_desc_key' => 'shot-on-goal', 'period' => 2, 'seconds_in_game' => 2400], ...$event];
+    $shift = (object) [...['unit_type' => 'G', 'period' => 2, 'start_game_seconds' => 1200, 'end_game_seconds' => 2400], ...$unit];
+    expect((new \App\Services\NhlPbpEventNormalizer())->exposureSecond($play, $shift, []))->toBe((int) $play->seconds_in_game);
+})->with([
+    'interior shot' => [['seconds_in_game' => 2300], []],
+    'midperiod replacement' => [['seconds_in_game' => 2300], ['end_game_seconds' => 2300]],
+    'different period' => [[], ['period' => 1]],
+    'shootout' => [['period_type' => 'SO'], []],
+    'faceoff' => [['type_desc_key' => 'faceoff'], []],
+]);

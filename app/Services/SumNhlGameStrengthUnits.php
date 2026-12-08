@@ -338,7 +338,7 @@ class SumNhlGameStrengthUnits
             ), spans AS (
                 SELECT id, second, LEAD(second) OVER (PARTITION BY id ORDER BY second) AS next_second FROM cuts
             ) SELECT g.id, g.unit_id, g.nhl_game_id, g.team_id, g.team_abbrev,
-                g.home_team_id, g.away_team_id,
+                g.home_team_id, g.away_team_id, g.period,
                 g.start_game_seconds AS original_start_game_seconds, g.end_game_seconds AS original_end_game_seconds,
                 spans.second AS start_game_seconds, spans.next_second AS end_game_seconds,
                 spans.next_second - spans.second AS seconds,
