@@ -1181,11 +1181,27 @@ rendered values, filter selection and disclosure state through quiet refresh.
 
 ### Pregame repair completion and between-page progress
 
-Game Repairs keeps source-passed games visible as **Updating pregame** while their
-context or comparisons are unfinished. Fully completed repairs move into
-**Completed repairs · N**, collapsed by default; preserve that disclosure during
-quiet refreshes. A source-only repair without associated pregame work can enter
-that history when its source checks pass. Keep the count of open repairs separate.
+Game Repairs lists unfinished source/fact repairs only. Once all Tier 1/2 checks
+pass, move that repair into **Completed repairs · N**, collapsed by default, even
+if pregame calculation is unfinished. Label its result **Source & fact checks
+passed** so history does not imply completed pregame context. Preserve the history
+disclosure during quiet refreshes; its records stay inspectable. A pending context
+offers **View Tier 3 pregame progress** to expand and focus the matching blocker
+area without starting work. Keep open counts independent of pregame completion.
+
+Stopped repairs show the failed-check count, the current failed finding and
+**Next: inspect remaining issue**. Open the actual failing dataset rather than
+the original repair request's dataset. Retain genuine execution errors; replace
+generic stopped-loop guidance with the actionable finding. A stopped check does
+not show a running progress bar. This UI does not authorize automatic retries.
+
+Beside the affected Tier 3 blocker, show source/fact success separately from
+pregame phase, reference group counts and last saved progress. Match exact game
+and context-run identities. Paused, blocked, unavailable or changed-worker evidence
+stays explicit. Source success must not remove a blocker or change its count;
+canonical context/comparison completion and assessment own clearance. If context
+is saved but the finding remains, label it awaiting assessment. Keep this compact
+status within a reserved height so quiet polling does not shift the page.
 
 Inside the existing Tier 3 blocker repair-worker region, retain the last saved
 reference phase, team/player group counts and timestamp between worker pages.

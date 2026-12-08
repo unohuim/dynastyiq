@@ -1,6 +1,6 @@
 /* @vitest-environment jsdom */
 import { afterEach, expect, it } from 'vitest';
-import { createApp, h, nextTick, reactive } from 'vue';
+import { createApp, h, nextTick, reactive, ref } from 'vue';
 import Hygiene from './TierThreePregameHygiene.vue';
 
 let app;
@@ -53,9 +53,10 @@ async function mount(extra = {}) {
     onAllocate: value => events.push(['allocate', value]), onRepair: value => events.push(['repair', value.game_id]),
     onNavigate: value => events.push(['navigate', value]),
     ...extra });
-    app = createApp({ render: () => h(Hygiene, props) }); app.mount(root); await nextTick();
+    const component = ref(null);
+    app = createApp({ render: () => h(Hygiene, { ...props, ref: component }) }); app.mount(root); await nextTick();
     const button = text => [...root.querySelectorAll('button')].find(node => node.getAttribute('aria-label') === text || node.textContent.trim() === text);
-    return { props, events, button, sample };
+    return { props, events, button, sample, openRepair: gameId => component.value.openRepair(gameId) };
 }
 afterEach(() => { app?.unmount(); root?.remove(); app = null; root = null; });
 async function openFamily() {
@@ -480,4 +481,79 @@ it('preserves the last reference checkpoint when repair worker telemetry becomes
     await nextTick();
     expect(panel().textContent).toContain('Reading player histories');
     expect(panel().querySelector('[data-repair-status]').textContent).toBe('Unavailable');
+});
+
+
+it('shows pending pregame progress beside the blocker after source checks pass', async () => {
+    const { props, events } = await openRepair();
+    props.sourceRepairs = [{ game_id: 2022020120, status: 'passed', pregame: { run_id: 253,
+        state: 'blocked', recovering: true, run_status: 'running', references_ready: false,
+        progress: { stage: 'finalizing', entity: 'team', completed: 64, total: 214, updated_at: '2026-11-26T15:00:00Z' } } }];
+    await nextTick();
+    const finding = root.querySelector('[data-hygiene-game="2022020120"]');
+    expect(finding.querySelector('[data-finding-repair-progress]').textContent).toContain('Source & fact checks passed · Updating pregame');
+    expect(finding.textContent).toContain('Finalizing team references · 64 / 214 groups');
+    expect(finding.textContent).toContain('Last progress');
+    expect(root.querySelector('[data-metric="blockers"]').textContent).toBe('1');
+    expect(events).toEqual([]);
+});
+
+it('shows the context saving step after repaired references are ready', async () => {
+    const { props } = await openRepair();
+    props.sourceRepairs = [{ game_id: 2022020120, status: 'passed', pregame: { run_id: 253, state: 'pending',
+        run_status: 'running', references_ready: true, progress: { stage: 'finalizing', entity: 'player', completed: 99, total: 99 } } }];
+    await nextTick();
+    expect(root.querySelector('[data-finding-repair-progress]').textContent).toContain('Saving context and comparisons');
+    expect(root.querySelector('[data-finding-repair-progress]').textContent).not.toContain('Finalizing');
+});
+
+it('retains the saved blocker while pregame completion awaits its assessment', async () => {
+    const { props } = await openRepair();
+    props.sourceRepairs = [{ game_id: 2022020120, status: 'passed', pregame: { run_id: 253, state: 'complete', run_status: 'running' } }];
+    await nextTick();
+    expect(root.querySelector('[data-finding-repair-progress]').textContent).toContain('Pregame saved');
+    expect(root.querySelector('[data-finding-repair-progress]').textContent).toContain('Waiting for the Tier 3 assessment');
+    expect(root.querySelector('[data-metric="blockers"]').textContent).toBe('1');
+});
+
+it('does not attach another games repair progress to a blocker', async () => {
+    const { props } = await openRepair();
+    props.sourceRepairs = [{ game_id: 2022020999, status: 'passed', pregame: { run_id: 253, state: 'pending', run_status: 'running' } }];
+    await nextTick(); expect(root.querySelector('[data-finding-repair-progress]')).toBeNull();
+});
+
+it('does not describe source checks as passed while their repair still needs attention', async () => {
+    const { props } = await openRepair();
+    props.sourceRepairs = [{ game_id: 2022020120, status: 'attention', pregame: { run_id: 253, state: 'pending', run_status: 'running' } }];
+    await nextTick(); expect(root.querySelector('[data-finding-repair-progress]')).toBeNull();
+});
+
+it('withholds another runs pregame phase from the current blocker worker', async () => {
+    const { props } = await openRepair();
+    props.sourceRepairs = [{ game_id: 2022020120, status: 'passed', pregame: { run_id: 254, state: 'pending', run_status: 'running',
+        progress: { stage: 'finalizing', entity: 'team', completed: 64, total: 214 } } }];
+    await nextTick(); expect(root.querySelector('[data-finding-repair-progress]').textContent).toContain('worker changed');
+    expect(root.querySelector('[data-finding-repair-progress]').textContent).not.toContain('64 / 214');
+});
+
+it('opens a requested game within its existing blocker area without starting work', async () => {
+    const { props, events, openRepair: inspect } = await mount();
+    props.goals.areas[0].blockers = [{ nhl_game_id: 2022020120, game_date: '2022-10-27', last_error: 'Missing exposure' }];
+    await nextTick(); expect(inspect(2022020120)).toBe('players'); await nextTick();
+    expect(root.querySelector('[data-hygiene-game="2022020120"]')).not.toBeNull();
+    expect(root.querySelector('[aria-label="Collapse Skaters details"]')).not.toBeNull();
+    expect(events).toEqual([]);
+});
+
+
+it.each([
+    [{ run_id: 253, state: 'pending', run_status: 'paused' }, 'Pregame paused'],
+    [{ run_id: 253, state: 'pending', run_status: 'stopped' }, 'Pregame stopped'],
+    [{ run_id: 253, state: 'failed', run_status: 'running' }, 'Pregame blocked'],
+    [{ run_id: 253, state: 'blocked', run_status: 'running', recovering: false }, 'Pregame blocked'],
+    [null, 'Pregame status unavailable.'],
+])('keeps paused blocked and unavailable pregame status explicit beside source success', async (context, label) => {
+    const { props } = await openRepair();
+    props.sourceRepairs = [{ game_id: 2022020120, status: 'passed', pregame: context }];
+    await nextTick(); expect(root.querySelector('[data-finding-repair-progress]').textContent).toContain(label);
 });

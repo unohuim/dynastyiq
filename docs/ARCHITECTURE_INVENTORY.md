@@ -4849,3 +4849,9 @@ Tier One boxscore verification includes source-backed goalie offensive SOG and
 canonical goals awarded without a shot. Exceptions require a settled same-game
 accepted PBP manifest and exact matching active events; official boxscore rows
 remain unchanged. Authority: `imports/NhlTierOneSourceHealth.yaml`.
+
+
+SAT HQ open Game Repairs counts source/fact work only; passing repairs enter
+collapsed history immediately. Pending pregame progress stays beside its Tier 3
+blocker, with exact game/run scope and read-only navigation from repair history.
+Source success does not clear calculated-value blockers.

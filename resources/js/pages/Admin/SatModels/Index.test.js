@@ -1626,7 +1626,9 @@ it('shows fresh verification results without a page reload', async () => {
         checks: [...Array.from({ length: 6 }, (_, index) => ({ tier: 1, dataset: `source-${index}`, passed: true, issues: [] })),
             ...Array.from({ length: 4 }, (_, index) => ({ tier: 2, dataset: `fact-${index}`, passed: true, issues: [] }))] });
     await click('Refresh repairs');
-    expect(host.querySelector('[data-game-repair]').textContent).toContain('Updating pregame');
+    expect(host.querySelector('[data-game-repair]')).toBeNull();
+    await click('Completed repairs · 1');
+    expect(host.querySelector('[data-game-repair]').textContent).toContain('Source & fact checks passed');
     expect(host.querySelector('[data-game-repair]').textContent).toContain('Tier 2 · 4/4 passed');
     expect(mocks.reload).not.toHaveBeenCalled();
 });
@@ -1686,24 +1688,28 @@ it('moves completed source and pregame repairs into collapsed history', async ()
     expect(host.querySelector('[aria-controls="completed-game-repairs"]').getAttribute('aria-expanded')).toBe('false');
     expect(host.querySelector('[aria-label="Game Repairs"]').textContent).toContain('No open game repairs.');
     await click('Completed repairs · 1');
-    expect(host.querySelector('[data-game-repair]').textContent).toContain('Completed');
+    expect(host.querySelector('[data-game-repair]').textContent).toContain('Source & fact checks passed');
     expect(host.querySelector('[aria-controls="completed-game-repairs"]').getAttribute('aria-expanded')).toBe('true');
 });
 
-it('keeps source-passed repairs visible until context and comparisons finish', async () => {
+it('moves source-passed repairs out of open repairs before pregame finishes', async () => {
     window.history.replaceState({}, '', `${base}?tab=pregame`);
-    let row = gameRepair({ status: 'passed', pregame: { state: 'blocked', recovering: true, run_status: 'running',
-        progress: { stage: 'finalizing', entity: 'team', completed: 96, total: 214, updated_at: '2026-11-26T15:00:00Z' } } });
+    const row = gameRepair({ status: 'passed', pregame: { run_id: 253, state: 'blocked', recovering: true, run_status: 'running',
+        progress: { stage: 'finalizing', entity: 'team', completed: 64, total: 214, updated_at: '2026-11-26T15:00:00Z' } } });
     mocks.get.mockImplementation(async url => ({ data: url.endsWith('/game-repairs') ? { games: [row] } : {} }));
-    mount(); await settle();
-    expect(host.querySelector('[data-game-repair]').textContent).toContain('Updating pregame');
-    expect(host.querySelector('[data-game-pregame-progress]').textContent).toContain('Finalizing team references · 96 / 214 groups');
-    expect(host.querySelector('[data-game-pregame-progress]').textContent).toContain('Last progress');
-    expect(host.querySelector('[aria-label="Pregame reference progress"]').value).toBe(96);
-    row = { ...row, pregame: { ...row.pregame, state: 'complete' } };
-    await click('Refresh repairs');
+    mount({ pregame: pregame({ workstream_goals: { available: true, areas: [{ key: 'players', worker_limit: 1,
+        blockers: [{ nhl_game_id: 2026020001, game_date: '2026-12-01', last_error: 'Historical exposure missing' }] }],
+        repair_activity: { available: true, run_id: 253, run_status: 'running',
+            games: [{ game_id: 2026020001, game_date: '2026-12-01', state: 'blocked' }], tasks: [] } } }) });
+    await settle();
     expect(host.querySelector('[data-game-repair]')).toBeNull();
-    expect(host.querySelector('[aria-controls="completed-game-repairs"]').textContent).toContain('Completed repairs · 1');
+    await click('Completed repairs · 1');
+    expect(host.querySelector('[data-game-repair]').textContent).toContain('Source & fact checks passed');
+    expect(host.querySelector('[aria-label="Pregame reference progress"]')).toBeNull();
+    host.querySelector('[data-view-pregame-repair]').click(); await settle();
+    expect(host.querySelector('[data-hygiene-game="2026020001"] [data-finding-repair-progress]').textContent)
+        .toContain('Finalizing team references · 64 / 214 groups');
+    expect(mocks.post).not.toHaveBeenCalled();
 });
 
 it('retains completed-history disclosure during quiet repair refreshes', async () => {
@@ -1715,11 +1721,54 @@ it('retains completed-history disclosure during quiet repair refreshes', async (
     expect(host.querySelector('[data-game-repair]')).not.toBeNull();
 });
 
-it('does not hide context-blocked repairs merely because both source tiers pass', async () => {
+it('keeps a blocked pregame separate from completed source repair history', async () => {
     window.history.replaceState({}, '', `${base}?tab=pregame`);
     mocks.get.mockImplementation(async url => ({ data: url.endsWith('/game-repairs')
         ? { games: [gameRepair({ status: 'passed', pregame: { state: 'blocked', run_status: 'running' } })] } : {} }));
     mount(); await settle();
-    expect(host.querySelector('[data-game-repair]').textContent).toContain('Pregame needs attention');
-    expect(host.querySelector('[aria-controls="completed-game-repairs"]')).toBeNull();
+    expect(host.querySelector('[data-game-repair]')).toBeNull();
+    expect(host.querySelector('[aria-controls="completed-game-repairs"]').textContent).toContain('Completed repairs · 1');
+});
+
+it('shows a stopped repairs current failed check and opens that dataset directly', async () => {
+    window.history.replaceState({}, '', `${base}?tab=pregame`);
+    mocks.get.mockImplementation(async url => ({ data: url.endsWith('/game-repairs') ? { games: [gameRepair({
+        status: 'attention', error: 'Checks still need attention. Inspect the failed source or fact below; unchanged evidence is not retried indefinitely.',
+        checks: [{ tier: 2, dataset: 'units', passed: false, issues: ['Player 123 is missing a link for event 269.'] }],
+    })] } : url === '/admin/nhl-game-imports/facts' ? { games: [], focus: { game_id: 2026020001 }, total: 0 } : {} }));
+    mount({ pregame: pregame({ tier_two: { seasons: [{ season: '20262027' }], facts: {} } }) }); await settle();
+    const row = host.querySelector('[data-game-repair]');
+    expect(row.textContent).toContain('Stopped · 1 failed check');
+    expect(row.textContent).toContain('Player 123 is missing a link for event 269.');
+    expect(row.textContent).not.toContain('unchanged evidence is not retried indefinitely');
+    expect(row.querySelector('progress')).toBeNull();
+    row.querySelector('[data-repair-next-action]').click(); await settle();
+    const call = mocks.get.mock.calls.find(([url]) => url === '/admin/nhl-game-imports/facts');
+    expect(call[1].params).toMatchObject({ fact_type: 'units', game_id: 2026020001 });
+    expect(call[1].params.player_id).toBeUndefined();
+    expect(call[1].params.event_id).toBeUndefined();
+    expect(mocks.post).not.toHaveBeenCalled();
+});
+
+it('retains a real repair execution error instead of replacing it with generic guidance', async () => {
+    window.history.replaceState({}, '', `${base}?tab=pregame`);
+    mocks.get.mockImplementation(async url => ({ data: url.endsWith('/game-repairs')
+        ? { games: [gameRepair({ status: 'failed', error: 'Source repair failed: provider unavailable.' })] } : {} }));
+    mount(); await settle();
+    expect(host.querySelector('[data-game-repair]').textContent).toContain('Source repair failed: provider unavailable.');
+    expect(host.querySelector('[data-repair-next-action]')).not.toBeNull();
+});
+
+
+it('opens the actual stopped source check rather than the original on-ice request', async () => {
+    window.history.replaceState({}, '', `${base}?tab=pregame`);
+    mocks.get.mockImplementation(async url => ({ data: url.endsWith('/game-repairs') ? { games: [gameRepair({
+        status: 'attention', checks: [{ tier: 1, dataset: 'boxscore', passed: false, issues: ['Goalie saves need review.'] }],
+    })] } : {} }));
+    mount(); await settle();
+    host.querySelector('[data-repair-next-action]').click(); await settle();
+    const detail = host.querySelector('[data-tier-one-detail]');
+    expect(detail.dataset.source).toBe('boxscore');
+    expect(detail.dataset.game).toBe('2026020001');
+    expect(mocks.post).not.toHaveBeenCalled();
 });

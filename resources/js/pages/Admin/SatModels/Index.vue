@@ -8,7 +8,7 @@ import TierOneSourceIcon from '../../../components/TierOneSourceIcon.vue';
 import TierTwoFactFindings from '../../../components/TierTwoFactFindings.vue';
 import TierThreePregameHygiene from '../../../components/TierThreePregameHygiene.vue';
 import { tierOneMonitorBody } from '../../../admin/tier-one-monitor';
-import { findingSeason, resolvePrerequisiteFinding, recoveryProgress } from '../../../admin/pregame-findings';
+import { findingSeason, resolvePrerequisiteFinding } from '../../../admin/pregame-findings';
 import { DialogRoot, DialogPortal, DialogOverlay, DialogContent, DialogTitle, DialogDescription } from 'reka-ui';
 
 const props = defineProps({ models: { type: Array, default: () => [] }, pagination: { type: Array, default: () => [] },
@@ -98,18 +98,32 @@ const gameRepairs = ref([]);
 const completedRepairsOpen = ref(false);
 const completedRepairsVisited = ref(false);
 function toggleCompletedRepairs() { completedRepairsVisited.value = true; completedRepairsOpen.value = !completedRepairsOpen.value; }
-const repairComplete = row => row.status === 'passed' && (!row.pregame || row.pregame.state === 'complete');
+const repairComplete = row => row.status === 'passed';
+const hygieneView = ref(null);
+const stoppedRepair = row => ['attention', 'failed', 'completed'].includes(row.status);
+const failedRepairChecks = row => (row.checks ?? []).filter(check => !check.passed);
+const remainingRepairCheck = row => failedRepairChecks(row)[0];
 const openGameRepairs = computed(() => gameRepairs.value.filter(row => !repairComplete(row)));
 const completedGameRepairs = computed(() => gameRepairs.value.filter(repairComplete));
 const repairGroups = computed(() => [{ key: 'active', rows: openGameRepairs.value }, { key: 'completed', rows: completedGameRepairs.value }]);
 const gameRepairsError = ref('');
 let gameRepairsLoading = false;
-const gameRepairStatus = row => row.status === 'passed' ? repairComplete(row) ? 'Completed'
-    : ['paused', 'pausing', 'stopped'].includes(row.pregame?.run_status) ? `Pregame ${row.pregame.run_status}`
-        : row.pregame?.run_status === 'failed' || row.pregame?.state === 'failed' || row.pregame?.state === 'blocked' && !row.pregame?.recovering ? 'Pregame needs attention' : 'Updating pregame'
-    : ({ queued: row.imported ? 'Checks queued' : 'Queued', waiting_import: 'Checks queued',
-    running: 'Importing', checking: 'Checking', waiting: row.phase === 'source_repair' ? 'Source repair' : 'Fact repair', passed: 'Checks passed', attention: 'Needs attention', failed: 'Needs attention',
-    completed: 'Needs attention', paused: 'Paused', pausing: 'Pausing', cancelling: 'Cancelling', cancelled: 'Cancelled' })[row.status] ?? row.status;
+const gameRepairStatus = row => row.status === 'passed' ? 'Source & fact checks passed'
+    : stoppedRepair(row) ? (failedRepairChecks(row).length ? `Stopped · ${failedRepairChecks(row).length} failed ${failedRepairChecks(row).length === 1 ? 'check' : 'checks'}` : 'Stopped · inspect error')
+        : ({ queued: row.imported ? 'Checks queued' : 'Queued', waiting_import: 'Checks queued', running: 'Importing', checking: 'Checking',
+            waiting: row.phase === 'source_repair' ? 'Source repair' : 'Fact repair', paused: 'Paused', pausing: 'Pausing',
+            cancelling: 'Cancelling', cancelled: 'Cancelled' })[row.status] ?? row.status;
+const repairError = row => row.error?.startsWith('Checks still need attention.') ? null : row.error;
+const repairIssue = row => remainingRepairCheck(row)?.issues?.[0] || repairError(row) || 'Inspect the remaining checks.';
+async function viewPregameRepair(row) {
+    expandedTiers.hygiene = true;
+    await nextTick();
+    const area = hygieneView.value?.openRepair(row.game_id);
+    await nextTick();
+    const node = document.querySelector(`[data-hygiene-game="${Number(row.game_id)}"]`)
+        ?? document.querySelector(area ? `[data-hygiene-area="${area}"]` : '[data-health-layer="hygiene"]');
+    node?.scrollIntoView?.({ block: 'start', behavior: window.matchMedia?.('(prefers-reduced-motion: reduce)').matches ? 'instant' : 'smooth' });
+}
 const repairTier = (row, tier) => {
     const checks = row.checks.filter(check => check.tier === tier);
     const total = tier === 1 ? 6 : 4;
@@ -145,11 +159,13 @@ async function repairGame(selection) {
 }
 function inspectGameRepair(row, check = null) {
     const request = row.requests[0] ?? {};
+    check ??= stoppedRepair(row) ? remainingRepairCheck(row) : null;
+    const subject = check ?? request;
     clearFindingTrail();
     navigateFinding({ tier: check?.tier ?? 2, dataset: check?.dataset ?? request.fact_type ?? 'on_ice', game_id: row.game_id,
-        detail: request.reason ?? 'Game repair findings',
-        origin: { detail: request.reason ?? 'Game repair findings', player_id: request.player_id,
-            player_name: request.player_name, nhl_event_id: request.event_id } });
+        detail: check?.issues?.[0] ?? request.reason ?? 'Game repair findings',
+        origin: { detail: request.reason ?? 'Game repair findings', player_id: subject.player_id,
+            player_name: subject.player_name, nhl_event_id: subject.event_id } });
 }
 const sourceCards = new Map();
 const factCards = new Map();
@@ -438,7 +454,7 @@ const sourceRepairCounts = computed(() => ({ total: sourceRepairs.value.length,
     failed: sourceRepairs.value.filter(game => game.state === 'failed').length }));
 const repairStep = state => ({ queued: 'Queued', discovering: 'Discovering', importing: 'Importing',
     building_context: 'Building context', repaired: 'Repaired', failed: 'Failed', paused: 'Paused' }[state] ?? label(state));
-const active = computed(() => openGameRepairs.value.some(row => row.status === 'passed' && row.pregame?.run_status === 'running') || gameRepairs.value.some(row => ['queued', 'running', 'checking', 'waiting', 'waiting_import', 'pausing'].includes(row.status)) || Object.values(tierTwo.value.monitors ?? {}).some(monitor => ['queued', 'checking', 'pausing'].includes(monitor.status)
+const active = computed(() => gameRepairs.value.some(row => row.status === 'passed' && row.pregame?.state !== 'complete' && row.pregame?.run_status === 'running') || gameRepairs.value.some(row => ['queued', 'running', 'checking', 'waiting', 'waiting_import', 'pausing'].includes(row.status)) || Object.values(tierTwo.value.monitors ?? {}).some(monitor => ['queued', 'checking', 'pausing'].includes(monitor.status)
     || ['queued', 'running'].includes(monitor.automatic_repair?.status))
     || goalAreas.value.some(area => ['working', 'queued', 'assessing', 'outdated'].includes(area.state)) || (pregame.value?.worker_activity?.workers ?? []).some(worker => worker.state === 'running') || props.models.some(model => model.status === 'running' || ['queued', 'running', 'pausing'].includes(model.pregame?.status)) || ['queued', 'running', 'pausing'].includes(run.value?.status));
 const lastExecutions = ref(null);
@@ -879,14 +895,14 @@ const findingDescription = computed(() => {
                             <div :id="group.key === 'completed' ? 'completed-game-repairs' : undefined" :aria-hidden="group.key === 'completed' && !completedRepairsOpen" :inert="group.key === 'completed' && !completedRepairsOpen" class="grid transition-[grid-template-rows,opacity] duration-300 ease-out motion-reduce:transition-none" :class="group.key === 'active' || completedRepairsOpen ? 'grid-rows-[1fr] opacity-100' : 'grid-rows-[0fr] opacity-0'"><div class="min-h-0 overflow-hidden">
                         <article v-for="row in group.key === 'active' || completedRepairsVisited ? group.rows : []" :key="row.game_id" :data-game-repair="row.game_id" class="py-2 text-[10px]">
                             <button type="button" class="flex w-full items-center gap-2 text-left focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-sky-300" @click="inspectGameRepair(row)"><strong>{{ row.matchup }}</strong><span class="text-slate-400">{{ row.date }}</span><span class="ml-auto" :class="row.status === 'passed' ? 'text-emerald-300' : ['attention','failed'].includes(row.status) ? 'text-amber-200' : 'text-sky-200'">{{ gameRepairStatus(row) }} →</span></button>
-                            <p class="mt-1 text-slate-400">{{ row.requests.map(request => [request.player_name, request.event_id == null ? null : `Event ${request.event_id}`, request.reason].filter(Boolean).join(' · ')).join('; ') }}</p>
+                            <p class="mt-1 text-slate-400"><span v-if="row.status === 'passed'">Original finding: </span>{{ stoppedRepair(row) ? repairIssue(row) : row.requests.map(request => [request.player_name, request.event_id == null ? null : `Event ${request.event_id}`, request.reason].filter(Boolean).join(' · ')).join('; ') }}</p>
                             <div class="mt-1 flex flex-wrap gap-x-4 gap-y-1 text-slate-400"><span v-if="!row.automatic">Import #{{ row.import_run_id }} · {{ row.completed_stages }}/{{ row.total_stages }} stages{{ !row.imported && row.current_stage ? ` · ${row.current_stage}` : '' }}{{ row.imported ? ' · finished' : '' }}</span><span v-else>Repair #{{ row.import_run_id }} · {{ row.actions?.length ? row.actions.map(action => `${action.tier === 1 ? 'Refresh' : 'Rebuild'} ${action.dataset}`).join(' → ') : 'Checking prerequisites' }}</span><span>Tier 1 · {{ repairTier(row, 1) }}</span><span>Tier 2 · {{ repairTier(row, 2) }}</span><span v-if="(row.automatic || row.imported) && row.current_stage">Checking {{ row.current_stage }}</span></div>
-                            <progress v-if="row.status !== 'passed'" :aria-label="row.automatic ? 'Current verification progress' : 'Game repair progress'" :value="row.completed_stages + row.checks.length" :max="row.total_stages + 10" class="mt-1 h-1 w-full accent-sky-400" />
-                            <progress v-else-if="row.pregame?.state !== 'complete' && !row.pregame?.references_ready && row.pregame?.progress?.total > 0" aria-label="Pregame reference progress" :value="row.pregame.progress.completed" :max="row.pregame.progress.total" class="mt-1 h-1 w-full accent-cyan-400" />
-                            <p v-if="row.error" class="text-red-200">{{ row.error }}</p>
+                            <progress v-if="row.status !== 'passed' && !stoppedRepair(row)" :aria-label="row.automatic ? 'Current verification progress' : 'Game repair progress'" :value="row.completed_stages + row.checks.length" :max="row.total_stages + 10" class="mt-1 h-1 w-full accent-sky-400" />
+                            <p v-if="repairError(row) && (!stoppedRepair(row) || repairError(row) !== repairIssue(row))" class="text-red-200">{{ repairError(row) }}</p>
+                            <button v-if="stoppedRepair(row)" type="button" data-repair-next-action class="text-sky-300 underline decoration-dotted" @click="inspectGameRepair(row)">Next: inspect remaining issue →</button>
+                            <button v-if="row.status === 'passed' && row.pregame && row.pregame.state !== 'complete'" type="button" data-view-pregame-repair class="text-sky-300 underline decoration-dotted" @click="viewPregameRepair(row)">View Tier 3 pregame progress →</button>
                             <button v-for="check in row.checks.filter(item => !item.passed)" :key="`${check.tier}:${check.dataset}`" type="button" class="mr-3 text-amber-200 underline decoration-dotted" @click="inspectGameRepair(row, check)">Tier {{ check.tier }} · {{ check.dataset }} · {{ check.issues[0] ?? 'Evidence needs review' }} →</button>
                             <p v-if="row.checked_at" class="text-[9px] text-slate-500">Last checked {{ time(row.checked_at) }}</p>
-                            <p v-if="row.status === 'passed' && row.pregame && row.pregame.state !== 'complete'" data-game-pregame-progress class="text-sky-200">{{ row.pregame.references_ready ? 'Saving context and comparisons' : recoveryProgress(row.pregame.progress) || 'Preparing league references' }}<span v-if="row.pregame.progress?.updated_at" class="block text-[9px] text-slate-500">Last progress {{ time(row.pregame.progress.updated_at) }}</span></p>
                         </article>
                             </div></div>
                         </div>
@@ -949,7 +965,7 @@ const findingDescription = computed(() => {
                                     <p class="mt-2 text-[9px] text-sky-100/50">Complete means required derived rows exist. Confirmed means checked against stored source evidence. Missing prerequisites remain unconfirmed.</p>
                                 </template>
                                 <template v-else-if="layer.key === 'hygiene'">
-                                    <TierThreePregameHygiene :health="dataHealth.hygiene ?? {}" :goals="pregame.workstream_goals ?? {}" :busy="busy || !pilot"
+                                    <TierThreePregameHygiene ref="hygieneView" :source-repairs="gameRepairs" :health="dataHealth.hygiene ?? {}" :goals="pregame.workstream_goals ?? {}" :busy="busy || !pilot"
                                         :activity-available="!activityUnavailable && lastActivity?.source_id === pilot?.id && managedGoals"
                                         :source-activity="pregame.layer_activity?.sources ?? { available: false, workers: [] }"
                                         :checked-at="pregame.health_snapshot?.checked_at" :pilot-id="pilot?.id" :confirmation="hygieneConfirmation"

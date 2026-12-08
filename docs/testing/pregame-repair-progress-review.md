@@ -1,5 +1,9 @@
 # Pregame repair progress and resumable health review
 
+Historical review of the initial implementation. The later source/fact versus
+pregame UI split is documented in `pregame-repair-stage-clarity-review.md`; its
+current requirements supersede the pending-context/open-list assertions below.
+
 ## Files changed
 
 Services: `app/Services/NhlPregameDependencies.php`,

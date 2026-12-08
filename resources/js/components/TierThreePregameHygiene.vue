@@ -6,7 +6,7 @@ import { blockerFindings, errorFindings, findingTargets, recoveryProgress } from
 const props = defineProps({ health: { type: Object, default: () => ({}) }, goals: { type: Object, default: () => ({}) },
     busy: { type: Boolean, default: false }, checkedAt: { type: String, default: null }, pilotId: { type: Number, default: null },
     confirmation: { type: Number, default: null }, activityAvailable: { type: Boolean, default: true },
-    sourceActivity: { type: Object, default: () => ({ available: true, workers: [] }) } });
+    sourceActivity: { type: Object, default: () => ({ available: true, workers: [] }) }, sourceRepairs: { type: Array, default: () => [] } });
 const emit = defineEmits(['allocate', 'play', 'pause', 'refresh', 'repair', 'inspect', 'facts', 'navigate']);
 const familiesOpen = reactive({});
 const familiesVisited = reactive({});
@@ -110,6 +110,35 @@ const repairPanels = computed(() => Object.fromEntries(areas.value.map(area => {
     return [area.key, { ...base, run_id: activity.run_id, state, reason, workers: uniqueWorkers,
         executing: known ? uniqueWorkers.length : null, updated, queued: queued.length, blocked: blocked.length, savedProgress, truncated: base.truncated || missing }];
 })));
+function findingRepair(finding) {
+    const repair = props.sourceRepairs.find(row => Number(row.game_id) === Number(finding.game_id) && row.status === 'passed');
+    if (!repair) return null;
+    const context = repair.pregame;
+    if (context && props.goals.repair_activity?.available && Number(context.run_id) !== Number(props.goals.repair_activity.run_id)) {
+        return { label: 'Source & fact checks passed', detail: 'Pregame worker changed; refresh its details.' };
+    }
+    if (!context) return { label: 'Source & fact checks passed', detail: 'Pregame status unavailable.' };
+    if (context.state === 'complete') return { label: 'Pregame saved', detail: 'Waiting for the Tier 3 assessment to update.' };
+    if (['paused', 'pausing', 'stopped'].includes(context.run_status)) return { label: `Pregame ${context.run_status}`, detail: 'Inspect its repair workers below.' };
+    if (context.run_status === 'failed' || context.state === 'failed' || context.state === 'blocked' && !context.recovering) {
+        return { label: 'Pregame blocked', detail: 'Inspect its repair workers below.' };
+    }
+    return { label: 'Source & fact checks passed · Updating pregame',
+        detail: context.references_ready ? 'Saving context and comparisons' : recoveryProgress(context.progress) || 'Preparing league references',
+        updated_at: context.progress?.updated_at };
+}
+function openRepair(gameId) {
+    const area = areas.value.find(row => blockerFindings(row).some(finding => Number(finding.game_id) === Number(gameId)))
+        ?? areas.value.find(row => row.key === 'players');
+    if (!area) return null;
+    inspectAreaIssues(area, 'blockers');
+    const game = props.goals.repair_activity?.games?.find(row => Number(row.game_id) === Number(gameId));
+    const selected = blockerFindings(area).filter(finding => Number(finding.game_id) === Number(gameId));
+    repairScopes[area.key] = { ...repairScopes[area.key], games: [Number(gameId)], dates: game?.game_date ? [game.game_date] : [],
+        sourceGames: [...new Set(selected.flatMap(finding => findingTargets(finding).map(target => Number(target.game_id))))] };
+    return area.key;
+}
+defineExpose({ openRepair });
 const findingsFor = area => findingsOpen[area.key] === 'blockers' ? blockerFindings(area) : errorFindings(area);
 const blockerCount = area => Math.max(Number(area.goal.counts?.blocked ?? 0) + Number(area.goal.counts?.failed ?? 0), blockerFindings(area).length);
 function followFinding(finding, target = null, area = null) {
@@ -157,9 +186,13 @@ const repairAllowed = sample => props.pilotId === sample.source_model_id && !sam
                     <section v-if="findingsOpen[area.key]" data-hygiene-findings class="border-y border-sky-300/20 px-1.5 py-1 sm:px-0" :aria-label="`${area.name} ${findingsOpen[area.key]}`">
                         <div class="flex items-center justify-between"><strong class="text-[10px] text-slate-100">{{ findingsOpen[area.key] === 'blockers' ? 'Blockers' : 'Errors' }} · {{ findingsFor(area).length }} saved findings</strong><button type="button" class="text-sky-300" @click="delete findingsOpen[area.key]">Close findings</button></div>
                         <div class="max-h-56 overflow-y-auto">
-                            <article v-for="(finding, index) in findingsFor(area)" :key="index" class="border-b border-slate-800 py-1">
+                            <article v-for="(finding, index) in findingsFor(area)" :key="index" :data-hygiene-game="finding.game_id" class="border-b border-slate-800 py-1">
                                 <button v-if="findingTargets(finding).length || finding.operational && finding.game_id" type="button" data-hygiene-finding class="w-full text-left text-sky-200 underline decoration-dotted underline-offset-2 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-sky-300" @click="followFinding(finding, null, area.key)">{{ finding.date }} · {{ finding.game_id }} · {{ finding.cause }}<span v-if="finding.player_id"> · {{ finding.player_name || `Player ${finding.player_id}` }}</span><span v-if="finding.nhl_event_id != null"> · Event {{ finding.nhl_event_id }}</span><span v-if="finding.metric"> · {{ finding.metric }} · {{ finding.window }} · {{ finding.strength }}</span></button>
                                 <p v-else class="text-red-200">{{ finding.date }} · {{ finding.game_id }} · {{ finding.cause }}<span v-if="finding.metric"> · {{ finding.metric }}</span></p>
+                                <div v-if="findingsOpen[area.key] === 'blockers' && findingRepair(finding)" data-finding-repair-progress class="h-10 overflow-y-auto text-[8px] text-cyan-200">
+                                    <p>{{ findingRepair(finding).label }}</p><p>{{ findingRepair(finding).detail }}</p>
+                                    <p v-if="findingRepair(finding).updated_at" class="text-slate-500">Last progress {{ new Date(findingRepair(finding).updated_at).toLocaleString('en-CA', { month: 'short', day: 'numeric', hour: 'numeric', minute: '2-digit' }) }}</p>
+                                </div>
                                 <button v-for="target in findingTargets(finding).slice(1)" :key="`${target.tier}:${target.dataset}:${target.game_id}`" type="button" class="mr-2 text-sky-300" @click="followFinding(finding, target, area.key)">Tier {{ target.tier }} · {{ target.dataset }} · {{ target.game_id }}</button>
                                 <button v-if="!finding.operational && repairAllowed(finding)" type="button" :disabled="busy" class="text-sky-300 disabled:opacity-40" @click="emit('repair', finding)">{{ confirmation === finding.game_id ? 'Confirm repair this game' : 'Repair this game' }}</button>
                             </article>
