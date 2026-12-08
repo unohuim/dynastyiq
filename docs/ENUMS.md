@@ -71,7 +71,7 @@
 
 ## Vue leagues workspace
 
-- Page-local section keys: `overview`, `matchup`, `draft`, `players`, `teams`, `cap`, `standings`, `activity`. The initial section is `teams`; these are navigation keys, not database lifecycle states. Matchup player read status values are `available`, `unavailable`; they are response states, not persisted records. Optional `source` is `fantrax` for provider period totals or `diq_calculated` for a read-only local comparison. Matchup roster tabs are `production` (default) and `projection`. The additive `projection` block uses `status` values `available`/`unavailable` and method `stored_rates_remaining_schedule`. Each skater has actual/future/projected `g` and `sog`, nullable `remaining_games`, and stored projection version/timestamp evidence; these do not add persisted states. Local player `points_complete` indicates supported scoring inputs and weights; null points are unavailable, not zero. `points_based` distinguishes provider points leagues from category leagues for FPts display.
+- Page-local section keys: `overview`, `matchup`, `draft`, `players`, `teams`, `cap`, `standings`, `activity`. The initial section is `teams`; these are navigation keys, not database lifecycle states. Matchup player read status values are `available`, `unavailable`; they are response states, not persisted records. Optional `source` is `fantrax` for provider period totals or `diq_calculated` for a read-only local comparison. Matchup roster tabs are `production` (default) and `projection`. The additive `projection` block uses `status` values `available`/`unavailable` and method `saved_game_predictions`. Each skater has actual/future/projected `g` and `sog`, nullable `remaining_games`, and per-game `forecasts` evidence with `nhl_game_id`, `revision_id`, ISO UTC `predicted_at`, frozen `days_away`, `g` and `sog`. `forecast_games` counts fully available game metrics; `missing_games` identifies absent/incomplete forecasts. Forecast status values are `ready`, `not_in_predicted_lineup`, `missing_prediction`, `missing_player_projection`, `invalid_prediction`; these are response-only states and add no persisted lifecycle values. Local player `points_complete` indicates supported scoring inputs and weights; null points are unavailable, not zero. `points_based` distinguishes provider points leagues from category leagues for FPts display.
 - Internal request header `X-DIQ-Leagues-Workspace: 1` selects structured `drafting` responses from existing draft creation/settings endpoints. Callers without this header retain legacy `html`. Authorization and canonical draft identities are unchanged.
 
 ## Pregame workstream goals and tasks
@@ -3398,6 +3398,14 @@ Exactly one mode is selected. The existing `enabled` boolean governs both modes.
 The default configuration is disabled, `time`, 06:00 America/Toronto, every 24 hours.
 Internal `last_context_date` and `last_context_run_id` settings record the last
 admitted completion notification. These are dispatch evidence, not new lifecycle states.
+
+Independent weekly options in the same settings JSON are `weekly_enabled` (default
+false) and `weekly_start_time` (default `03:00`, Sunday in America/Toronto).
+`weekly_last_week` records the admitted next Monday; `weekly_last_dispatched_at`
+is ISO UTC evidence; `weekly_last_error` is bounded failure text. Weekly admission
+records `requested_stack.automation.schedule = weekly` with the existing time
+trigger. These do not change the chosen daily time/event mode or nightly due time.
+Both schedules obey the existing master enabled flag.
 
 
 ## Player pregame API keys

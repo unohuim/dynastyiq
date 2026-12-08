@@ -4899,10 +4899,13 @@ rules remain in `architecture/integrations/FantraxLeagueSync.yaml` and
 ### Matchup period estimates and remaining-week prediction automation
 
 League Matchup rosters now have Production and Projection views. The latter reads
-published player-season G/xSOG rates and the stored remaining schedule, adding
-actual period production without invoking the prediction engine. Canonical rules
+latest successful canonical saved per-game player G/SOG forecasts and adds actual
+period production without invoking the prediction engine. It preserves revision
+and days-away evidence and identifies missing forecasts; season-rate estimates
+are not used. Canonical rules
 remain in `architecture/integrations/FantraxLeagueSync.yaml` and
 `architecture/stats/NhlPlayerSeasonProjections.yaml`. Time-based automation now
 queues upcoming games from local today through Sunday through the existing
-per-game prediction pathway; event mode remains day-specific. Timing and enabled
-settings are unchanged. Authority is `architecture/application/ScheduledProcessManager.yaml`.
+per-game prediction pathway; event mode remains day-specific. A separate optional Sunday 03:00 Eastern preview queues next Monday–Sunday
+through that same pathway without moving the nightly due time. Existing enabled
+settings remain unchanged; weekly options live in the existing settings JSON. Authority is `architecture/application/ScheduledProcessManager.yaml`.

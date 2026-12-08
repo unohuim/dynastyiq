@@ -685,7 +685,7 @@ it('continues to hide fantasy points for locally calculated category league perf
 });
 
 
-const projectionResponse = (extra = {}) => ({ status: 'available', method: 'stored_rates_remaining_schedule',
+const projectionResponse = (extra = {}) => ({ status: 'available', method: 'saved_game_predictions', missing_games: [],
     teams: Object.fromEntries([['away', 'one'], ['home', 'two']].map(([side, id]) => [side, { id, name: id,
         players: [{ player_id: id === 'one' ? 1 : 2, name: `${id} estimate`, position: 'C', nhl_team: 'BOS',
             actual_g: 1, actual_sog: 5, future_g: .8, future_sog: 6, projected_g: 1.8, projected_sog: 11, remaining_games: 2 }] }])), ...extra });
@@ -700,7 +700,7 @@ it('shows full period goal and shot estimates without fetching again when switch
     await click('Projection');
     const panel = host.querySelector('[role="tabpanel"]');
     expect(panel.textContent).toContain('1.8'); expect(panel.textContent).toContain('11.0');
-    expect(panel.textContent).toContain('Actual production + remaining scheduled games');
+    expect(panel.textContent).toContain('Actual production + saved game predictions');
     expect(mocks.fetch.mock.calls.length).toBe(requests);
 });
 it('can return from Projection to Production without replacing official matchup scores', async () => {
@@ -738,4 +738,18 @@ it('shows a useful empty roster state on the Projection tab', async () => {
     const data = projectionResponse(); data.teams.away.players = [];
     await mountLocalPerformance({ projection: data }); await click('Projection');
     expect(host.textContent).toContain('No rostered skaters this period.');
+});
+
+it('identifies the games with missing player forecasts without starting work', async () => {
+    const data = projectionResponse({ missing_games: [{ nhl_game_id: 2026020403, matchup: 'BOS @ TOR', date: '2026-12-11', status: 'missing_prediction' }] });
+    await mountLocalPerformance({ projection: data }); const requests = mocks.fetch.mock.calls.length; await click('Projection');
+    expect(host.textContent).toContain('1 game missing player forecasts');
+    expect(host.querySelector('details a').getAttribute('href')).toBe('/games/2026020403');
+    expect(mocks.fetch.mock.calls.length).toBe(requests);
+});
+
+it('can show saved game projections when provider production is unavailable', async () => {
+    await mountLocalPerformance({ status: 'unavailable', message: 'Production unavailable.', projection: projectionResponse() });
+    expect(host.textContent).toContain('Production unavailable.'); await click('Projection');
+    expect(host.querySelector('[role="tabpanel"]').textContent).toContain('1.8');
 });

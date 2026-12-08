@@ -27,12 +27,12 @@ describe('Operational Game Predictions', () => {
         list = { games: [{ nhl_game_id: 1, date: '2026-10-22', away: 'BOS', home: 'TOR', actual_away: null, actual_home: null,
             revision: { ...revision }, work: null }], runs: [{ id: 7, start_date: '2026-10-21', end_date: '2026-10-22', status: 'completed' }],
         run: null, current_page: 1, last_page: 1, total: 1 };
-        automationSettings = { enabled: false, start_time: '06:00', frequency_hours: 24, settings: { trigger_mode: 'time' } };
+        automationSettings = { enabled: false, start_time: '06:00', frequency_hours: 24, settings: { trigger_mode: 'time', weekly_enabled: false, weekly_start_time: '03:00' } };
         fetcher = vi.fn(async (url, options) => {
             if (url.endsWith('/automation')) {
                 if (options?.method === 'PUT') {
                     const posted = JSON.parse(options.body);
-                    automationSettings = { ...posted, settings: { trigger_mode: posted.trigger_mode } };
+                    automationSettings = { ...posted, settings: { trigger_mode: posted.trigger_mode, weekly_enabled: posted.weekly_enabled, weekly_start_time: posted.weekly_start_time } };
                 }
                 return { ok: true, json: async () => structuredClone(automationSettings) };
             }
@@ -370,21 +370,21 @@ describe('Operational Game Predictions', () => {
         await mount(); document.querySelector('[aria-label="Configure prediction automation"]').click(); await settle();
         expect(document.querySelector('[role=switch]').checked).toBe(false);
         expect(document.querySelector('#prediction-trigger-mode').value).toBe('time');
-        expect(document.querySelector('input[type=time]').value).toBe('06:00');
+        expect(document.querySelector('[aria-label="Nightly start time"]').value).toBe('06:00');
         expect(document.querySelector('input[type=number]').value).toBe('24');
         await input(document.querySelector('input[type=number]'), '3');
-        expect(document.querySelector('input[type=time]')).not.toBeNull();
+        expect(document.querySelector('[aria-label="Nightly start time"]')).not.toBeNull();
     });
 
     it('switches to event mode instead of combining triggers and preserves timing edits', async () => {
         await mount(); document.querySelector('[aria-label="Configure prediction automation"]').click(); await settle();
-        await input(document.querySelector('input[type=time]'), '08:15');
+        await input(document.querySelector('[aria-label="Nightly start time"]'), '08:15');
         await input(document.querySelector('#prediction-trigger-mode'), 'event');
-        expect(document.querySelector('input[type=time]')).toBeNull();
+        expect(document.querySelector('[aria-label="Nightly start time"]')).toBeNull();
         expect(document.querySelector('input[type=number]')).toBeNull();
         expect(document.querySelector('[role=dialog]').textContent).toContain("today's pregame context");
         await input(document.querySelector('#prediction-trigger-mode'), 'time');
-        expect(document.querySelector('input[type=time]').value).toBe('08:15');
+        expect(document.querySelector('[aria-label="Nightly start time"]').value).toBe('08:15');
     });
 
     it('saves the master toggle trigger and timing with CSRF through the settings endpoint', async () => {
@@ -395,17 +395,17 @@ describe('Operational Game Predictions', () => {
         const call = fetcher.mock.calls.find(([, options]) => options.method === 'PUT');
         expect(call[0]).toBe('/admin/game-predictions/automation');
         expect(call[1].headers['X-CSRF-TOKEN']).toBe('test-csrf');
-        expect(JSON.parse(call[1].body)).toEqual({ enabled: true, trigger_mode: 'event', start_time: '06:00', frequency_hours: 24 });
+        expect(JSON.parse(call[1].body)).toEqual({ enabled: true, trigger_mode: 'event', start_time: '06:00', frequency_hours: 24, weekly_enabled: false, weekly_start_time: '03:00' });
         expect(document.querySelector('[role=dialog]').textContent).toContain('settings saved');
     });
 
     it('retains user settings and shows inline validation after a failed save', async () => {
         await mount(); document.querySelector('[aria-label="Configure prediction automation"]').click(); await settle();
-        await input(document.querySelector('input[type=time]'), '08:15');
+        await input(document.querySelector('[aria-label="Nightly start time"]'), '08:15');
         fetcher.mockImplementationOnce(async () => ({ ok: false, json: async () => ({ errors: { start_time: ['Choose a valid time.'] } }) }));
         button('Save settings').click(); await settle();
         expect(document.querySelector('[role=dialog] [role=alert]').textContent).toBe('Choose a valid time.');
-        expect(document.querySelector('input[type=time]').value).toBe('08:15');
+        expect(document.querySelector('[aria-label="Nightly start time"]').value).toBe('08:15');
         expect(button('Save settings').disabled).toBe(false);
     });
 
@@ -460,10 +460,10 @@ describe('Operational Game Predictions', () => {
     it('keeps the prediction table mounted and stable during automation edits and polling', async () => {
         await mount(); const row = document.querySelector('tbody tr');
         document.querySelector('[aria-label="Configure prediction automation"]').click(); await settle();
-        await input(document.querySelector('input[type=time]'), '09:00');
+        await input(document.querySelector('[aria-label="Nightly start time"]'), '09:00');
         await vi.advanceTimersByTimeAsync(5000); await settle();
         expect(document.querySelector('tbody tr')).toBe(row);
-        expect(document.querySelector('input[type=time]').value).toBe('09:00');
+        expect(document.querySelector('[aria-label="Nightly start time"]').value).toBe('09:00');
     });
 
     it('aborts drawer reads and restores scrolling when the tab unmounts', async () => {
@@ -610,6 +610,28 @@ describe('Operational Game Predictions', () => {
         await input(document.querySelector('#prediction-trigger-mode'), 'event');
         expect(document.querySelector('[role=dialog]').textContent).toContain('today’s upcoming games');
         expect(document.querySelector('[role=dialog]').textContent).not.toContain('today through Sunday');
+    });
+
+    it('shows a separate weekly switch with a three AM Sunday default', async () => {
+        await mount(); document.querySelector('[aria-label="Configure prediction automation"]').click(); await settle();
+        expect(document.querySelector('[aria-label="Weekly preview enabled"]').checked).toBe(false);
+        expect(document.querySelector('[aria-label="Weekly start time"]').value).toBe('03:00');
+        expect(document.querySelector('[role=dialog]').textContent).toContain('next Monday–Sunday');
+    });
+    it('saves weekly timing alongside the existing daily settings without starting predictions', async () => {
+        await mount(); document.querySelector('[aria-label="Configure prediction automation"]').click(); await settle();
+        document.querySelector('[aria-label="Weekly preview enabled"]').click(); await nextTick();
+        await input(document.querySelector('[aria-label="Weekly start time"]'), '03:15');
+        button('Save settings').click(); await settle();
+        const call = fetcher.mock.calls.find(([, options]) => options.method === 'PUT');
+        expect(JSON.parse(call[1].body)).toMatchObject({ weekly_enabled: true, weekly_start_time: '03:15', start_time: '06:00' });
+        expect(fetcher.mock.calls.some(([, options]) => options.method === 'POST')).toBe(false);
+    });
+    it('retains weekly controls when the daily trigger is changed to a context event', async () => {
+        await mount(); document.querySelector('[aria-label="Configure prediction automation"]').click(); await settle();
+        await input(document.querySelector('#prediction-trigger-mode'), 'event');
+        expect(document.querySelector('[aria-label="Nightly start time"]')).toBeNull();
+        expect(document.querySelector('[aria-label="Weekly start time"]').value).toBe('03:00');
     });
 
 });

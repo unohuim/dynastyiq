@@ -73,6 +73,7 @@ class ScheduledProcessManager
             }
 
             $this->dispatchDuePredictions();
+            $this->dispatchDueWeeklyPredictions();
             $this->dispatchDuePregameContextUpdates();
         } finally {
             $lock->release();
@@ -84,7 +85,8 @@ class ScheduledProcessManager
     {
         return ScheduledProcess::query()->where('key', self::NHL_PREDICTIONS)->first() ?? new ScheduledProcess([
             'key' => self::NHL_PREDICTIONS, 'enabled' => false, 'start_time' => '06:00',
-            'timezone' => 'America/Toronto', 'frequency_hours' => 24, 'settings' => ['trigger_mode' => 'time'],
+            'timezone' => 'America/Toronto', 'frequency_hours' => 24,
+            'settings' => ['trigger_mode' => 'time', 'weekly_enabled' => false, 'weekly_start_time' => '03:00'],
         ]);
     }
 
@@ -111,6 +113,43 @@ class ScheduledProcessManager
         } catch (Throwable $error) {
             ScheduledProcess::query()->where('key', self::NHL_PREDICTIONS)
                 ->update(['last_error' => mb_substr($error->getMessage(), 0, 1000)]);
+            report($error);
+        }
+    }
+
+    /** Admit next Monday through Sunday once per Sunday, independently of the nightly due time. */
+    private function dispatchDueWeeklyPredictions(): void
+    {
+        try {
+            DB::transaction(function (): void {
+                $process = ScheduledProcess::query()->where('key', self::NHL_PREDICTIONS)->lockForUpdate()->first();
+                if ($process === null || ! $process->enabled || ! ($process->settings['weekly_enabled'] ?? false)) {
+                    return;
+                }
+                $local = CarbonImmutable::now($process->timezone);
+                $settings = $process->settings;
+                if ($local->dayOfWeek !== CarbonImmutable::SUNDAY
+                    || $local->lessThan($local->setTimeFromTimeString($settings['weekly_start_time'] ?? '03:00'))) {
+                    return;
+                }
+                $start = $local->addDay()->toDateString();
+                $end = $local->addDays(7)->toDateString();
+                if (($settings['weekly_last_week'] ?? null) === $start) {
+                    return;
+                }
+                $run = app(NhlGamePredictionHistory::class)->queueRun($start, $end, null,
+                    ['trigger_mode' => 'time', 'schedule' => 'weekly']);
+                if ($run === null && $this->upcomingGames($start, $end)->exists()) {
+                    return;
+                }
+                $settings['weekly_last_week'] = $start;
+                $settings['weekly_last_dispatched_at'] = $local->utc()->toIso8601String();
+                $settings['weekly_last_error'] = null;
+                $process->update(['settings' => $settings]);
+            });
+        } catch (Throwable $error) {
+            ScheduledProcess::query()->where('key', self::NHL_PREDICTIONS)
+                ->update(['settings->weekly_last_error' => mb_substr($error->getMessage(), 0, 1000)]);
             report($error);
         }
     }

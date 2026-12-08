@@ -1262,14 +1262,19 @@ Switching views reads the already loaded payload and does not request or build d
 Changing matchup resets to Production.
 
 Projection shows rostered skaters even when their actual production is zero, with
-remaining scheduled GP, full-period G and SOG to one decimal. The period estimate
-combines actual production with stored per-game projections for remaining games;
-cell titles expose actual and future components. Missing rates remain dashes.
+remaining scheduled GP, full-period G and SOG to one decimal. The period projection
+combines actual production with saved per-game player predictions for remaining
+games; cell titles expose actual and future components. Missing game forecasts
+remain dashes, with a compact expandable list naming affected games. Retain saved
+successful values during replacement runs. Do not substitute season-rate estimates.
 Keep the Production source label on that tab only; the Projection view is labelled
-as a period estimate based on actual production and remaining scheduled games.
+as actual production plus saved game predictions.
 Projection availability does not suppress actual production or official scores.
 
 The prediction automation gear explains that time-based runs cover local today
 through Sunday inclusive. Event mode continues to describe today's completed
 pregame-context trigger. Keep the existing enabled state, start time, frequency
-and default settings; this UI change does not enable automation.
+and default settings. Add an independent Weekly preview switch and always-visible
+Sunday start time (03:00 Eastern by default) in the same drawer. Explain that it
+predicts next Monday–Sunday and requires master automation enabled. Loading or
+saving settings does not run predictions or enable weekly previews implicitly.

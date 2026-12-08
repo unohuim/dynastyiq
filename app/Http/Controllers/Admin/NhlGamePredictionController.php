@@ -28,13 +28,15 @@ final class NhlGamePredictionController extends Controller
         return response()->json($manager->predictionSettings());
     }
 
-    /** Save exactly one trigger mode; changing settings never starts a prediction. */
+    /** Save one daily trigger and an independent weekly preview; settings never start work directly. */
     public function updateAutomation(Request $request, \App\Services\ScheduledProcessManager $manager): JsonResponse
     {
         $data = $request->validate([
             'enabled' => ['required', 'boolean'], 'trigger_mode' => ['required', 'in:time,event'],
             'start_time' => ['required_if:trigger_mode,time', 'date_format:H:i'],
             'frequency_hours' => ['required_if:trigger_mode,time', 'integer', 'between:1,168'],
+            'weekly_enabled' => ['sometimes', 'boolean'],
+            'weekly_start_time' => ['required_if:weekly_enabled,true', 'date_format:H:i'],
         ]);
         $process = DB::transaction(function () use ($data, $manager): \App\Models\ScheduledProcess {
             // The unique key handles concurrent first saves without overwriting existing settings.
@@ -47,6 +49,8 @@ final class NhlGamePredictionController extends Controller
             $settings = $process->settings;
             $changedMode = ($settings['trigger_mode'] ?? 'time') !== $data['trigger_mode'];
             $settings['trigger_mode'] = $data['trigger_mode'];
+            $settings['weekly_enabled'] = (bool) ($data['weekly_enabled'] ?? $settings['weekly_enabled'] ?? false);
+            $settings['weekly_start_time'] = $data['weekly_start_time'] ?? $settings['weekly_start_time'] ?? '03:00';
             $process->fill(['enabled' => $data['enabled'], 'settings' => $settings,
                 'start_time' => $data['start_time'] ?? $process->start_time,
                 'frequency_hours' => $data['frequency_hours'] ?? $process->frequency_hours]);

@@ -402,7 +402,7 @@ class FantraxLeagueService
     }
 
     /**
-     * Return actual period production plus lightweight stored rates for unstarted scheduled games.
+     * Return actual period production plus saved game forecasts for unstarted scheduled games.
      * No prediction engine, profile builder, sync or queue is invoked by this read.
      *
      * @param array<string,mixed> $selection
@@ -424,17 +424,21 @@ class FantraxLeagueService
         $summaries = NhlGameSummary::query()->with('game')
             ->whereIn('nhl_player_id', $memberships->pluck('nhl_id')->filter()->unique())
             ->whereHas('game', fn ($query) => $query->whereBetween('game_date', [$start->toDateString(), $end->toDateString()]))->get();
+        $clubs = $memberships->reject(fn ($member): bool => (bool) $member->is_goalie)->pluck('team_abbrev')->filter()->unique();
         $future = \App\Models\NhlGame::query()->whereBetween('game_date', [
             max($start->toDateString(), $now->setTimezone($start->timezone)->toDateString()), $end->toDateString(),
-        ])->whereIn('game_state', ['FUT', 'PRE'])->whereIn('game_type', [1, 2, 3])->get();
-        $year = $start->month >= 7 ? $start->year : $start->year - 1;
-        $season = (string) $year.($year + 1);
-        $version = DB::table('nhl_player_season_projections')->where('target_season_id', $season)->where('status', 'published')
-            ->whereNotNull('projected_at')->orderByDesc('projected_at')->orderByDesc('id')->value('projection_version');
-        // player_id on these projection rows is the canonical NHL ID, not players.id.
-        $rates = DB::table('nhl_player_season_projections')->where('target_season_id', $season)->where('status', 'published')
-            ->where('projection_version', $version)->whereIn('player_id', $memberships->pluck('nhl_id')->filter()->unique())
-            ->orderByDesc('projected_at')->orderByDesc('id')->get()->unique('player_id')->keyBy('player_id');
+        ])->whereIn('game_state', ['FUT', 'PRE'])->whereIn('game_type', [1, 2, 3])
+            ->where(fn ($query) => $query->whereIn('home_team_abbrev', $clubs)->orWhereIn('away_team_abbrev', $clubs))
+            ->orderBy('game_date')->orderBy('nhl_game_id')->get();
+        $latest = DB::table('nhl_game_prediction_revisions')->whereIn('nhl_game_id', $future->pluck('nhl_game_id'))
+            ->where('is_canonical', true)->where('prediction_available', true)->selectRaw('MAX(id) as id')->groupBy('nhl_game_id');
+        // Read only the frozen roster fragments; never hydrate public-page context or lineups here.
+        $revisions = DB::table('nhl_game_prediction_revisions')->whereIn('id', $latest)->get([
+            'id', 'nhl_game_id', 'predicted_at', 'days_away', 'payload->game->nhl_game_id as payload_game_id',
+            'payload->teams->away->team_abbrev as away_team', 'payload->teams->home->team_abbrev as home_team',
+            'payload->teams->away->roster as away_roster', 'payload->teams->home->roster as home_roster',
+        ])->keyBy('nhl_game_id');
+        $missingGames = [];
         $teams = [];
         foreach (['away', 'home'] as $side) {
             $players = [];
@@ -445,23 +449,31 @@ class FantraxLeagueService
                 }
                 $played = $summaries->where('nhl_player_id', $player->nhl_id)->filter(fn (NhlGameSummary $summary): bool =>
                     $this->matchupWithinMembership($summary->game, $intervals, $start, $end));
-                $remaining = filled($player->team_abbrev) ? $future->filter(fn ($game): bool =>
+                $games = filled($player->team_abbrev) ? $future->filter(fn ($game): bool =>
                     ($game->home_team_abbrev === $player->team_abbrev || $game->away_team_abbrev === $player->team_abbrev)
                     && ($game->start_time_utc === null || CarbonImmutable::parse($game->start_time_utc)->greaterThan($now))
                     && ! $played->contains('nhl_game_id', $game->nhl_game_id)
-                    && $this->matchupWithinMembership($game, $intervals, $start, $end))->count() : null;
-                $rate = $rates->get($player->nhl_id);
+                    && $this->matchupWithinMembership($game, $intervals, $start, $end)) : collect();
+                $remaining = filled($player->team_abbrev) ? $games->count() : null;
+                $forecasts = $games->map(fn ($game): array => $this->matchupPlayerForecast(
+                    $game, $player, $revisions->get($game->nhl_game_id)
+                ))->values();
+                foreach ($forecasts as $forecast) {
+                    if ($forecast['g'] === null || $forecast['sog'] === null) {
+                        $missingGames[$forecast['nhl_game_id']] = array_intersect_key($forecast,
+                            array_flip(['nhl_game_id', 'date', 'matchup', 'status']));
+                    }
+                }
                 $row = ['player_id' => (int) $player->player_id, 'nhl_player_id' => $player->nhl_id === null ? null : (int) $player->nhl_id,
                     'name' => $player->full_name ?: trim($player->first_name.' '.$player->last_name),
                     'position' => $player->position, 'nhl_team' => $player->team_abbrev, 'remaining_games' => $remaining,
-                    'projection_version' => $rate?->projection_version, 'projected_at' => $rate?->projected_at];
-                foreach (['g' => 'projected_goals', 'sog' => 'projected_xsog'] as $key => $column) {
+                    'forecast_games' => $forecasts->filter(fn (array $forecast): bool => $forecast['g'] !== null && $forecast['sog'] !== null)->count(),
+                    'forecasts' => $forecasts->all()];
+                foreach (['g', 'sog'] as $key) {
                     $actual = $played->contains(fn ($summary): bool => ! is_numeric($summary->getRawOriginal($key)))
                         ? null : (int) $played->sum($key);
-                    $perGame = $rate !== null && is_numeric($rate->{$column}) && (float) $rate->{$column} >= 0
-                        && is_numeric($rate->projected_games) && (float) $rate->projected_games > 0
-                        ? (float) $rate->{$column} / (float) $rate->projected_games : null;
-                    $expected = $remaining === 0 ? 0.0 : ($remaining !== null && $perGame !== null ? $remaining * $perGame : null);
+                    $expected = $remaining === null || $forecasts->contains(fn (array $forecast): bool => $forecast[$key] === null)
+                        ? null : (float) $forecasts->sum($key);
                     $row['actual_'.$key] = $actual;
                     $row['future_'.$key] = $expected === null ? null : round($expected, 2);
                     $row['projected_'.$key] = $expected === null || $actual === null ? null : round($actual + $expected, 2);
@@ -473,8 +485,60 @@ class FantraxLeagueService
             $teams[$side] = ['id' => $selection[$side.'_team_id'], 'name' => $pair[$side]['name'], 'players' => $players];
         }
 
-        return ['status' => 'available', 'method' => 'stored_rates_remaining_schedule', 'as_of' => $now->toIso8601String(),
-            'period_start' => $period['start_at'], 'period_end' => $period['end_at'], 'teams' => $teams];
+        return ['status' => 'available', 'method' => 'saved_game_predictions', 'as_of' => $now->toIso8601String(),
+            'period_start' => $period['start_at'], 'period_end' => $period['end_at'],
+            'missing_games' => collect($missingGames)->sortBy([['date', 'asc'], ['nhl_game_id', 'asc']])->values()->all(), 'teams' => $teams];
+    }
+
+    /**
+     * Match one canonical NHL player to one immutable game revision, keeping missing metrics unknown.
+     * A verified complete predicted skater roster can explicitly exclude a rostered fantasy player.
+     *
+     * @return array<string,mixed>
+     */
+    private function matchupPlayerForecast(\App\Models\NhlGame $game, object $player, ?object $revision): array
+    {
+        $result = ['nhl_game_id' => (int) $game->nhl_game_id, 'date' => $game->game_date->toDateString(),
+            'matchup' => $game->away_team_abbrev.' @ '.$game->home_team_abbrev, 'revision_id' => $revision === null ? null : (int) $revision->id,
+            'predicted_at' => $revision === null ? null : CarbonImmutable::parse($revision->predicted_at, 'UTC')->toIso8601String(),
+            'days_away' => $revision?->days_away === null ? null : (int) $revision->days_away,
+            'status' => 'missing_prediction', 'g' => null, 'sog' => null];
+        if ($revision === null) {
+            return $result;
+        }
+        if ((int) $player->nhl_id <= 0) {
+            return [...$result, 'status' => 'missing_player_projection'];
+        }
+        $side = $game->away_team_abbrev === $player->team_abbrev ? 'away' : 'home';
+        $raw = $revision->{$side.'_roster'};
+        try {
+            $roster = is_string($raw) ? json_decode($raw, true, 512, JSON_THROW_ON_ERROR) : $raw;
+        } catch (\JsonException) {
+            $roster = null;
+        }
+        if (! is_array($roster) || ! array_is_list($roster)
+            || $revision->{$side.'_team'} !== $player->team_abbrev
+            || ($revision->payload_game_id !== null && (int) $revision->payload_game_id !== (int) $game->nhl_game_id)) {
+            return [...$result, 'status' => 'invalid_prediction'];
+        }
+        $matches = collect($roster)->filter(fn ($row): bool => is_array($row)
+            && (int) ($row['nhl_player_id'] ?? 0) > 0 && (int) $row['nhl_player_id'] === (int) $player->nhl_id);
+        if ($matches->count() === 1) {
+            $row = $matches->first();
+            foreach (['g' => 'projected_goals', 'sog' => 'projected_sog'] as $metric => $field) {
+                $value = $row[$field] ?? null;
+                $result[$metric] = is_numeric($value) && is_finite((float) $value) && (float) $value >= 0 ? (float) $value : null;
+            }
+
+            return [...$result, 'status' => $result['g'] !== null && $result['sog'] !== null ? 'ready' : 'missing_player_projection'];
+        }
+        $ids = collect($roster)->map(fn ($row): int => is_array($row) ? (int) ($row['nhl_player_id'] ?? 0) : 0);
+        if ($matches->isEmpty() && $ids->count() === 18 && $ids->min() > 0 && $ids->unique()->count() === 18
+            && ! collect($roster)->contains(fn ($row): bool => strtoupper((string) ($row['position'] ?? '')) === 'G')) {
+            return [...$result, 'status' => 'not_in_predicted_lineup', 'g' => 0.0, 'sog' => 0.0];
+        }
+
+        return [...$result, 'status' => 'missing_player_projection'];
     }
 
     /**

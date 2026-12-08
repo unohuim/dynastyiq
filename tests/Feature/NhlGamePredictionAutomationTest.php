@@ -430,3 +430,105 @@ it('refreshes upcoming games on the next nightly occurrence while preserving ear
     $this->assertDatabaseCount('nhl_game_prediction_runs', 2);
     $this->assertDatabaseHas('nhl_game_prediction_runs', ['start_date' => '2026-11-18', 'end_date' => '2026-11-22', 'total_games' => 1]);
 });
+
+
+/** Enable the independent weekly occurrence without invoking the daily timer. */
+function weeklyPredictionFixture(object $test, string $at = '2026-11-22 08:00:00 UTC'): ScheduledProcess
+{
+    $test->travelTo(CarbonImmutable::parse($at));
+    $process = ($test->settings)('event');
+    $process->update(['settings' => ['trigger_mode' => 'event', 'weekly_enabled' => true, 'weekly_start_time' => '03:00']]);
+    ($test->game)(2026020010, '2026-11-23'); ($test->game)(2026020011, '2026-11-29');
+
+    return $process;
+}
+
+it('saves independent weekly settings through HTTP without dispatching work', function (): void {
+    $this->actingAs($this->admin)->putJson($this->url, ['enabled' => true, 'trigger_mode' => 'time', 'start_time' => '23:00',
+        'frequency_hours' => 24, 'weekly_enabled' => true, 'weekly_start_time' => '03:00'])->assertOk();
+    $this->getJson($this->url)->assertJsonPath('settings.weekly_enabled', true)->assertJsonPath('settings.weekly_start_time', '03:00');
+    expect(ScheduledProcess::where('key', ScheduledProcessManager::NHL_PREDICTIONS)->first()->settings['weekly_enabled'])->toBeTrue();
+    Bus::assertNothingBatched();
+});
+it('waits until Sunday three AM Eastern for the weekly occurrence', function (): void {
+    weeklyPredictionFixture($this, '2026-11-22 07:59:00 UTC'); $this->manager->tick(); Bus::assertNothingBatched();
+});
+it('predicts next Monday through Sunday through the existing projections pathway', function (): void {
+    $process = weeklyPredictionFixture($this); $this->manager->tick();
+    $this->assertDatabaseHas('nhl_game_prediction_runs', ['start_date' => '2026-11-23', 'end_date' => '2026-11-29', 'total_games' => 2]);
+    $definition = json_decode(DB::table('nhl_game_prediction_runs')->first()->requested_stack, true);
+    expect($definition['automation']['schedule'])->toBe('weekly')->and($process->fresh()->settings['weekly_last_week'])->toBe('2026-11-23');
+    Bus::assertBatched(fn ($batch): bool => $batch->options['queue'] === 'projections' && $batch->jobs->count() === 2);
+});
+it('does not treat the weekly occurrence as a nightly timing update', function (): void {
+    $process = weeklyPredictionFixture($this); $next = CarbonImmutable::parse('2026-11-23 04:00:00 UTC');
+    $process->update(['next_due_at' => $next]); $this->manager->tick();
+    expect($process->fresh()->next_due_at->equalTo($next))->toBeTrue()->and($process->fresh()->last_dispatched_at)->toBeNull();
+});
+it('runs the daily remaining week and next week schedules side by side on Sunday', function (): void {
+    $process = weeklyPredictionFixture($this); ($this->game)(2026020012, '2026-11-22');
+    $process->update(['settings' => [...$process->settings, 'trigger_mode' => 'time'], 'start_time' => '03:00']);
+    $this->manager->tick(); $this->assertDatabaseCount('nhl_game_prediction_runs', 2);
+    $this->assertDatabaseHas('nhl_game_prediction_runs', ['start_date' => '2026-11-22', 'end_date' => '2026-11-22', 'total_games' => 1]);
+    $this->assertDatabaseHas('nhl_game_prediction_runs', ['start_date' => '2026-11-23', 'end_date' => '2026-11-29', 'total_games' => 2]);
+});
+it('admits a weekly occurrence only once even after its jobs finish', function (): void {
+    weeklyPredictionFixture($this); $this->manager->tick();
+    DB::table('nhl_game_prediction_run_games')->update(['status' => 'completed']);
+    DB::table('nhl_game_prediction_runs')->update(['status' => 'completed']);
+    $this->manager->tick(); $this->assertDatabaseCount('nhl_game_prediction_runs', 1);
+});
+it('does not admit a weekly occurrence on weekdays', function (): void {
+    weeklyPredictionFixture($this, '2026-11-23 08:00:00 UTC'); $this->manager->tick(); Bus::assertNothingBatched();
+});
+it('obeys the master enabled switch for weekly predictions', function (): void {
+    $process = weeklyPredictionFixture($this); $process->update(['enabled' => false]);
+    $this->manager->tick(); Bus::assertNothingBatched();
+});
+it('does not enable weekly predictions for an existing daily schedule implicitly', function (): void {
+    $this->travelTo(CarbonImmutable::parse('2026-11-22 08:00:00 UTC')); ($this->settings)('event');
+    ($this->game)(2026020010, '2026-11-23'); $this->manager->tick(); Bus::assertNothingBatched();
+});
+it('retains a busy weekly occurrence for retry on the next scheduler tick', function (): void {
+    $process = weeklyPredictionFixture($this);
+    app(NhlGamePredictionHistory::class)->queueRun('2026-11-23', '2026-11-29', $this->admin->id);
+    $this->manager->tick(); expect($process->fresh()->settings)->not->toHaveKey('weekly_last_week');
+    DB::table('nhl_game_prediction_run_games')->update(['status' => 'completed']);
+    DB::table('nhl_game_prediction_runs')->update(['status' => 'completed']);
+    $this->manager->tick(); $this->assertDatabaseCount('nhl_game_prediction_runs', 2);
+    expect($process->fresh()->settings['weekly_last_week'])->toBe('2026-11-23');
+});
+it('does not include the following Monday in the weekly preview', function (): void {
+    weeklyPredictionFixture($this); ($this->game)(2026020012, '2026-11-30'); $this->manager->tick();
+    expect(DB::table('nhl_game_prediction_run_games')->pluck('nhl_game_id')->all())->toBe([2026020010, 2026020011]);
+});
+it('keeps the next weekly occurrence eligible after the calendar week changes', function (): void {
+    $process = weeklyPredictionFixture($this); $this->manager->tick();
+    DB::table('nhl_game_prediction_run_games')->update(['status' => 'completed']);
+    DB::table('nhl_game_prediction_runs')->update(['status' => 'completed']);
+    $this->travelTo(CarbonImmutable::parse('2026-11-29 08:00:00 UTC')); ($this->game)(2026020012, '2026-11-30');
+    $this->manager->tick(); $this->assertDatabaseCount('nhl_game_prediction_runs', 2);
+    expect($process->fresh()->settings['weekly_last_week'])->toBe('2026-11-30');
+});
+it('applies Toronto daylight saving time to the Sunday weekly start', function (): void {
+    weeklyPredictionFixture($this, '2026-11-01 07:59:00 UTC'); ($this->game)(2026020012, '2026-11-02');
+    $this->manager->tick(); Bus::assertNothingBatched();
+    $this->travelTo(CarbonImmutable::parse('2026-11-01 08:00:00 UTC')); $this->manager->tick();
+    $this->assertDatabaseHas('nhl_game_prediction_runs', ['start_date' => '2026-11-02', 'end_date' => '2026-11-08']);
+});
+it('rejects invalid weekly timing instead of accepting arbitrary scheduler instructions', function (): void {
+    $this->actingAs($this->admin)->putJson($this->url, ['enabled' => true, 'trigger_mode' => 'event',
+        'weekly_enabled' => true, 'weekly_start_time' => '25:00'])->assertUnprocessable()->assertJsonValidationErrors('weekly_start_time');
+});
+it('preserves weekly dispatch evidence when saving daily settings', function (): void {
+    $process = weeklyPredictionFixture($this); $this->manager->tick();
+    $this->actingAs($this->admin)->putJson($this->url, ['enabled' => true, 'trigger_mode' => 'time',
+        'start_time' => '23:00', 'frequency_hours' => 24])->assertOk();
+    expect($process->fresh()->settings['weekly_last_week'])->toBe('2026-11-23')->and($process->fresh()->settings['weekly_enabled'])->toBeTrue();
+});
+it('exposes a weekly preparation failure without marking the occurrence dispatched', function (): void {
+    $process = weeklyPredictionFixture($this); $this->model->delete(); $this->manager->tick();
+    expect($process->fresh()->settings)->not->toHaveKey('weekly_last_week');
+    expect($process->fresh()->settings['weekly_last_error'])->toBeString();
+    Bus::assertNothingBatched();
+});

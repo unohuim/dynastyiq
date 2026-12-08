@@ -8,7 +8,8 @@ const automationSaving = ref(false);
 const automationLoaded = ref(false);
 const automationError = ref('');
 const automationNotice = ref('');
-const automation = ref({ enabled: false, trigger_mode: 'time', start_time: '06:00', frequency_hours: 24 });
+const automation = ref({ enabled: false, trigger_mode: 'time', start_time: '06:00', frequency_hours: 24,
+    weekly_enabled: false, weekly_start_time: '03:00' });
 const automationButton = ref(null);
 const automationPanel = ref(null);
 let automationController;
@@ -32,7 +33,8 @@ async function openAutomation() {
         const saved = await request(`${base.value}/automation`, {}, controller);
         if (disposed || controller.signal.aborted) return;
         automation.value = { enabled: saved.enabled, trigger_mode: saved.settings.trigger_mode,
-            start_time: saved.start_time, frequency_hours: saved.frequency_hours };
+            start_time: saved.start_time, frequency_hours: saved.frequency_hours,
+            weekly_enabled: saved.settings.weekly_enabled ?? false, weekly_start_time: saved.settings.weekly_start_time ?? '03:00' };
         automationLoaded.value = true;
     } catch (failure) {
         if (!disposed && failure.name !== 'AbortError') automationError.value = failure.message;
@@ -72,7 +74,8 @@ async function saveAutomation() {
             body: JSON.stringify(automation.value) });
         if (disposed) return;
         automation.value = { enabled: saved.enabled, trigger_mode: saved.settings.trigger_mode,
-            start_time: saved.start_time, frequency_hours: saved.frequency_hours };
+            start_time: saved.start_time, frequency_hours: saved.frequency_hours,
+            weekly_enabled: saved.settings.weekly_enabled ?? false, weekly_start_time: saved.settings.weekly_start_time ?? '03:00' };
         automationNotice.value = 'Prediction automation settings saved.';
         window.dispatchEvent(new CustomEvent('toast', { detail: { type: 'success', message: automationNotice.value } }));
     } catch (failure) {
@@ -414,10 +417,15 @@ onBeforeUnmount(() => {
                             <label class="flex items-center justify-between gap-4 text-sm font-medium text-gray-900">Automation enabled<input v-model="automation.enabled" type="checkbox" role="switch" aria-label="Automation enabled" class="size-5 rounded border-gray-300 text-indigo-600 focus:ring-indigo-500" /></label>
                             <div><label for="prediction-trigger-mode" class="block text-sm font-medium text-gray-700">Trigger</label><select id="prediction-trigger-mode" v-model="automation.trigger_mode" class="mt-2 block w-full rounded-md border-gray-300 text-sm focus:border-indigo-500 focus:ring-indigo-500"><option value="time">Time-based</option><option value="event">Pregame context completed</option></select></div>
                             <div v-if="automation.trigger_mode === 'time'" class="space-y-4">
-                                <label class="block text-sm font-medium text-gray-700">Start time · Eastern<input v-model="automation.start_time" type="time" required class="mt-2 block w-full rounded-md border-gray-300 text-sm focus:border-indigo-500 focus:ring-indigo-500" /></label>
+                                <label class="block text-sm font-medium text-gray-700">Start time · Eastern<input v-model="automation.start_time" type="time" aria-label="Nightly start time" required class="mt-2 block w-full rounded-md border-gray-300 text-sm focus:border-indigo-500 focus:ring-indigo-500" /></label>
                                 <label class="block text-sm font-medium text-gray-700">Frequency<input v-model.number="automation.frequency_hours" type="number" min="1" max="168" step="1" required class="mt-2 block w-full rounded-md border-gray-300 text-sm focus:border-indigo-500 focus:ring-indigo-500" /><span class="mt-1 block text-xs font-normal text-gray-500">Hours between runs. 24 means once per day.</span></label>
                             </div>
                             <p v-else class="text-sm text-gray-600">Run when today's pregame context, league comparisons and rankings are complete for the engine's selected model.</p>
+                            <div class="space-y-3 border-t border-gray-200 pt-4">
+                                <label class="flex items-center justify-between gap-4 text-sm font-medium text-gray-900">Weekly preview<input v-model="automation.weekly_enabled" type="checkbox" role="switch" aria-label="Weekly preview enabled" class="size-5 rounded border-gray-300 text-indigo-600 focus:ring-indigo-500" /></label>
+                                <label class="block text-sm font-medium text-gray-700">Sunday start time · Eastern<input v-model="automation.weekly_start_time" type="time" aria-label="Weekly start time" required class="mt-2 block w-full rounded-md border-gray-300 text-sm focus:border-indigo-500 focus:ring-indigo-500" /></label>
+                                <p class="text-xs text-gray-500">Predict next Monday–Sunday independently of the daily trigger. Automation must be enabled.</p>
+                            </div>
                         </fieldset>
                         <p class="text-xs text-gray-500">{{ automation.trigger_mode === 'time' ? "Time-based runs include upcoming games from today through Sunday." : "Context-triggered runs include today’s upcoming games." }} Existing prediction history is preserved.</p>
                         <p v-if="automationError" role="alert" class="text-sm text-red-700">{{ automationError }}</p>

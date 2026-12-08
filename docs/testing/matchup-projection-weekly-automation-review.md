@@ -1,5 +1,9 @@
 # Matchup Projection and remaining-week automation review
 
+Historical review for `a02f3671`. The season-rate Projection implementation and
+its source-selection tests are superseded by
+[Saved game forecasts and Sunday previews](matchup-saved-game-forecasts-review.md).
+
 ## Files changed
 
 - `app/Services/FantraxLeagueService.php`
