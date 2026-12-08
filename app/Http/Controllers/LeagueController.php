@@ -154,6 +154,7 @@ final class LeagueController extends Controller
             'leagueStatsPayloadUrl' => $activeLeague ? route('leagues.stats.payload', $activeLeague->id) : '',
             'leagueStatsPerspectives' => $leagueStatsControls['perspectives'],
             'selectedLeagueStatsPerspective' => $leagueStatsControls['selected'],
+            'matchupPayloadUrl' => $activeLeague ? route('leagues.matchup.payload', $activeLeague->id) : '',
             'playersPayloadUrl' => $activeLeague ? route('leagues.players.payload', $activeLeague->id) : '',
             'playersFreeAgentsPayloadUrl' => $activeLeague ? route('leagues.players.free-agents.payload', $activeLeague->id) : '',
             'teamLogoSyncUrl' => $activeLeague ? route('leagues.team-logos.sync', $activeLeague->id) : '',
@@ -388,9 +389,30 @@ final class LeagueController extends Controller
         ]);
     }
 
-    /**
-     * Return heavy player/team data for the selected league on demand.
-     */
+    /** Retrieve only the current Fantrax matchup through the existing league membership and division scope. */
+    public function matchupPayload(Request $request, string $leagueId): JsonResponse
+    {
+        $access = app(FantasyLeagueAccess::class);
+        if (! $access->canViewLeagues($request->user())) {
+            return response()->json(['message' => 'Connect a fantasy provider to view league matchups.'], 409);
+        }
+        $league = $access->activeLeaguesForUser($request->user())
+            ->where('platform_leagues.id', $leagueId)->firstOrFail();
+        if ($league->platform !== 'fantrax') {
+            return response()->json(['message' => 'Matchups are currently available for Fantrax leagues only.'], 422);
+        }
+        $teams = $this->teamsMetaPayload($league, $this->viewerFantraxScope($league, $request->user()));
+        try {
+            $payload = app(\App\Services\FantraxLeagueService::class)->currentMatchup($league, $teams);
+        } catch (\Throwable) {
+            return response()->json(['message' => 'Fantrax matchup data could not be loaded. Please try again.'], 502)
+                ->header('Cache-Control', 'private, no-store');
+        }
+
+        return response()->json($payload)->header('Cache-Control', 'private, no-store');
+    }
+
+    /** Return heavy player/team data for the selected league on demand. */
     public function playersPayload(Request $request, string $leagueId): JsonResponse
     {
         $user = $request->user();
@@ -1467,6 +1489,7 @@ final class LeagueController extends Controller
             'leagueStatsPerspectives' => $leagueStatsControls['perspectives'],
             'selectedLeagueStatsPerspective' => $leagueStatsControls['selected'],
             'leagueShape' => $this->leagueShapePayload($activeLeague),
+            'matchupPayloadUrl' => route('leagues.matchup.payload', $activeLeague->id),
             'playersPayloadUrl' => route('leagues.players.payload', $activeLeague->id),
             'playersFreeAgentsPayloadUrl' => route('leagues.players.free-agents.payload', $activeLeague->id),
             'teamLogoSyncUrl' => route('leagues.team-logos.sync', $activeLeague->id),

@@ -2,6 +2,7 @@
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 import { createApp, h, nextTick, reactive, ref } from 'vue';
 import Workspace from './LeagueWorkspace.vue';
+import LeagueIndex from './Index.vue';
 import { createLeagueState } from './league-state';
 import { locallySlicedStatsRows } from '../../components/StatsPage/stats-utils';
 const mocks = vi.hoisted(() => ({ reload: vi.fn(), notify: vi.fn(), fetch: vi.fn() }));
@@ -19,10 +20,10 @@ let current;
 let sync;
 const button = label => [...host.querySelectorAll('button')].find(item => item.getAttribute('aria-label') === label || item.textContent.trim() === label);
 const settle = async () => { for (let i = 0; i < 10; i++) await Promise.resolve(); await nextTick(); };
-const mount = (extra = {}) => {
+const mount = (extra = {}, component = Workspace) => {
     current = reactive(payload(extra)); sync = ref(null);
     host = document.createElement('div'); document.body.append(host);
-    app = createApp({ render: () => h(Workspace, { payload: current }) });
+    app = createApp({ render: () => h(component, component === Workspace ? { payload: current } : current) });
     app.provide('notify', mocks.notify); app.provide('leagueSyncStatus', sync); app.mount(host);
 };
 const click = async label => { button(label).click(); await settle(); };
@@ -418,4 +419,96 @@ it('preserves the former versioned cap summary preference migration', () => {
 it('honors an existing current-version cap summary preference', () => {
     localStorage.setItem('diq:league-ui:1', JSON.stringify({ capShowSummaryRows: true, capSummaryRowsVersion: 2 }));
     const model = state(); model.init(); expect(model.capShowSummaryRows).toBe(true);
+});
+
+
+const matchupResponse = (extra = {}) => ({ period: { number: 10, start_at: '2026-12-07T12:00:00.0-0500', end_at: '2026-12-14T11:59:59.0-0500' },
+    matchups: [{ away: { id: 'one', name: 'Calgary Gunners', owned_by_me: true, owner_avatar_urls: ['https://example.test/owner.png'], tbd: false },
+        home: { id: 'two', name: 'Arizona Diamondbacks', tbd: false, owner_avatar_urls: [] } }], ...extra });
+const mountMatchup = async (data = matchupResponse(), component = Workspace) => {
+    mocks.fetch.mockResolvedValue({ ok: true, json: async () => data });
+    mount({ matchupPayloadUrl: '/leagues/1/matchup-payload' }, component); await settle();
+};
+
+it('places Matchup immediately right of Overview in shared league navigation', async () => {
+    await mountMatchup();
+    const labels = [...host.querySelectorAll('[aria-label="League sections"] button')].map(node => node.textContent.trim());
+    expect(labels.slice(0, 3)).toEqual(['overview', 'matchup', 'draft']);
+    expect(state().validLeagueTab('matchup')).toBe('matchup');
+});
+it('does not request Fantrax matchups until the tab is clicked', async () => {
+    await mountMatchup(); expect(mocks.fetch).not.toHaveBeenCalled();
+    await click('matchup');
+    expect(mocks.fetch).toHaveBeenCalledTimes(1);
+    expect(mocks.fetch).toHaveBeenCalledWith('/leagues/1/matchup-payload', expect.objectContaining({ signal: expect.any(AbortSignal) }));
+});
+it('passes the matchup endpoint through the Inertia page props', async () => {
+    await mountMatchup(matchupResponse(), LeagueIndex); await click('matchup');
+    expect(mocks.fetch.mock.calls[0][0]).toBe('/leagues/1/matchup-payload');
+});
+it('renders current period dates and both teams with existing owner avatars', async () => {
+    await mountMatchup(); await click('matchup');
+    const section = host.querySelector('[aria-label="Current matchup"]');
+    expect(section.textContent).toContain('Period 10 · 2026-12-07 – 2026-12-14');
+    expect(section.textContent).toContain('Calgary Gunners'); expect(section.textContent).toContain('Arizona Diamondbacks');
+    expect(section.querySelector('img').getAttribute('src')).toBe('https://example.test/owner.png');
+    expect(section.textContent).toContain('Your team');
+});
+it('shows a loading state immediately and coalesces repeated clicks in flight', async () => {
+    let finish;
+    mocks.fetch.mockImplementation(() => new Promise(resolve => { finish = resolve; }));
+    mount({ matchupPayloadUrl: '/leagues/1/matchup-payload' }); await click('matchup');
+    expect(host.querySelector('[aria-label="Current matchup"]').getAttribute('aria-busy')).toBe('true');
+    expect(host.textContent).toContain('Loading your matchup…');
+    await click('matchup'); expect(mocks.fetch).toHaveBeenCalledTimes(1);
+    finish({ ok: true, json: async () => matchupResponse() }); await settle();
+    expect(host.querySelector('[aria-label="Current matchup"]').getAttribute('aria-busy')).toBe('false');
+});
+it('renders all current matchups rather than assuming one opponent', async () => {
+    const data = matchupResponse(); data.matchups.push({ ...data.matchups[0] });
+    await mountMatchup(data); await click('matchup');
+    expect(host.querySelectorAll('[data-matchup-side="away"]')).toHaveLength(2);
+});
+it('shows TBD without inventing a team or avatar', async () => {
+    const data = matchupResponse(); data.matchups[0].home = { id: null, name: null, tbd: true };
+    await mountMatchup(data); await click('matchup');
+    expect(host.querySelector('[data-matchup-side="home"]').textContent).toContain('To be determined');
+});
+it('shows the provider calendar empty state', async () => {
+    await mountMatchup({ period: null, matchups: [], message: 'There is no current scoring period.' }); await click('matchup');
+    expect(host.textContent).toContain('There is no current scoring period.');
+});
+it('offers retry after a failed matchup fetch', async () => {
+    await mountMatchup(); mocks.fetch.mockResolvedValueOnce({ ok: false, json: async () => ({ message: 'Fantrax is unavailable.' }) });
+    await click('matchup'); expect(host.textContent).toContain('Fantrax is unavailable.');
+    await click('Retry matchup'); expect(host.querySelector('[data-matchup-side="away"]')).not.toBeNull();
+});
+it('handles an HTML response without printing a JSON parsing error', async () => {
+    await mountMatchup(); mocks.fetch.mockResolvedValueOnce({ ok: false, json: async () => { throw new SyntaxError('Unexpected token <'); } });
+    await click('matchup'); expect(host.textContent).toContain('Matchup data could not be loaded. Please try again.');
+    expect(host.textContent).not.toContain('Unexpected token');
+});
+it('retrieves fresh matchup data when the tab is selected again', async () => {
+    await mountMatchup(); await click('matchup'); await click('overview'); await click('matchup');
+    expect(mocks.fetch).toHaveBeenCalledTimes(2);
+});
+it('does not fetch matchups for an unsupported provider', async () => {
+    mount({ activeLeague: league({ platform: 'yahoo' }), matchupPayloadUrl: '/leagues/1/matchup-payload' }); await click('matchup');
+    expect(mocks.fetch).not.toHaveBeenCalled(); expect(host.textContent).toContain('connected Fantrax leagues only');
+});
+it('aborts the matchup request when the league workspace unmounts', async () => {
+    mocks.fetch.mockImplementation(() => new Promise(() => {}));
+    mount({ matchupPayloadUrl: '/leagues/1/matchup-payload' }); await click('matchup');
+    const signal = mocks.fetch.mock.calls[0][1].signal; app.unmount(); app = null;
+    expect(signal.aborted).toBe(true);
+});
+it('rejects stale results from a previously selected league', async () => {
+    let first;
+    mocks.fetch.mockImplementationOnce(() => new Promise(resolve => { first = resolve; }))
+        .mockResolvedValue({ ok: true, json: async () => matchupResponse({ message: 'New league', matchups: [] }) });
+    mount({ matchupPayloadUrl: '/leagues/1/matchup-payload' }); await click('matchup');
+    current.matchupPayloadUrl = '/leagues/2/matchup-payload'; current.activeLeague = league({ id: 2 }); await settle();
+    first({ ok: true, json: async () => matchupResponse() }); await settle();
+    const section = host.querySelector('[aria-label="Current matchup"]');
+    expect(section.textContent).toContain('New league'); expect(section.querySelector('[data-matchup-side]')).toBeNull();
 });

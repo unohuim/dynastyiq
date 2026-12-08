@@ -1216,3 +1216,10 @@ When references finish, describe saving context and comparisons instead of
 continuing to display reference finalization as the current step. Reuse the
 existing compact, fixed-height scrolling activity region and reduced-motion
 support; do not add status banners or shift the page during polling.
+
+The Leagues workspace places Matchup immediately after Overview. Fetch the
+current Fantrax scoring-period pairing only when selected, with no initial-page
+provider request or full league sync. Reuse teamOwnerAvatarUrls and
+hasTeamOwnerAvatars for both sides. Keep the compact dark responsive layout and
+shared app chrome; show period dates, multiple owned-team matchups, explicit TBD
+and empty states, reserved loading and a Retry action. Do not invent scores.

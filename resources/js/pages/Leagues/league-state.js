@@ -250,7 +250,7 @@ export function createLeagueState(props, { nextTick, loadStats, notify, logosCha
         }
       },
       validLeagueTab(tab){
-        return ['overview', 'draft', 'players', 'teams', 'cap', 'standings', 'activity'].includes(String(tab || '')) ? String(tab) : 'teams';
+        return ['overview', 'matchup', 'draft', 'players', 'teams', 'cap', 'standings', 'activity'].includes(String(tab || '')) ? String(tab) : 'teams';
       },
       validCapView(view){
         if (this.publicLockedTeamId) return 'sheet';

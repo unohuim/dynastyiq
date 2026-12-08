@@ -71,7 +71,7 @@
 
 ## Vue leagues workspace
 
-- Page-local section keys: `overview`, `draft`, `players`, `teams`, `cap`, `standings`, `activity`. The initial section is `teams`; these are navigation keys, not database lifecycle states.
+- Page-local section keys: `overview`, `matchup`, `draft`, `players`, `teams`, `cap`, `standings`, `activity`. The initial section is `teams`; these are navigation keys, not database lifecycle states.
 - Internal request header `X-DIQ-Leagues-Workspace: 1` selects structured `drafting` responses from existing draft creation/settings endpoints. Callers without this header retain legacy `html`. Authorization and canonical draft identities are unchanged.
 
 ## Pregame workstream goals and tasks

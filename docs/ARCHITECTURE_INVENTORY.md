@@ -4860,3 +4860,12 @@ SAT HQ open Game Repairs counts source/fact work only; passing repairs enter
 collapsed history immediately. Pending pregame progress stays beside its Tier 3
 blocker, with exact game/run scope and read-only navigation from repair history.
 Source success does not clear calculated-value blockers.
+
+### Leagues current Matchup read
+
+Canonical authority: `architecture/integrations/FantraxLeagueSync.yaml` and
+`architecture/ui/LeaguesHubLayout.yaml`. The Vue Matchup tab follows Overview,
+using an authorized `leagues.matchup.payload` read and
+`FantraxLeagueService::currentMatchup()` to select the current provider scoring
+period and viewer-owned pairings. Existing division and avatar rules apply.
+This phase performs no schedule persistence, cache build or league-sync job.

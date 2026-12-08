@@ -593,3 +593,27 @@ League management in Communities remains important for these leagues because the
 - Does `getTeamRosters` return team division metadata or only team ids?
 - Are `FA` and `T` the only `playerInfo.status` values?
 - Are goalie offensive scoring categories missing from FHL by rule, or only absent in this sample?
+
+## Current Matchup tab consumption
+
+`GET /leagues/{league}/matchup-payload` is an authenticated first-party read, not
+a partner API. It calls the configured `fantrax.league_info` endpoint once on tab
+selection. `FantraxLeagueService::currentMatchup()` selects the scoring period
+containing the request time, respecting explicit timestamp offsets and inclusive
+start/end boundaries, then reads the matching `matchups[].period`. Overlapping
+current periods, missing timezone information and malformed current pairings are
+retryable provider failures; roster periods never substitute for scoring periods.
+
+Pairings must contain an actively linked viewer team and resolve through that
+league's existing viewer-scoped team metadata. TBD sides stay null/TBD, and
+unknown or out-of-scope teams are not guessed or copied from other leagues.
+Existing Discord owner-avatar selection remains authoritative. This phase
+returns pairings and dates only, without scores or category results.
+
+The response includes `league_id`, `fetched_at`, nullable `period`
+(`number`, original-offset `start_at`, `end_at`), `matchups` (away/home team
+identity, ownership, avatar fields, TBD), and nullable `message`. Raw provider
+payloads, credentials, owner-user identifiers and other teams' pairings are not
+returned. The handler does not save schedules/payloads or queue a league sync.
+Responses are private/no-store. Provider failure is HTTP 502, unsupported
+provider 422, disconnected viewer 409 and unavailable league 404.

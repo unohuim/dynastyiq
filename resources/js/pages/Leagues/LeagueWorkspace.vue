@@ -43,7 +43,10 @@ const state = reactive(createLeagueState(props.payload, { nextTick, loadStats, n
 state.init();
 const leagues = computed(() => props.payload.leagues ?? []);
 const active = computed(() => props.payload.activeLeague);
-const tabs = ['overview', 'draft', 'players', 'teams', 'cap', 'standings', 'activity'];
+const tabs = ['overview', 'matchup', 'draft', 'players', 'teams', 'cap', 'standings', 'activity'];
+const matchup = reactive({ data: null, loading: false, error: '' });
+let matchupVersion = 0;
+let matchupRequest = null;
 const realTeams = computed(() => state.teams.filter(team => !String(team.id).startsWith('__')));
 const selectedTeam = ref(realTeams.value.find(team => team.owned_by_me)?.id ?? realTeams.value[0]?.id ?? null);
 const metric = (row, key) => row == null ? null : statValueForKey(row, key);
@@ -152,8 +155,40 @@ async function loadStats(resource, force = false, quiet = false) {
     } catch (error) { if (!disposed && !quiet && version === statsVersions[resource]) failure[resource] = error.message; }
     finally { if (!disposed && version === statsVersions[resource]) loading[resource] = false; }
 }
+async function loadMatchup() {
+    if (matchup.loading) return;
+    const version = ++matchupVersion;
+    matchup.data = null; matchup.error = '';
+    if (active.value?.platform !== 'fantrax' || !props.payload.matchupPayloadUrl) {
+        matchup.error = 'Matchups are currently available for connected Fantrax leagues only.';
+        return;
+    }
+    matchup.loading = true;
+    matchupRequest?.abort();
+    matchupRequest = new AbortController();
+    try {
+        const response = await fetch(props.payload.matchupPayloadUrl, { ...requests, signal: matchupRequest.signal });
+        let data;
+        try { data = await response.json(); } catch { throw new Error('Matchup data could not be loaded. Please try again.'); }
+        if (!response.ok) throw new Error(data.message ?? 'Matchup data could not be loaded. Please try again.');
+        if (!data || !Array.isArray(data.matchups)) throw new Error('Matchup data could not be loaded. Please try again.');
+        if (!disposed && version === matchupVersion) matchup.data = data;
+    } catch (error) {
+        if (!disposed && version === matchupVersion && error.name !== 'AbortError') matchup.error = error.message;
+    } finally { if (!disposed && version === matchupVersion) matchup.loading = false; }
+}
+watch(() => active.value?.id, () => {
+    matchupVersion++; matchupRequest?.abort();
+    matchup.data = null; matchup.error = ''; matchup.loading = false;
+    if (state.activeLeagueTab === 'matchup') loadMatchup();
+});
+function matchupDate(value) {
+    // Preserve Fantrax's calendar date rather than shifting it into the browser's timezone.
+    return /^\d{4}-\d{2}-\d{2}/.test(value ?? '') ? value.slice(0, 10) : '—';
+}
 async function selectTab(tab) {
     state.activeLeagueTab = tab;
+    if (tab === 'matchup') await loadMatchup();
     if (['teams', 'standings', 'overview'].includes(tab)) await loadStats('teams');
     if (tab === 'players') {
         if (state.canShowLeagueStats) await loadStats('players');
@@ -188,7 +223,7 @@ async function move(index, delta) {
     if (await mutate(props.payload.orderUrl, 'PUT', { league_ids: next.map(league => league.id) })) { leagueOptions.value = next; router.reload({ only: ['leagues'], preserveScroll: true }); }
 }
 onMounted(() => loadStats('teams'));
-onBeforeUnmount(() => { disposed = true; controller.abort(); });
+onBeforeUnmount(() => { disposed = true; controller.abort(); matchupRequest?.abort(); });
 </script>
 
 <template>
@@ -242,6 +277,15 @@ onBeforeUnmount(() => { disposed = true; controller.abort(); });
                         <aside class="hidden space-y-4 xl:block" aria-label="League highlights"><section class="rounded-2xl border border-[#29485d] bg-gradient-to-br from-[#142c3f] to-[#04131e] p-4"><h2 class="flex items-center gap-2 font-semibold"><LeagueIcon name="trend" class="size-5 text-sky-300"/>League Snapshot</h2><dl class="mt-5 grid grid-cols-3 gap-3 text-center"><div><dd class="text-lg font-bold">{{ realTeams.length }}</dd><dt class="mt-1 text-[10px] text-slate-400">Teams</dt></div><div><dd class="text-lg font-bold">{{ averageCap == null ? '—' : state.capMoney(averageCap) }}</dd><dt class="mt-1 text-[10px] text-slate-400">Avg Cap</dt></div><div><dd class="text-lg font-bold">—</dd><dt class="mt-1 text-[10px] text-slate-400">vs Last Season</dt></div></dl></section><section class="rounded-2xl border border-[#29485d] bg-[#091b29] p-4"><h2 class="flex items-center gap-2 font-semibold"><LeagueIcon name="trophy" class="size-5 text-sky-300"/>Top Offense</h2><div v-for="team in topOffense" :key="team.id" class="mt-4 flex justify-between gap-2 text-xs"><span class="truncate">{{ team.name }}</span><strong>{{ show(metric(team.result, 'g')) }}</strong></div><p v-if="!topOffense.length" class="mt-4 text-xs text-slate-400">Statistics not available yet.</p></section><section class="rounded-2xl border border-[#29485d] bg-[#091b29] p-4"><h2 class="flex items-center gap-2 font-semibold"><LeagueIcon name="activity" class="size-5 text-sky-300"/>Recent Activity</h2><p class="mt-4 text-xs leading-relaxed text-slate-400">{{ active.synced_at ? `League synced ${new Date(active.synced_at).toLocaleDateString()}` : 'No stored activity available.' }}</p></section></aside>
                     </div>
                     <section v-if="state.activeLeagueTab === 'players'" class="m-4 rounded-xl border border-[#29485d] bg-[#071a27] p-4 lg:mx-0"><div class="mb-4 flex flex-wrap gap-2"><select v-model="state.i" aria-label="Roster team" class="max-w-48 rounded-lg border-[#29485d] bg-[#102636] text-xs"><option :value="-1">All Players</option><option :value="-2">Free Agents</option><option v-for="(team, index) in state.teams" :key="team.id" :value="index">{{ team.name }}</option></select><input v-model="state.playerSearch" aria-label="Search players" placeholder="Search players…" class="min-w-0 flex-1 rounded-lg border-[#29485d] bg-[#102636] text-xs"/><select v-if="state.leagueStatsPerspectives?.length" v-model="report" aria-label="League report" class="rounded-lg border-[#29485d] bg-[#102636] text-xs" @change="loadStats('players', true)"><option v-for="item in state.leagueStatsPerspectives" :key="item.slug" :value="item.slug">{{ item.name }}</option></select><select v-model="slice" aria-label="Statistics rate" class="rounded-lg border-[#29485d] bg-[#102636] text-xs" @change="loadStats('players', true)"><option value="total">Totals</option><option value="pgp">Per game</option><option value="p60">Per 60</option></select></div><p v-if="loading.players || state.playersPayloadLoading" role="status" class="py-8 text-center text-sm text-slate-400">Loading players…</p><p v-if="failure.players || state.playersPayloadError" class="py-4 text-xs text-amber-200">{{ failure.players || state.playersPayloadError }} <button type="button" class="text-sky-300" @click="state.canShowLeagueStats ? loadStats('players', true) : state.loadPlayersPayload(true)">Retry</button></p><div v-if="stats.players" class="overflow-x-auto"><table class="w-full whitespace-nowrap text-xs"><thead><tr><th v-for="heading in headings" :key="heading.key" class="px-3 py-3 text-left text-slate-400">{{ heading.label ?? heading.name ?? heading.key }}</th></tr></thead><tbody><tr v-for="(row, index) in playerRows" :key="row.id ?? index" class="border-t border-[#21394c]"><td v-for="heading in headings" :key="heading.key" class="px-3 py-3">{{ formatStatValue(heading.key, metric(row, heading.key)) }}</td></tr></tbody></table></div><ul v-else class="divide-y divide-[#243f53]"><li v-for="player in rosterPlayers" :key="player.id" class="flex items-center gap-3 py-3 text-xs"><img v-if="player.avatar_url" :src="player.avatar_url" alt="" class="size-9 rounded-full object-cover" loading="lazy"/><strong>{{ player.name }}</strong><span class="text-slate-400">{{ player.position }} · {{ player.team_abbrev }}</span></li></ul></section>
+                    <section v-if="state.activeLeagueTab === 'matchup'" aria-label="Current matchup" :aria-busy="matchup.loading" class="mx-0 mt-4 min-h-52 border-y border-[#29485d] bg-[#071a27] p-4 lg:rounded-xl lg:border">
+                        <header class="mb-4"><h2 class="text-lg font-semibold">Current Matchup</h2><p v-if="matchup.data?.period" class="mt-1 text-xs text-slate-400">Period {{ matchup.data.period.number }} · {{ matchupDate(matchup.data.period.start_at) }} – {{ matchupDate(matchup.data.period.end_at) }}</p></header>
+                        <div v-if="matchup.loading" role="status" class="flex min-h-28 items-center justify-center gap-3 text-sm text-slate-400"><span aria-hidden="true" class="size-5 animate-spin rounded-full border-2 border-slate-600 border-t-sky-400 motion-reduce:animate-none"/>Loading your matchup…</div>
+                        <div v-else-if="matchup.error" role="alert" class="py-6 text-sm text-amber-200"><p>{{ matchup.error }}</p><button v-if="active.platform === 'fantrax' && payload.matchupPayloadUrl" type="button" class="mt-3 rounded-lg border border-sky-500/40 px-3 py-1.5 text-xs text-sky-300 transition-colors duration-150 hover:bg-sky-500/10 focus-visible:ring-2 focus-visible:ring-sky-300 motion-reduce:transition-none" @click="loadMatchup">Retry matchup</button></div>
+                        <p v-else-if="!matchup.data?.matchups?.length" class="py-6 text-sm text-slate-400">{{ matchup.data?.message ?? 'No current matchup is available.' }}</p>
+                        <div v-else class="grid gap-3 xl:grid-cols-2"><article v-for="(pair, index) in matchup.data.matchups" :key="index" class="grid grid-cols-[minmax(0,1fr)_auto_minmax(0,1fr)] items-center gap-3 rounded-xl border border-[#29485d] bg-[#0b2030] p-3">
+                            <template v-for="(side, sideIndex) in ['away', 'home']" :key="side"><span v-if="sideIndex" aria-hidden="true" class="text-xs text-slate-500">vs</span><div :data-matchup-side="side" class="flex min-w-0 flex-col items-center gap-2 text-center sm:flex-row sm:text-left"><span v-if="state.hasTeamOwnerAvatars(pair[side])" class="isolate flex shrink-0 -space-x-1.5"><img v-for="(avatar, avatarIndex) in state.teamOwnerAvatarUrls(pair[side])" :key="avatar" :src="avatar" alt="" class="relative size-9 rounded-full object-cover ring-2 ring-[#071e30]" :class="avatarIndex === 0 ? 'z-30' : avatarIndex === 1 ? 'z-20' : 'z-10'" loading="lazy" /></span><span v-else aria-hidden="true" class="grid size-9 shrink-0 place-items-center rounded-full bg-slate-100 text-[10px] font-semibold text-slate-800">{{ pair[side].tbd ? '?' : 'TM' }}</span><div class="min-w-0"><p class="break-words text-xs font-semibold sm:text-sm">{{ pair[side].tbd ? 'To be determined' : pair[side].name }}</p><p class="mt-1 text-[10px] text-slate-400">{{ pair[side].owned_by_me ? 'Your team' : side === 'away' ? 'Away' : 'Home' }}</p></div></div></template>
+                        </article></div>
+                    </section>
                     <LeagueCap v-if="state.activeLeagueTab === 'cap'" :state="state" />
                     <LeagueDraft v-if="state.activeLeagueTab === 'draft'" :drafting="payload.drafting" :league-id="active.id" :league-platform="active.platform" :owned-team-id="String(realTeams.find(team => team.owned_by_me)?.id ?? '')" :can-manage="payload.canManageLeague" :players-url="payload.playersPayloadUrl" :free-agents-url="payload.playersFreeAgentsPayloadUrl" :requests="requests" />
                     <section v-if="state.activeLeagueTab === 'activity'" class="m-4 rounded-xl border border-[#29485d] p-6 text-sm text-slate-400 lg:mx-0"><h2 class="mb-3 font-semibold text-white">Recent Activity</h2>{{ active.synced_at ? `Last league sync: ${new Date(active.synced_at).toLocaleString()}` : 'No stored league activity is available.' }}</section>
