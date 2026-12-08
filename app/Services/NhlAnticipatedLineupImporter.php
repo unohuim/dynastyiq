@@ -277,6 +277,11 @@ class NhlAnticipatedLineupImporter
                 continue;
             }
 
+            // Release shared publisher/scopes locks before acquiring this game's lineup lock.
+            $generatedSource = $fromPrediction
+                ? DB::transaction(fn (): EvidenceSource => $this->source($candidate, $teamId, $teamAbbrev))
+                : null;
+
             DB::transaction(function () use (
                 $candidate,
                 $game,
@@ -285,6 +290,7 @@ class NhlAnticipatedLineupImporter
                 $normalized,
                 $completeness,
                 $fromPrediction,
+                $generatedSource,
                 &$observed
             ): void {
                 if ($fromPrediction) {
@@ -307,7 +313,7 @@ class NhlAnticipatedLineupImporter
                         return;
                     }
                 }
-                $source = $this->source($candidate, $teamId, $teamAbbrev);
+                $source = $generatedSource ?? $this->source($candidate, $teamId, $teamAbbrev);
                 $this->recordEngagement($source, $candidate);
                 $structureHash = hash('sha256', json_encode(array_map(
                     fn (array $player): array => [
@@ -345,7 +351,19 @@ class NhlAnticipatedLineupImporter
                 if (! $observation->wasRecentlyCreated) {
                     return;
                 }
-                $observation->players()->createMany($normalized);
+                if ($fromPrediction) {
+                    $timestamp = now();
+                    $observation->players()->insert(array_map(
+                        fn (array $player): array => array_merge($player, [
+                            'nhl_lineup_observation_id' => $observation->id,
+                            'created_at' => $timestamp,
+                            'updated_at' => $timestamp,
+                        ]),
+                        $normalized
+                    ));
+                } else {
+                    $observation->players()->createMany($normalized);
+                }
                 if (! $fromPrediction) {
                     $this->recordStartingGoalie($observation, $normalized, $candidate, $game, $teamAbbrev);
                 }

@@ -4909,3 +4909,13 @@ queues upcoming games from local today through Sunday through the existing
 per-game prediction pathway; event mode remains day-specific. A separate optional Sunday 03:00 Eastern preview queues next Monday–Sunday
 through that same pathway without moving the nightly due time. Existing enabled
 settings remain unchanged; weekly options live in the existing settings JSON. Authority is `architecture/application/ScheduledProcessManager.yaml`.
+
+### Generated lineup publication isolation
+
+Generated lineup publication commits shared publisher and scope bookkeeping before
+locking the target game. Observation creation, batched player slots and current
+promotion remain atomic under that game's lock, with manual authority and game
+state rechecked there. Publisher identity remains shared across games. Canonical
+rules are in `architecture/imports/NhlAnticipatedLineups.yaml` and
+`architecture/integrations/PublicEvidenceSources.yaml`. No schema or prediction
+math changes.

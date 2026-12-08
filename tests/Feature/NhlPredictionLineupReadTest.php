@@ -10,9 +10,12 @@ use App\Models\NhlPlayerInjury;
 use App\Services\NhlAnticipatedLineupPayload;
 use App\Services\NhlGamePredictionHistory;
 use Carbon\CarbonImmutable;
+use Illuminate\Database\Events\QueryExecuted;
+use Illuminate\Database\Events\TransactionCommitted;
 use Illuminate\Support\Carbon;
 use Illuminate\Support\Facades\Bus;
 use Illuminate\Support\Facades\DB;
+use Illuminate\Support\Facades\Event;
 use Illuminate\Support\Facades\Http;
 
 beforeEach(function (): void {
@@ -75,6 +78,155 @@ beforeEach(function (): void {
 afterEach(function (): void {
     Http::assertNothingSent();
     $this->travelBack();
+});
+
+it('commits shared generated publisher bookkeeping before inserting game observations', function (): void {
+    $source = \App\Models\EvidenceSource::create([
+        'platform' => 'dynastyiq', 'handle' => 'projected-lineups',
+        'name' => 'DynastyIQ projected lineup', 'last_seen_at' => now()->subDay(),
+        'canonical_url' => 'https://dynastyiq.test/games#projected-lineups', 'first_seen_at' => now()->subDay(),
+    ]);
+    $trace = [];
+    DB::listen(function (QueryExecuted $query) use (&$trace): void {
+        if (preg_match('/^update ["`]?sources["`]? /i', $query->sql)) {
+            $trace[] = 'source';
+        }
+        if (preg_match('/^insert into ["`]?nhl_lineup_observations["`]? /i', $query->sql)) {
+            $trace[] = 'observation';
+        }
+    });
+    Event::listen(TransactionCommitted::class, function () use (&$trace): void {
+        $trace[] = 'commit';
+    });
+
+    app(\App\Services\NhlAnticipatedLineupImporter::class)->publishGeneratedLineups($this->game,
+        ['lineups' => [19 => $this->payload['anticipated_lineups']['away']]]);
+
+    expect(array_slice($trace, 0, 3))->toBe(['source', 'commit', 'observation']);
+    $this->assertDatabaseHas('nhl_lineup_observations', ['source_id' => $source->id, 'team_id' => 19]);
+    ($this->read)()->assertOk()->assertJsonCount(20, 'game.teams.away.players');
+});
+
+it('inserts generated players in one statement per team', function (): void {
+    $inserts = [];
+    DB::listen(function (QueryExecuted $query) use (&$inserts): void {
+        if (preg_match('/^insert into ["`]?nhl_lineup_observation_players["`]? /i', $query->sql)) {
+            $inserts[] = $query->sql;
+        }
+    });
+
+    app(\App\Services\NhlAnticipatedLineupImporter::class)->publishGeneratedLineups($this->game,
+        ['lineups' => [19 => $this->payload['anticipated_lineups']['away'], 2 => $this->payload['anticipated_lineups']['home']]]);
+
+    expect($inserts)->toHaveCount(2);
+    $this->assertDatabaseCount('nhl_lineup_observation_players', 40);
+    ($this->read)()->assertOk()->assertJsonCount(20, 'game.teams.away.players')
+        ->assertJsonCount(20, 'game.teams.home.players');
+});
+
+it('preserves canonical identities slot assignments special teams and timestamps in generated batches', function (): void {
+    $lineup = $this->payload['anticipated_lineups']['away'];
+    $lineup['players'][0]['power_play_unit'] = 1;
+    $lineup['players'][0]['penalty_kill_unit'] = 2;
+    app(\App\Services\NhlAnticipatedLineupImporter::class)->publishGeneratedLineups($this->game, ['lineups' => [19 => $lineup]]);
+
+    $observation = \App\Models\NhlLineupObservation::with('players')->sole();
+    foreach ($lineup['players'] as $expected) {
+        $player = $observation->players->firstWhere('nhl_player_id', $expected['nhl_player_id']);
+        expect($player)->not->toBeNull()
+            ->and($player->player_id)->toBe((int) DB::table('players')->where('nhl_id', $expected['nhl_player_id'])->value('id'))
+            ->and($player->line_key)->toBe($expected['line_key'])
+            ->and($player->slot_index)->toBe($expected['slot_index'])
+            ->and($player->resolution_status)->toBe('resolved')
+            ->and($player->created_at->equalTo(now()))->toBeTrue()
+            ->and($player->updated_at->equalTo(now()))->toBeTrue();
+    }
+    $first = $observation->players->firstWhere('nhl_player_id', $lineup['players'][0]['nhl_player_id']);
+    expect($first->power_play_unit)->toBe(1)->and($first->penalty_kill_unit)->toBe(2);
+    ($this->read)()->assertOk()->assertJsonCount(20, 'game.teams.away.players');
+});
+
+it('rolls back a failed generated game write while retaining separate publisher metadata', function (): void {
+    DB::listen(function (QueryExecuted $query): void {
+        if (preg_match('/^insert into ["`]?nhl_lineup_observation_players["`]? /i', $query->sql)) {
+            throw new RuntimeException('Fixture publication failure');
+        }
+    });
+
+    expect(fn () => app(\App\Services\NhlAnticipatedLineupImporter::class)->publishGeneratedLineups($this->game,
+        ['lineups' => [19 => $this->payload['anticipated_lineups']['away']]]))
+        ->toThrow(RuntimeException::class, 'Fixture publication failure');
+
+    $this->assertDatabaseCount('nhl_lineup_observations', 0);
+    $this->assertDatabaseCount('nhl_lineup_observation_players', 0);
+    $this->assertDatabaseCount('nhl_current_lineups', 0);
+    $this->assertDatabaseHas('sources', ['platform' => 'dynastyiq', 'handle' => 'projected-lineups']);
+    $this->assertDatabaseHas('source_scopes', ['team_id' => 19]);
+});
+
+it('rechecks puck drop after preparing the generated publisher', function (): void {
+    $changed = false;
+    DB::listen(function (QueryExecuted $query) use (&$changed): void {
+        if (! $changed && preg_match('/^insert into ["`]?sources["`]? /i', $query->sql)) {
+            $changed = true;
+            NhlGame::whereKey(2026020390)->update(['game_state' => 'LIVE']);
+        }
+    });
+
+    app(\App\Services\NhlAnticipatedLineupImporter::class)->publishGeneratedLineups($this->game,
+        ['lineups' => [19 => $this->payload['anticipated_lineups']['away']]]);
+
+    expect($changed)->toBeTrue();
+    $this->assertDatabaseHas('nhl_games', ['nhl_game_id' => 2026020390, 'game_state' => 'LIVE']);
+    $this->assertDatabaseCount('nhl_lineup_observations', 0);
+    $this->assertDatabaseCount('nhl_current_lineups', 0);
+});
+
+it('retains a manual lineup accepted between publisher preparation and game publication', function (): void {
+    $submitted = false;
+    $submissionId = null;
+    Event::listen(TransactionCommitted::class, function () use (&$submitted, &$submissionId): void {
+        if ($submitted) {
+            return;
+        }
+        $submitted = true;
+        $submissionId = $this->withToken('prediction-lineup-token')->postJson('/api/nhl-lineups', [
+            'nhl_game_id' => 2026020390, 'team_abbrev' => 'STL', 'text' => $this->texts['STL'],
+        ])->assertCreated()->json('submission_id');
+    });
+
+    app(\App\Services\NhlAnticipatedLineupImporter::class)->publishGeneratedLineups($this->game,
+        ['lineups' => [19 => $this->payload['anticipated_lineups']['away']]]);
+
+    expect($submitted)->toBeTrue()->and($submissionId)->not->toBeNull();
+    $this->assertDatabaseHas('nhl_current_lineups', ['nhl_lineup_observation_id' => $submissionId]);
+    $this->assertDatabaseCount('nhl_lineup_observations', 1);
+    ($this->read)()->assertOk()->assertJsonPath('game.teams.away.lineup_status', 'manual');
+});
+
+it('keeps generated current lineups separate for games sharing the same publisher', function (): void {
+    $otherGame = $this->game->replicate();
+    $otherGame->nhl_game_id = 2026020391;
+    $otherGame->game_date = '2026-11-26';
+    $otherGame->start_time_utc = '2026-11-27 00:00:00';
+    $otherGame->save();
+    $importer = app(\App\Services\NhlAnticipatedLineupImporter::class);
+    $record = ['lineups' => [19 => $this->payload['anticipated_lineups']['away']]];
+    $importer->publishGeneratedLineups($this->game, $record);
+    $original = \App\Models\NhlCurrentLineup::where('nhl_game_id', 2026020390)->sole()->getAttributes();
+    [$record['lineups'][19]['players'][0], $record['lineups'][19]['players'][1]] = [
+        array_merge($record['lineups'][19]['players'][0], ['slot_index' => 2]),
+        array_merge($record['lineups'][19]['players'][1], ['slot_index' => 1]),
+    ];
+    $importer->publishGeneratedLineups($otherGame, $record);
+
+    expect(\App\Models\NhlCurrentLineup::where('nhl_game_id', 2026020390)->sole()->getAttributes())->toBe($original);
+    $this->assertDatabaseHas('nhl_current_lineups', ['nhl_game_id' => 2026020391, 'team_id' => 19]);
+    expect(\App\Models\NhlLineupObservation::query()->distinct()->pluck('source_id')->all())->toHaveCount(1);
+    $this->assertDatabaseCount('nhl_lineup_observation_players', 40);
+    ($this->read)()->assertOk()->assertJsonPath('game.teams.away.players.0.nhl_player_id', $this->payload['anticipated_lineups']['away']['players'][0]['nhl_player_id']);
+    $this->withToken('prediction-lineup-token')->getJson('/api/nhl/lineups/2026020391')->assertOk()
+        ->assertJsonPath('game.teams.away.players.0.nhl_player_id', $this->payload['anticipated_lineups']['away']['players'][1]['nhl_player_id']);
 });
 
 it('restores STLs complete projected roster after prediction publication with no report', function (): void {
