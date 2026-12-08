@@ -600,13 +600,16 @@ const reasonText = {
 function sourceWorkers(id) {
     if (activityUnavailable.value) return 'Worker activity unavailable';
     const activity = pregame.value?.inventory_activity?.find(source => source.source_id === id);
-    return activity?.available ? `${activity.workers.filter(worker => worker.state === 'running').length} workers executing` : 'Worker activity unavailable';
+    if (!activity?.available || Number(id) === Number(pilot.value?.id) && managedGoals.value && !executionAvailable.value) return 'Worker activity unavailable';
+    const workers = activity.workers.concat(Number(id) === Number(pilot.value?.id) ? executions.value : []);
+    return `${new Set(workers.filter(worker => worker.state === 'running').map(worker => `${worker.server}:${worker.pid}`)).size} workers executing`;
 }
 const sharedRunningWorkers = computed(() => {
     const sources = pregame.value?.inventory_activity;
     if (!sources?.length) return inventorySources.value.length > 1 ? null : runningWorkers.value;
-    if (activityUnavailable.value || sources.some(source => !source.available)) return null;
-    return new Set(sources.flatMap(source => source.workers.filter(worker => worker.state === 'running').map(worker => `${worker.server}:${worker.pid}`))).size;
+    if (activityUnavailable.value || sources.some(source => !source.available) || managedGoals.value && !executionAvailable.value) return null;
+    return new Set(sources.flatMap(source => source.workers).concat(executions.value)
+        .filter(worker => worker.state === 'running').map(worker => `${worker.server}:${worker.pid}`)).size;
 });
 function openHealthFindings() { const first = hasDataGaps.value ? 'stored' : healthLayers.value.find(layer => layer.key === 'sources' ? tierOneNeedsAttention.value : layer.key === 'facts' ? factRows.value.some(row => row.confirmed_pct !== 100 || row.coverage_pct !== 100) : layer.data.fail > 0 || layer.data.unknown > 0)?.key ?? 'stored'; if (first === 'sources') openTierOne(); else if (first === 'facts') openTierTwo(); else openDataIssues('all', first === 'hygiene' ? 'calculated' : first); }
 function openTierOne(source = '', gameId = null) {

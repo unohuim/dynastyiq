@@ -4876,3 +4876,10 @@ viewer/period/pair validation. Matchup reads use only unauthenticated APIs, with
 no signed-in browser, saved cookies or browser profile. Provider access rejection
 makes player performance unavailable while scores remain visible. No lineup
 mutation or stat persistence occurs.
+
+Pregame worker headers now merge reported workstream repair executions with the
+existing source observation list and deduplicate server/PID. Base-source cards
+include their own repair workers. Saved repair progress remains visible between
+pages as Queued; Running requires matching game/run or date execution evidence.
+Canonical rules: `architecture/admin/NhlPregameWorkerActivity.yaml` and
+`architecture/stats/NhlPregameHygiene.yaml`. No queue or processing behavior changes.

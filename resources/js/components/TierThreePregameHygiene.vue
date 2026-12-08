@@ -63,7 +63,7 @@ function inspectAreaIssues(area, kind = 'errors') {
             dates: [...new Set(findings.map(finding => finding.date).filter(Boolean))] };
     }
 }
-const repairStates = { running: 'Working', updating: 'Updating pregame', queued: 'Queued', blocked: 'Blocked', paused: 'Paused', pausing: 'Pausing',
+const repairStates = { running: 'Running', queued: 'Queued', blocked: 'Blocked', paused: 'Paused', pausing: 'Pausing',
     stopped: 'Stopped', finished: 'Finished', waiting: 'Waiting', unavailable: 'Unavailable' };
 const repairPanels = computed(() => Object.fromEntries(areas.value.map(area => {
     const scope = repairScopes[area.key];
@@ -102,7 +102,7 @@ const repairPanels = computed(() => Object.fromEntries(areas.value.map(area => {
     else if (queued.length && queued.every(task => task.worker_limit === 0)) { state = 'paused'; reason = 'Worker allocation is 0 for the queued repair tasks.'; }
     else if (queued.length) {
         const waiting = queued.find(task => task.reason)?.reason;
-        state = savedProgress.length && !waiting ? 'updating' : 'queued';
+        state = 'queued';
         reason = waiting || (savedProgress.length ? 'Continuing from the saved checkpoint between worker pages.' : 'Queued for the assigned worker.');
     }
     else if (blocked.length) { state = 'blocked'; reason = blocked.find(task => task.reason)?.reason || 'Repair prerequisites need attention.'; }
@@ -123,8 +123,14 @@ function findingRepair(finding) {
     if (context.run_status === 'failed' || context.state === 'failed' || context.state === 'blocked' && !context.recovering) {
         return { label: 'Pregame blocked', detail: 'Inspect its repair workers below.' };
     }
-    return { label: 'Source & fact checks passed · Updating pregame',
-        detail: context.references_ready ? 'Saving context and comparisons' : recoveryProgress(context.progress) || 'Preparing league references',
+    const running = props.activityAvailable && (props.goals.areas ?? []).some(goal => (goal.workers ?? []).some(worker =>
+        worker.state === 'running' && Number(worker.run_id) === Number(context.run_id)
+        && (Number(worker.game_id) === Number(finding.game_id)
+            || worker.game_id == null && finding.date && worker.game_date === finding.date)));
+    const status = !props.activityAvailable ? 'Worker activity unavailable' : running ? 'Running' : 'Queued';
+    return { label: `Source & fact checks passed · ${status}`,
+        detail: context.references_ready ? (running ? 'Saving context and comparisons' : 'Waiting to save context and comparisons')
+            : recoveryProgress(context.progress) || (running ? 'Preparing league references' : 'Waiting for league references'),
         updated_at: context.progress?.updated_at };
 }
 function openRepair(gameId) {

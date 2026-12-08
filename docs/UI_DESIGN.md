@@ -1209,9 +1209,12 @@ status within a reserved height so quiet polling does not shift the page.
 
 Inside the existing Tier 3 blocker repair-worker region, retain the last saved
 reference phase, team/player group counts and timestamp between worker pages.
-Show the exact date/task prerequisite when waiting. **Updating pregame** may have
-**0 executing**: saved checkpoints describe progress; server/PID observations
-describe execution. Do not invent overall repair percentages from phase groups.
+Show the exact date/task prerequisite when waiting. Display **Running** only
+with a matching observed worker; display **Queued** between pages with
+**0 executing**. Saved checkpoints describe prior progress, not current execution.
+The shared header and base-source worker counter combine workstream repair
+workers with existing source observations, deduplicated by server/PID; preserve
+unknown totals when observations are unavailable. Do not invent overall repair percentages from phase groups.
 When references finish, describe saving context and comparisons instead of
 continuing to display reference finalization as the current step. Reuse the
 existing compact, fixed-height scrolling activity region and reduced-motion

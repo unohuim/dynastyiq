@@ -460,7 +460,7 @@ it('retains persisted reference progress between executions without inventing an
     props.goals.repair_activity.games[0].progress = { stage: 'finalizing', entity: 'team', completed: 96, total: 214, updated_at: '2026-11-26T15:00:00Z' };
     props.goals.repair_activity.tasks[0] = { ...props.goals.repair_activity.tasks[0], kind: 'reference', state: 'pending', reason: null };
     await nextTick();
-    expect(panel().querySelector('[data-repair-status]').textContent).toBe('Updating pregame');
+    expect(panel().querySelector('[data-repair-status]').textContent).toBe('Queued');
     expect(panel().textContent).toContain('Finalizing team references · 96 / 214 groups');
     expect(panel().textContent).toContain('0 executing');
     expect(panel().textContent).toContain('Continuing from the saved checkpoint');
@@ -491,7 +491,7 @@ it('shows pending pregame progress beside the blocker after source checks pass',
         progress: { stage: 'finalizing', entity: 'team', completed: 64, total: 214, updated_at: '2026-11-26T15:00:00Z' } } }];
     await nextTick();
     const finding = root.querySelector('[data-hygiene-game="2022020120"]');
-    expect(finding.querySelector('[data-finding-repair-progress]').textContent).toContain('Source & fact checks passed · Updating pregame');
+    expect(finding.querySelector('[data-finding-repair-progress]').textContent).toContain('Source & fact checks passed · Queued');
     expect(finding.textContent).toContain('Finalizing team references · 64 / 214 groups');
     expect(finding.textContent).toContain('Last progress');
     expect(root.querySelector('[data-metric="blockers"]').textContent).toBe('1');
@@ -503,7 +503,7 @@ it('shows the context saving step after repaired references are ready', async ()
     props.sourceRepairs = [{ game_id: 2022020120, status: 'passed', pregame: { run_id: 253, state: 'pending',
         run_status: 'running', references_ready: true, progress: { stage: 'finalizing', entity: 'player', completed: 99, total: 99 } } }];
     await nextTick();
-    expect(root.querySelector('[data-finding-repair-progress]').textContent).toContain('Saving context and comparisons');
+    expect(root.querySelector('[data-finding-repair-progress]').textContent).toContain('Waiting to save context and comparisons');
     expect(root.querySelector('[data-finding-repair-progress]').textContent).not.toContain('Finalizing');
 });
 
@@ -556,4 +556,54 @@ it.each([
     const { props } = await openRepair();
     props.sourceRepairs = [{ game_id: 2022020120, status: 'passed', pregame: context }];
     await nextTick(); expect(root.querySelector('[data-finding-repair-progress]').textContent).toContain(label);
+});
+
+
+const passedRepair = () => ({ game_id: 2022020120, status: 'passed', pregame: { run_id: 253,
+    state: 'pending', recovering: true, run_status: 'running', references_ready: false,
+    progress: { stage: 'finalizing', entity: 'player', completed: 424, total: 1184, updated_at: '2026-11-26T15:00:00Z' } } });
+const referenceWorker = (extra = {}) => ({ run_id: 253, game_id: 2022020120, game_date: '2022-10-27',
+    state: 'running', server: 'horizon', pid: 42, task: 'Preparing repaired game references', ...extra });
+it('labels a source passed finding Running only while its repair worker is observed', async () => {
+    const { props } = await openRepair(); props.sourceRepairs = [passedRepair()];
+    props.goals.areas.push({ key: 'league', workers: [referenceWorker()] }); await nextTick();
+    expect(root.querySelector('[data-finding-repair-progress]').textContent).toContain('Source & fact checks passed · Running');
+});
+it('changes a finding from Running to Queued between pages without losing its checkpoint', async () => {
+    const { props, panel, events } = await openRepair(); props.sourceRepairs = [passedRepair()];
+    props.goals.repair_activity.tasks[0].state = 'pending';
+    props.goals.areas[0].workers = [referenceWorker()]; await nextTick();
+    expect(panel().querySelector('[data-repair-status]').textContent).toBe('Running');
+    props.goals.areas[0].workers = []; await nextTick();
+    expect(root.querySelector('[data-finding-repair-progress]').textContent).toContain('Source & fact checks passed · Queued');
+    expect(root.querySelector('[data-finding-repair-progress]').textContent).toContain('424 / 1184 groups');
+    expect(panel().querySelector('[data-repair-status]').textContent).toBe('Queued');
+    expect(panel().querySelector('[data-repair-executing]').textContent).toBe('0 executing'); expect(events).toEqual([]);
+});
+it('does not use another games worker to label a finding Running', async () => {
+    const { props } = await openRepair(); props.sourceRepairs = [passedRepair()];
+    props.goals.areas[0].workers = [referenceWorker({ game_id: 2022020999 })]; await nextTick();
+    expect(root.querySelector('[data-finding-repair-progress]').textContent).toContain('Source & fact checks passed · Queued');
+});
+it('does not use another runs worker to label a finding Running', async () => {
+    const { props } = await openRepair(); props.sourceRepairs = [passedRepair()];
+    props.goals.areas[0].workers = [referenceWorker({ run_id: 254 })]; await nextTick();
+    expect(root.querySelector('[data-finding-repair-progress]').textContent).toContain('Source & fact checks passed · Queued');
+});
+it('recognizes a same date prerequisite worker for the finding', async () => {
+    const { props } = await openRepair(); props.sourceRepairs = [passedRepair()];
+    props.goals.areas[0].workers = [referenceWorker({ game_id: null })]; await nextTick();
+    expect(root.querySelector('[data-finding-repair-progress]').textContent).toContain('Source & fact checks passed · Running');
+});
+it('keeps unknown worker observations explicit on a source passed finding', async () => {
+    const { props } = await openRepair(); props.sourceRepairs = [passedRepair()];
+    props.activityAvailable = false; await nextTick();
+    expect(root.querySelector('[data-finding-repair-progress]').textContent).toContain('Worker activity unavailable');
+});
+it('describes context saving as current only when an actual worker is executing', async () => {
+    const { props } = await openRepair(); const repair = passedRepair(); repair.pregame.references_ready = true;
+    props.sourceRepairs = [repair]; props.goals.areas[0].workers = [referenceWorker()]; await nextTick();
+    expect(root.querySelector('[data-finding-repair-progress]').textContent).toContain('Saving context and comparisons');
+    props.goals.areas[0].workers = []; await nextTick();
+    expect(root.querySelector('[data-finding-repair-progress]').textContent).toContain('Waiting to save context and comparisons');
 });

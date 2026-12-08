@@ -1852,3 +1852,45 @@ it('shows a failed direct repair request as a toast without losing its card', as
     expect(mocks.notify).toHaveBeenCalledWith({ message: 'Repair unavailable.', type: 'error' });
     expect(host.querySelector('[data-card-repair]').disabled).toBe(false);
 });
+
+
+const repairExecution = (extra = {}) => ({ state: 'running', run_id: 253, game_id: 2022020673,
+    server: 'horizon', pid: 878571, started_at: '2026-11-26T15:00:00Z', attempt: 1, ...extra });
+const workerHeaderFixture = (workers = [repairExecution()], sourceWorkers = []) => pregame({
+    inventory: sharedInventory(), inventory_activity: [{ source_id: 1, available: true, workers: sourceWorkers },
+        { source_id: 2, available: true, workers: [] }],
+    workstream_goals: { available: true, areas: [{ key: 'league', name: 'League averages', enrolled: true,
+        worker_limit: 1, state: 'working', workers }], repair_activity: { available: true, run_id: 253, tasks: [], games: [] } },
+});
+it('counts a live repair task in the shared pregame header without legacy job observations', () => {
+    mount({ pregame: workerHeaderFixture() });
+    expect(host.querySelector('[aria-label="Pregame data health"]').textContent).toContain('Active workers: 1');
+});
+it('counts the repair task in its owning base source card', () => {
+    mount({ pregame: workerHeaderFixture() });
+    const sources = host.querySelectorAll('[aria-label="Pregame fact sources"] article');
+    expect(sources[0].textContent).toContain('1 workers executing');
+    expect(sources[1].textContent).toContain('0 workers executing');
+});
+it('counts one process once when both execution sources observe it', () => {
+    mount({ pregame: workerHeaderFixture([repairExecution()], [repairExecution()]) });
+    expect(host.querySelector('[aria-label="Pregame data health"]').textContent).toContain('Active workers: 1');
+});
+it('combines distinct legacy and repair processes in the shared header', () => {
+    mount({ pregame: workerHeaderFixture([repairExecution()], [repairExecution({ pid: 100 })]) });
+    expect(host.querySelector('[aria-label="Pregame data health"]').textContent).toContain('Active workers: 2');
+});
+it('returns the header to zero when repair execution ends between pages', async () => {
+    mount({ pregame: workerHeaderFixture() });
+    props.pregame.workstream_goals.areas[0].workers = []; await settle();
+    expect(host.querySelector('[aria-label="Pregame data health"]').textContent).toContain('Active workers: 0');
+});
+it('does not count claimed repair tasks as executing workers', () => {
+    mount({ pregame: workerHeaderFixture([repairExecution({ state: 'claimed' })]) });
+    expect(host.querySelector('[aria-label="Pregame data health"]').textContent).toContain('Active workers: 0');
+});
+it('retains unknown shared totals when supplemental execution evidence is unavailable', () => {
+    const data = workerHeaderFixture(); data.inventory_activity[1].available = false;
+    mount({ pregame: data });
+    expect(host.querySelector('[aria-label="Pregame data health"]').textContent).toContain('Active workers: —');
+});
