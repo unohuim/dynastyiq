@@ -24,6 +24,7 @@ rules:
   - Goal events count as shots on goal only when the provider supplies shot metadata.
   - Provider penalty minute codes with special semantics must be normalized only in derived calculations.
   - A linked non-shootout attempt at a known same-period horn belongs to the ending positive goalie interval. PHP audits and SQL strength summaries use its preceding second, including earlier periods in a game with later exposure; ordinary mid-period shots retain their existing interval rules. Preserve provider clocks and total ice time.
+  - A same-period linked attempt at a positive goalie interval endpoint also belongs to the ending interval when the event situation code confirms goalie presence for that unit team. This is physical participation evidence, independent of EV/PP/PK; do not extend ordinary faceoffs, empty-net events, unknown teams or malformed manpower codes. PHP and SQL both use the preceding second without extending TOI or creating links.
   - SQL aggregate predicates must stay behaviorally aligned with PHP classification helpers.
 public_interface:
   - NhlPbpEventNormalizer::isShootout()

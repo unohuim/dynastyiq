@@ -2397,3 +2397,70 @@ it('does not move ordinary nonhorn shots or cross period attempts into prior goa
     'shootout' => [['period_type' => 'SO'], []],
     'faceoff' => [['type_desc_key' => 'faceoff'], []],
 ]);
+
+it('retains the shot before a midperiod goalie pull in all strength and PK summaries', function (): void {
+    ($this->insertGame)();
+    ($this->makePlayer)(301, 'Sergei Bobrovsky')->update(['is_goalie' => true, 'pos_type' => 'G', 'position' => 'G']);
+    ($this->makePlayer)(302);
+    $g = app(ResolveNhlUnit::class)->resolve('G', [301], 'TOR');
+    $pk = app(ResolveNhlUnit::class)->resolve('PK', [302], 'TOR');
+    $f = app(ResolveNhlUnit::class)->resolve('F', [302], 'TOR');
+    $shift = ($this->insertUnitShift)($g->id, 'G', 2400, 3514, ['period' => 3]);
+    ($this->insertUnitShift)($g->id, 'G', 3533, 3552, ['period' => 3]);
+    ($this->insertUnitShift)($f->id, 'F', 2400, 3469, ['period' => 3]);
+    $pkShift = ($this->insertUnitShift)($pk->id, 'PK', 3469, 3514, ['period' => 3]);
+    ($this->insertUnitShift)($f->id, 'F', 3514, 3600, ['period' => 3]);
+    $event = ($this->insertEvent)('shot-on-goal', 3514, ['nhl_event_id' => '907', 'period' => 3,
+        'situation_code' => '1541', 'strength' => 'PK', 'sort_order' => 846, 'time_remaining' => '01:26']);
+    DB::table('event_unit_shifts')->insert([['event_id' => $event, 'unit_shift_id' => $shift],
+        ['event_id' => $event, 'unit_shift_id' => $pkShift]]);
+    $service = new SumNhlGameUnits(2026020001);
+    $service->sum();
+    $service->sum();
+    $this->assertDatabaseHas('nhl_unit_game_summaries', ['unit_id' => $g->id, 'sf' => 1, 'satf' => 1, 'ff' => 1, 'toi' => 1133]);
+    $this->assertDatabaseHas('nhl_unit_game_strength_summaries', ['unit_id' => $g->id, 'strength' => 'PK', 'sf' => 1, 'satf' => 1, 'ff' => 1]);
+    $this->assertDatabaseHas('nhl_player_game_strength_summaries', ['nhl_player_id' => 301, 'strength' => 'PK', 'sf' => 1]);
+    expect((int) DB::table('nhl_player_game_strength_summaries')->where('nhl_player_id', 301)->sum('sf'))->toBe(1)
+        ->and((int) DB::table('nhl_player_game_strength_summaries')->where('nhl_player_id', 301)->sum('toi'))->toBe(1133);
+});
+
+it('also retains a shot against an ending goalie while excluding the subsequent faceoff', function (): void {
+    ($this->insertGame)();
+    ($this->makePlayer)(301)->update(['is_goalie' => true, 'pos_type' => 'G', 'position' => 'G']);
+    $g = app(ResolveNhlUnit::class)->resolve('G', [301], 'TOR');
+    $shift = ($this->insertUnitShift)($g->id, 'G', 2400, 3514, ['period' => 3]);
+    ($this->insertUnitShift)($g->id, 'G', 3533, 3600, ['period' => 3]);
+    foreach ([['shot-on-goal', '1551', 846], ['faceoff', '1550', 850]] as [$type, $code, $order]) {
+        $event = ($this->insertEvent)($type, 3514, ['period' => 3, 'event_owner_team_id' => $type === 'faceoff' ? 1 : 2,
+            'situation_code' => $code, 'sort_order' => $order, 'fo_winning_player_id' => $type === 'faceoff' ? 302 : null]);
+        DB::table('event_unit_shifts')->insert(['event_id' => $event, 'unit_shift_id' => $shift]);
+    }
+    (new SumNhlGameStrengthUnits(2026020001))->sum();
+    $this->assertDatabaseHas('nhl_player_game_strength_summaries', ['nhl_player_id' => 301, 'strength' => 'EV', 'sa' => 1, 'fow' => 0]);
+});
+
+it('uses source goalie presence at pull boundaries independently of team strength', function (string $code, int $team): void {
+    $event = (object) ['type_desc_key' => 'shot-on-goal', 'seconds_in_game' => 3514, 'period' => 3,
+        'situation_code' => $code, 'strength' => 'PK'];
+    $unit = (object) ['unit_type' => 'G', 'period' => 3, 'team_id' => $team,
+        'start_game_seconds' => 2400, 'end_game_seconds' => 3514];
+    expect((new \App\Services\NhlPbpEventNormalizer())->exposureSecond($event, $unit, [], 1, 2))->toBe(3513);
+})->with(['home goalie' => ['1541', 1], 'away goalie' => ['1451', 2]]);
+
+it('does not extend a goalie endpoint without matching source presence', function (array $event, array $unit): void {
+    $play = (object) [...['type_desc_key' => 'shot-on-goal', 'period' => 3, 'seconds_in_game' => 3514,
+        'situation_code' => '1541'], ...$event];
+    $shift = (object) [...['unit_type' => 'G', 'period' => 3, 'team_id' => 1,
+        'start_game_seconds' => 2400, 'end_game_seconds' => 3514], ...$unit];
+    expect((new \App\Services\NhlPbpEventNormalizer())->exposureSecond($play, $shift, [], 1, 2))->toBe(3514);
+})->with([
+    'home net empty' => [['situation_code' => '1550'], []],
+    'away net empty' => [['situation_code' => '0551'], ['team_id' => 2]],
+    'missing code' => [['situation_code' => null], []],
+    'invalid code' => [['situation_code' => 'hello'], []],
+    'wrong period' => [[], ['period' => 2]],
+    'unknown team' => [[], ['team_id' => 99]],
+    'faceoff after pull' => [['type_desc_key' => 'faceoff'], []],
+    'shootout' => [['period_type' => 'SO'], []],
+    'zero exposure' => [[], ['start_game_seconds' => 3514]],
+]);

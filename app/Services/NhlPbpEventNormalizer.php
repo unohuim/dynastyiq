@@ -26,7 +26,7 @@ class NhlPbpEventNormalizer
         return $own === $other ? 'EV' : ($own > $other ? 'PP' : 'PK');
     }
 
-    /** Use the pre-stoppage team state only when same-team skater evidence supports it. */
+    /** Share source-supported endpoint timing and pre-stoppage team exposure across consumers. */
     public function exposureSecond(mixed $event, object $unit, iterable $units, ?int $homeTeamId = null, ?int $awayTeamId = null): int
     {
         $second = (int) $event->seconds_in_game;
@@ -41,6 +41,20 @@ class NhlPbpEventNormalizer
             && (int) ($event->period ?? 0) === (int) ($unit->period ?? 0)
             && (($event->time_remaining ?? null) === '00:00'
                 || $second === (int) $event->period * 1200)
+            && $this->isShotAttempt($event)) {
+            return $second - 1;
+        }
+        // A source-linked attempt can precede a goalie pull at the same clock.
+        // Physical goalie presence decides this endpoint, not EV/PP/PK strength.
+        $code = (string) ($event->situation_code ?? '');
+        if ($unit->unit_type === 'G' && $second > 0
+            && $second === (int) $unit->end_game_seconds && $unit->start_game_seconds < $second
+            && (int) ($event->period ?? 0) > 0
+            && (int) $event->period === (int) ($unit->period ?? 0)
+            && $homeTeamId && $awayTeamId && $homeTeamId !== $awayTeamId
+            && preg_match('/^[01][3-6][3-6][01]$/', $code)
+            && (((int) $unit->team_id === $homeTeamId && $code[3] === '1')
+                || ((int) $unit->team_id === $awayTeamId && $code[0] === '1'))
             && $this->isShotAttempt($event)) {
             return $second - 1;
         }
@@ -126,13 +140,18 @@ class NhlPbpEventNormalizer
             AND SUBSTR(p.situation_code,3,1) BETWEEN '3' AND '6'
             THEN CASE WHEN {$stored} = {$manpower} THEN {$stored} END ELSE {$stored} END)";
         $endEvents = "'".implode("','", self::END_EVENTS)."'";
-        $hornAttempt = $this->shotAttemptSqlPredicate('p');
+        $linkedAttempt = $this->shotAttemptSqlPredicate('p');
+        $goaliePresent = "(us.home_team_id <> us.away_team_id AND LENGTH(p.situation_code) = 4
+            AND SUBSTR(p.situation_code,1,1) IN ('0','1') AND SUBSTR(p.situation_code,4,1) IN ('0','1')
+            AND SUBSTR(p.situation_code,2,1) BETWEEN '3' AND '6' AND SUBSTR(p.situation_code,3,1) BETWEEN '3' AND '6'
+            AND ((us.team_id = us.home_team_id AND SUBSTR(p.situation_code,4,1) = '1')
+                OR (us.team_id = us.away_team_id AND SUBSTR(p.situation_code,1,1) = '1')))";
 
-        return "(CASE WHEN u.unit_type = 'G' AND {$hornAttempt}
+        return "(CASE WHEN u.unit_type = 'G' AND {$linkedAttempt}
             AND p.period > 0 AND p.period = us.period AND p.seconds_in_game > 0
             AND p.seconds_in_game = us.original_end_game_seconds
             AND us.original_start_game_seconds < p.seconds_in_game
-            AND (p.time_remaining = '00:00' OR p.seconds_in_game = p.period * 1200)
+            AND (p.time_remaining = '00:00' OR p.seconds_in_game = p.period * 1200 OR {$goaliePresent})
             THEN p.seconds_in_game - 1
             WHEN p.type_desc_key IN ({$endEvents}) AND p.seconds_in_game > 0 AND
             ((p.seconds_in_game = us.original_end_game_seconds AND us.original_start_game_seconds < p.seconds_in_game)
