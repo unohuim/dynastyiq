@@ -739,6 +739,8 @@ Route::middleware(GlobalFreshInstallGuard::class)->group(function () {
             ->name('leagues.players.payload');
         Route::get('/leagues/{league_id}/matchup-payload', [LeagueController::class, 'matchupPayload'])
             ->name('leagues.matchup.payload');
+        Route::get('/leagues/{league_id}/matchup-players-payload', [LeagueController::class, 'matchupPlayersPayload'])
+            ->name('leagues.matchup-players.payload');
         Route::get('/leagues/{league_id}/players-free-agents-payload', [LeagueController::class, 'playersFreeAgentsPayload'])
             ->name('leagues.players.free-agents.payload');
         Route::post('/leagues/{league_id}/drafts', [LeagueController::class, 'storeDraft'])

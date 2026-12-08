@@ -597,8 +597,8 @@ League management in Communities remains important for these leagues because the
 ## Current Matchup tab consumption
 
 `GET /leagues/{league}/matchup-payload` is an authenticated first-party read, not
-a partner API. It calls the configured `fantrax.league_info` endpoint once on tab
-selection. `FantraxLeagueService::currentMatchup()` selects the scoring period
+a partner API. It calls the configured `fantrax.league_info` endpoint on tab
+selection; the score read then calls `getMatchupScores` for the selected period. `FantraxLeagueService::currentMatchup()` selects the scoring period
 containing the request time, respecting explicit timestamp offsets and inclusive
 start/end boundaries, then reads the matching `matchups[].period`. Overlapping
 current periods, missing timezone information and malformed current pairings are
@@ -607,8 +607,10 @@ retryable provider failures; roster periods never substitute for scoring periods
 Pairings must contain an actively linked viewer team and resolve through that
 league's existing viewer-scoped team metadata. TBD sides stay null/TBD, and
 unknown or out-of-scope teams are not guessed or copied from other leagues.
-Existing Discord owner-avatar selection remains authoritative. This phase
-returns pairings and dates only, without scores or category results.
+Existing Discord owner-avatar selection remains authoritative. The Matchup view also returns verified current scores, games played and category
+breakdowns from `getMatchupScores`, matched by exact period and team IDs.
+The selected-player read uses the separately documented website RPC for earned
+period performance, independently authorized against these same pairings.
 
 The response includes `league_id`, `fetched_at`, nullable `period`
 (`number`, original-offset `start_at`, `end_at`), `matchups` (away/home team

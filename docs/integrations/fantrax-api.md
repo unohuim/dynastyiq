@@ -1,6 +1,6 @@
 # Fantrax API Reference
 
-Version: v1.2 (Beta)
+Version: v1.8 (Beta); current Matchup endpoints rechecked December 8, 2026.
 
 ## Introduction
 
@@ -258,6 +258,58 @@ DynastyIQ usage:
 - Candidate role: league context for team ordering, playoff race context, and commissioner/team overview surfaces.
 - Evaluation focus: inspect team IDs, rank, points, record fields, win percentage, games back, division support, playoff seed, and whether standings match Fantrax UI ordering.
 - Do not use standings to infer roster membership or user ownership.
+
+### Retrieve Matchup Scores
+
+Verified source: [Fantrax developer documentation](https://www.fantrax.com/developer).
+
+`GET /fxea/general/getMatchupScores?leagueId=...&period=N` returns the head-to-head
+scoring-period scores. Send `User-Agent: DynastyIQ/1.0`. Always pass the explicit
+scoring period selected from `getLeagueInfo.scoringPeriods`, since the provider's
+default period may advance before its calendar window closes.
+
+Observed SDL and CLH responses contain top-level `period` and `matchups`, with
+`away`/`home` fields `teamId`, `teamName`, `score`, `gamesPlayed`. Category leagues
+also expose `categoryWins`, `categoryLosses`, `categoryTies` (potentially fractional).
+`categories[]` contains `name`, `shortName`, `group` and side-specific `value`,
+`display`, `points` or `outcome`. Omitted fields are unknown, not implicit zero.
+Count-best-players leagues can omit category breakdowns. Do not reconstruct or
+replace the provider's score from category or player totals.
+
+### Current-period player performance (website RPC)
+
+The external API's matchup scores and rosters do not include individual period
+performance. A separately verified read-only website request uses:
+
+```json
+{"msgs":[{"method":"getLiveScoringStats","data":{"leagueId":"LEAGUE_ID","period":"11","viewType":"2","playerViewType":"2","sppId":"-1","newView":"True","date":"2026-12-08","matchupId":"AWAY_HOME"}}]}
+```
+
+POST to `https://www.fantrax.com/fxpa/req?leagueId=LEAGUE_ID`. This POST reads data;
+it does not save a lineup. Verify `responses[0].data.displayedSelections.period`
+and `viewTypeId` (`2`, Period) before interpreting any totals. `period=1` returns
+the first scoring period, not today's data. `viewType=1` is Day, not Period.
+
+Observed SDL period 11 player ACTIVE totals reconciled to its external matchup
+score. CLH returned `WARNING_NOT_LOGGED_IN` for the website RPC while its external
+matchup scores remained available. Authentication requirements are per league;
+a connected API secret is not a website session.
+
+`statsPerTeam.allTeamsStats[teamId].ACTIVE.statsMap[playerId]` gives earned period
+performance: `object1` is fantasy points, `object2[]` has `scipId`, numeric `av`,
+formatted `sv`, and contributed `fpts`. Synthetic `_...` rows are not players.
+Resolve player identities across `scorerMap` status/team groups (a player may
+now be benched or on another roster while retaining earlier ACTIVE credits), and use
+`scoringCategoriesPerGroup` for column keys/names. Group 2010 is skaters; 2020
+is goalies. Do not use BENCH totals or current roster membership to invent earned
+performance. Never substitute NHL season totals for provider period results.
+
+Private responses may use the existing configured browser profile through
+`FantraxTransactionHistoryBrowserRpc::fetchMatchup()`. The helper runs only a fixed
+read method with a validated selection, uses existing cookies via the browser
+request context, and never initializes a profile or collects credentials.
+Unavailable/expired profiles produce a sign-in-needed state; scores remain usable.
+This read path stores no provider payloads or player stats and queues no imports.
 
 ## Local Payload Evaluation
 

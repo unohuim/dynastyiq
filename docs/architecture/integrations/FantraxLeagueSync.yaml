@@ -58,7 +58,7 @@ rules:
   - Provider scoring category sync must upsert current categories and delete stale categories that are no longer present in the provider payload.
   - Fantrax scoringSystem.type must be persisted with league scoring settings; points leagues may compute fantasy point totals from scoring category weights, while rotisserie/category leagues must not be treated as points leagues.
   - Fantrax scoring category weights must prefer scoringCategorySettings configs weight values, with scoringCategories shorthand values used only as fallback or shorthand reconciliation.
-  - Provider-earned fantasy player stats that power league fantasy results must persist to platform_league_player_stats and must not be inferred from DynastyIQ NHL source-of-truth season stats.
+  - Synced provider-earned fantasy player stats persist to platform_league_player_stats and must not be inferred from DynastyIQ NHL source-of-truth season stats. The on-demand current Matchup read is an explicit read-through exception; its live player totals are not persisted or converted into season stats.
   - NHL season stats may remain available for scouting or comparison views, but Fantrax league fantasy standings and earned player totals must use provider-earned stat rows when available.
   - Fantrax public API does not currently expose individual fantasy stat totals; provider stat sync must remain dormant unless a verified provider payload is configured.
   - Fantrax player stat sync must be non-blocking; roster, team, and scoring sync must continue when provider stat rows are unavailable.
@@ -77,7 +77,9 @@ rules:
   - Fantrax roster item status is authoritative for roster grouping; ACTIVE maps to active, RESERVE maps to reserve/bench, and MINORS maps to minor.
   - Linking a Fantrax provider identity to a canonical player must update the staged Fantrax player row and queue roster syncs instead of directly guessing roster memberships.
   - User-triggered league sync jobs may broadcast LeagueSyncStatusUpdated events to the requesting user's private channel for transient Leagues UI feedback.
-  - Current-matchup reads use FantraxLeagueService.currentMatchup and one getLeagueInfo request only after an authorized viewer selects Matchup. Select the active scoringPeriods interval using provider timestamp offsets and inclusive bounds, then its matchups period. Daily rosterPeriods are not matchup periods. Return only viewer-owned pairings with teams in the established FantraxViewerScope; preserve TBD, multiple opponents and unavailable states without inventing scores or teams. This read path performs no sync, persistence, cache population or queued work and must not return raw provider payloads or owner IDs.
+  - Current-matchup reads use FantraxLeagueService.currentMatchup after an authorized tab selection. Read getLeagueInfo with excludePlayerInfo=true, select the active scoringPeriods interval with provider timestamp offsets and inclusive bounds, then its matchups period. Read getMatchupScores with that explicit scoring period; attach only an exact away/home team match. Preserve provider scores, games played, category records and category breakdowns, including zero and fractional values. Score failure must retain scheduled pairings and a retry state. Never derive matchup scores from season statistics or player sums.
+  - The selected-player endpoint independently revalidates active provider membership, viewer division, current scoring period and owned pairing before a fixed read-only getLiveScoringStats website RPC. Require returned period and Period view to match; only selected-team ACTIVE statsMap entries count as earned period performance. Resolve their identities through scorerMap independently of present roster status so later bench moves or trades do not erase credited performance. BENCH stat totals and synthetic total rows do not become player rows. Unidentified credited participants make the response explicitly unavailable rather than silently incomplete. Use provider category keys and formatting and separate skaters/goalies. Hide fantasy-point columns for category leagues. No schedule/raw-payload persistence, stat sync, cache population, automated polling or queued work is introduced.
+  - Public website RPC reads may fall back on the existing configured authenticated browser profile only for provider sign-in/membership errors and only after selected-matchup authorization. The browser helper accepts only the fixed read method and validated league/period/pair selection; it never initializes a profile, requests credentials, exposes raw errors/paths/cookies, or changes lineups. Missing/expired profiles remain sign_in_required while matchup scores remain usable. Operator configuration and profile membership determine private-league availability.
   - Fantrax enum-like values must remain documented in docs/ENUMS.md.
   - Fantrax league sync must persist provider league shape metadata under platform_leagues.settings.league_shape when getLeagueInfo exposes player-pool, team, period, salary, contract, or draft-shape clues.
   - Fantrax league shape must derive player_pool_scope from poolSettings.duplicatePlayerType; unknown duplicate-player values must remain diagnostic and must not be treated as division-scoped availability.
@@ -104,6 +106,9 @@ public_interface:
   - SyncFantraxRosterMembershipsForLinkedIdentity
   - FantraxLeagueService
   - FantraxLeagueService.currentMatchup
+  - FantraxLeagueService.matchupPlayers
+  - FantraxTransactionHistoryBrowserRpc.fetchMatchup
+  - leagues.matchup-players.payload
   - leagues.matchup.payload
   - FantraxScoringCategoryMapper
   - PlatformLeagueScoringCategoryService

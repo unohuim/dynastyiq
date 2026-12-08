@@ -4869,3 +4869,10 @@ using an authorized `leagues.matchup.payload` read and
 `FantraxLeagueService::currentMatchup()` to select the current provider scoring
 period and viewer-owned pairings. Existing division and avatar rules apply.
 This phase performs no schedule persistence, cache build or league-sync job.
+
+Current Matchup scores use configured `getMatchupScores`; separately selected
+player performance uses website Period-view `getLiveScoringStats` with exact
+viewer/period/pair validation. The existing authenticated browser adapter can
+read private performance through a fixed script and an already configured
+profile; no profile initialization, lineup mutation or stat persistence occurs.
+Scores remain visible on player authentication failures.

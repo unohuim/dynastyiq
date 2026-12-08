@@ -27,12 +27,19 @@ beforeEach(function (): void {
     $this->user->platformLeagues()->attach($this->league->id, ['team_id' => $this->mine->id,
         'is_active' => true, 'is_visible' => true, 'sort_order' => 0]);
     $this->provider = [
+        'scoringSystem' => ['type' => 'HEAD_TO_HEAD_POINTS_BASED'],
         'scoringPeriods' => [['number' => 10, 'startDate' => '2026-12-07T12:00:00.0-0500', 'endDate' => '2026-12-14T11:59:59.0-0500']],
         'rosterPeriods' => [['number' => 99, 'startDate' => '2026-12-08T00:00:00.0-0500', 'endDate' => '2026-12-08T23:59:59.0-0500']],
         'matchups' => [['period' => 10, 'matchupList' => [['away' => ['id' => 'mine'], 'home' => ['id' => 'opponent']]]]],
     ];
-    $this->providerUrl = 'https://fantrax.test/fxea/general/getLeagueInfo?leagueId=fixture-league';
-    Http::fake([$this->providerUrl => fn () => Http::response($this->provider)]);
+    $this->providerUrl = 'https://fantrax.test/fxea/general/getLeagueInfo?leagueId=fixture-league&excludePlayerInfo=true';
+    $this->scoreUrl = 'https://fantrax.test/fxea/general/getMatchupScores?leagueId=fixture-league&period=10';
+    $this->scores = ['period' => 10, 'matchups' => [['away' => ['teamId' => 'mine', 'score' => 0, 'gamesPlayed' => 2],
+        'home' => ['teamId' => 'opponent', 'score' => 12.5, 'gamesPlayed' => 3],
+        'categories' => [['shortName' => 'G', 'name' => 'Goals', 'group' => 'Skaters',
+            'away' => ['display' => '0', 'value' => 0, 'points' => 0], 'home' => ['display' => '2', 'value' => 2, 'points' => 9]]]]]];
+    Http::fake([$this->providerUrl => fn () => Http::response($this->provider),
+        $this->scoreUrl => fn () => Http::response($this->scores)]);
     $this->url = '/leagues/'.$this->league->id.'/matchup-payload';
     $this->read = fn () => $this->actingAs($this->user)->getJson($this->url);
 });
@@ -71,11 +78,11 @@ it('does not let another connected user read this league', function (): void {
     Http::assertNothingSent();
 });
 
-it('returns the assigned team matchup from one configured provider request', function (): void {
+it('returns the assigned team matchup and scores from configured provider endpoints', function (): void {
     ($this->read)()->assertOk()->assertJsonPath('league_id', $this->league->id)
         ->assertJsonPath('period.number', 10)->assertJsonPath('matchups.0.away.id', 'mine')
         ->assertJsonPath('matchups.0.away.owned_by_me', true)->assertJsonPath('matchups.0.home.name', 'Opponent');
-    Http::assertSentCount(1);
+    Http::assertSentCount(2);
     Http::assertSent(fn ($request) => $request->url() === $this->providerUrl);
 });
 
@@ -154,7 +161,7 @@ it('fetches a fresh provider response on each tab request', function (): void {
     ($this->read)()->assertOk();
     $this->provider['matchups'][0]['matchupList'] = [];
     ($this->read)()->assertOk()->assertJsonCount(0, 'matchups');
-    Http::assertSentCount(2);
+    Http::assertSentCount(3);
 });
 
 it('returns a private no store response with retrieval time', function (): void {
@@ -217,4 +224,38 @@ it('does not return invalid JSON as an empty matchup', function (): void {
 it('uses the current viewer team even when other teams have pairings', function (): void {
     $this->provider['matchups'][0]['matchupList'][] = ['away' => ['id' => 'opponent'], 'home' => ['id' => 'opponent']];
     ($this->read)()->assertOk()->assertJsonCount(1, 'matchups')->assertJsonPath('matchups.0.away.id', 'mine');
+});
+
+
+it('preserves live zero scores games played and scoring category totals', function (): void {
+    ($this->read)()->assertOk()->assertJsonPath('matchups.0.away.score', 0)
+        ->assertJsonPath('matchups.0.home.score', 12.5)->assertJsonPath('matchups.0.away.gamesPlayed', 2)
+        ->assertJsonPath('matchups.0.categories.0.away.value', 0)->assertJsonPath('scores_available', true);
+});
+
+it('does not attach scores from another scoring period', function (): void {
+    $this->scores['period'] = 9;
+    ($this->read)()->assertOk()->assertJsonPath('scores_available', false)->assertJsonMissingPath('matchups.0.away.score');
+});
+
+it('does not attach another teams scores to a scheduled matchup', function (): void {
+    $this->scores['matchups'][0]['home']['teamId'] = 'other';
+    ($this->read)()->assertOk()->assertJsonMissingPath('matchups.0.away.score');
+});
+
+it('keeps the scheduled matchup when the score request fails', function (): void {
+    Http::fake([$this->scoreUrl => Http::response('Unavailable', 503)]);
+    ($this->read)()->assertOk()->assertJsonPath('scores_available', false)->assertJsonPath('matchups.0.away.id', 'mine');
+});
+
+it('identifies Fantrax matchup requests with the application User Agent', function (): void {
+    ($this->read)()->assertOk();
+    Http::assertSent(fn ($request) => $request->url() === $this->scoreUrl && $request->hasHeader('User-Agent', 'DynastyIQ/1.0'));
+});
+
+it('preserves category based matchup records without calculating a replacement score', function (): void {
+    $this->provider['scoringSystem']['type'] = 'HEAD_TO_HEAD_ROTI_SINGLE_WIN';
+    $this->scores['matchups'][0]['away'] += ['categoryWins' => 3.5, 'categoryLosses' => 2, 'categoryTies' => 3.5];
+    ($this->read)()->assertOk()->assertJsonPath('points_based', false)->assertJsonPath('matchups.0.away.categoryWins', 3.5)
+        ->assertJsonPath('matchups.0.away.score', 0);
 });

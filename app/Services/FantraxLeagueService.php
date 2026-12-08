@@ -13,6 +13,7 @@ use App\Events\FantraxLeagueUpdated;
 use App\Jobs\SyncFantraxLeagueJob;
 use App\Traits\HasAPITrait;
 use Carbon\CarbonImmutable;
+use Illuminate\Support\Facades\Http;
 
 class FantraxLeagueService
 {
@@ -24,9 +25,9 @@ class FantraxLeagueService
      * @param array<int,array<string,mixed>> $teams Authorized viewer-scoped team metadata.
      * @return array<string,mixed>
      */
-    public function currentMatchup(PlatformLeague $league, array $teams): array
+    public function currentMatchup(PlatformLeague $league, array $teams, bool $includeScores = true): array
     {
-        $payload = $this->getAPIData('fantrax', 'league_info', ['leagueId' => rawurlencode((string) $league->platform_league_id)]);
+        $payload = $this->matchupApi($league, 'league_info', ['excludePlayerInfo' => 'true']);
         if (! is_array($payload) || ! is_array($payload['scoringPeriods'] ?? null)
             || ! is_array($payload['matchups'] ?? null)) {
             throw new \DomainException('Fantrax scoring periods or matchups are unavailable.');
@@ -59,6 +60,7 @@ class FantraxLeagueService
             throw new \DomainException('Fantrax current scoring period is ambiguous.');
         }
         $result = ['league_id' => $league->id, 'fetched_at' => $now->toIso8601String(),
+            'points_based' => in_array(data_get($payload, 'scoringSystem.type'), ['POINTS_BASED', 'HEAD_TO_HEAD_POINTS_BASED'], true),
             'period' => $current[0] ?? null, 'matchups' => [], 'message' => null];
         if ($current === []) {
             return [...$result, 'message' => 'There is no current scoring period.'];
@@ -104,7 +106,180 @@ class FantraxLeagueService
             }
         }
 
-        return [...$result, 'message' => $result['matchups'] === [] ? 'No matchup is available for your team in this scoring period.' : null];
+        $result['message'] = $result['matchups'] === [] ? 'No matchup is available for your team in this scoring period.' : null;
+        if ($includeScores && $result['matchups'] !== []) {
+            try {
+                $scores = $this->matchupApi($league, 'matchup_scores', ['period' => $current[0]['number']]);
+                if ((string) ($scores['period'] ?? '') !== (string) $current[0]['number'] || ! is_array($scores['matchups'] ?? null)) {
+                    throw new \DomainException('Fantrax score period does not match.');
+                }
+                foreach ($result['matchups'] as &$pair) {
+                    $matches = collect($scores['matchups'])->filter(fn ($score): bool => is_array($score)
+                        && (string) data_get($score, 'away.teamId', '') === (string) ($pair['away']['id'] ?? '')
+                        && (string) data_get($score, 'home.teamId', '') === (string) ($pair['home']['id'] ?? ''))->values();
+                    if ($matches->count() !== 1) {
+                        continue;
+                    }
+                    $score = $matches[0];
+                    foreach (['away', 'home'] as $side) {
+                        foreach (['score', 'gamesPlayed', 'categoryWins', 'categoryLosses', 'categoryTies'] as $key) {
+                            $pair[$side][$key] = $this->matchupNumber($score[$side][$key] ?? null);
+                        }
+                    }
+                    $pair['categories'] = collect($score['categories'] ?? [])->filter(fn ($row) => is_array($row))
+                        ->map(fn (array $row): array => ['name' => (string) ($row['name'] ?? ''),
+                            'short_name' => (string) ($row['shortName'] ?? ''), 'group' => (string) ($row['group'] ?? ''),
+                            'away' => $this->matchupCategory($row['away'] ?? []),
+                            'home' => $this->matchupCategory($row['home'] ?? [])])->values()->all();
+                }
+                unset($pair);
+                $result['scores_available'] = true;
+            } catch (\Throwable) {
+                $result['scores_available'] = false;
+                $result['score_message'] = 'Current scores could not be refreshed. Please retry.';
+            }
+        }
+
+        return $result;
+    }
+
+    /** Read only the configured Fantrax matchup endpoints with an identified application client. */
+    private function matchupApi(PlatformLeague $league, string $endpoint, array $query): array
+    {
+        $url = $this->getApiUrl('fantrax', $endpoint,
+            ['leagueId' => rawurlencode((string) $league->platform_league_id)], $query);
+        $data = Http::withUserAgent('DynastyIQ/1.0')->connectTimeout(5)->timeout(20)->acceptJson()->get($url)->throw()->json();
+        if (! is_array($data)) {
+            throw new \DomainException('Fantrax matchup response is not JSON.');
+        }
+
+        return $data;
+    }
+
+    /** Preserve missing values as null, including provider omissions that are not explicit zeroes. */
+    private function matchupNumber(mixed $value): ?float
+    {
+        return is_numeric($value) && is_finite((float) $value) ? (float) $value : null;
+    }
+
+    /** Return only display-safe numeric category evidence, never provider HTML. */
+    private function matchupCategory(mixed $row): array
+    {
+        $row = is_array($row) ? $row : [];
+
+        return ['value' => $this->matchupNumber($row['value'] ?? null),
+            'display' => is_scalar($row['display'] ?? null) ? strip_tags((string) $row['display']) : null,
+            'points' => $this->matchupNumber($row['points'] ?? null),
+            'outcome' => in_array($row['outcome'] ?? null, ['WIN', 'LOSS', 'TIE'], true) ? $row['outcome'] : null];
+    }
+
+    /**
+     * Return period-earned player stats for a currently authorized matchup; never infer them from NHL totals.
+     *
+     * @param array<int,array<string,mixed>> $teams Viewer-scoped canonical team metadata.
+     * @return array<string,mixed>
+     */
+    public function matchupPlayers(PlatformLeague $league, array $teams, int $period, string $awayId, string $homeId): array
+    {
+        $current = $this->currentMatchup($league, $teams, false);
+        $pair = collect($current['matchups'])->first(fn (array $row): bool =>
+            (string) ($row['away']['id'] ?? '') === $awayId && (string) ($row['home']['id'] ?? '') === $homeId);
+        abort_unless(($current['period']['number'] ?? null) === $period && $pair !== null, 404);
+        $selection = ['league_id' => $league->id, 'period' => $period, 'away_team_id' => $awayId, 'home_team_id' => $homeId,
+            'points_based' => $current['points_based']];
+        $message = ['status' => 'unavailable', 'message' => 'Player performance could not be loaded. Please retry.'];
+        $body = ['msgs' => [['method' => 'getLiveScoringStats', 'data' => [
+            'leagueId' => (string) $league->platform_league_id, 'date' => CarbonImmutable::now('America/Toronto')->toDateString(),
+            'period' => (string) $period, 'viewType' => '2', 'playerViewType' => '2', 'sppId' => '-1', 'newView' => 'True',
+            'matchupId' => $awayId.'_'.$homeId,
+        ]]]];
+        try {
+            $raw = Http::withUserAgent('DynastyIQ/1.0')->connectTimeout(5)->timeout(20)->acceptJson()
+                ->post('https://www.fantrax.com/fxpa/req?'.http_build_query(['leagueId' => $league->platform_league_id]), $body)
+                ->throw()->json();
+            $accessError = data_get($raw, 'pageError.code') ?? data_get($raw, 'responses.0.data.pageError.code');
+            if (in_array($accessError, ['WARNING_NOT_LOGGED_IN', 'NOT_MEMBER_OF_LEAGUE'], true)) {
+                $message = ['status' => 'sign_in_required', 'message' => 'A signed-in Fantrax connection is required to view player performance.'];
+                $raw = app(FantraxTransactionHistoryBrowserRpc::class)->fetchMatchup($league, $body);
+                if (data_get($raw, 'pageError.code') === 'MATCHUP_BROWSER_UNAVAILABLE') {
+                    $message = ['status' => 'unavailable', 'message' => 'Player performance could not be loaded. Please retry.'];
+                }
+            }
+            if (! is_array($raw) || data_get($raw, 'pageError') !== null) {
+                return [...$selection, ...$message];
+            }
+            $data = data_get($raw, 'responses.0.data');
+            if (! is_array($data) || (string) data_get($data, 'displayedSelections.period') !== (string) $period
+                || (string) data_get($data, 'displayedSelections.viewTypeId') !== '2'
+                || ! is_array(data_get($data, 'statsPerTeam.allTeamsStats'))
+                || ! is_array($data['scorerMap'] ?? null) || ! is_array($data['scoringCategoriesPerGroup'] ?? null)) {
+                return [...$selection, 'status' => 'unavailable', 'message' => 'Fantrax did not return player totals for this scoring period.'];
+            }
+            $identities = $this->matchupScorers($data['scorerMap']);
+            $sides = [];
+            foreach (['away' => $awayId, 'home' => $homeId] as $side => $teamId) {
+                $groups = [];
+                $stats = data_get($data, 'statsPerTeam.allTeamsStats.'.$teamId.'.ACTIVE.statsMap');
+                if (! is_array($stats)) {
+                    return [...$selection, 'status' => 'unavailable', 'message' => 'Fantrax has not provided both teams’ period performance.'];
+                }
+                foreach ($stats as $id => $earned) {
+                    if (! str_starts_with((string) $id, '_') && (! isset($identities[$id]) || ! is_array($earned) || ! is_array($earned['object2'] ?? null))) {
+                        return [...$selection, 'status' => 'unavailable', 'message' => 'Fantrax has incomplete player identity or period-stat evidence.'];
+                    }
+                }
+                foreach (['2010' => 'Skaters', '2020' => 'Goalies'] as $groupId => $label) {
+                    $columns = collect($data['scoringCategoriesPerGroup'][$groupId] ?? [])->filter(fn ($row) => is_array($row) && isset($row['id']))
+                        ->map(fn (array $row): array => ['key' => (string) $row['id'],
+                            'label' => (string) ($row['shortName'] ?? $row['name'] ?? ''), 'name' => (string) ($row['name'] ?? '')])->values()->all();
+                    $players = [];
+                    foreach ($stats as $id => $earned) {
+                        if (str_starts_with((string) $id, '_') || ($identities[$id]['group'] ?? null) !== (string) $groupId) {
+                            continue;
+                        }
+                        $scorer = $identities[$id]['scorer'];
+                        $values = [];
+                        foreach ($stats[$id]['object2'] ?? [] as $cell) {
+                            if (is_array($cell) && isset($cell['scipId'])) {
+                                $values[(string) $cell['scipId']] = ['value' => $this->matchupNumber($cell['av'] ?? null),
+                                    'display' => is_scalar($cell['sv'] ?? null) ? strip_tags((string) $cell['sv']) : null,
+                                    'points' => $this->matchupNumber($cell['fpts'] ?? null)];
+                            }
+                        }
+                        $players[] = ['fantrax_player_id' => (string) $id, 'name' => (string) ($scorer['name'] ?? ''),
+                            'position' => (string) ($scorer['posShortNames'] ?? ''), 'nhl_team' => (string) ($scorer['teamShortName'] ?? ''),
+                            'fantasy_points' => $this->matchupNumber($stats[$id]['object1'] ?? null), 'stats' => $values];
+                    }
+                    usort($players, fn (array $a, array $b): int => ($b['fantasy_points'] ?? -INF) <=> ($a['fantasy_points'] ?? -INF));
+                    $groups[] = ['key' => (string) $groupId, 'name' => $label, 'columns' => $columns, 'players' => $players];
+                }
+                $sides[$side] = ['id' => $teamId, 'name' => $pair[$side]['name'], 'groups' => $groups];
+            }
+
+            return [...$selection, 'status' => 'available', 'fetched_at' => CarbonImmutable::now()->toIso8601String(), 'teams' => $sides];
+        } catch (\Throwable) {
+            return [...$selection, ...$message];
+        }
+    }
+
+    /** Resolve provider identities independently of current lineup status; earned rows decide participation. */
+    private function matchupScorers(array $map): array
+    {
+        $identities = [];
+        foreach ($map as $teams) {
+            foreach (is_array($teams) ? $teams : [] as $groups) {
+                foreach (['2010', '2020'] as $group) {
+                    foreach (is_array($groups[$group] ?? null) ? $groups[$group] : [] as $entry) {
+                        $scorer = is_array($entry) ? ($entry['scorer'] ?? null) : null;
+                        if (is_array($scorer) && is_string($scorer['scorerId'] ?? null) && ! empty($scorer['name'])) {
+                            $identities[$scorer['scorerId']] = ['group' => $group, 'scorer' => $scorer];
+                        }
+                    }
+                }
+            }
+        }
+
+        return $identities;
     }
 
     /**

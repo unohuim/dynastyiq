@@ -212,6 +212,7 @@ return [
             'player_data'       => '/general/getPlayerProfile?leagueId={leagueId}&playerId={playerId}',
             'user_leagues'      => '/general/getLeagues?userSecretId={userSecretId}',
             'league_info'       => '/general/getLeagueInfo?leagueId={leagueId}',
+            'matchup_scores'    => '/general/getMatchupScores?leagueId={leagueId}',
             'draft_picks'       => '/general/getDraftPicks?leagueId={leagueId}',
             'draft_results'     => '/general/getDraftResults?leagueId={leagueId}',
             'team_rosters'      => '/general/getTeamRosters?leagueId={leagueId}',

@@ -25,7 +25,7 @@ Coverage means authored assertions, not executed results.
 | --- | --- | --- |
 | Matchup follows Overview; initial render makes no provider request | COVERED | `places Matchup immediately right of Overview in shared league navigation`; `does not request Fantrax matchups until the tab is clicked` |
 | Inertia prop survives page wrapper | COVERED | `passes the matchup endpoint through the Inertia page props` |
-| Provider response → authorized HTTP response, current scoring period, names and ownership | COVERED | `returns the assigned team matchup from one configured provider request` |
+| Provider response → authorized HTTP response, current scoring period, names and ownership | COVERED | `returns the assigned team matchup and scores from configured provider endpoints` |
 | Scoring versus roster periods, offsets, inclusive bounds, out-of-season | COVERED | `uses scoring periods rather than daily roster periods`; `honors provider timezone offsets and the inclusive start`; `honors the inclusive scoring period end`; `returns no current period outside the provider calendar` |
 | Current period only, home/away, multiple pairings and explicit TBD/empty | COVERED | `returns only the current period pairing`; `supports a home team matchup`; `returns multiple current pairings for the owned team`; `keeps TBD opponents explicit without inventing a team`; `returns an empty current period without inventing a bye or score` |
 | Existing canonical avatars and responsive content | COVERED | `renders current period dates and both teams with existing owner avatars`; `shows TBD without inventing a team or avatar`; `renders all current matchups rather than assuming one opponent` |
@@ -58,7 +58,7 @@ Endpoint: GET `/leagues/{league}/matchup-payload`, `leagues.matchup.payload`.
 | No assignment | 404 | `hides leagues not assigned to the viewer` |
 | Inactive assignment | 404 | `hides inactive assignments` |
 | Other connected user | 404 | `does not let another connected user read this league` |
-| Active assigned team | 200 | `returns the assigned team matchup from one configured provider request` |
+| Active assigned team | 200 | `returns the assigned team matchup and scores from configured provider endpoints` |
 | Team from another league | Not exposed | `does not borrow team identities from another league` |
 | Opponent outside viewer division | Not exposed | `does not expose opponents outside the viewers division` |
 | Unowned pairing | Not exposed | `uses the current viewer team even when other teams have pairings` |
@@ -82,8 +82,8 @@ provider membership is the boundary; no commissioner bypass is introduced.
 
 ## Per-file test count report
 
-- `tests/Feature/LeagueMatchupTest.php`: 31 direct `it(...)` declarations.
-- `resources/js/pages/Leagues/LeagueWorkspace.test.js`: 93 direct `it(...)` declarations.
+- `tests/Feature/LeagueMatchupTest.php`: 37 direct `it(...)` declarations.
+- `resources/js/pages/Leagues/LeagueWorkspace.test.js`: 107 direct `it(...)` declarations.
 
 ## Checks actually performed
 

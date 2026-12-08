@@ -44,9 +44,56 @@ state.init();
 const leagues = computed(() => props.payload.leagues ?? []);
 const active = computed(() => props.payload.activeLeague);
 const tabs = ['overview', 'matchup', 'draft', 'players', 'teams', 'cap', 'standings', 'activity'];
-const matchup = reactive({ data: null, loading: false, error: '' });
+const matchup = reactive({ data: null, loading: false, error: '', selected: 0 });
 let matchupVersion = 0;
 let matchupRequest = null;
+const matchupPlayers = reactive({ data: null, loading: false, error: '' });
+const selectedMatchup = computed(() => matchup.data?.matchups?.[matchup.selected] ?? null);
+let playerRequest = null;
+let playerVersion = 0;
+function resetMatchupPlayers() {
+    playerVersion++; playerRequest?.abort();
+    matchupPlayers.data = null; matchupPlayers.error = ''; matchupPlayers.loading = false;
+}
+async function loadMatchupPlayers() {
+    resetMatchupPlayers();
+    const pair = selectedMatchup.value;
+    const period = matchup.data?.period?.number;
+    const leagueId = active.value?.id;
+    if (!pair || !period) return;
+    if (!pair.away?.id || !pair.home?.id) {
+        matchupPlayers.data = { status: 'unavailable', message: 'Player performance is available once both matchup teams are known.' };
+        return;
+    }
+    if (!props.payload.matchupPlayersPayloadUrl) {
+        matchupPlayers.data = { status: 'unavailable', message: 'Player performance is unavailable.' };
+        return;
+    }
+    const version = playerVersion;
+    playerRequest = new AbortController(); matchupPlayers.loading = true;
+    try {
+        const params = new URLSearchParams({ period, away_team_id: pair.away.id, home_team_id: pair.home.id });
+        const response = await fetch(`${props.payload.matchupPlayersPayloadUrl}?${params}`, { ...requests, signal: playerRequest.signal });
+        let data;
+        try { data = await response.json(); } catch { throw new Error('Player performance could not be loaded. Please retry.'); }
+        if (!response.ok) throw new Error(data?.message ?? 'Player performance could not be loaded. Please retry.');
+        if (Number(data?.league_id) !== Number(leagueId) || data?.period !== Number(period) || String(data.away_team_id) !== String(pair.away.id)
+            || String(data.home_team_id) !== String(pair.home.id)
+            || !['available', 'sign_in_required', 'unavailable'].includes(data.status)) throw new Error('Player performance does not match this matchup. Please retry.');
+        if (data.status === 'available' && (!Array.isArray(data.teams?.away?.groups) || !Array.isArray(data.teams?.home?.groups)
+            || String(data.teams.away.id) !== String(pair.away.id) || String(data.teams.home.id) !== String(pair.home.id))) throw new Error('Player performance could not be loaded. Please retry.');
+        if (!disposed && version === playerVersion) matchupPlayers.data = data;
+    } catch (error) {
+        if (!disposed && version === playerVersion && error.name !== 'AbortError') matchupPlayers.error = error.message;
+    } finally { if (!disposed && version === playerVersion) matchupPlayers.loading = false; }
+}
+async function chooseMatchup(index) {
+    if (matchup.selected === index && (matchupPlayers.loading || matchupPlayers.data?.status === 'available')) return;
+    matchup.selected = index;
+    await loadMatchupPlayers();
+}
+function playerStat(player, key) { return player.stats?.[key]?.display ?? show(player.stats?.[key]?.value); }
+
 const realTeams = computed(() => state.teams.filter(team => !String(team.id).startsWith('__')));
 const selectedTeam = ref(realTeams.value.find(team => team.owned_by_me)?.id ?? realTeams.value[0]?.id ?? null);
 const metric = (row, key) => row == null ? null : statValueForKey(row, key);
@@ -158,7 +205,7 @@ async function loadStats(resource, force = false, quiet = false) {
 async function loadMatchup() {
     if (matchup.loading) return;
     const version = ++matchupVersion;
-    matchup.data = null; matchup.error = '';
+    matchup.data = null; matchup.error = ''; resetMatchupPlayers();
     if (active.value?.platform !== 'fantrax' || !props.payload.matchupPayloadUrl) {
         matchup.error = 'Matchups are currently available for connected Fantrax leagues only.';
         return;
@@ -172,13 +219,16 @@ async function loadMatchup() {
         try { data = await response.json(); } catch { throw new Error('Matchup data could not be loaded. Please try again.'); }
         if (!response.ok) throw new Error(data.message ?? 'Matchup data could not be loaded. Please try again.');
         if (!data || !Array.isArray(data.matchups)) throw new Error('Matchup data could not be loaded. Please try again.');
-        if (!disposed && version === matchupVersion) matchup.data = data;
+        if (!disposed && version === matchupVersion) {
+            matchup.data = data; matchup.selected = 0;
+            loadMatchupPlayers();
+        }
     } catch (error) {
         if (!disposed && version === matchupVersion && error.name !== 'AbortError') matchup.error = error.message;
     } finally { if (!disposed && version === matchupVersion) matchup.loading = false; }
 }
 watch(() => active.value?.id, () => {
-    matchupVersion++; matchupRequest?.abort();
+    matchupVersion++; matchupRequest?.abort(); resetMatchupPlayers();
     matchup.data = null; matchup.error = ''; matchup.loading = false;
     if (state.activeLeagueTab === 'matchup') loadMatchup();
 });
@@ -223,7 +273,7 @@ async function move(index, delta) {
     if (await mutate(props.payload.orderUrl, 'PUT', { league_ids: next.map(league => league.id) })) { leagueOptions.value = next; router.reload({ only: ['leagues'], preserveScroll: true }); }
 }
 onMounted(() => loadStats('teams'));
-onBeforeUnmount(() => { disposed = true; controller.abort(); matchupRequest?.abort(); });
+onBeforeUnmount(() => { disposed = true; controller.abort(); matchupRequest?.abort(); playerRequest?.abort(); });
 </script>
 
 <template>
@@ -282,9 +332,16 @@ onBeforeUnmount(() => { disposed = true; controller.abort(); matchupRequest?.abo
                         <div v-if="matchup.loading" role="status" class="flex min-h-28 items-center justify-center gap-3 text-sm text-slate-400"><span aria-hidden="true" class="size-5 animate-spin rounded-full border-2 border-slate-600 border-t-sky-400 motion-reduce:animate-none"/>Loading your matchup…</div>
                         <div v-else-if="matchup.error" role="alert" class="py-6 text-sm text-amber-200"><p>{{ matchup.error }}</p><button v-if="active.platform === 'fantrax' && payload.matchupPayloadUrl" type="button" class="mt-3 rounded-lg border border-sky-500/40 px-3 py-1.5 text-xs text-sky-300 transition-colors duration-150 hover:bg-sky-500/10 focus-visible:ring-2 focus-visible:ring-sky-300 motion-reduce:transition-none" @click="loadMatchup">Retry matchup</button></div>
                         <p v-else-if="!matchup.data?.matchups?.length" class="py-6 text-sm text-slate-400">{{ matchup.data?.message ?? 'No current matchup is available.' }}</p>
-                        <div v-else class="grid gap-3 xl:grid-cols-2"><article v-for="(pair, index) in matchup.data.matchups" :key="index" class="grid grid-cols-[minmax(0,1fr)_auto_minmax(0,1fr)] items-center gap-3 rounded-xl border border-[#29485d] bg-[#0b2030] p-3">
-                            <template v-for="(side, sideIndex) in ['away', 'home']" :key="side"><span v-if="sideIndex" aria-hidden="true" class="text-xs text-slate-500">vs</span><div :data-matchup-side="side" class="flex min-w-0 flex-col items-center gap-2 text-center sm:flex-row sm:text-left"><span v-if="state.hasTeamOwnerAvatars(pair[side])" class="isolate flex shrink-0 -space-x-1.5"><img v-for="(avatar, avatarIndex) in state.teamOwnerAvatarUrls(pair[side])" :key="avatar" :src="avatar" alt="" class="relative size-9 rounded-full object-cover ring-2 ring-[#071e30]" :class="avatarIndex === 0 ? 'z-30' : avatarIndex === 1 ? 'z-20' : 'z-10'" loading="lazy" /></span><span v-else aria-hidden="true" class="grid size-9 shrink-0 place-items-center rounded-full bg-slate-100 text-[10px] font-semibold text-slate-800">{{ pair[side].tbd ? '?' : 'TM' }}</span><div class="min-w-0"><p class="break-words text-xs font-semibold sm:text-sm">{{ pair[side].tbd ? 'To be determined' : pair[side].name }}</p><p class="mt-1 text-[10px] text-slate-400">{{ pair[side].owned_by_me ? 'Your team' : side === 'away' ? 'Away' : 'Home' }}</p></div></div></template>
-                        </article></div>
+                        <div v-else class="grid gap-3 xl:grid-cols-2"><article v-for="(pair, index) in matchup.data.matchups" :key="index"><button type="button" :aria-label="`Select matchup ${pair.away.name ?? 'TBD'} versus ${pair.home.name ?? 'TBD'}`" :aria-pressed="matchup.selected === index" class="grid w-full grid-cols-[minmax(0,1fr)_auto_minmax(0,1fr)] items-center gap-3 rounded-xl border bg-[#0b2030] p-3 text-left transition-colors duration-150 focus-visible:ring-2 focus-visible:ring-sky-300 motion-reduce:transition-none" :class="matchup.selected === index ? 'border-sky-400' : 'border-[#29485d]'" @click="chooseMatchup(index)">
+                            <template v-for="(side, sideIndex) in ['away', 'home']" :key="side"><span v-if="sideIndex" aria-hidden="true" class="text-xs text-slate-500">vs</span><div :data-matchup-side="side" class="flex min-w-0 flex-col items-center gap-2 text-center sm:flex-row sm:text-left"><span v-if="state.hasTeamOwnerAvatars(pair[side])" class="isolate flex shrink-0 -space-x-1.5"><img v-for="(avatar, avatarIndex) in state.teamOwnerAvatarUrls(pair[side])" :key="avatar" :src="avatar" alt="" class="relative size-9 rounded-full object-cover ring-2 ring-[#071e30]" :class="avatarIndex === 0 ? 'z-30' : avatarIndex === 1 ? 'z-20' : 'z-10'" loading="lazy" /></span><span v-else aria-hidden="true" class="grid size-9 shrink-0 place-items-center rounded-full bg-slate-100 text-[10px] font-semibold text-slate-800">{{ pair[side].tbd ? '?' : 'TM' }}</span><div class="min-w-0"><p class="break-words text-xs font-semibold sm:text-sm">{{ pair[side].tbd ? 'To be determined' : pair[side].name }}</p><p class="mt-1 text-[10px] text-slate-400">{{ pair[side].owned_by_me ? 'Your team' : side === 'away' ? 'Away' : 'Home' }}</p><strong data-matchup-score class="mt-1 block text-lg text-sky-200">{{ show(pair[side].score) }}</strong><p v-if="pair[side].gamesPlayed != null" class="text-[10px] text-slate-400">{{ pair[side].gamesPlayed }} GP</p></div></div></template>
+                        </button></article></div>
+                        <p v-if="matchup.data?.score_message" class="mt-2 text-xs text-amber-200">{{ matchup.data.score_message }} <button type="button" class="text-sky-300 underline" @click="loadMatchup">Retry scores</button></p>
+                        <section v-if="selectedMatchup" aria-label="Matchup player performance" :aria-busy="matchupPlayers.loading" class="mt-5 min-h-40 border-t border-[#29485d] pt-4">
+                            <h3 class="text-sm font-semibold">Players · Period {{ matchup.data.period.number }}</h3>
+                            <p v-if="matchupPlayers.loading" role="status" class="py-8 text-center text-xs text-slate-400">Loading period performance…</p>
+                            <div v-else-if="matchupPlayers.error || matchupPlayers.data?.status !== 'available'" class="py-5 text-xs text-slate-400"><p :role="matchupPlayers.error ? 'alert' : 'status'">{{ matchupPlayers.error || matchupPlayers.data?.message }}</p><button type="button" class="mt-2 rounded border border-sky-500/40 px-3 py-1 text-sky-300 transition-colors duration-150 focus-visible:ring-2 focus-visible:ring-sky-300 motion-reduce:transition-none" @click="loadMatchupPlayers">Retry players</button></div>
+                            <div v-else class="mt-3 grid gap-5 xl:grid-cols-2"><section v-for="side in ['away', 'home']" :key="side" :aria-label="`${matchupPlayers.data.teams[side].name} period performance`" class="min-w-0"><h4 class="mb-3 text-xs font-semibold text-sky-200">{{ matchupPlayers.data.teams[side].name }}</h4><div v-for="group in matchupPlayers.data.teams[side].groups" :key="group.key" class="mb-4"><h5 class="mb-1 text-[10px] font-semibold text-slate-400">{{ group.name }}</h5><p v-if="!group.players.length" class="py-3 text-[11px] text-slate-500">No active-lineup {{ group.name.toLowerCase() }} stats this period.</p><div v-else class="overflow-x-auto"><table class="w-full whitespace-nowrap text-[11px]"><thead><tr class="border-b border-[#29485d] text-slate-400"><th class="py-2 pr-3 text-left font-medium">Player</th><th v-if="matchupPlayers.data.points_based" class="px-2 py-2 text-right font-medium">FPts</th><th v-for="column in group.columns" :key="column.key" :title="column.name" class="px-2 py-2 text-right font-medium">{{ column.label }}</th></tr></thead><tbody><tr v-for="player in group.players" :key="player.fantrax_player_id" class="border-b border-[#21394c]"><td class="py-2 pr-3"><span class="font-medium">{{ player.name }}</span><span class="ml-2 text-[9px] text-slate-500">{{ player.position }} · {{ player.nhl_team }}</span></td><td v-if="matchupPlayers.data.points_based" class="px-2 py-2 text-right text-sky-200">{{ show(player.fantasy_points) }}</td><td v-for="column in group.columns" :key="column.key" class="px-2 py-2 text-right">{{ playerStat(player, column.key) }}</td></tr></tbody></table></div></div></section></div>
+                        </section>
                     </section>
                     <LeagueCap v-if="state.activeLeagueTab === 'cap'" :state="state" />
                     <LeagueDraft v-if="state.activeLeagueTab === 'draft'" :drafting="payload.drafting" :league-id="active.id" :league-platform="active.platform" :owned-team-id="String(realTeams.find(team => team.owned_by_me)?.id ?? '')" :can-manage="payload.canManageLeague" :players-url="payload.playersPayloadUrl" :free-agents-url="payload.playersFreeAgentsPayloadUrl" :requests="requests" />

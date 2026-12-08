@@ -512,3 +512,132 @@ it('rejects stale results from a previously selected league', async () => {
     const section = host.querySelector('[aria-label="Current matchup"]');
     expect(section.textContent).toContain('New league'); expect(section.querySelector('[data-matchup-side]')).toBeNull();
 });
+
+
+const performanceResponse = (away = 'one', home = 'two', extra = {}) => ({ status: 'available', league_id: 1, period: 10,
+    away_team_id: away, home_team_id: home, points_based: true,
+    teams: Object.fromEntries([['away', away], ['home', home]].map(([side, id]) => [side, { id, name: id,
+        groups: [{ key: '2010', name: 'Skaters', columns: [{ key: 'goals', label: 'G' }], players: [{ fantrax_player_id: `${id}-skater`,
+            name: `${id} skater`, position: 'C', nhl_team: 'BOS', fantasy_points: 4.5, stats: { goals: { value: 1, display: '1' } } }] },
+        { key: '2020', name: 'Goalies', columns: [{ key: 'saves', label: 'SV' }], players: [{ fantrax_player_id: `${id}-goalie`,
+            name: `${id} goalie`, position: 'G', nhl_team: 'BOS', fantasy_points: 2, stats: { saves: { value: 20, display: '20' } } }] }] }])), ...extra });
+const mountPerformance = async (extra = {}, component = Workspace) => {
+    const data = matchupResponse(); data.matchups[0].away.score = 0; data.matchups[0].home.score = 12.5;
+    mocks.fetch.mockImplementation(async url => {
+        const params = new URL(url, 'https://diq.test').searchParams;
+        return { ok: true, json: async () => url.includes('matchup-players')
+            ? performanceResponse(params.get('away_team_id'), params.get('home_team_id')) : data };
+    });
+    mount({ matchupPayloadUrl: '/leagues/1/matchup-payload', matchupPlayersPayloadUrl: '/leagues/1/matchup-players-payload', ...extra }, component);
+    await click('matchup');
+    return data;
+};
+it('renders live zero scores and selects the first matchup with player performance automatically', async () => {
+    await mountPerformance();
+    expect([...host.querySelectorAll('[data-matchup-score]')].map(node => node.textContent)).toEqual(['0', '12.5']);
+    expect(host.querySelector('[aria-label^="Select matchup"]').getAttribute('aria-pressed')).toBe('true');
+    const section = host.querySelector('[aria-label="Matchup player performance"]');
+    expect(section.textContent).toContain('one skater'); expect(section.textContent).toContain('two goalie');
+});
+it('requests the selected matchup identity and current period in player performance calls', async () => {
+    await mountPerformance();
+    const request = mocks.fetch.mock.calls.find(([url]) => url.includes('matchup-players'));
+    const params = new URL(request[0], 'https://diq.test').searchParams;
+    expect(Object.fromEntries(params)).toEqual({ period: '10', away_team_id: 'one', home_team_id: 'two' });
+});
+it('keeps score cards visible while player performance is loading', async () => {
+    mocks.fetch.mockImplementation(url => url.includes('matchup-players') ? new Promise(() => {})
+        : Promise.resolve({ ok: true, json: async () => matchupResponse() }));
+    mount({ matchupPayloadUrl: '/leagues/1/matchup-payload', matchupPlayersPayloadUrl: '/leagues/1/matchup-players-payload' });
+    await click('matchup');
+    expect(host.querySelectorAll('[data-matchup-side]')).toHaveLength(2);
+    expect(host.querySelector('[aria-label="Matchup player performance"]').getAttribute('aria-busy')).toBe('true');
+});
+it('separates skaters and goalies using provider supplied metric columns', async () => {
+    await mountPerformance();
+    const section = host.querySelector('[aria-label="Matchup player performance"]');
+    expect(section.querySelectorAll('table')).toHaveLength(4);
+    expect([...section.querySelectorAll('th')].map(node => node.textContent)).toEqual(expect.arrayContaining(['G', 'SV', 'FPts']));
+});
+it('changes player tables when another matchup is selected', async () => {
+    const data = await mountPerformance();
+    data.matchups.push({ away: { id: 'one', name: 'Calgary Gunners' }, home: { id: 'three', name: 'Third team' } });
+    await click('overview'); await click('matchup');
+    await click('Select matchup Calgary Gunners versus Third team');
+    expect(host.querySelector('[aria-label="Matchup player performance"]').textContent).toContain('three skater');
+    expect(button('Select matchup Calgary Gunners versus Third team').getAttribute('aria-pressed')).toBe('true');
+});
+it('does not refetch the already selected matchup while its performance is available', async () => {
+    await mountPerformance(); const count = mocks.fetch.mock.calls.length;
+    await click('Select matchup Calgary Gunners versus Arizona Diamondbacks');
+    expect(mocks.fetch).toHaveBeenCalledTimes(count);
+});
+it('keeps matchup scores visible when private player details need a signed in session', async () => {
+    await mountPerformance();
+    await click('overview');
+    mocks.fetch.mockImplementation(async url => ({ ok: true, json: async () => url.includes('matchup-players')
+        ? performanceResponse('one', 'two', { status: 'sign_in_required', message: 'Fantrax sign-in required.' }) : matchupResponse() }));
+    await click('matchup');
+    expect(host.textContent).toContain('Fantrax sign-in required.'); expect(host.querySelectorAll('[data-matchup-side]')).toHaveLength(2);
+});
+it('hides fantasy points columns in category based leagues', async () => {
+    await mountPerformance();
+    mocks.fetch.mockImplementation(async url => ({ ok: true, json: async () => url.includes('matchup-players')
+        ? performanceResponse('one', 'two', { points_based: false }) : matchupResponse() }));
+    await click('overview'); await click('matchup');
+    expect([...host.querySelectorAll('[aria-label="Matchup player performance"] th')].map(node => node.textContent)).not.toContain('FPts');
+});
+it('does not request player performance for a TBD opponent', async () => {
+    const data = matchupResponse(); data.matchups[0].home = { id: null, tbd: true };
+    mocks.fetch.mockResolvedValue({ ok: true, json: async () => data });
+    mount({ matchupPayloadUrl: '/leagues/1/matchup-payload', matchupPlayersPayloadUrl: '/leagues/1/matchup-players-payload' });
+    await click('matchup'); expect(mocks.fetch).toHaveBeenCalledTimes(1);
+    expect(host.textContent).toContain('once both matchup teams are known');
+});
+it('retries player failures without refetching or removing the score cards', async () => {
+    await mountPerformance();
+    mocks.fetch.mockImplementation(async url => ({ ok: true, json: async () => url.includes('matchup-players')
+        ? performanceResponse('one', 'two', { status: 'unavailable', message: 'Please retry.' }) : matchupResponse() }));
+    await click('overview'); await click('matchup');
+    const before = mocks.fetch.mock.calls.length;
+    mocks.fetch.mockResolvedValue({ ok: true, json: async () => performanceResponse() });
+    await click('Retry players'); expect(mocks.fetch).toHaveBeenCalledTimes(before + 1);
+    expect(host.querySelectorAll('[data-matchup-side]')).toHaveLength(2);
+    expect(host.textContent).toContain('one skater');
+});
+it('rejects returned player details for another period or matchup', async () => {
+    await mountPerformance();
+    mocks.fetch.mockImplementation(async url => ({ ok: true, json: async () => url.includes('matchup-players')
+        ? performanceResponse('one', 'two', { period: 9 }) : matchupResponse() }));
+    await click('overview'); await click('matchup');
+    expect(host.textContent).toContain('Player performance does not match this matchup');
+    expect(host.querySelector('[aria-label="Matchup player performance"] table')).toBeNull();
+});
+it('aborts selected player requests when leaving the league workspace', async () => {
+    mocks.fetch.mockImplementation(url => url.includes('matchup-players') ? new Promise(() => {})
+        : Promise.resolve({ ok: true, json: async () => matchupResponse() }));
+    mount({ matchupPayloadUrl: '/leagues/1/matchup-payload', matchupPlayersPayloadUrl: '/leagues/1/matchup-players-payload' });
+    await click('matchup'); const signal = mocks.fetch.mock.calls.find(([url]) => url.includes('matchup-players'))[1].signal;
+    app.unmount(); app = null; expect(signal.aborted).toBe(true);
+});
+
+it('forwards the player performance URL through the Inertia page wrapper', async () => {
+    await mountPerformance({}, LeagueIndex);
+    expect(mocks.fetch.mock.calls.some(([url]) => url.startsWith('/leagues/1/matchup-players-payload?'))).toBe(true);
+    expect(host.querySelector('[aria-label="Matchup player performance"]').textContent).toContain('one skater');
+});
+it('aborts and ignores the previous matchups player response after changing selection', async () => {
+    const data = matchupResponse(); data.matchups.push({ away: { id: 'one', name: 'Calgary Gunners' }, home: { id: 'three', name: 'Third team' } });
+    let finish;
+    mocks.fetch.mockImplementation(url => {
+        if (!url.includes('matchup-players')) return Promise.resolve({ ok: true, json: async () => data });
+        if (new URL(url, 'https://diq.test').searchParams.get('home_team_id') === 'two') return new Promise(resolve => { finish = resolve; });
+        return Promise.resolve({ ok: true, json: async () => performanceResponse('one', 'three') });
+    });
+    mount({ matchupPayloadUrl: '/leagues/1/matchup-payload', matchupPlayersPayloadUrl: '/leagues/1/matchup-players-payload' });
+    await click('matchup'); const signal = mocks.fetch.mock.calls.find(([url]) => url.includes('matchup-players'))[1].signal;
+    await click('Select matchup Calgary Gunners versus Third team');
+    finish({ ok: true, json: async () => performanceResponse() }); await settle();
+    const section = host.querySelector('[aria-label="Matchup player performance"]');
+    expect(signal.aborted).toBe(true); expect(section.textContent).toContain('three skater'); expect(section.textContent).not.toContain('two skater');
+});
