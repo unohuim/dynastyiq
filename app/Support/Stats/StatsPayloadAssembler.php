@@ -304,6 +304,35 @@ final class StatsPayloadAssembler
     }
 
     /**
+     * Score supplied game totals using the same formulas and position weights as league reports.
+     * Missing inputs stay unavailable rather than becoming zero or a default-weight total.
+     *
+     * @param array<string,mixed> $row
+     * @param array<int,array<string,mixed>> $columns
+     * @return array<string,mixed>
+     */
+    public function scoreFantasyStats(array $row, array $columns): array
+    {
+        foreach ($columns as &$column) {
+            $key = (string) $column['key'];
+            $formula = trim((string) ($column['formula'] ?? ''));
+            $dependencies = $formula !== '' ? $this->formulaIdentifiers($formula) : [$key];
+            $available = ($column['is_supported'] ?? false)
+                && collect($dependencies)->every(fn (string $dependency): bool => is_numeric($row[$dependency] ?? null));
+            $row[$key] = $available ? ($formula !== '' ? $this->evaluateFormula($formula, $row, true) : $row[$key]) : null;
+            $column['is_supported'] = $available && is_numeric($row[$key]);
+        }
+        unset($column);
+        $row = $this->withComputedFantasyPoints($row, [...$columns, ['computed_fantasy_points' => true]]);
+        if (! $row['fantasy_pts_complete']) {
+            $row['fantasy_pts'] = null;
+            $row['fantasy_pts_pg'] = null;
+        }
+
+        return $row;
+    }
+
+    /**
      * Add safe arithmetic formula columns from already assembled row values.
      *
      * @param array<string,mixed> $row
@@ -545,7 +574,7 @@ final class StatsPayloadAssembler
      *
      * @param array<string,mixed> $row
      */
-    private function evaluateFormula(string $formula, array $row): float|int
+    private function evaluateFormula(string $formula, array $row, bool $strict = false): float|int|null
     {
         $expression = preg_replace_callback(
             '/\b[a-z][a-z0-9_]*\b/i',
@@ -559,17 +588,17 @@ final class StatsPayloadAssembler
         ) ?? '0';
 
         if (preg_match('/[^0-9+\-*\/().\s]/', $expression) === 1) {
-            return 0;
+            return $strict ? null : 0;
         }
 
         try {
             $value = eval('return ' . $expression . ';');
         } catch (\Throwable) {
-            return 0;
+            return $strict ? null : 0;
         }
 
         if (! is_numeric($value) || ! is_finite((float) $value)) {
-            return 0;
+            return $strict ? null : 0;
         }
 
         $number = round((float) $value, 4);

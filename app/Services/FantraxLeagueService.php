@@ -4,9 +4,11 @@ declare(strict_types=1);
 
 namespace App\Services;
 
+use App\Models\NhlGameSummary;
 use App\Models\PlatformLeague;
 use App\Models\PlatformTeam;
 use App\Models\User;
+use App\Support\Stats\StatsPayloadAssembler;
 use Illuminate\Support\Facades\DB;
 use App\Events\FantraxLeagueCreated;
 use App\Events\FantraxLeagueUpdated;
@@ -174,7 +176,7 @@ class FantraxLeagueService
     }
 
     /**
-     * Return period-earned player stats for a currently authorized matchup; never infer them from NHL totals.
+     * Return provider period performance, or explicitly labelled local scores for its historical rosters.
      *
      * @param array<int,array<string,mixed>> $teams Viewer-scoped canonical team metadata.
      * @return array<string,mixed>
@@ -187,6 +189,18 @@ class FantraxLeagueService
         abort_unless(($current['period']['number'] ?? null) === $period && $pair !== null, 404);
         $selection = ['league_id' => $league->id, 'period' => $period, 'away_team_id' => $awayId, 'home_team_id' => $homeId,
             'points_based' => $current['points_based']];
+        $provided = $this->providerMatchupPlayers($league, $selection, $pair);
+        if ($provided['status'] === 'available') {
+            return [...$provided, 'source' => 'fantrax'];
+        }
+
+        return $this->localMatchupPlayers($league, $selection, $pair, $current['period']);
+    }
+
+    /** Read public provider player totals without cookies or a browser session. */
+    private function providerMatchupPlayers(PlatformLeague $league, array $selection, array $pair): array
+    {
+        ['period' => $period, 'away_team_id' => $awayId, 'home_team_id' => $homeId] = $selection;
         $message = ['status' => 'unavailable', 'message' => 'Player performance could not be loaded. Please retry.'];
         $body = ['msgs' => [['method' => 'getLiveScoringStats', 'data' => [
             'leagueId' => (string) $league->platform_league_id, 'date' => CarbonImmutable::now('America/Toronto')->toDateString(),
@@ -231,7 +245,8 @@ class FantraxLeagueService
                             'label' => (string) ($row['shortName'] ?? $row['name'] ?? ''), 'name' => (string) ($row['name'] ?? '')])->values()->all();
                     $players = [];
                     foreach ($stats as $id => $earned) {
-                        if (str_starts_with((string) $id, '_') || ($identities[$id]['group'] ?? null) !== (string) $groupId) {
+                        if (str_starts_with((string) $id, '_') || ($identities[$id]['group'] ?? null) !== (string) $groupId
+                            || ($selection['points_based'] && is_numeric($earned['object1'] ?? null) && (float) $earned['object1'] === 0.0)) {
                             continue;
                         }
                         $scorer = $identities[$id]['scorer'];
@@ -257,6 +272,161 @@ class FantraxLeagueService
         } catch (\Throwable) {
             return [...$selection, ...$message];
         }
+    }
+
+    /**
+     * Calculate NHL period performance only for recorded membership intervals, not present-day rosters.
+     * This is a read-only comparison and never replaces Fantrax's official matchup score.
+     *
+     * @param array<string,mixed> $selection
+     * @param array<string,array<string,mixed>> $pair
+     * @param array<string,mixed> $period
+     * @return array<string,mixed>
+     */
+    private function localMatchupPlayers(PlatformLeague $league, array $selection, array $pair, array $period): array
+    {
+        $start = CarbonImmutable::parse($period['start_at']);
+        $end = CarbonImmutable::parse($period['end_at']);
+        $categories = app(PlatformLeagueScoringCategoryService::class)->payloadRows($league);
+        if ($categories === []) {
+            return [...$selection, 'status' => 'unavailable', 'message' => 'League scoring rules are not available for local calculation.'];
+        }
+        $columns = collect($categories)->map(fn (array $category, int $index): array => [
+            'key' => 'category_'.$index,
+            'label' => $category['short'] ?? $category['label'] ?? $category['name'] ?? 'Stat',
+            'name' => $category['label'] ?? $category['name'] ?? 'Stat',
+            'formula' => trim((string) ($category['stat_key'] ?? ''))
+                ?: (trim((string) ($category['auto_stat_key'] ?? '')) ?: ($category['formula'] ?? null)),
+            'fantasy_scoring_category' => true,
+            'fantasy_weight' => $category['value'] ?? null,
+            'position_values' => $category['position_values'] ?? [],
+            'normalized_group' => $category['normalized_group'] ?? $category['group'] ?? $category['provider_group'] ?? '',
+            'is_supported' => (bool) ($category['is_supported'] ?? false),
+        ])->all();
+        $memberships = DB::table('platform_roster_memberships as m')
+            ->join('platform_teams as t', 't.id', '=', 'm.platform_team_id')
+            ->join('players as p', 'p.id', '=', 'm.player_id')
+            ->where('t.platform_league_id', $league->id)->where('m.platform', 'fantrax')
+            ->whereIn('t.platform_team_id', [$selection['away_team_id'], $selection['home_team_id']])
+            ->where('m.starts_at', '<=', $end->utc())
+            ->where(fn ($query) => $query->whereNull('m.ends_at')->orWhere('m.ends_at', '>', $start->utc()))
+            ->select('m.*', 't.platform_team_id as provider_team_id', 'p.nhl_id')->get();
+        if (collect([$selection['away_team_id'], $selection['home_team_id']])->contains(
+            fn (string $teamId): bool => ! $memberships->contains('provider_team_id', $teamId)
+        )) {
+            return [...$selection, 'status' => 'unavailable', 'message' => 'Roster history is not available for this scoring period.'];
+        }
+        $summaries = NhlGameSummary::query()->with(['game', 'player'])
+            ->whereIn('nhl_player_id', $memberships->pluck('nhl_id')->filter()->unique())
+            ->whereHas('game', fn ($query) => $query->whereBetween('game_date', [$start->toDateString(), $end->toDateString()]))
+            ->get();
+        $sides = [];
+        foreach (['away', 'home'] as $side) {
+            $teamId = $selection[$side.'_team_id'];
+            $roster = $memberships->where('provider_team_id', $teamId);
+            $eligible = $summaries->filter(function (NhlGameSummary $summary) use ($roster, $start, $end): bool {
+                $playedAt = $summary->game->start_time_utc
+                    ? CarbonImmutable::parse($summary->game->start_time_utc, 'UTC')
+                    : CarbonImmutable::parse($summary->game->game_date->toDateString(), $start->timezone);
+                return $playedAt->betweenIncluded($start, $end) && $roster->contains(fn (object $membership): bool =>
+                    (int) $membership->nhl_id === (int) $summary->nhl_player_id
+                    && $playedAt->greaterThanOrEqualTo(CarbonImmutable::parse($membership->starts_at, 'UTC'))
+                    && ($membership->ends_at === null || $playedAt->lessThan(CarbonImmutable::parse($membership->ends_at, 'UTC'))));
+            });
+            $groups = [];
+            foreach (['2010' => 'Skaters', '2020' => 'Goalies'] as $groupId => $label) {
+                $goalie = (string) $groupId === '2020';
+                $groupColumns = array_values(array_filter($columns, fn (array $column): bool =>
+                    str_contains(strtoupper($column['normalized_group']), 'GOALIE') === $goalie));
+                $players = [];
+                foreach ($eligible->groupBy('nhl_player_id') as $playerId => $games) {
+                    $player = $games->first()->player;
+                    if (! $player || (bool) $player->is_goalie !== $goalie) {
+                        continue;
+                    }
+                    if ($goalie) {
+                        $games = $games->filter(fn (NhlGameSummary $game): bool => (int) $game->toi > 0
+                            || (int) $game->sa > 0 || $game->goalie_decision !== null);
+                        if ($games->isEmpty()) {
+                            continue;
+                        }
+                    }
+                    $totals = $this->matchupGameTotals($games);
+                    $row = app(StatsPayloadAssembler::class)->scoreFantasyStats([
+                        ...$totals, 'pos' => $goalie ? 'G' : $player->position, 'pos_type' => $player->pos_type, 'is_goalie' => $goalie,
+                    ], $groupColumns);
+                    $points = $selection['points_based'] ? $row['fantasy_pts'] : null;
+                    if ($selection['points_based'] ? $points !== null && (float) $points === 0.0
+                        : ! collect($groupColumns)->contains(fn (array $column): bool => is_numeric($row[$column['key']] ?? null) && (float) $row[$column['key']] !== 0.0)) {
+                        continue;
+                    }
+                    $membership = $roster->first(fn (object $member): bool => (int) $member->nhl_id === (int) $playerId);
+                    $players[] = ['player_id' => $player->id, 'nhl_player_id' => (int) $playerId,
+                        'fantrax_player_id' => $membership->platform_player_id ?? (string) $player->id,
+                        'name' => $player->full_name ?: trim($player->first_name.' '.$player->last_name), 'position' => $goalie ? 'G' : $player->position,
+                        'nhl_team' => $player->team_abbrev, 'fantasy_points' => $points,
+                        'points_complete' => $row['fantasy_pts_complete'],
+                        'stats' => collect($groupColumns)->mapWithKeys(fn (array $column): array =>
+                            [$column['key'] => ['value' => $row[$column['key']] ?? null,
+                                'display' => is_numeric($row[$column['key']] ?? null) && preg_match('/^(?:ev_|pp_|pk_)?sv_pct$/', (string) $column['formula'])
+                                    ? number_format((float) $row[$column['key']], 3, '.', '') : null]])->all()];
+                }
+                usort($players, fn (array $a, array $b): int => ($b['fantasy_points'] ?? -INF) <=> ($a['fantasy_points'] ?? -INF)
+                    ?: strcmp($a['name'], $b['name']));
+                $groups[] = ['key' => (string) $groupId, 'name' => $label,
+                    'columns' => array_map(fn (array $column): array => array_intersect_key($column, array_flip(['key', 'label', 'name'])), $groupColumns),
+                    'players' => $players];
+            }
+            $sides[$side] = ['id' => $teamId, 'name' => $pair[$side]['name'], 'groups' => $groups];
+        }
+
+        return [...$selection, 'status' => 'available', 'source' => 'diq_calculated',
+            'fetched_at' => CarbonImmutable::now()->toIso8601String(), 'teams' => $sides];
+    }
+
+    /**
+     * Aggregate saved game counts and recompute rates from their period denominators.
+     *
+     * @param \Illuminate\Support\Collection<int,NhlGameSummary> $games
+     * @return array<string,mixed>
+     */
+    private function matchupGameTotals(\Illuminate\Support\Collection $games): array
+    {
+        $totals = [];
+        foreach ($games as $game) {
+            foreach ($game->getAttributes() as $key => $value) {
+                if (is_numeric($value) && ! in_array($key, ['id', 'nhl_game_id', 'nhl_player_id', 'nhl_team_id'], true)) {
+                    $totals[$key] = ($totals[$key] ?? 0) + (float) $value;
+                }
+            }
+        }
+        foreach (array_keys($totals) as $key) {
+            if ($games->contains(fn (NhlGameSummary $game): bool => ! is_numeric($game->getRawOriginal($key)))) {
+                $totals[$key] = null;
+            }
+        }
+        $totals['gp'] = $games->count();
+        $totals['wins'] = $games->whereIn('goalie_decision', ['W', 'OTW', 'SOW'])->count();
+        $totals['losses'] = $games->where('goalie_decision', 'L')->count();
+        $totals['ot_losses'] = $games->whereIn('goalie_decision', ['OTL', 'SOL'])->count();
+        $totals['starts'] = $games->where('goalie_started', true)->count();
+        $totals['quality_starts'] = $games->where('quality_start', true)->count();
+        $totals['really_bad_starts'] = $games->where('really_bad_start', true)->count();
+        $totals['hits'] = $totals['h'] ?? null;
+        $totals['blocks'] = $totals['b'] ?? null;
+        $totals['saves'] = $totals['sv'] ?? null;
+        $totals['toi_seconds'] = $totals['toi'] ?? null;
+        $totals['sv_pct'] = ($totals['sa'] ?? 0) > 0 && is_numeric($totals['sv'] ?? null) ? $totals['sv'] / $totals['sa'] : null;
+        $totals['gaa'] = ($totals['toi'] ?? 0) > 0 && is_numeric($totals['ga'] ?? null) ? 3600 * $totals['ga'] / $totals['toi'] : null;
+        $totals['fow_percentage'] = ($totals['fot'] ?? 0) > 0 && is_numeric($totals['fow'] ?? null) ? 100 * $totals['fow'] / $totals['fot'] : null;
+        foreach (['' => '', 'ev' => 'ev_', 'pp' => 'pp_', 'pk' => 'pk_'] as $prefix => $alias) {
+            $totals[$prefix.'sog_p'] = ($totals[$prefix.'sog'] ?? 0) > 0 && is_numeric($totals[$prefix.'g'] ?? null) ? 100 * $totals[$prefix.'g'] / $totals[$prefix.'sog'] : null;
+            if ($prefix !== '') {
+                $totals[$alias.'sv_pct'] = ($totals[$prefix.'sa'] ?? 0) > 0 && is_numeric($totals[$prefix.'sv'] ?? null) ? $totals[$prefix.'sv'] / $totals[$prefix.'sa'] : null;
+            }
+        }
+
+        return $totals;
     }
 
     /** Resolve provider identities independently of current lineup status; earned rows decide participation. */

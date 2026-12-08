@@ -1232,3 +1232,21 @@ reuse provider metric columns and show FPts only in points leagues. Keep scores
 visible while player details load or are unavailable through the API. Matchup
 retrieval uses no signed-in browser or saved session. Abort
 stale selections and display provider scores directly without inventing totals.
+
+
+### Compact Leagues matchup performance
+
+Matchup selection cards use horizontal team rows, 28px owner avatars, compact
+11px team names and 8px vertical padding. Preserve the established owner-avatar
+resolution, full-name titles and visible official scores on mobile and desktop.
+Player tables use compact 11px type and 4px vertical cell padding.
+
+When public Fantrax player performance is unavailable, display the backend local
+comparison in the same player tables with the small **DIQ calculated** label.
+Do not show the provider-unavailable notice alongside successful local results.
+Local performance covers the exact scoring period and recorded team membership
+intervals regardless of bench/IR status; it is not a claim about credited active
+lineups. Omit known zero-point players, retain negative totals, and show a dash
+for unavailable scoring inputs or totals. Category leagues have no FPts column.
+Official matchup scores remain provider values. No signed-in provider access,
+background polling or page reload is introduced.

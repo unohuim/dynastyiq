@@ -4883,3 +4883,14 @@ include their own repair workers. Saved repair progress remains visible between
 pages as Queued; Running requires matching game/run or date execution evidence.
 Canonical rules: `architecture/admin/NhlPregameWorkerActivity.yaml` and
 `architecture/stats/NhlPregameHygiene.yaml`. No queue or processing behavior changes.
+
+
+### Leagues Matchup local comparison
+
+The current Matchup player read retains public provider performance when available.
+Otherwise it calculates supported league categories from NHL game summaries within
+the scoring period and recorded roster membership intervals, independently of
+bench status. Compact tables label this as DIQ calculated and do not replace the
+provider's matchup score. Strict scoring reuses StatsPayloadAssembler. Canonical
+rules remain in `architecture/integrations/FantraxLeagueSync.yaml` and
+`architecture/stats/StatsPayloadPipeline.yaml`; no schema or sync changes.

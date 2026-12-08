@@ -641,3 +641,45 @@ it('aborts and ignores the previous matchups player response after changing sele
     const section = host.querySelector('[aria-label="Matchup player performance"]');
     expect(signal.aborted).toBe(true); expect(section.textContent).toContain('three skater'); expect(section.textContent).not.toContain('two skater');
 });
+
+
+const mountLocalPerformance = async (extra = {}) => {
+    mocks.fetch.mockImplementation(async url => ({ ok: true, json: async () => url.includes('matchup-players')
+        ? performanceResponse('one', 'two', { source: 'diq_calculated', ...extra }) : matchupResponse() }));
+    mount({ matchupPayloadUrl: '/leagues/1/matchup-payload', matchupPlayersPayloadUrl: '/leagues/1/matchup-players-payload' });
+    await click('matchup');
+};
+it('labels locally calculated period performance beside the player heading', async () => {
+    await mountLocalPerformance();
+    expect(host.querySelector('[aria-label="Matchup player performance"] h3').textContent).toContain('DIQ calculated');
+    expect(host.textContent).toContain('one skater');
+});
+it('does not show an unavailable provider notice when local performance is available', async () => {
+    await mountLocalPerformance();
+    expect(host.textContent).not.toContain('Player performance is not available from Fantrax');
+    expect(button('Retry players')).toBeUndefined();
+    expect(host.querySelectorAll('[data-matchup-score]')).toHaveLength(2);
+});
+it('does not label provider earned performance as DIQ calculated', async () => {
+    await mountPerformance();
+    expect(host.querySelector('[aria-label="Matchup player performance"] h3').textContent).not.toContain('DIQ calculated');
+});
+it('retains an unavailable local points value as a dash while showing known stats', async () => {
+    const data = performanceResponse('one', 'two', { source: 'diq_calculated' });
+    data.teams.away.groups[0].players[0].fantasy_points = null;
+    await mountLocalPerformance(data);
+    const table = host.querySelector('[aria-label="one period performance"] table');
+    expect(table.querySelector('tbody td:nth-child(2)').textContent).toBe('—');
+    expect(table.textContent).toContain('one skater');
+});
+it('describes an empty local result as no scoring players without a lineup status claim', async () => {
+    const data = performanceResponse('one', 'two'); data.teams.away.groups[0].players = [];
+    await mountLocalPerformance(data);
+    const team = host.querySelector('[aria-label="one period performance"]');
+    expect(team.textContent).toContain('No scoring skaters this period.');
+    expect(team.textContent).not.toContain('active-lineup');
+});
+it('continues to hide fantasy points for locally calculated category league performance', async () => {
+    await mountLocalPerformance({ points_based: false });
+    expect(host.querySelector('[aria-label="Matchup player performance"]').textContent).not.toContain('FPts');
+});
