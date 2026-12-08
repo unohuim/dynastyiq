@@ -48,11 +48,12 @@ const matchup = reactive({ data: null, loading: false, error: '', selected: 0 })
 let matchupVersion = 0;
 let matchupRequest = null;
 const matchupPlayers = reactive({ data: null, loading: false, error: '' });
+const matchupRosterTab = ref('production');
 const selectedMatchup = computed(() => matchup.data?.matchups?.[matchup.selected] ?? null);
 let playerRequest = null;
 let playerVersion = 0;
 function resetMatchupPlayers() {
-    playerVersion++; playerRequest?.abort();
+    playerVersion++; playerRequest?.abort(); matchupRosterTab.value = 'production';
     matchupPlayers.data = null; matchupPlayers.error = ''; matchupPlayers.loading = false;
 }
 async function loadMatchupPlayers() {
@@ -82,6 +83,10 @@ async function loadMatchupPlayers() {
             || !['available', 'unavailable'].includes(data.status)) throw new Error('Player performance does not match this matchup. Please retry.');
         if (data.status === 'available' && (!Array.isArray(data.teams?.away?.groups) || !Array.isArray(data.teams?.home?.groups)
             || String(data.teams.away.id) !== String(pair.away.id) || String(data.teams.home.id) !== String(pair.home.id))) throw new Error('Player performance could not be loaded. Please retry.');
+        if (data.projection?.status === 'available' && ['away', 'home'].some(side =>
+            !Array.isArray(data.projection.teams?.[side]?.players) || String(data.projection.teams[side].id) !== String(pair[side].id))) {
+            data.projection = { status: 'unavailable', message: 'Period projections do not match this matchup.' };
+        }
         if (!disposed && version === playerVersion) matchupPlayers.data = data;
     } catch (error) {
         if (!disposed && version === playerVersion && error.name !== 'AbortError') matchupPlayers.error = error.message;
@@ -93,6 +98,10 @@ async function chooseMatchup(index) {
     await loadMatchupPlayers();
 }
 function playerStat(player, key) { return player.stats?.[key]?.display ?? show(player.stats?.[key]?.value); }
+function selectMatchupRoster(tab, focus = false) {
+    matchupRosterTab.value = tab;
+    if (focus) nextTick(() => document.getElementById(`matchup-${tab}-tab`)?.focus());
+}
 
 const realTeams = computed(() => state.teams.filter(team => !String(team.id).startsWith('__')));
 const selectedTeam = ref(realTeams.value.find(team => team.owned_by_me)?.id ?? realTeams.value[0]?.id ?? null);
@@ -337,10 +346,28 @@ onBeforeUnmount(() => { disposed = true; controller.abort(); matchupRequest?.abo
                         </button></article></div>
                         <p v-if="matchup.data?.score_message" class="mt-2 text-xs text-amber-200">{{ matchup.data.score_message }} <button type="button" class="text-sky-300 underline" @click="loadMatchup">Retry scores</button></p>
                         <section v-if="selectedMatchup" aria-label="Matchup player performance" :aria-busy="matchupPlayers.loading" class="mt-3 min-h-40 border-t border-[#29485d] pt-2">
-                            <h3 class="flex items-center gap-2 text-xs font-semibold">Players · Period {{ matchup.data.period.number }}<span v-if="matchupPlayers.data?.source === 'diq_calculated'" class="text-[9px] font-normal text-sky-300">DIQ calculated</span></h3>
+                            <h3 class="flex items-center gap-2 text-xs font-semibold">Players · Period {{ matchup.data.period.number }}<span v-if="matchupRosterTab === 'production' && matchupPlayers.data?.source === 'diq_calculated'" class="text-[9px] font-normal text-sky-300">DIQ calculated</span></h3>
+                            <div role="tablist" aria-label="Matchup roster view" class="mt-2 flex gap-3 border-b border-[#29485d] text-[11px]">
+                                <button v-for="tab in ['production', 'projection']" :key="tab" type="button" role="tab" :id="`matchup-${tab}-tab`" :aria-selected="matchupRosterTab === tab" :tabindex="matchupRosterTab === tab ? 0 : -1" aria-controls="matchup-roster-panel" class="border-b-2 px-1 py-1.5 capitalize transition-colors duration-150 focus-visible:ring-2 focus-visible:ring-sky-300 motion-reduce:transition-none" :class="matchupRosterTab === tab ? 'border-sky-400 text-sky-200' : 'border-transparent text-slate-400'" @click="selectMatchupRoster(tab)" @keydown.right.prevent="selectMatchupRoster(tab === 'production' ? 'projection' : 'production', true)" @keydown.left.prevent="selectMatchupRoster(tab === 'production' ? 'projection' : 'production', true)" @keydown.home.prevent="selectMatchupRoster('production', true)" @keydown.end.prevent="selectMatchupRoster('projection', true)">{{ tab === 'production' ? 'Production' : 'Projection' }}</button>
+                            </div>
+                            <div id="matchup-roster-panel" role="tabpanel" :aria-labelledby="`matchup-${matchupRosterTab}-tab`">
                             <p v-if="matchupPlayers.loading" role="status" class="py-8 text-center text-xs text-slate-400">Loading period performance…</p>
+                            <div v-else-if="matchupRosterTab === 'projection'" class="mt-2">
+                                <p class="mb-2 text-[10px] text-slate-400">Period estimate · Actual production + remaining scheduled games</p>
+                                <p v-if="matchupPlayers.data?.projection?.status !== 'available'" class="py-4 text-xs text-slate-400">{{ matchupPlayers.data?.projection?.message ?? 'Period projections are unavailable.' }}</p>
+                                <div v-else class="grid gap-3 xl:grid-cols-2">
+                                    <section v-for="side in ['away', 'home']" :key="side" :aria-label="`${matchupPlayers.data.projection.teams[side].name} period projection`" class="min-w-0">
+                                        <h4 class="mb-2 text-[11px] font-semibold text-sky-200">{{ matchupPlayers.data.projection.teams[side].name }}</h4>
+                                        <p v-if="!matchupPlayers.data.projection.teams[side].players.length" class="py-3 text-[11px] text-slate-500">No rostered skaters this period.</p>
+                                        <div v-else class="overflow-x-auto"><table class="w-full whitespace-nowrap text-[11px]"><thead><tr class="border-b border-[#29485d] text-slate-400"><th class="py-1 pr-3 text-left font-medium">Player</th><th title="Remaining scheduled games" class="px-1.5 py-1 text-right font-medium">GP left</th><th class="px-1.5 py-1 text-right font-medium">G</th><th class="px-1.5 py-1 text-right font-medium">SOG</th></tr></thead><tbody>
+                                            <tr v-for="player in matchupPlayers.data.projection.teams[side].players" :key="player.player_id" class="border-b border-[#21394c]"><td class="py-1 pr-3"><span class="font-medium">{{ player.name }}</span><span class="ml-2 text-[9px] text-slate-500">{{ player.position }} · {{ player.nhl_team }}</span></td><td class="px-1.5 py-1 text-right">{{ show(player.remaining_games) }}</td><td v-for="metric in ['g', 'sog']" :key="metric" class="px-1.5 py-1 text-right tabular-nums text-sky-200" :title="`${show(player['actual_' + metric])} actual + ${show(player['future_' + metric])} projected`">{{ player['projected_' + metric] == null ? '—' : Number(player['projected_' + metric]).toFixed(1) }}</td></tr>
+                                        </tbody></table></div>
+                                    </section>
+                                </div>
+                            </div>
                             <div v-else-if="matchupPlayers.error || matchupPlayers.data?.status !== 'available'" class="py-5 text-xs text-slate-400"><p :role="matchupPlayers.error ? 'alert' : 'status'">{{ matchupPlayers.error || matchupPlayers.data?.message }}</p><button type="button" class="mt-2 rounded border border-sky-500/40 px-3 py-1 text-sky-300 transition-colors duration-150 focus-visible:ring-2 focus-visible:ring-sky-300 motion-reduce:transition-none" @click="loadMatchupPlayers">Retry players</button></div>
                             <div v-else class="mt-2 grid gap-3 xl:grid-cols-2"><section v-for="side in ['away', 'home']" :key="side" :aria-label="`${matchupPlayers.data.teams[side].name} period performance`" class="min-w-0"><h4 class="mb-2 text-[11px] font-semibold text-sky-200">{{ matchupPlayers.data.teams[side].name }}</h4><div v-for="group in matchupPlayers.data.teams[side].groups" :key="group.key" class="mb-2"><h5 class="mb-1 text-[10px] font-semibold text-slate-400">{{ group.name }}</h5><p v-if="!group.players.length" class="py-3 text-[11px] text-slate-500">{{ matchupPlayers.data.source === 'diq_calculated' ? `No scoring ${group.name.toLowerCase()} this period.` : `No active-lineup ${group.name.toLowerCase()} stats this period.` }}</p><div v-else class="overflow-x-auto"><table class="w-full whitespace-nowrap text-[11px]"><thead><tr class="border-b border-[#29485d] text-slate-400"><th class="py-1 pr-3 text-left font-medium">Player</th><th v-if="matchupPlayers.data.points_based" class="px-1.5 py-1 text-right font-medium">FPts</th><th v-for="column in group.columns" :key="column.key" :title="column.name" class="px-1.5 py-1 text-right font-medium">{{ column.label }}</th></tr></thead><tbody><tr v-for="player in group.players" :key="player.fantrax_player_id" class="border-b border-[#21394c]"><td class="py-1 pr-3"><span class="font-medium">{{ player.name }}</span><span class="ml-2 text-[9px] text-slate-500">{{ player.position }} · {{ player.nhl_team }}</span></td><td v-if="matchupPlayers.data.points_based" class="px-1.5 py-1 text-right text-sky-200">{{ show(player.fantasy_points) }}</td><td v-for="column in group.columns" :key="column.key" class="px-1.5 py-1 text-right">{{ playerStat(player, column.key) }}</td></tr></tbody></table></div></div></section></div>
+                            </div>
                         </section>
                     </section>
                     <LeagueCap v-if="state.activeLeagueTab === 'cap'" :state="state" />

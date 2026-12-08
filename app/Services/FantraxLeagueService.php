@@ -190,11 +190,16 @@ class FantraxLeagueService
         $selection = ['league_id' => $league->id, 'period' => $period, 'away_team_id' => $awayId, 'home_team_id' => $homeId,
             'points_based' => $current['points_based']];
         $provided = $this->providerMatchupPlayers($league, $selection, $pair);
-        if ($provided['status'] === 'available') {
-            return [...$provided, 'source' => 'fantrax'];
+        $production = $provided['status'] === 'available' ? [...$provided, 'source' => 'fantrax']
+            : $this->localMatchupPlayers($league, $selection, $pair, $current['period']);
+        try {
+            $projection = $this->matchupProjection($league, $selection, $pair, $current['period']);
+        } catch (\Throwable $error) {
+            report($error);
+            $projection = ['status' => 'unavailable', 'message' => 'Period projections could not be loaded.'];
         }
 
-        return $this->localMatchupPlayers($league, $selection, $pair, $current['period']);
+        return [...$production, 'projection' => $projection];
     }
 
     /** Read public provider player totals without cookies or a browser session. */
@@ -303,14 +308,7 @@ class FantraxLeagueService
             'normalized_group' => $category['normalized_group'] ?? $category['group'] ?? $category['provider_group'] ?? '',
             'is_supported' => (bool) ($category['is_supported'] ?? false),
         ])->all();
-        $memberships = DB::table('platform_roster_memberships as m')
-            ->join('platform_teams as t', 't.id', '=', 'm.platform_team_id')
-            ->join('players as p', 'p.id', '=', 'm.player_id')
-            ->where('t.platform_league_id', $league->id)->where('m.platform', 'fantrax')
-            ->whereIn('t.platform_team_id', [$selection['away_team_id'], $selection['home_team_id']])
-            ->where('m.starts_at', '<=', $end->utc())
-            ->where(fn ($query) => $query->whereNull('m.ends_at')->orWhere('m.ends_at', '>', $start->utc()))
-            ->select('m.*', 't.platform_team_id as provider_team_id', 'p.nhl_id')->get();
+        $memberships = $this->matchupMemberships($league, $selection, $start, $end);
         if (collect([$selection['away_team_id'], $selection['home_team_id']])->contains(
             fn (string $teamId): bool => ! $memberships->contains('provider_team_id', $teamId)
         )) {
@@ -382,6 +380,117 @@ class FantraxLeagueService
 
         return [...$selection, 'status' => 'available', 'source' => 'diq_calculated',
             'fetched_at' => CarbonImmutable::now()->toIso8601String(), 'teams' => $sides];
+    }
+
+    /**
+     * Read canonical identities and recorded membership intervals for the authorized pairing.
+     *
+     * @param array<string,mixed> $selection
+     * @return \Illuminate\Support\Collection<int,object>
+     */
+    private function matchupMemberships(PlatformLeague $league, array $selection, CarbonImmutable $start, CarbonImmutable $end): \Illuminate\Support\Collection
+    {
+        return DB::table('platform_roster_memberships as m')
+            ->join('platform_teams as t', 't.id', '=', 'm.platform_team_id')
+            ->join('players as p', 'p.id', '=', 'm.player_id')
+            ->where('t.platform_league_id', $league->id)->where('m.platform', 'fantrax')
+            ->whereIn('t.platform_team_id', [$selection['away_team_id'], $selection['home_team_id']])
+            ->where('m.starts_at', '<=', $end->utc())
+            ->where(fn ($query) => $query->whereNull('m.ends_at')->orWhere('m.ends_at', '>', $start->utc()))
+            ->select('m.*', 't.platform_team_id as provider_team_id', 'p.nhl_id', 'p.full_name',
+                'p.first_name', 'p.last_name', 'p.position', 'p.is_goalie', 'p.team_abbrev')->get();
+    }
+
+    /**
+     * Return actual period production plus lightweight stored rates for unstarted scheduled games.
+     * No prediction engine, profile builder, sync or queue is invoked by this read.
+     *
+     * @param array<string,mixed> $selection
+     * @param array<string,array<string,mixed>> $pair
+     * @param array<string,mixed> $period
+     * @return array<string,mixed>
+     */
+    private function matchupProjection(PlatformLeague $league, array $selection, array $pair, array $period): array
+    {
+        $start = CarbonImmutable::parse($period['start_at']);
+        $end = CarbonImmutable::parse($period['end_at']);
+        $now = CarbonImmutable::now('UTC');
+        $memberships = $this->matchupMemberships($league, $selection, $start, $end);
+        if (collect([$selection['away_team_id'], $selection['home_team_id']])->contains(
+            fn (string $teamId): bool => ! $memberships->contains('provider_team_id', $teamId)
+        )) {
+            return ['status' => 'unavailable', 'message' => 'Roster history is not available for this scoring period.'];
+        }
+        $summaries = NhlGameSummary::query()->with('game')
+            ->whereIn('nhl_player_id', $memberships->pluck('nhl_id')->filter()->unique())
+            ->whereHas('game', fn ($query) => $query->whereBetween('game_date', [$start->toDateString(), $end->toDateString()]))->get();
+        $future = \App\Models\NhlGame::query()->whereBetween('game_date', [
+            max($start->toDateString(), $now->setTimezone($start->timezone)->toDateString()), $end->toDateString(),
+        ])->whereIn('game_state', ['FUT', 'PRE'])->whereIn('game_type', [1, 2, 3])->get();
+        $year = $start->month >= 7 ? $start->year : $start->year - 1;
+        $season = (string) $year.($year + 1);
+        $version = DB::table('nhl_player_season_projections')->where('target_season_id', $season)->where('status', 'published')
+            ->whereNotNull('projected_at')->orderByDesc('projected_at')->orderByDesc('id')->value('projection_version');
+        // player_id on these projection rows is the canonical NHL ID, not players.id.
+        $rates = DB::table('nhl_player_season_projections')->where('target_season_id', $season)->where('status', 'published')
+            ->where('projection_version', $version)->whereIn('player_id', $memberships->pluck('nhl_id')->filter()->unique())
+            ->orderByDesc('projected_at')->orderByDesc('id')->get()->unique('player_id')->keyBy('player_id');
+        $teams = [];
+        foreach (['away', 'home'] as $side) {
+            $players = [];
+            foreach ($memberships->where('provider_team_id', $selection[$side.'_team_id'])->groupBy('player_id') as $intervals) {
+                $player = $intervals->first();
+                if ($player->is_goalie) {
+                    continue;
+                }
+                $played = $summaries->where('nhl_player_id', $player->nhl_id)->filter(fn (NhlGameSummary $summary): bool =>
+                    $this->matchupWithinMembership($summary->game, $intervals, $start, $end));
+                $remaining = filled($player->team_abbrev) ? $future->filter(fn ($game): bool =>
+                    ($game->home_team_abbrev === $player->team_abbrev || $game->away_team_abbrev === $player->team_abbrev)
+                    && ($game->start_time_utc === null || CarbonImmutable::parse($game->start_time_utc)->greaterThan($now))
+                    && ! $played->contains('nhl_game_id', $game->nhl_game_id)
+                    && $this->matchupWithinMembership($game, $intervals, $start, $end))->count() : null;
+                $rate = $rates->get($player->nhl_id);
+                $row = ['player_id' => (int) $player->player_id, 'nhl_player_id' => $player->nhl_id === null ? null : (int) $player->nhl_id,
+                    'name' => $player->full_name ?: trim($player->first_name.' '.$player->last_name),
+                    'position' => $player->position, 'nhl_team' => $player->team_abbrev, 'remaining_games' => $remaining,
+                    'projection_version' => $rate?->projection_version, 'projected_at' => $rate?->projected_at];
+                foreach (['g' => 'projected_goals', 'sog' => 'projected_xsog'] as $key => $column) {
+                    $actual = $played->contains(fn ($summary): bool => ! is_numeric($summary->getRawOriginal($key)))
+                        ? null : (int) $played->sum($key);
+                    $perGame = $rate !== null && is_numeric($rate->{$column}) && (float) $rate->{$column} >= 0
+                        && is_numeric($rate->projected_games) && (float) $rate->projected_games > 0
+                        ? (float) $rate->{$column} / (float) $rate->projected_games : null;
+                    $expected = $remaining === 0 ? 0.0 : ($remaining !== null && $perGame !== null ? $remaining * $perGame : null);
+                    $row['actual_'.$key] = $actual;
+                    $row['future_'.$key] = $expected === null ? null : round($expected, 2);
+                    $row['projected_'.$key] = $expected === null || $actual === null ? null : round($actual + $expected, 2);
+                }
+                $players[] = $row;
+            }
+            usort($players, fn (array $a, array $b): int => ($b['projected_g'] ?? -INF) <=> ($a['projected_g'] ?? -INF)
+                ?: ($b['projected_sog'] ?? -INF) <=> ($a['projected_sog'] ?? -INF) ?: strcmp($a['name'], $b['name']));
+            $teams[$side] = ['id' => $selection[$side.'_team_id'], 'name' => $pair[$side]['name'], 'players' => $players];
+        }
+
+        return ['status' => 'available', 'method' => 'stored_rates_remaining_schedule', 'as_of' => $now->toIso8601String(),
+            'period_start' => $period['start_at'], 'period_end' => $period['end_at'], 'teams' => $teams];
+    }
+
+    /**
+     * Compare a scheduled game's timestamp with the period and recorded half-open membership intervals.
+     *
+     * @param \App\Models\NhlGame $game
+     * @param \Illuminate\Support\Collection<int,object> $intervals
+     */
+    private function matchupWithinMembership(\App\Models\NhlGame $game, \Illuminate\Support\Collection $intervals, CarbonImmutable $start, CarbonImmutable $end): bool
+    {
+        $at = $game->start_time_utc ? CarbonImmutable::parse($game->start_time_utc, 'UTC')
+            : CarbonImmutable::parse($game->game_date->toDateString(), $start->timezone);
+
+        return $at->betweenIncluded($start, $end) && $intervals->contains(fn (object $membership): bool =>
+            $at->greaterThanOrEqualTo(CarbonImmutable::parse($membership->starts_at, 'UTC'))
+            && ($membership->ends_at === null || $at->lessThan(CarbonImmutable::parse($membership->ends_at, 'UTC'))));
     }
 
     /**

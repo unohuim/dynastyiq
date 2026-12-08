@@ -164,7 +164,7 @@ it('queues the current engine on projections and exposes its automatic run throu
     expect($run->created_by)->toBeNull()->and(json_decode($run->requested_stack, true)['model_run_id'])->toBe($this->model->id);
     Bus::assertBatched(fn ($batch): bool => $batch->options['queue'] === 'projections'
         && $batch->jobs->count() === 1 && $batch->jobs->first() instanceof RunNhlGamePredictionJob);
-    $this->actingAs($this->admin)->getJson('/admin/game-predictions?start_date=2026-11-17')
+    $this->actingAs($this->admin)->getJson('/admin/game-predictions?start_date=2026-11-17&end_date=2026-11-22')
         ->assertOk()->assertJsonPath('run.id', $run->id)->assertJsonPath('games.0.work.status', 'queued');
 });
 
@@ -184,14 +184,14 @@ it('does not start time-based runs while event mode is selected', function (): v
     Bus::assertNothingBatched();
 });
 
-it('skips past future live and final games during automatic admission', function (): void {
+it('includes this weeks future games while skipping past live and final games during automatic admission', function (): void {
     ($this->settings)();
     ($this->game)(2026020002, '2026-11-16');
     ($this->game)(2026020003, '2026-11-18');
     ($this->game)(2026020004, '2026-11-17', 'LIVE');
     ($this->game)(2026020005, '2026-11-17', 'OFF');
     $this->manager->tick();
-    expect(DB::table('nhl_game_prediction_run_games')->pluck('nhl_game_id')->all())->toBe([2026020001]);
+    expect(DB::table('nhl_game_prediction_run_games')->pluck('nhl_game_id')->all())->toBe([2026020001, 2026020003]);
 });
 
 it('suppresses automatic overlap with a manual run without consuming the due time', function (): void {
@@ -390,4 +390,43 @@ it('retains explicit manual ownership and the configured algorithm definition', 
     $definition = json_decode($run->requested_stack, true);
     expect((int) $run->created_by)->toBe($this->admin->id)->and($definition['model_run_id'])->toBe($this->model->id)
         ->and($definition)->not->toHaveKey('automation');
+});
+
+
+it('records today through Sunday as the time based automation range', function (): void {
+    ($this->settings)(); ($this->game)(2026020002, '2026-11-22'); $this->manager->tick();
+    $this->assertDatabaseHas('nhl_game_prediction_runs', ['start_date' => '2026-11-17', 'end_date' => '2026-11-22', 'total_games' => 2]);
+});
+it('does not include next Monday in this weeks automatic run', function (): void {
+    ($this->settings)(); ($this->game)(2026020002, '2026-11-23'); $this->manager->tick();
+    expect(DB::table('nhl_game_prediction_run_games')->pluck('nhl_game_id')->all())->toBe([2026020001]);
+});
+it('runs only Sunday games when the due occurrence falls on Sunday', function (): void {
+    $this->travelTo(CarbonImmutable::parse('2026-11-22 11:00:00 UTC')); ($this->settings)();
+    ($this->game)(2026020002, '2026-11-22'); ($this->game)(2026020003, '2026-11-23'); $this->manager->tick();
+    $this->assertDatabaseHas('nhl_game_prediction_runs', ['start_date' => '2026-11-22', 'end_date' => '2026-11-22', 'total_games' => 1]);
+});
+it('starts a fresh seven day range on Monday', function (): void {
+    $this->travelTo(CarbonImmutable::parse('2026-11-23 11:00:00 UTC')); ($this->settings)();
+    ($this->game)(2026020002, '2026-11-23'); ($this->game)(2026020003, '2026-11-29'); $this->manager->tick();
+    $this->assertDatabaseHas('nhl_game_prediction_runs', ['start_date' => '2026-11-23', 'end_date' => '2026-11-29', 'total_games' => 2]);
+});
+it('still predicts the remaining week on a day without an upcoming game', function (): void {
+    ($this->settings)(); NhlGame::query()->update(['game_state' => 'OFF']);
+    ($this->game)(2026020002, '2026-11-19'); $this->manager->tick();
+    $this->assertDatabaseHas('nhl_game_prediction_runs', ['start_date' => '2026-11-17', 'end_date' => '2026-11-22', 'total_games' => 1]);
+});
+it('preserves the due occurrence when a future game in this week has an active run', function (): void {
+    $process = ($this->settings)(); ($this->game)(2026020002, '2026-11-19');
+    app(NhlGamePredictionHistory::class)->queueRun('2026-11-19', '2026-11-19', $this->admin->id);
+    $this->manager->tick(); $this->assertDatabaseCount('nhl_game_prediction_runs', 1);
+    expect($process->fresh()->next_due_at)->toBeNull();
+});
+it('refreshes upcoming games on the next nightly occurrence while preserving earlier run history', function (): void {
+    ($this->settings)(); ($this->game)(2026020002, '2026-11-19'); $this->manager->tick();
+    DB::table('nhl_game_prediction_run_games')->update(['status' => 'completed']);
+    DB::table('nhl_game_prediction_runs')->update(['status' => 'completed']);
+    $this->travelTo(CarbonImmutable::parse('2026-11-18 11:00:00 UTC')); $this->manager->tick();
+    $this->assertDatabaseCount('nhl_game_prediction_runs', 2);
+    $this->assertDatabaseHas('nhl_game_prediction_runs', ['start_date' => '2026-11-18', 'end_date' => '2026-11-22', 'total_games' => 1]);
 });

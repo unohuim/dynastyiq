@@ -683,3 +683,59 @@ it('continues to hide fantasy points for locally calculated category league perf
     await mountLocalPerformance({ points_based: false });
     expect(host.querySelector('[aria-label="Matchup player performance"]').textContent).not.toContain('FPts');
 });
+
+
+const projectionResponse = (extra = {}) => ({ status: 'available', method: 'stored_rates_remaining_schedule',
+    teams: Object.fromEntries([['away', 'one'], ['home', 'two']].map(([side, id]) => [side, { id, name: id,
+        players: [{ player_id: id === 'one' ? 1 : 2, name: `${id} estimate`, position: 'C', nhl_team: 'BOS',
+            actual_g: 1, actual_sog: 5, future_g: .8, future_sog: 6, projected_g: 1.8, projected_sog: 11, remaining_games: 2 }] }])), ...extra });
+it('defaults matchup rosters to Production with actual performance visible', async () => {
+    await mountLocalPerformance({ projection: projectionResponse() });
+    expect(button('Production').getAttribute('aria-selected')).toBe('true');
+    expect(button('Projection').getAttribute('tabindex')).toBe('-1');
+    expect(host.textContent).toContain('one skater'); expect(host.textContent).not.toContain('one estimate');
+});
+it('shows full period goal and shot estimates without fetching again when switching tabs', async () => {
+    await mountLocalPerformance({ projection: projectionResponse() }); const requests = mocks.fetch.mock.calls.length;
+    await click('Projection');
+    const panel = host.querySelector('[role="tabpanel"]');
+    expect(panel.textContent).toContain('1.8'); expect(panel.textContent).toContain('11.0');
+    expect(panel.textContent).toContain('Actual production + remaining scheduled games');
+    expect(mocks.fetch.mock.calls.length).toBe(requests);
+});
+it('can return from Projection to Production without replacing official matchup scores', async () => {
+    await mountLocalPerformance({ projection: projectionResponse() }); await click('Projection'); await click('Production');
+    expect(host.textContent).toContain('one skater'); expect(host.textContent).not.toContain('one estimate');
+    expect(host.querySelectorAll('[data-matchup-score]')).toHaveLength(2);
+});
+it('shows unavailable projections without losing usable actual production', async () => {
+    await mountLocalPerformance({ projection: { status: 'unavailable', message: 'Roster history unavailable.' } });
+    await click('Projection'); expect(host.textContent).toContain('Roster history unavailable.');
+    await click('Production'); expect(host.textContent).toContain('one skater');
+});
+it('keeps a missing future estimate distinct from an actual zero in Projection', async () => {
+    const data = projectionResponse(); data.teams.away.players[0].projected_g = null; data.teams.away.players[0].projected_sog = 0;
+    await mountLocalPerformance({ projection: data }); await click('Projection');
+    const cells = host.querySelector('[aria-label="one period projection"] tbody tr').querySelectorAll('td');
+    expect(cells[2].textContent).toBe('—'); expect(cells[3].textContent).toBe('0.0');
+});
+it('supports keyboard navigation across the roster tabs with matching panel labels', async () => {
+    await mountLocalPerformance({ projection: projectionResponse() });
+    button('Production').dispatchEvent(new KeyboardEvent('keydown', { key: 'ArrowRight', bubbles: true })); await settle();
+    expect(button('Projection').getAttribute('aria-selected')).toBe('true'); expect(document.activeElement).toBe(button('Projection'));
+    expect(host.querySelector('[role="tabpanel"]').getAttribute('aria-labelledby')).toBe('matchup-projection-tab');
+});
+it('resets the roster view when a different matchup is loaded', async () => {
+    await mountLocalPerformance({ projection: projectionResponse() }); await click('Projection'); await click('overview'); await click('matchup');
+    expect(button('Production').getAttribute('aria-selected')).toBe('true');
+});
+it('rejects mismatched projected team IDs without discarding production tables', async () => {
+    const data = projectionResponse(); data.teams.home.id = 'foreign';
+    await mountLocalPerformance({ projection: data }); expect(host.textContent).toContain('one skater');
+    await click('Projection'); expect(host.textContent).toContain('Period projections do not match this matchup.');
+});
+it('shows a useful empty roster state on the Projection tab', async () => {
+    const data = projectionResponse(); data.teams.away.players = [];
+    await mountLocalPerformance({ projection: data }); await click('Projection');
+    expect(host.textContent).toContain('No rostered skaters this period.');
+});

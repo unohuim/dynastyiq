@@ -451,3 +451,133 @@ it('preserves three decimal places when displaying a locally calculated save per
     \App\Models\PlatformLeagueScoringCategory::where('platform_league_id', $this->league->id)->where('stat_key', 'sv')->update(['stat_key' => 'sv_pct']);
     ($this->read)()->assertOk()->assertJsonPath('teams.home.groups.1.players.0.stats.category_2.display', '0.926');
 });
+
+
+/** Add stored season projections and two unstarted games to the existing authorized period fixture. */
+function periodProjectionFixture(object $test): void
+{
+    localMatchupFixture($test); $test->summary->update(['sog' => 5]);
+    $test->projection = \App\Models\NhlPlayerSeasonProjection::create(['projection_version' => 'fixture-v1',
+        'source_season_id' => '20252026', 'target_season_id' => '20262027', 'player_id' => $test->skater->nhl_id,
+        'projected_games' => 80, 'projected_goals' => 32, 'projected_xsog' => 240,
+        'projected_at' => '2026-12-01 12:00:00', 'status' => 'published']);
+    foreach ([2026020402 => ['2026-12-09', '2026-12-10 00:00:00'], 2026020403 => ['2026-12-11', '2026-12-12 00:00:00']] as $id => [$date, $time]) {
+        ($test->game)($id, $date, $time);
+        \App\Models\NhlGame::whereKey($id)->update(['away_team_abbrev' => 'BOS', 'home_team_abbrev' => 'TOR', 'game_state' => 'FUT']);
+    }
+}
+
+it('adds actual production to lightweight remaining game goals and shots', function (): void {
+    periodProjectionFixture($this);
+    ($this->read)()->assertOk()->assertJsonPath('projection.status', 'available')
+        ->assertJsonPath('projection.teams.away.players.0.actual_g', 1)->assertJsonPath('projection.teams.away.players.0.actual_sog', 5)
+        ->assertJsonPath('projection.teams.away.players.0.remaining_games', 2)
+        ->assertJsonPath('projection.teams.away.players.0.projected_g', 1.8)->assertJsonPath('projection.teams.away.players.0.projected_sog', 11);
+});
+it('keeps production totals unchanged when adding period projections', function (): void {
+    periodProjectionFixture($this);
+    ($this->read)()->assertOk()->assertJsonPath('teams.away.groups.0.players.0.fantasy_points', 7)
+        ->assertJsonPath('projection.method', 'stored_rates_remaining_schedule');
+});
+it('includes rostered players with no production yet in the projection', function (): void {
+    periodProjectionFixture($this); $this->summary->delete();
+    ($this->read)()->assertOk()->assertJsonCount(0, 'teams.away.groups.0.players')
+        ->assertJsonPath('projection.teams.away.players.0.actual_g', 0)->assertJsonPath('projection.teams.away.players.0.projected_g', .8);
+});
+it('identifies stored projection players by NHL ID rather than local player ID', function (): void {
+    periodProjectionFixture($this);
+    expect($this->skater->id)->not->toBe($this->skater->nhl_id);
+    ($this->read)()->assertOk()->assertJsonPath('projection.teams.away.players.0.nhl_player_id', $this->skater->nhl_id)
+        ->assertJsonPath('projection.teams.away.players.0.projected_sog', 11);
+});
+it('preserves missing projection rates as unavailable instead of zero', function (): void {
+    periodProjectionFixture($this); $this->projection->delete();
+    ($this->read)()->assertOk()->assertJsonPath('projection.teams.away.players.0.projected_g', null)
+        ->assertJsonPath('projection.teams.away.players.0.actual_g', 1);
+});
+it('does not divide a season projection by zero projected games', function (): void {
+    periodProjectionFixture($this); $this->projection->update(['projected_games' => 0]);
+    ($this->read)()->assertOk()->assertJsonPath('projection.teams.away.players.0.projected_sog', null);
+});
+it('keeps missing goals independent from an available shots rate', function (): void {
+    periodProjectionFixture($this); $this->projection->update(['projected_goals' => null]);
+    ($this->read)()->assertOk()->assertJsonPath('projection.teams.away.players.0.projected_g', null)
+        ->assertJsonPath('projection.teams.away.players.0.projected_sog', 11);
+});
+it('returns actual production when no scheduled games remain without requiring a rate', function (): void {
+    periodProjectionFixture($this); $this->projection->delete();
+    \App\Models\NhlGame::whereIn('nhl_game_id', [2026020402, 2026020403])->update(['game_state' => 'OFF']);
+    ($this->read)()->assertOk()->assertJsonPath('projection.teams.away.players.0.remaining_games', 0)
+        ->assertJsonPath('projection.teams.away.players.0.projected_g', 1)->assertJsonPath('projection.teams.away.players.0.projected_sog', 5);
+});
+it('does not count live games as full future appearances', function (): void {
+    periodProjectionFixture($this); \App\Models\NhlGame::whereKey(2026020402)->update(['game_state' => 'LIVE']);
+    ($this->read)()->assertOk()->assertJsonPath('projection.teams.away.players.0.remaining_games', 1);
+});
+it('does not count an already started game with a stale upcoming status as future', function (): void {
+    periodProjectionFixture($this); \App\Models\NhlGame::whereKey(2026020402)->update(['game_date' => '2026-12-08', 'start_time_utc' => '2026-12-08 15:00:00']);
+    ($this->read)()->assertOk()->assertJsonPath('projection.teams.away.players.0.remaining_games', 1);
+});
+it('does not count future games beyond a split scoring period', function (): void {
+    periodProjectionFixture($this); $this->info['scoringPeriods'][0]['endDate'] = '2026-12-10T23:59:59-0500';
+    ($this->read)()->assertOk()->assertJsonPath('projection.teams.away.players.0.remaining_games', 1)
+        ->assertJsonPath('projection.teams.away.players.0.projected_sog', 8);
+});
+it('does not reuse projections from a different target season', function (): void {
+    periodProjectionFixture($this); $this->projection->update(['target_season_id' => '20252026']);
+    ($this->read)()->assertOk()->assertJsonPath('projection.teams.away.players.0.projected_g', null);
+});
+it('uses one newest stored projection version for the target season', function (): void {
+    periodProjectionFixture($this); $new = $this->projection->replicate();
+    $new->fill(['projection_version' => 'fixture-v2', 'projected_goals' => 40, 'projected_at' => '2026-12-02 12:00:00'])->save();
+    ($this->read)()->assertOk()->assertJsonPath('projection.teams.away.players.0.projection_version', 'fixture-v2')
+        ->assertJsonPath('projection.teams.away.players.0.projected_g', 2);
+});
+it('does not count scheduled games for the stale team stored on a player projection', function (): void {
+    periodProjectionFixture($this); $this->projection->update(['team_abbrev' => 'NYR']);
+    ($this->read)()->assertOk()->assertJsonPath('projection.teams.away.players.0.remaining_games', 2);
+});
+it('uses the canonical players current NHL team for the remaining schedule', function (): void {
+    periodProjectionFixture($this); $this->skater->update(['team_abbrev' => 'NYR']);
+    ($this->read)()->assertOk()->assertJsonPath('projection.teams.away.players.0.remaining_games', 0)
+        ->assertJsonPath('projection.teams.away.players.0.projected_g', 1);
+});
+it('does not promise a future total when the players NHL team is unknown', function (): void {
+    periodProjectionFixture($this); $this->skater->update(['team_abbrev' => null]);
+    ($this->read)()->assertOk()->assertJsonPath('projection.teams.away.players.0.remaining_games', null)
+        ->assertJsonPath('projection.teams.away.players.0.projected_g', null);
+});
+it('excludes future contributions after a fantasy membership ends', function (): void {
+    periodProjectionFixture($this);
+    \Illuminate\Support\Facades\DB::table('platform_roster_memberships')->where('id', $this->skaterMembership)->update(['ends_at' => '2026-12-11 00:00:00']);
+    ($this->read)()->assertOk()->assertJsonPath('projection.teams.away.players.0.remaining_games', 1);
+});
+it('deduplicates scheduled games across overlapping roster intervals', function (): void {
+    periodProjectionFixture($this); ($this->membership)($this->skater, $this->mine, ['starts_at' => '2026-12-02 00:00:00']);
+    ($this->read)()->assertOk()->assertJsonCount(1, 'projection.teams.away.players')
+        ->assertJsonPath('projection.teams.away.players.0.remaining_games', 2);
+});
+it('does not double count a recorded production game with a stale future status', function (): void {
+    periodProjectionFixture($this);
+    \App\Models\NhlGameSummary::create(['nhl_game_id' => 2026020402, 'nhl_player_id' => $this->skater->nhl_id, 'nhl_team_id' => 6, 'g' => 1, 'sog' => 2]);
+    ($this->read)()->assertOk()->assertJsonPath('projection.teams.away.players.0.actual_g', 2)
+        ->assertJsonPath('projection.teams.away.players.0.remaining_games', 1)->assertJsonPath('projection.teams.away.players.0.projected_g', 2.4);
+});
+it('does not run the prediction engine or queue work when reading period projections', function (): void {
+    periodProjectionFixture($this);
+    $engine = $this->mock(\App\Services\NhlCustomGameForecast::class); $engine->shouldNotReceive('predict');
+    ($this->read)()->assertOk()->assertJsonPath('projection.status', 'available'); Bus::assertNothingDispatched(); Process::assertNothingRan();
+});
+it('does not expose goalies as skater goal and shot projections', function (): void {
+    periodProjectionFixture($this);
+    ($this->read)()->assertOk()->assertJsonCount(0, 'projection.teams.home.players');
+});
+
+it('does not publish draft season projections through the matchup tab', function (): void {
+    periodProjectionFixture($this); $this->projection->update(['status' => 'draft']);
+    ($this->read)()->assertOk()->assertJsonPath('projection.teams.away.players.0.projected_g', null);
+});
+it('does not use archived season projections as current estimates', function (): void {
+    periodProjectionFixture($this); $this->projection->update(['status' => 'archived']);
+    ($this->read)()->assertOk()->assertJsonPath('projection.teams.away.players.0.projected_g', null);
+});

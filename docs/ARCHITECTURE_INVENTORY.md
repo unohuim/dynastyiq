@@ -4894,3 +4894,15 @@ bench status. Compact tables label this as DIQ calculated and do not replace the
 provider's matchup score. Strict scoring reuses StatsPayloadAssembler. Canonical
 rules remain in `architecture/integrations/FantraxLeagueSync.yaml` and
 `architecture/stats/StatsPayloadPipeline.yaml`; no schema or sync changes.
+
+
+### Matchup period estimates and remaining-week prediction automation
+
+League Matchup rosters now have Production and Projection views. The latter reads
+published player-season G/xSOG rates and the stored remaining schedule, adding
+actual period production without invoking the prediction engine. Canonical rules
+remain in `architecture/integrations/FantraxLeagueSync.yaml` and
+`architecture/stats/NhlPlayerSeasonProjections.yaml`. Time-based automation now
+queues upcoming games from local today through Sunday through the existing
+per-game prediction pathway; event mode remains day-specific. Timing and enabled
+settings are unchanged. Authority is `architecture/application/ScheduledProcessManager.yaml`.

@@ -40,6 +40,7 @@ rules:
   - Projection outputs must preserve inputs, flags, and confidence metadata needed to audit limited samples or missing context.
   - Projection bucket retention settings must be written to metadata so coverage targets and tail behavior remain auditable.
   - Draft projection output must remain admin-reviewable until a separate publishing workflow is approved.
+  - Read-only Matchup period estimates may consume only published player-season rows from one newest published target-season version. Derive per-game goals and xSOG using projected_games, preserving unavailable or zero denominators. This consumer does not run builds or promote draft or archived rows.
   - First-pass projection builds must replace rows only for the requested projection version and target season.
   - Projection builds must dispatch one worker job per player so multiple queue workers can process projections concurrently.
 public_interface:

@@ -71,7 +71,7 @@
 
 ## Vue leagues workspace
 
-- Page-local section keys: `overview`, `matchup`, `draft`, `players`, `teams`, `cap`, `standings`, `activity`. The initial section is `teams`; these are navigation keys, not database lifecycle states. Matchup player read status values are `available`, `unavailable`; they are response states, not persisted records. Optional `source` is `fantrax` for provider period totals or `diq_calculated` for a read-only local comparison. Local player `points_complete` indicates supported scoring inputs and weights; null points are unavailable, not zero. `points_based` distinguishes provider points leagues from category leagues for FPts display.
+- Page-local section keys: `overview`, `matchup`, `draft`, `players`, `teams`, `cap`, `standings`, `activity`. The initial section is `teams`; these are navigation keys, not database lifecycle states. Matchup player read status values are `available`, `unavailable`; they are response states, not persisted records. Optional `source` is `fantrax` for provider period totals or `diq_calculated` for a read-only local comparison. Matchup roster tabs are `production` (default) and `projection`. The additive `projection` block uses `status` values `available`/`unavailable` and method `stored_rates_remaining_schedule`. Each skater has actual/future/projected `g` and `sog`, nullable `remaining_games`, and stored projection version/timestamp evidence; these do not add persisted states. Local player `points_complete` indicates supported scoring inputs and weights; null points are unavailable, not zero. `points_based` distinguishes provider points leagues from category leagues for FPts display.
 - Internal request header `X-DIQ-Leagues-Workspace: 1` selects structured `drafting` responses from existing draft creation/settings endpoints. Callers without this header retain legacy `html`. Authorization and canonical draft identities are unchanged.
 
 ## Pregame workstream goals and tasks
@@ -3391,7 +3391,7 @@ totals as of an Eastern calendar date. These are replaceable derived displays;
 Persisted under `scheduled_processes.settings.trigger_mode` for the allowlisted
 `nhl-game-predictions` process:
 
-- `time`: the configured Eastern start time and frequency determine admission.
+- `time`: the configured Eastern start time and frequency determine admission of upcoming games from local today through Sunday inclusive.
 - `event`: committed current-day pregame completion determines admission.
 
 Exactly one mode is selected. The existing `enabled` boolean governs both modes.

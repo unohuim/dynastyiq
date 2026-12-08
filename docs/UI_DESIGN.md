@@ -1250,3 +1250,26 @@ lineups. Omit known zero-point players, retain negative totals, and show a dash
 for unavailable scoring inputs or totals. Category leagues have no FPts column.
 Official matchup scores remain provider values. No signed-in provider access,
 background polling or page reload is introduced.
+
+
+### Matchup Production and Projection tabs
+
+Within each selected matchup's existing compact roster section, default to
+Production. Projection is a peer tab with a roving keyboard focus, arrow/Home/End
+navigation and a labelled tab panel. Tabs use the existing cyan selected indicator
+and reduced-motion-aware color transition, preserving shared desktop/mobile chrome.
+Switching views reads the already loaded payload and does not request or build data.
+Changing matchup resets to Production.
+
+Projection shows rostered skaters even when their actual production is zero, with
+remaining scheduled GP, full-period G and SOG to one decimal. The period estimate
+combines actual production with stored per-game projections for remaining games;
+cell titles expose actual and future components. Missing rates remain dashes.
+Keep the Production source label on that tab only; the Projection view is labelled
+as a period estimate based on actual production and remaining scheduled games.
+Projection availability does not suppress actual production or official scores.
+
+The prediction automation gear explains that time-based runs cover local today
+through Sunday inclusive. Event mode continues to describe today's completed
+pregame-context trigger. Keep the existing enabled state, start time, frequency
+and default settings; this UI change does not enable automation.

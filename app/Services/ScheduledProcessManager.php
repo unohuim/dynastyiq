@@ -88,7 +88,7 @@ class ScheduledProcessManager
         ]);
     }
 
-    /** Admit only today's due time-based occurrence; event mode never runs on a timer. */
+    /** Admit one due occurrence covering today through Sunday; event mode remains day-specific. */
     private function dispatchDuePredictions(): void
     {
         try {
@@ -99,9 +99,11 @@ class ScheduledProcessManager
                     || ! $this->due($process, $now)) {
                     return;
                 }
-                $date = $now->setTimezone($process->timezone)->toDateString();
-                $run = app(NhlGamePredictionHistory::class)->queueRun($date, $date, null, ['trigger_mode' => 'time']);
-                if ($run === null && $this->upcomingGames($date)->exists()) {
+                $local = $now->setTimezone($process->timezone);
+                $date = $local->toDateString();
+                $end = $local->endOfWeek(CarbonImmutable::SUNDAY)->toDateString();
+                $run = app(NhlGamePredictionHistory::class)->queueRun($date, $end, null, ['trigger_mode' => 'time']);
+                if ($run === null && $this->upcomingGames($date, $end)->exists()) {
                     return; // Active work delays admission without consuming the occurrence.
                 }
                 $process->update(['last_dispatched_at' => $now, 'next_due_at' => $this->nextDue($process, $now), 'last_error' => null]);
@@ -168,9 +170,9 @@ class ScheduledProcessManager
     }
 
     /** Scope automatic work to stored games that have not started. */
-    private function upcomingGames(string $date): \Illuminate\Database\Query\Builder
+    private function upcomingGames(string $date, ?string $end = null): \Illuminate\Database\Query\Builder
     {
-        return DB::table('nhl_games')->where('game_date', $date)->whereIn('game_type', [1, 2, 3])->whereIn('game_state', ['FUT', 'PRE']);
+        return DB::table('nhl_games')->whereBetween('game_date', [$date, $end ?? $date])->whereIn('game_type', [1, 2, 3])->whereIn('game_state', ['FUT', 'PRE']);
     }
 
     /** Dispatch due model context refreshes through their existing bounded run pipeline. */

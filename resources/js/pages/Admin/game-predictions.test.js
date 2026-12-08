@@ -600,4 +600,16 @@ describe('Operational Game Predictions', () => {
         expect(activity.textContent).not.toContain('Saved');
     });
 
+    it('explains that time based automation covers today through Sunday', async () => {
+        await mount(); document.querySelector('[aria-label="Configure prediction automation"]').click(); await settle();
+        expect(document.querySelector('[role=dialog]').textContent).toContain('today through Sunday');
+    });
+
+    it('keeps context event automation described as current day only', async () => {
+        await mount(); document.querySelector('[aria-label="Configure prediction automation"]').click(); await settle();
+        await input(document.querySelector('#prediction-trigger-mode'), 'event');
+        expect(document.querySelector('[role=dialog]').textContent).toContain('today’s upcoming games');
+        expect(document.querySelector('[role=dialog]').textContent).not.toContain('today through Sunday');
+    });
+
 });

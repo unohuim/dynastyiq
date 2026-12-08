@@ -404,7 +404,7 @@ onBeforeUnmount(() => {
         <Transition enter-active-class="transition-transform duration-500 ease-out motion-reduce:transition-none" enter-from-class="translate-x-full" leave-active-class="transition-transform duration-300 ease-in motion-reduce:transition-none" leave-to-class="translate-x-full">
             <section v-if="automationOpen" id="prediction-automation-panel" ref="automationPanel" tabindex="-1" role="dialog" aria-modal="true" aria-labelledby="prediction-automation-title" :aria-busy="automationLoading || automationSaving" class="fixed inset-y-0 right-0 z-[91] flex w-full max-w-md flex-col bg-white shadow-xl outline-none" @keydown.esc.stop.prevent="closeAutomation" @keydown.tab="trapAutomationFocus">
                 <div class="flex items-start justify-between gap-4 border-b border-gray-200 p-5">
-                    <div><h3 id="prediction-automation-title" class="text-base font-semibold text-gray-900">Prediction automation</h3><p class="mt-1 text-sm text-gray-500">Run today's predictions using the default engine.</p></div>
+                    <div><h3 id="prediction-automation-title" class="text-base font-semibold text-gray-900">Prediction automation</h3><p class="mt-1 text-sm text-gray-500">Run predictions automatically using the default engine.</p></div>
                     <button type="button" aria-label="Close prediction automation" :disabled="automationSaving" class="rounded p-1 text-gray-500 transition-colors duration-150 hover:bg-gray-100 focus-visible:ring-2 focus-visible:ring-indigo-500 motion-reduce:transition-none" @click="closeAutomation"><svg aria-hidden="true" class="size-5" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5"><path stroke-linecap="round" d="m6 6 12 12M18 6 6 18" /></svg></button>
                 </div>
                 <form class="flex min-h-0 flex-1 flex-col" @submit.prevent="saveAutomation">
@@ -419,7 +419,7 @@ onBeforeUnmount(() => {
                             </div>
                             <p v-else class="text-sm text-gray-600">Run when today's pregame context, league comparisons and rankings are complete for the engine's selected model.</p>
                         </fieldset>
-                        <p class="text-xs text-gray-500">Automatic runs include today's upcoming games. Existing prediction history is preserved.</p>
+                        <p class="text-xs text-gray-500">{{ automation.trigger_mode === 'time' ? "Time-based runs include upcoming games from today through Sunday." : "Context-triggered runs include today’s upcoming games." }} Existing prediction history is preserved.</p>
                         <p v-if="automationError" role="alert" class="text-sm text-red-700">{{ automationError }}</p>
                         <button v-if="automationError && !automationLoaded" type="button" class="text-sm text-indigo-700 hover:underline focus-visible:ring-2 focus-visible:ring-indigo-500" @click="openAutomation">Retry</button>
                         <p v-if="automationNotice" role="status" class="text-sm text-emerald-700">{{ automationNotice }}</p>
