@@ -1653,7 +1653,7 @@ it('queues a confirmed game repair with a toast and retains the findings drawer'
     mocks.post.mockResolvedValue({ data: { import_run_id: 40, message: 'Game repair accepted.' } });
     mount({ pregame: pregame({ tier_two: { seasons: [{ season: '20262027' }], facts: {} } }) }); await settle();
     host.querySelector('[data-game-repair] button').click(); await settle();
-    await click('Repair');
+    host.querySelector('[aria-label="Tier 2 fact findings"] [data-game-repair-action]').click(); await settle();
     expect(mocks.post).not.toHaveBeenCalled();
     await click('Confirm repair');
     expect(mocks.post).toHaveBeenCalledWith('/admin/nhl-game-imports/facts/auto-repair', expect.objectContaining({
@@ -1771,4 +1771,84 @@ it('opens the actual stopped source check rather than the original on-ice reques
     expect(detail.dataset.source).toBe('boxscore');
     expect(detail.dataset.game).toBe('2026020001');
     expect(mocks.post).not.toHaveBeenCalled();
+});
+
+
+it('offers confirmed repair directly beside the stopped card findings', async () => {
+    window.history.replaceState({}, '', `${base}?tab=pregame`);
+    mocks.get.mockImplementation(async url => ({ data: url.endsWith('/game-repairs') ? { games: [gameRepair({
+        status: 'attention', checks: [{ tier: 2, dataset: 'units', passed: false, issues: ['Missing event link'] }],
+    })] } : {} }));
+    mount(); await settle();
+    const card = host.querySelector('[data-game-repair]');
+    const repair = card.querySelector('[data-card-repair]');
+    expect(repair.disabled).toBe(false);
+    repair.click(); await settle();
+    expect(repair.textContent).toBe('Confirm repair');
+    expect(mocks.post).not.toHaveBeenCalled();
+    repair.click(); await settle();
+    expect(mocks.post).toHaveBeenCalledWith('/admin/nhl-game-imports/facts/auto-repair', {
+        season: '20262027', game_id: 2026020001, fact_type: 'units', player_id: null, event_id: null,
+        reason: 'Missing event link', confirmed: true,
+    }, expect.any(Object));
+    expect(host.querySelector('[aria-label="Tier 2 fact findings"]')).toBeNull();
+    expect(mocks.notify).toHaveBeenCalledWith({ message: 'Queued.', type: 'success' });
+});
+
+it.each(['queued', 'running', 'checking', 'waiting', 'waiting_import', 'paused', 'pausing', 'cancelling'])('disables direct card repair during %s work', async status => {
+    window.history.replaceState({}, '', `${base}?tab=pregame`);
+    mocks.get.mockImplementation(async url => ({ data: url.endsWith('/game-repairs') ? { games: [gameRepair({ status })] } : {} }));
+    mount(); await settle();
+    const repair = host.querySelector('[data-card-repair]');
+    expect(repair.disabled).toBe(true);
+    repair.click(); await settle();
+    expect(mocks.post).not.toHaveBeenCalled();
+});
+
+it('does not offer another repair on a passed card', async () => {
+    window.history.replaceState({}, '', `${base}?tab=pregame`);
+    mocks.get.mockImplementation(async url => ({ data: url.endsWith('/game-repairs') ? { games: [gameRepair({ status: 'passed' })] } : {} }));
+    mount(); await settle(); await click('Completed repairs · 1');
+    expect(host.querySelector('[data-game-repair] [data-card-repair]')).toBeNull();
+});
+
+it('requires a separate confirmation after selecting another game card', async () => {
+    window.history.replaceState({}, '', `${base}?tab=pregame`);
+    mocks.get.mockImplementation(async url => ({ data: url.endsWith('/game-repairs') ? { games: [
+        gameRepair({ status: 'failed' }), gameRepair({ game_id: 2022020543, season: '20222023', matchup: 'LAK @ ARI', status: 'attention' }),
+    ] } : {} }));
+    mount(); await settle();
+    const repairs = [...host.querySelectorAll('[data-card-repair]')];
+    repairs[0].click(); await settle(); repairs[1].click(); await settle();
+    expect(repairs[0].textContent).toBe('Repair');
+    expect(repairs[1].textContent).toBe('Confirm repair');
+    expect(mocks.post).not.toHaveBeenCalled();
+    repairs[1].click(); await settle();
+    expect(mocks.post).toHaveBeenCalledWith('/admin/nhl-game-imports/facts/auto-repair', expect.objectContaining({
+        game_id: 2022020543, season: '20222023', player_id: null, event_id: null,
+    }), expect.any(Object));
+});
+
+it('clears direct repair confirmation when refreshed work becomes active', async () => {
+    window.history.replaceState({}, '', `${base}?tab=pregame`);
+    let status = 'attention';
+    mocks.get.mockImplementation(async url => ({ data: url.endsWith('/game-repairs') ? { games: [gameRepair({ status })] } : {} }));
+    mount(); await settle();
+    host.querySelector('[data-card-repair]').click(); await settle();
+    status = 'running'; await click('Refresh repairs');
+    expect(host.querySelector('[data-card-repair]').disabled).toBe(true);
+    status = 'attention'; await click('Refresh repairs');
+    expect(host.querySelector('[data-card-repair]').textContent).toBe('Repair');
+    expect(mocks.post).not.toHaveBeenCalled();
+});
+
+it('shows a failed direct repair request as a toast without losing its card', async () => {
+    window.history.replaceState({}, '', `${base}?tab=pregame`);
+    mocks.get.mockImplementation(async url => ({ data: url.endsWith('/game-repairs') ? { games: [gameRepair({ status: 'failed' })] } : {} }));
+    mocks.post.mockRejectedValue({ response: { data: { message: 'Repair unavailable.' } } });
+    mount(); await settle();
+    host.querySelector('[data-card-repair]').click(); await settle();
+    host.querySelector('[data-card-repair]').click(); await settle();
+    expect(mocks.notify).toHaveBeenCalledWith({ message: 'Repair unavailable.', type: 'error' });
+    expect(host.querySelector('[data-card-repair]').disabled).toBe(false);
 });

@@ -3,7 +3,11 @@
 Game and event findings offer one confirmed Repair action. The system checks
 prerequisites and chooses source refresh or derived-fact rebuilding; do not ask
 the operator to choose between Re-import and Rebuild. Keep progress in the shared
-Game Repairs section while the operator investigates other findings. Show the
+Game Repairs section while the operator investigates other findings. Each unresolved
+Game Repairs card also offers a compact Repair button beside its failed-check
+links, with a second-click confirmation. Disable it while that game has active
+repair work; passed history has no Repair button. Use that card's game and season,
+without borrowing another drawer's player, event or finding context. Show the
 selected source/fact actions and their separate verification results. Unsupported
 or unchanged problems retain actionable findings and cannot display success.
 

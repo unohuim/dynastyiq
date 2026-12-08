@@ -107,6 +107,8 @@ const openGameRepairs = computed(() => gameRepairs.value.filter(row => !repairCo
 const completedGameRepairs = computed(() => gameRepairs.value.filter(repairComplete));
 const repairGroups = computed(() => [{ key: 'active', rows: openGameRepairs.value }, { key: 'completed', rows: completedGameRepairs.value }]);
 const gameRepairsError = ref('');
+const gameRepairConfirmation = ref(null);
+const canRepairCard = row => stoppedRepair(row) || row.status === 'cancelled';
 let gameRepairsLoading = false;
 const gameRepairStatus = row => row.status === 'passed' ? 'Source & fact checks passed'
     : stoppedRepair(row) ? (failedRepairChecks(row).length ? `Stopped · ${failedRepairChecks(row).length} failed ${failedRepairChecks(row).length === 1 ? 'check' : 'checks'}` : 'Stopped · inspect error')
@@ -134,28 +136,43 @@ async function loadGameRepairs() {
     gameRepairsLoading = true;
     try {
         const { data } = await axios.get('/admin/nhl-game-imports/facts/game-repairs', { ...requestOptions, timeout: 15000 });
-        if (!disposed && Array.isArray(data?.games)) { gameRepairs.value = data.games; gameRepairsError.value = ''; }
+        if (!disposed && Array.isArray(data?.games)) {
+            gameRepairs.value = data.games; gameRepairsError.value = '';
+            if (!data.games.some(row => row.game_id === gameRepairConfirmation.value && canRepairCard(row))) gameRepairConfirmation.value = null;
+        }
     } catch { if (!disposed) gameRepairsError.value = 'Unable to refresh Game Repairs.'; }
     finally { gameRepairsLoading = false; }
 }
-async function repairGame(selection) {
+async function repairGame(selection, context = null) {
     if (factRepairBusy.value) return;
     const identity = factRequest;
-    factRepairBusy.value = true; factError.value = '';
+    factRepairBusy.value = true;
+    if (!context) factError.value = '';
     try {
-        const { data } = await axios.post('/admin/nhl-game-imports/facts/auto-repair', { season: factSeason.value,
-            fact_type: factSelection.value, ...selection, event_id: selection.event_id ?? findingTrail.value[0]?.origin?.nhl_event_id ?? null,
-            reason: (findingTrail.value[0]?.detail ?? eventContext.value?.title ?? findingTrail.value[0]?.origin?.detail)?.slice(0, 500) ?? null,
+        const { data } = await axios.post('/admin/nhl-game-imports/facts/auto-repair', { season: context?.season ?? factSeason.value,
+            fact_type: context?.fact_type ?? factSelection.value, ...selection,
+            event_id: context ? selection.event_id ?? null : selection.event_id ?? findingTrail.value[0]?.origin?.nhl_event_id ?? null,
+            reason: (context ? context.reason : findingTrail.value[0]?.detail ?? eventContext.value?.title ?? findingTrail.value[0]?.origin?.detail)?.slice(0, 500) ?? null,
             confirmed: true }, requestOptions);
         if (!disposed) { notify({ message: data.message, type: 'success' }); await loadGameRepairs(); }
     } catch (error) {
         if (!disposed) {
             const message = error.response?.data?.message ?? 'Unable to queue this game repair.';
-            if (identity === factRequest && panel.value === 'tier-two') factError.value = message;
+            if (!context && identity === factRequest && panel.value === 'tier-two') factError.value = message;
             else notify({ message, type: 'error' });
         }
     }
     finally { if (!disposed) factRepairBusy.value = false; }
+}
+function repairGameCard(row) {
+    if (factRepairBusy.value || !canRepairCard(row)) return;
+    if (gameRepairConfirmation.value !== row.game_id) { gameRepairConfirmation.value = row.game_id; return; }
+    gameRepairConfirmation.value = null;
+    const request = row.requests?.[0] ?? {};
+    const fact = failedRepairChecks(row).find(check => check.tier === 2)?.dataset ?? request.fact_type ?? 'on_ice';
+    return repairGame({ game_id: row.game_id, player_id: null, event_id: null }, {
+        season: row.season, fact_type: fact, reason: remainingRepairCheck(row)?.issues?.[0] ?? request.reason ?? 'Retry game repair',
+    });
 }
 function inspectGameRepair(row, check = null) {
     const request = row.requests[0] ?? {};
@@ -902,6 +919,7 @@ const findingDescription = computed(() => {
                             <button v-if="stoppedRepair(row)" type="button" data-repair-next-action class="text-sky-300 underline decoration-dotted" @click="inspectGameRepair(row)">Next: inspect remaining issue →</button>
                             <button v-if="row.status === 'passed' && row.pregame && row.pregame.state !== 'complete'" type="button" data-view-pregame-repair class="text-sky-300 underline decoration-dotted" @click="viewPregameRepair(row)">View Tier 3 pregame progress →</button>
                             <button v-for="check in row.checks.filter(item => !item.passed)" :key="`${check.tier}:${check.dataset}`" type="button" class="mr-3 text-amber-200 underline decoration-dotted" @click="inspectGameRepair(row, check)">Tier {{ check.tier }} · {{ check.dataset }} · {{ check.issues[0] ?? 'Evidence needs review' }} →</button>
+                            <button v-if="!repairComplete(row)" type="button" data-card-repair :disabled="factRepairBusy || !canRepairCard(row)" :aria-label="`${gameRepairConfirmation === row.game_id ? 'Confirm repair' : 'Repair'} ${row.matchup}`" class="rounded border border-sky-500/40 px-2 py-0.5 text-[10px] text-sky-300 transition-colors duration-150 disabled:cursor-not-allowed disabled:opacity-40 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-sky-300" @click="repairGameCard(row)">{{ gameRepairConfirmation === row.game_id ? 'Confirm repair' : 'Repair' }}</button>
                             <p v-if="row.checked_at" class="text-[9px] text-slate-500">Last checked {{ time(row.checked_at) }}</p>
                         </article>
                             </div></div>
