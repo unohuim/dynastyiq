@@ -4919,3 +4919,10 @@ state rechecked there. Publisher identity remains shared across games. Canonical
 rules are in `architecture/imports/NhlAnticipatedLineups.yaml` and
 `architecture/integrations/PublicEvidenceSources.yaml`. No schema or prediction
 math changes.
+
+Prediction recovery distinguishes expired, stale running claims from queue waits.
+Waiting first deliveries, same-game requests, continuations and recovered
+replacements retain their generation and recovery budget. Reconciliation of an
+already committed same-run revision still precedes recovery decisions. Authority
+is `architecture/stats/NhlGamePredictionHistory.yaml`; operational counter meanings
+remain in `ENUMS.md`. No migration, timeout or prediction calculation changes.

@@ -193,7 +193,7 @@ final class NhlGamePredictionHistory
             ->where('status', 'running')->exists();
     }
 
-    /** Requeue abandoned deliveries without waiting for Redis's long shared retry_after. */
+    /** Recover expired worker claims; queue waits never consume the abandoned-worker budget. */
     public function recoverActiveGames(): void
     {
         DB::table('nhl_game_prediction_run_games')->whereIn('status', ['queued', 'running'])
@@ -212,6 +212,12 @@ final class NhlGamePredictionHistory
                             ->where('nhl_game_id', $item->nhl_game_id)->first();
                         if ($saved !== null) {
                             $this->finish((int) $item->id, $saved->prediction_available ? 'completed' : 'unavailable', (int) $saved->id);
+                            return;
+                        }
+                        // Queued items may await capacity, a prior same-game attempt, or a continuation.
+                        // None owns a worker claim that recovery is entitled to replace.
+                        if ($item->status !== 'running' || $item->claim_token === null
+                            || $item->claim_expires_at === null || $item->claim_expires_at > now()->toDateTimeString()) {
                             return;
                         }
                         if ((int) $item->recoveries >= 3) {

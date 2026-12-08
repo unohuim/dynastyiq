@@ -157,8 +157,127 @@ it('leaves healthy workers and recently queued items alone during recovery', fun
     Bus::assertNotDispatched(RunNhlGamePredictionJob::class);
 });
 
+it('leaves never started work queued through repeated stale recovery scans', function (): void {
+    $id = ($this->admit)();
+    $original = DB::table('nhl_game_prediction_run_games')->find($id);
+    foreach (range(1, 5) as $scan) {
+        $this->travel(360)->seconds();
+        $this->history->recoverActiveGames();
+    }
+
+    $item = DB::table('nhl_game_prediction_run_games')->find($id);
+    expect($item)->toEqual($original);
+    ($this->index)()->assertOk()->assertJsonPath('games.0.work.status', 'queued')
+        ->assertJsonPath('games.0.work.attempts', 0)->assertJsonPath('games.0.work.recoveries', 0)
+        ->assertJsonPath('games.0.work.started_at', null);
+    Bus::assertDispatchedTimes(RefreshNhlGamePredictionJob::class, 1);
+    Bus::assertNotDispatched(RunNhlGamePredictionJob::class);
+});
+
+it('preserves a released checkpoint while its continuation waits for a worker', function (): void {
+    $id = ($this->admit)();
+    $this->history->claim($id, 1, 'checkpoint-worker');
+    $this->history->progress($id, 'checkpoint-worker', 'history', 125, 500, true);
+    $original = DB::table('nhl_game_prediction_run_games')->find($id);
+    $this->travel(1800)->seconds();
+    $this->history->recoverActiveGames();
+
+    expect(DB::table('nhl_game_prediction_run_games')->find($id))->toEqual($original);
+    expect($this->history->claim($id, 1, 'continuation-worker'))->not->toBeNull();
+    ($this->index)()->assertOk()->assertJsonPath('games.0.work.phase', 'history')
+        ->assertJsonPath('games.0.work.progress_current', 125)->assertJsonPath('games.0.work.attempts', 2)
+        ->assertJsonPath('games.0.work.recoveries', 0);
+    Bus::assertNotDispatched(RunNhlGamePredictionJob::class);
+});
+
+it('does not exhaust a recovered item while its replacement is still queued', function (): void {
+    $id = ($this->admit)();
+    $this->history->claim($id, 1, 'dead-worker');
+    DB::table('nhl_game_prediction_run_games')->where('id', $id)->update(['recoveries' => 2]);
+    $this->travel(301)->seconds();
+    $this->history->recoverActiveGames();
+    $replacement = DB::table('nhl_game_prediction_run_games')->find($id);
+    foreach (range(1, 4) as $scan) {
+        $this->travel(360)->seconds();
+        $this->history->recoverActiveGames();
+    }
+
+    expect(DB::table('nhl_game_prediction_run_games')->find($id))->toEqual($replacement)
+        ->and($replacement->status)->toBe('queued')->and((int) $replacement->recoveries)->toBe(3);
+    Bus::assertDispatchedTimes(RunNhlGamePredictionJob::class, 1);
+    expect($this->history->claim($id, 2, 'replacement-worker'))->not->toBeNull();
+});
+
+it('does not replace an unexpired worker claim even with a stale heartbeat', function (): void {
+    $id = ($this->admit)();
+    $this->history->claim($id, 1, 'healthy-owner');
+    DB::table('nhl_game_prediction_run_games')->where('id', $id)->update(['claim_expires_at' => now()->addMinutes(10)]);
+    $this->travel(301)->seconds();
+    $this->history->recoverActiveGames();
+
+    expect($this->history->owns($id, 1, 'healthy-owner'))->toBeTrue();
+    $this->assertDatabaseHas('nhl_game_prediction_run_games', ['id' => $id, 'status' => 'running', 'recoveries' => 0]);
+    Bus::assertNotDispatched(RunNhlGamePredictionJob::class);
+});
+
+it('does not invent worker recovery for running work without a recorded claim', function (): void {
+    $id = ($this->admit)();
+    DB::table('nhl_game_prediction_run_games')->where('id', $id)->update(['status' => 'running']);
+    $this->travel(301)->seconds();
+    $this->history->recoverActiveGames();
+
+    $this->assertDatabaseHas('nhl_game_prediction_run_games', ['id' => $id, 'generation' => 1, 'recoveries' => 0]);
+    Bus::assertNotDispatched(RunNhlGamePredictionJob::class);
+});
+
+it('requires a recorded claim expiry before treating running work as abandoned', function (): void {
+    $id = ($this->admit)();
+    $this->history->claim($id, 1, 'owner-without-expiry');
+    DB::table('nhl_game_prediction_run_games')->where('id', $id)->update(['claim_expires_at' => null]);
+    $this->travel(301)->seconds();
+    $this->history->recoverActiveGames();
+
+    $this->assertDatabaseHas('nhl_game_prediction_run_games', ['id' => $id, 'claim_token' => 'owner-without-expiry', 'generation' => 1, 'recoveries' => 0]);
+    Bus::assertNotDispatched(RunNhlGamePredictionJob::class);
+});
+
+it('keeps a later manual request queued behind its game then allows it to publish', function (): void {
+    $firstRun = $this->actingAs($this->admin)->postJson(route('admin.game-predictions.runs.store'),
+        ['start_date' => '2026-11-25'])->assertAccepted()->json('run_id');
+    $firstId = (int) DB::table('nhl_game_prediction_run_games')->where('run_id', $firstRun)
+        ->where('nhl_game_id', 2026020394)->value('id');
+    $this->history->claim($firstId, 1, 'first-worker');
+    $this->travel(60)->seconds();
+    $laterRun = $this->actingAs($this->admin)->postJson(route('admin.game-predictions.runs.store'),
+        ['start_date' => '2026-11-25'])->assertAccepted()->json('run_id');
+    $laterId = (int) DB::table('nhl_game_prediction_run_games')->where('run_id', $laterRun)
+        ->where('nhl_game_id', 2026020394)->value('id');
+
+    foreach (range(1, 10) as $scan) {
+        $this->travel(120)->seconds();
+        $this->history->progress($firstId, 'first-worker', 'history', $scan * 20, 500);
+        expect($this->history->claim($laterId, 1, 'later-worker'))->toBeNull();
+        $this->history->recoverActiveGames();
+    }
+    ($this->index)()->assertOk()->assertJsonPath('games.0.work.id', $laterId)
+        ->assertJsonPath('games.0.work.status', 'queued')->assertJsonPath('games.0.work.attempts', 0)
+        ->assertJsonPath('games.0.work.recoveries', 0);
+    $saved = $this->history->record(2026020394, ['nhl_game_id' => 2026020394], str_repeat('a', 64), [], $this->forecast, (int) $firstRun);
+    $this->history->finish($firstId, 'completed', (int) $saved['meta']['prediction_revision_id'], generation: 1, claimToken: 'first-worker');
+    expect($this->history->claim($laterId, 1, 'later-worker'))->not->toBeNull();
+    $replacement = app(NhlGamePredictionResponseCache::class)->respond(2026020394, ['nhl_game_id' => 2026020394],
+        fn (): array => $this->forecast, true, (int) $laterRun, $laterId, 1, 'later-worker');
+    $this->history->finish($laterId, 'completed', (int) $replacement['meta']['prediction_revision_id'], generation: 1, claimToken: 'later-worker');
+
+    ($this->index)()->assertOk()->assertJsonPath('games.0.work.status', 'completed')
+        ->assertJsonPath('games.0.work.recoveries', 0)->assertJsonPath('games.0.revision.id', $replacement['meta']['prediction_revision_id']);
+    expect($replacement['meta']['prediction_revision_id'])->not->toBe($saved['meta']['prediction_revision_id']);
+    Bus::assertNotDispatched(RunNhlGamePredictionJob::class);
+});
+
 it('does not repeat recovery admission for the same stale observation', function (): void {
     $id = ($this->admit)();
+    $this->history->claim($id, 1, 'abandoned-worker');
     $this->travel(301)->seconds();
     $this->history->recoverActiveGames();
     $this->history->recoverActiveGames();
@@ -168,6 +287,7 @@ it('does not repeat recovery admission for the same stale observation', function
 
 it('finishes exhausted abandoned work and unlocks its lineup', function (): void {
     $id = ($this->admit)();
+    $this->history->claim($id, 1, 'abandoned-worker');
     DB::table('nhl_game_prediction_run_games')->where('id', $id)->update(['recoveries' => 3]);
     $this->travel(301)->seconds();
     $this->history->recoverActiveGames();
@@ -278,6 +398,7 @@ it('preserves the checkpoint when recovery fences its worker delivery', function
     $service = new NhlCustomGameForecast();
     $service->advancePreparation(2026020394, $this->model->id);
     $id = ($this->admit)();
+    $this->history->claim($id, 1, 'abandoned-worker');
     $this->travel(301)->seconds();
     $this->history->recoverActiveGames();
     expect($service->preparationProgress(2026020394, $this->model->id)['phase'])->toBe('evidence');
