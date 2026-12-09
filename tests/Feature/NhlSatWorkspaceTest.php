@@ -21,7 +21,7 @@ use Inertia\Testing\AssertableInertia as Assert;
 beforeEach(function (): void {
     $this->travelTo(\Carbon\CarbonImmutable::parse('2026-11-26 16:00:00 UTC'));
     $this->withoutVite();
-    $this->mock(\App\Services\NhlPregameWorkerActivity::class)->shouldReceive('snapshot', 'sourceSnapshot')->andReturn([
+    $this->mock(\App\Services\NhlPregameWorkerActivity::class)->shouldReceive('snapshot', 'sourceSnapshot', 'fleet')->andReturn([
         'available' => true, 'workers' => [], 'truncated' => false, 'observed_at' => '2026-11-26T16:00:00+00:00',
     ]);
     Bus::fake();

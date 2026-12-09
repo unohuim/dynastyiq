@@ -52,9 +52,80 @@ class NhlPregameWorkerActivity
     /** @var array<int,array{key:string,member:string}> Current queue-job objects in this container scope. */
     private array $active = [];
 
+    private const FLEET = 'nhl-pregame-worker-fleet:v1';
+
+    /** Record an idle process heartbeat, independently of scoped pregame job observations. */
+    public function looping(\Illuminate\Queue\Events\Looping $event): void
+    {
+        $this->observeProcess($event->connectionName, (string) $event->queue, 'idle');
+    }
+
+    /** Remove this process only; never stop or manipulate a queue worker. */
+    public function stopping(\Illuminate\Queue\Events\WorkerStopping $event): void
+    {
+        try {
+            $identity = $this->identity();
+            $id = $identity['server'].':'.$identity['pid'];
+            $this->redis()->del(self::FLEET.':'.hash('sha256', $id));
+            $this->redis()->zrem(self::FLEET, $id);
+        } catch (Throwable) {
+            // Expiry remains the fallback; observability cannot prevent shutdown.
+        }
+    }
+
+    /** Observe only inert process/job identity; arbitrary queue command objects stay serialized. */
+    private function observeProcess(string $connection, string $queue, string $state, ?array $payload = null): void
+    {
+        if (config('queue.connections.'.$connection.'.driver') !== 'redis') {
+            return;
+        }
+        try {
+            $identity = $this->identity();
+            $id = $identity['server'].':'.$identity['pid'];
+            $redis = $this->redis();
+            $key = self::FLEET.':'.hash('sha256', $id);
+            $queues = array_values(array_filter(explode(',', $queue)));
+            if ($state === 'busy') {
+                $previous = json_decode($redis->get($key) ?: '{}', true);
+                if (($previous['connection'] ?? null) === $connection && in_array($queue, $previous['queues'] ?? [], true)) {
+                    $queues = $previous['queues'];
+                }
+            }
+            sort($queues);
+            $seconds = $state === 'busy' ? max(45, min(7200, (int) ($payload['timeout'] ?? 300)) + 30) : 45;
+            $job = $payload['data']['commandName'] ?? null;
+            $job = is_string($job) && strlen($job) <= 240 && preg_match('/^[A-Za-z_][A-Za-z0-9_\\\\]*$/D', $job) ? $job : null;
+            $taskId = null;
+            if ($job === \App\Jobs\WorkNhlPregameWorkstreamTaskJob::class
+                && is_string($payload['data']['command'] ?? null) && strlen($payload['data']['command']) <= 262144) {
+                $decoded = @unserialize($payload['data']['command'], ['allowed_classes' => false, 'max_depth' => 32]);
+                $properties = (array) $decoded;
+                $taskId = ($properties['__PHP_Incomplete_Class_Name'] ?? null) === $job
+                    && is_int($properties['taskId'] ?? null) && $properties['taskId'] > 0 ? $properties['taskId'] : null;
+            }
+            $record = ['id' => $id, ...$identity, 'connection' => $connection, 'queues' => $queues,
+                'queue' => $queue, 'state' => $state, 'job' => is_string($job) ? class_basename($job) : null,
+                'job_id' => $payload['uuid'] ?? null, 'task_id' => $taskId,
+                'started_at' => $state === 'busy' ? now()->toIso8601String() : null,
+                'observed_at' => now()->toIso8601String(), 'expires_at' => now()->addSeconds($seconds)->toIso8601String()];
+            $redis->setex($key, $seconds, json_encode($record, JSON_THROW_ON_ERROR));
+            $redis->zadd(self::FLEET, now()->timestamp + $seconds, $id);
+            $redis->expire(self::FLEET, 7200);
+        } catch (Throwable) {
+            // Never change a business job's execution because telemetry is unavailable.
+        }
+    }
+
     /** Observe queue execution before handle/middleware; command objects are never instantiated. */
     public function started(JobProcessing $event): void
     {
+        if ($event->connectionName !== 'sync') {
+            try {
+                $this->observeProcess($event->connectionName, (string) $event->job->getQueue(), 'busy', $event->job->payload());
+            } catch (Throwable) {
+                // Fleet observations are optional, including malformed job metadata.
+            }
+        }
         if ($event->connectionName === 'sync' || isset($this->active[spl_object_id($event->job)])) {
             return;
         }
@@ -124,6 +195,16 @@ class NhlPregameWorkerActivity
     /** Remove precisely this execution on success, release, exception or final failure. */
     public function finished(JobProcessed|JobExceptionOccurred|JobFailed $event): void
     {
+        try {
+            $identity = $this->identity();
+            $record = json_decode($this->redis()->get(self::FLEET.':'.hash('sha256', $identity['server'].':'.$identity['pid'])) ?: '{}', true);
+            if (($record['state'] ?? null) === 'busy' && ($record['job_id'] ?? null) !== null
+                && $record['job_id'] === ($event->job->payload()['uuid'] ?? null)) {
+                $this->observeProcess($event->connectionName, implode(',', $record['queues']), 'idle');
+            }
+        } catch (Throwable) {
+            // Failure callbacks outside a registered worker never create idle capacity.
+        }
         $id = spl_object_id($event->job);
         $record = $this->active[$id] ?? null;
         unset($this->active[$id]);
@@ -292,6 +373,112 @@ class NhlPregameWorkerActivity
     protected function identity(): array
     {
         return ['server' => gethostname() ?: 'unknown', 'pid' => getmypid() ?: 0];
+    }
+
+    /** Read live Horizon capacity and bounded process observations without reading queued commands.
+     * @param array<int,array<string,mixed>> $contextWorkers Existing scoped task progress, not a second calculation.
+     */
+    public function fleet(array $contextWorkers = []): array
+    {
+        $result = ['available' => false, 'capacity' => null, 'busy' => null, 'idle' => null, 'unknown' => null,
+            'paused' => null, 'workers' => [], 'queues' => [], 'truncated' => false, 'observed_at' => now()->toIso8601String()];
+        try {
+            $supervisors = $this->supervisors();
+            $pools = [];
+            foreach (array_slice($supervisors, 0, 200) as $supervisor) {
+                foreach ((array) $supervisor->processes as $key => $count) {
+                    [$connection, $queue] = array_pad(explode(':', $key, 2), 2, '');
+                    $queues = array_values(array_filter(explode(',', $queue)));
+                    sort($queues);
+                    $key = $connection.':'.implode(',', $queues);
+                    $pools[$key] ??= ['key' => $key, 'connection' => $connection, 'queues' => $queues,
+                        'capacity' => 0, 'paused' => 0, 'busy' => 0, 'idle' => 0];
+                    $pools[$key]['capacity'] += max(0, (int) $count);
+                    $pools[$key]['paused'] += $supervisor->status === 'paused' ? max(0, (int) $count) : 0;
+                }
+            }
+            $redis = $this->redis();
+            $redis->zremrangebyscore(self::FLEET, '-inf', now()->timestamp);
+            $ids = $redis->zrange(self::FLEET, 0, 300);
+            $workers = [];
+            $keys = array_map(fn ($id): string => self::FLEET.':'.hash('sha256', $id), array_slice($ids, 0, 300));
+            foreach ($keys === [] ? [] : $redis->mget($keys) as $value) {
+                $worker = json_decode($value ?: '{}', true);
+                if (! is_array($worker) || ! is_string($worker['server'] ?? null) || ! is_int($worker['pid'] ?? null)
+                    || ! is_array($worker['queues'] ?? null) || ! in_array($worker['state'] ?? null, ['busy', 'idle'], true)
+                    || ! isset($worker['expires_at']) || \Carbon\CarbonImmutable::parse($worker['expires_at'])->isPast()) {
+                    continue;
+                }
+                $key = ($worker['connection'] ?? '').':'.implode(',', $worker['queues'] ?? []);
+                if (! isset($pools[$key])) {
+                    continue;
+                }
+                $pools[$key][$worker['state']]++;
+                $detail = collect($contextWorkers)->first(fn ($row): bool => $worker['state'] === 'busy'
+                    && ($row['server'] ?? null) === $worker['server'] && (int) ($row['pid'] ?? 0) === (int) $worker['pid']
+                    && (($worker['job_id'] !== null && ($row['job_id'] ?? null) === $worker['job_id'])
+                        || $worker['task_id'] !== null && (int) ($row['task_id'] ?? 0) === $worker['task_id']));
+                $workers[] = [...$worker, 'task' => $detail['task'] ?? ($worker['job'] ? trim(preg_replace('/(?<!^)[A-Z]/', ' $0', $worker['job']))
+                    : ($worker['state'] === 'idle' ? 'Waiting for work' : 'Job details unavailable')),
+                    'tier' => match (true) {
+                        in_array($worker['job'], ['MonitorNhlTierOneSourceJob', 'AssessNhlTierOneSourcesJob', 'RepairNhlTierOneSourceJob',
+                            'ImportBoxscoreNhlJob', 'ImportPbpNhlJob', 'ImportShiftsNhlJob'], true) => 1,
+                        in_array($worker['job'], ['CheckNhlTierTwoFactsJob', 'RepairNhlTierTwoFactsJob', 'BuildNhlShotAttemptFactsJob',
+                            'RebuildNhlOnIceStatsJob', 'MakeShiftUnitsNhlJob', 'ConnectEventsShiftUnitsNhlJob', 'SumNhlGameUnitsJob', 'SummarizePbpNhlJob'], true) => 2,
+                        $detail !== null || in_array($worker['job'], ['WorkNhlPregameWorkstreamTaskJob', 'CoordinateNhlPregameWorkstreamsJob'], true) => 3,
+                        default => null,
+                    },
+                    'game_id' => $detail['game_id'] ?? null, 'game_date' => $detail['game_date'] ?? null,
+                    'pool' => $detail['pool'] ?? null, 'work_progress' => $detail['work_progress'] ?? null];
+            }
+            foreach ($pools as &$pool) {
+                $pool['unknown'] = max(0, $pool['capacity'] - $pool['busy'] - $pool['idle']);
+                $pool['reconciling'] = $pool['busy'] + $pool['idle'] > $pool['capacity'];
+                $pool['ready'] = $pool['delayed'] = $pool['reserved'] = null;
+                try {
+                    $depth = $this->queueDepth($pool['connection'], $pool['queues']);
+                    $pool = [...$pool, ...$depth];
+                } catch (Throwable) {
+                    // Unavailable queue depth never means an empty queue.
+                }
+            }
+            unset($pool);
+            $counts = collect($pools);
+            $capacityKnown = count($supervisors) <= 200;
+            return [...$result, 'available' => true, 'capacity' => $capacityKnown ? (int) $counts->sum('capacity') : null,
+                'busy' => (int) $counts->sum('busy'), 'idle' => (int) $counts->sum('idle'),
+                'unknown' => $capacityKnown ? (int) $counts->sum('unknown') : null,
+                'paused' => $capacityKnown ? (int) $counts->sum('paused') : null,
+                'reconciling' => $counts->contains(fn ($pool): bool => $pool['reconciling']),
+                'workers' => collect($workers)->sortBy(fn ($worker): string => ($worker['state'] === 'busy' ? '0:' : '1:').$worker['id'])->values()->all(),
+                'queues' => array_values($pools), 'truncated' => count($ids) > 300 || count($supervisors) > 200];
+        } catch (Throwable) {
+            return $result;
+        }
+    }
+
+    /** Horizon's public repository supplies live process counts rather than configured maximums. */
+    protected function supervisors(): array
+    {
+        return app(\Laravel\Horizon\Contracts\SupervisorRepository::class)->all();
+    }
+
+    /** Read ready/delayed/reserved counts only; reserved jobs are not proof of execution. */
+    protected function queueDepth(string $connection, array $queues): array
+    {
+        $queue = app('queue')->connection($connection);
+        if (! $queue instanceof \Illuminate\Queue\RedisQueue) {
+            throw new \RuntimeException('Unsupported queue driver.');
+        }
+        $redis = $queue->getConnection();
+        $depth = ['ready' => 0, 'delayed' => 0, 'reserved' => 0];
+        foreach ($queues as $name) {
+            $key = $queue->getQueue($name);
+            $depth['ready'] += (int) $redis->llen($key);
+            $depth['delayed'] += (int) $redis->zcard($key.':delayed');
+            $depth['reserved'] += (int) $redis->zcard($key.':reserved');
+        }
+        return $depth;
     }
 
     /** Keep operational telemetry separate from queue reservation keys and pregame data. */

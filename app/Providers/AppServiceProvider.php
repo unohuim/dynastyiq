@@ -115,6 +115,8 @@ class AppServiceProvider extends ServiceProvider
             });
         }
         Event::listen(\Illuminate\Queue\Events\JobProcessing::class, [\App\Services\NhlPregameWorkerActivity::class, 'started']);
+        Event::listen(\Illuminate\Queue\Events\Looping::class, [\App\Services\NhlPregameWorkerActivity::class, 'looping']);
+        Event::listen(\Illuminate\Queue\Events\WorkerStopping::class, [\App\Services\NhlPregameWorkerActivity::class, 'stopping']);
         foreach ([\Illuminate\Queue\Events\JobProcessed::class, \Illuminate\Queue\Events\JobExceptionOccurred::class,
             \Illuminate\Queue\Events\JobFailed::class] as $event) {
             Event::listen($event, [\App\Services\NhlPregameWorkerActivity::class, 'finished']);

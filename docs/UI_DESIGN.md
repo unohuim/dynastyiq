@@ -15,6 +15,18 @@ The Pregame grid has exactly three normal-width peers: Tier 1 – External Inges
 Tier 2 – Summarized Facts, and Tier 3 – Pregame Hygiene. Tier 3 replaces the three
 visible Calculation inputs, Calculated values and Stored pregame boxes while
 preserving the existing stored-data headline and compatible diagnostic layers.
+Above the data-health header, show a compact graphite Workers panel for shared
+queue capacity. Distinguish Horizon-reported total processes, observed Busy and
+Idle processes, Unobserved capacity and paused supervisors. List actual host/PID,
+assigned queues, job/task, tier when known, game/date, saved progress and elapsed
+execution time. Offer local All/Busy/Idle filtering. Queue cards show their own
+capacity and ready/delayed/reserved counts; no implied capacity transfer between
+queues and no reserved-job execution claim. An explicitly bounded Pregame repair
+task sample names waiting prerequisites and zero allocations and opens the existing
+task inspector. Keep actual workers separate from configured task slots. Unknown
+telemetry displays unavailable metrics and retains prior rows as Last observed.
+Reuse quiet polling, preserve mounted rows and mobile/desktop layout, and add no
+worker operations or automatic repair actions to this read-only panel.
 Inside Tier 3, use compact collapsed Skaters, Teams, Goalies, League averages,
 Rankings & comparisons and Travel & rest cards. Reuse Tier 1's density, Play/Pause,
 health strip, quiet updates and mobile square/flush disclosure treatment. Label

@@ -10,7 +10,10 @@ when_not_to_use:
   - Admitting, retrying, cancelling or recovering business jobs.
   - Certifying process liveness, provisioning workers or bypassing Horizon authorization.
 rules:
-  - Observe only allowlisted pregame classes belonging to the explicitly resolved Sep2026 base or sat_v2 supplement. Unrelated model jobs and synchronous calls produce no context execution records. Model ownership remains unchanged.
+  - Scoped context observations include only allowlisted pregame classes belonging to the explicitly resolved Sep2026 base or sat_v2 supplement. Unrelated model jobs and synchronous calls produce no context execution records. The separate process fleet observes shared Redis queue worker states across features without changing model ownership or context scope.
+  - The fleet reads current process counts from Horizon's SupervisorRepository rather than configured maxima. Observe Queue Looping as idle, JobProcessing as busy, matching job completion as idle and WorkerStopping as removal. Process observations expire independently of business leases; missing observations remain unobserved, never inferred idle capacity. Paused supervisors and reconciliation differences remain explicit. No OS liveness guarantee or worker provisioning is implied.
+  - Store bounded inert fleet identity, assigned queues, job class/UUID, timestamps and an allowlisted workstream task ID separately from existing scoped execution observations. Never restore arbitrary commands, publish serialized input or expose claim secrets. Match job UUID or exact workstream task ID plus host/PID before attaching existing scoped game/progress details. Generic shared work remains visible without borrowing previous-job context.
+  - Fleet reads use bounded process observations and ready/delayed/reserved queue counts only. Reservations do not prove execution, and workers cannot serve other queues merely because they are idle. Healthy reports retain unknown capacity during deployment; unavailable reads retain prior frontend rows as last observed. Keep task allocations and bounded waiting repair samples separate from actual worker inventory. The fleet never pops jobs, sends supervisor commands or admits maintenance.
   - Observe allowlisted boxscore, play-by-play, shift, shot-fact and on-ice processing classes using only inert scalar game identity. Source observations use separate bounded Redis storage and are filtered to the shared workspace game universe before display. Never restore a serialized command or perform provider calls to observe work.
   - Read bounded inert serialized metadata with all classes disabled. Never instantiate queued commands, restore serialized models or expose command inputs and claim secrets.
   - Store bounded, expiring observation records in shared queue Redis outside queue reservation keys. Completion removes only the matching execution; retries and other workers retain their own observations.
@@ -25,6 +28,8 @@ public_interface:
   - Queue JobProcessed, JobExceptionOccurred and JobFailed cleanup observers
   - NhlPregameWorkerActivity.snapshot
   - NhlPregameWorkerActivity.sourceSnapshot
+  - NhlPregameWorkerActivity.fleet
+  - Queue Looping and WorkerStopping event observers
 example_usage: |
   The workspace shows a pilot league-calculation delivery with its server, PID,
   date and elapsed time. Its durable date claim remains a separate observation.

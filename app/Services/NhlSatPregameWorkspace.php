@@ -438,6 +438,8 @@ class NhlSatPregameWorkspace
                 'settings_url' => route('admin.nhl-sat-models.context.auto-sync.show', $pilot),
                 'toggle_url' => route('admin.nhl-sat-models.context.auto-sync.toggle', $pilot)],
             'workstream_goals' => $goals,
+            'worker_fleet' => app(NhlPregameWorkerActivity::class)->fleet($executions
+                ->merge($layerActivity['sources']['workers'] ?? [])->values()->all()),
             'worker_activity' => $primaryActivity];
     }
 

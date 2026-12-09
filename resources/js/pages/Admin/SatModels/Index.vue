@@ -16,9 +16,28 @@ const props = defineProps({ models: { type: Array, default: () => [] }, paginati
     statuses: { type: Array, default: () => [] }, headerSummary: { type: Object, default: () => ({}) }, pregame: { type: Object, default: null }, pregameActivity: { type: Object, default: null } });
 const lastHealth = ref(null);
 const lastActivity = ref(null);
+const lastFleet = ref(null);
 const healthFailure = ref('');
 const healthLoading = ref(false);
 const activityUnavailable = ref(false);
+const workerFilter = ref('all');
+const fleet = computed(() => pregame.value?.worker_fleet?.available ? pregame.value.worker_fleet
+    : lastFleet.value && lastFleet.value.source_id === pregame.value?.source?.id ? lastFleet.value.fleet : pregame.value?.worker_fleet ?? {});
+const fleetCurrent = computed(() => !activityUnavailable.value && pregame.value?.worker_fleet?.available === true
+    && lastActivity.value?.source_id === pregame.value?.source?.id);
+const fleetRows = computed(() => (fleet.value.workers ?? []).filter(worker => workerFilter.value === 'all' || worker.state === workerFilter.value));
+const waitingWorkerTasks = computed(() => (pregame.value?.workstream_goals?.repair_activity?.tasks ?? [])
+    .filter(task => ['pending', 'claimed', 'blocked', 'failed', 'stopped'].includes(task.state)).slice(0, 20));
+const workerTaskReason = task => task.reason || (task.worker_limit === 0 ? 'Allocation is 0'
+    : task.prerequisite_task_ids?.length ? `Waiting for task #${task.prerequisite_task_ids.join(', #')}`
+        : task.state === 'claimed' ? 'Job queued · awaiting execution'
+            : task.state === 'pending' ? 'Awaiting dispatch; no prerequisite recorded' : 'Inspect this task’s findings');
+const workerDuration = worker => {
+    if (!worker.started_at || !fleet.value.observed_at) return '—';
+    const seconds = Math.max(0, Math.floor((Date.parse(fleet.value.observed_at) - Date.parse(worker.started_at)) / 1000));
+    if (!Number.isFinite(seconds)) return '—';
+    return seconds < 60 ? `${seconds}s` : `${Math.floor(seconds / 60)}m ${seconds % 60}s`;
+};
 let activityLoading = false;
 watch(() => props.pregame, value => { if (value) lastHealth.value = value; }, { immediate: true });
 watch(() => props.pregameActivity, value => { if (value) { lastActivity.value = value; activityUnavailable.value = false; } }, { immediate: true });
@@ -29,6 +48,9 @@ const pregame = computed(() => {
     const { source_id, ...live } = activity;
     return { ...saved, ...live };
 });
+watch(() => [lastActivity.value?.source_id, lastActivity.value?.worker_fleet], ([sourceId, value]) => {
+    if (value?.available) lastFleet.value = { source_id: sourceId, fleet: value };
+}, { immediate: true });
 const heroArtwork = '/images/sat-models-rink.png';
 const iconPaths = {
     models: ['m12 3 9 5-9 5-9-5 9-5Z', 'm3 12 9 5 9-5', 'm3 16 9 5 9-5'],
@@ -473,7 +495,8 @@ const repairStep = state => ({ queued: 'Queued', discovering: 'Discovering', imp
     building_context: 'Building context', repaired: 'Repaired', failed: 'Failed', paused: 'Paused' }[state] ?? label(state));
 const active = computed(() => gameRepairs.value.some(row => row.status === 'passed' && row.pregame?.state !== 'complete' && row.pregame?.run_status === 'running') || gameRepairs.value.some(row => ['queued', 'running', 'checking', 'waiting', 'waiting_import', 'pausing'].includes(row.status)) || Object.values(tierTwo.value.monitors ?? {}).some(monitor => ['queued', 'checking', 'pausing'].includes(monitor.status)
     || ['queued', 'running'].includes(monitor.automatic_repair?.status))
-    || goalAreas.value.some(area => ['working', 'queued', 'assessing', 'outdated'].includes(area.state)) || (pregame.value?.worker_activity?.workers ?? []).some(worker => worker.state === 'running') || props.models.some(model => model.status === 'running' || ['queued', 'running', 'pausing'].includes(model.pregame?.status)) || ['queued', 'running', 'pausing'].includes(run.value?.status));
+    || goalAreas.value.some(area => ['working', 'queued', 'assessing', 'outdated'].includes(area.state)) || (fleet.value.busy ?? 0) > 0
+    || (fleet.value.queues ?? []).some(queue => queue.ready > 0) || (pregame.value?.worker_activity?.workers ?? []).some(worker => worker.state === 'running') || props.models.some(model => model.status === 'running' || ['queued', 'running', 'pausing'].includes(model.pregame?.status)) || ['queued', 'running', 'pausing'].includes(run.value?.status));
 const lastExecutions = ref(null);
 watch(() => [pregame.value?.source?.id, pregame.value?.worker_activity], ([source, activity], previous) => {
     if (source !== previous?.[0]) lastExecutions.value = null;
@@ -932,6 +955,48 @@ const findingDescription = computed(() => {
                 </section>
                 <div v-if="!pregame" role="status" class="rounded-md border border-[#263d52] bg-[#0d1925] p-8 text-xs text-slate-400"><template v-if="healthFailure"><span>{{ healthFailure }}</span><button type="button" class="ml-3 rounded border border-sky-500/40 px-3 py-1 text-sky-300" :disabled="healthLoading" @click="loadHealth">Retry health loading</button></template><template v-else><span class="mr-2 inline-block size-3 animate-pulse rounded-full bg-sky-400 motion-reduce:animate-none" />Loading pregame health…</template></div>
                 <template v-else>
+                    <section aria-label="Workers" data-worker-fleet class="mb-3 rounded-md border border-cyan-300/20 bg-[#101d29] p-3">
+                        <div class="flex flex-wrap items-center gap-2"><h3 class="text-[12px] font-bold text-white">Workers</h3><span class="text-[9px] text-slate-400">Shared queue capacity · all work</span><span v-if="fleet.observed_at" class="text-[8px] text-slate-500">Last observed {{ time(fleet.observed_at) }}</span>
+                            <label class="ml-auto text-[9px] text-slate-400">Show <select v-model="workerFilter" aria-label="Filter workers" class="ml-1 rounded border-slate-600 bg-[#0b1823] py-0.5 pl-2 text-[10px] text-slate-200"><option value="all">All workers</option><option value="busy">Busy</option><option value="idle">Idle</option></select></label></div>
+                        <dl class="mt-3 grid grid-cols-4 gap-2 text-[9px]">
+                            <div><dt class="text-slate-400">Workers</dt><dd data-fleet-capacity class="text-lg font-semibold text-white">{{ fleetCurrent ? number(fleet.capacity) : '—' }}</dd></div>
+                            <div><dt class="text-slate-400">Busy observed</dt><dd data-fleet-busy class="text-lg font-semibold text-cyan-200">{{ fleetCurrent ? number(fleet.busy) : '—' }}</dd></div>
+                            <div><dt class="text-slate-400">Idle observed</dt><dd data-fleet-idle class="text-lg font-semibold text-lime-300">{{ fleetCurrent ? number(fleet.idle) : '—' }}</dd></div>
+                            <div><dt class="text-slate-400">Unobserved</dt><dd data-fleet-unknown class="text-lg font-semibold text-amber-200">{{ fleetCurrent ? number(fleet.unknown) : '—' }}</dd></div>
+                        </dl>
+                        <p v-if="!fleetCurrent" data-fleet-unavailable class="mt-2 text-[9px] text-amber-200">Worker activity unavailable. Retained rows show the last observation.</p>
+                        <p v-else-if="fleet.reconciling" class="mt-2 text-[9px] text-amber-200">Worker observations and Horizon counts are reconciling. Capacity is not yet confirmed.</p>
+                        <p v-else-if="fleet.unknown || fleet.truncated" class="mt-2 text-[9px] text-amber-200">Some processes have not reported yet. Unobserved workers are not counted as idle.</p>
+                        <p v-if="fleet.paused" class="mt-1 text-[9px] text-amber-200">{{ fleet.paused }} workers belong to paused supervisors; idle does not mean available there.</p>
+                        <div class="mt-3 grid gap-1.5 sm:grid-cols-2 xl:grid-cols-3" aria-label="Queue capacity">
+                            <article v-for="queue in fleet.queues ?? []" :key="queue.key" data-fleet-queue class="rounded border border-slate-700/70 bg-[#0b1823] px-2 py-1.5 text-[9px]">
+                                <div class="flex justify-between gap-2"><strong class="break-all text-slate-100">{{ queue.queues.join(', ') }}</strong><span class="shrink-0 text-slate-400">{{ queue.capacity }} workers</span></div>
+                                <p class="mt-1 text-slate-400">{{ queue.busy }} busy · {{ queue.idle }} idle · {{ queue.unknown }} unobserved</p>
+                                <p class="text-slate-400">{{ number(queue.ready) }} ready · {{ number(queue.delayed) }} delayed · {{ number(queue.reserved) }} reserved</p>
+                                <p class="mt-1 text-cyan-200">{{ queue.paused ? `${queue.paused} paused workers` : queue.unknown ? 'Worker observations incomplete' : queue.ready > 0 && queue.idle > 0 ? 'Ready jobs with idle observations' : queue.ready > 0 ? 'Ready jobs waiting for these workers' : queue.ready == null ? 'Queue depth unavailable' : 'No ready jobs' }}</p>
+                            </article>
+                        </div>
+                        <div class="mt-3 max-h-80 overflow-y-auto divide-y divide-slate-700/60" aria-label="Worker activity">
+                            <article v-for="worker in fleetRows" :key="worker.id" data-fleet-worker class="grid gap-1 py-2 text-[9px] sm:grid-cols-[minmax(0,1fr)_minmax(0,2fr)_4rem] sm:gap-3">
+                                <div><p class="font-semibold text-slate-100">{{ worker.server }} / {{ worker.pid }}</p><p class="break-all text-slate-500">{{ worker.queues.join(', ') }}</p></div>
+                                <div><p class="text-slate-200"><span :class="worker.state === 'busy' ? 'text-cyan-200' : 'text-lime-300'">{{ fleetCurrent ? worker.state === 'busy' ? 'Busy' : 'Idle' : 'Last observed' }}</span><span v-if="worker.tier"> · Tier {{ worker.tier }}</span> · {{ worker.task }}</p>
+                                    <p v-if="worker.game_id || worker.game_date" class="text-slate-400">{{ worker.game_date }}<span v-if="worker.game_id"> · Game {{ worker.game_id }}</span><span v-if="worker.pool"> · {{ worker.pool }}</span></p>
+                                    <p v-if="worker.work_progress?.label" class="mt-0.5 text-cyan-200">{{ worker.work_progress.label }}</p></div>
+                                <p class="text-slate-500 sm:text-right">{{ workerDuration(worker) }}</p>
+                            </article>
+                            <p v-if="!fleetRows.length" class="py-3 text-[10px] text-slate-500">{{ fleetCurrent ? 'No matching worker observations yet.' : 'Waiting for worker observations.' }}</p>
+                        </div>
+                        <div v-if="waitingWorkerTasks.length" class="mt-3 border-t border-slate-700/70 pt-2">
+                            <h4 class="text-[10px] font-semibold text-slate-200">Pregame repair task sample · first {{ waitingWorkerTasks.length }}</h4>
+                            <div class="mt-1 max-h-40 overflow-y-auto divide-y divide-slate-700/50">
+                                <article v-for="task in waitingWorkerTasks" :key="task.task_id" data-fleet-waiting class="flex items-start gap-2 py-1.5 text-[9px]">
+                                    <div class="min-w-0 flex-1"><p class="text-slate-200">Task #{{ task.task_id }} · {{ task.area }} · {{ task.game_date }}<span v-if="task.game_id"> · {{ task.game_id }}</span></p><p class="text-amber-200">{{ workerTaskReason(task) }}</p></div>
+                                    <button type="button" class="shrink-0 rounded px-1 text-sky-300 focus-visible:ring-2 focus-visible:ring-cyan-300" @click="inspectHygiene(task.area)">Inspect</button>
+                                </article>
+                            </div>
+                        </div>
+                        <p class="mt-2 text-[8px] text-slate-500">Total is reported by Horizon; busy and idle are recent process observations. Queue reservations and task allocations are separate. Workers only serve their assigned queues.</p>
+                    </section>
                     <section aria-label="Pregame data health" class="mb-3 rounded-md border border-[#2b4358] bg-[#101d29] px-3 py-3">
                         <div class="flex flex-wrap items-center gap-2"><h3 class="text-[12px] font-bold">Pregame data</h3><p class="text-[10px] text-slate-400">{{ dataHealth.scope ?? 'Shared Pregame facts · completed regular-season games' }}</p><p v-if="pregame.health_snapshot" class="text-[9px] text-slate-500">Last assessed: {{ time(pregame.health_snapshot.checked_at) }}</p><span class="ml-auto text-[10px] text-slate-400">Active workers: <strong class="text-sky-300">{{ sharedRunningWorkers ?? '—' }}</strong></span></div>
                         <div v-if="pregame.health_snapshot && !pregame.health_snapshot.available" class="mt-3 flex flex-wrap items-center gap-2 text-[11px] text-slate-400" data-health-preparation><span>{{ pregame.health_snapshot.message ?? 'The first health summary is being prepared. Worker activity is available independently.' }}</span><button type="button" :disabled="busy" class="rounded border border-sky-500/40 px-3 py-1 text-sky-300 disabled:opacity-40" @click="mutate('post', pregame.health_snapshot.refresh_url)">{{ pregame.health_snapshot.status === 'failed' ? 'Retry health refresh' : 'Prepare health summary' }}</button></div>

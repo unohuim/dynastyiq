@@ -4933,3 +4933,12 @@ next action. Bounded activity adds prerequisite task IDs and stored update times
 the UI never infers execution from allocation or borrowed downstream progress.
 Canonical rules remain in `architecture/stats/NhlPregameHygiene.yaml` and
 `UI_DESIGN.md`; this is read-only visibility, not a maintenance pipeline change.
+
+The Pregame Workers panel reads live Horizon capacity plus separate expiring
+process observations from queue lifecycle events. It shows busy and idle workers,
+unobserved capacity, queue depths and scoped progress without inferring execution
+from allocations or reserved jobs. Generic shared-queue work is visible separately
+from model-owned context. Canonical rules are
+`architecture/admin/NhlPregameWorkerActivity.yaml` and
+`architecture/admin/NhlSatWorkspace.yaml`. No worker provisioning or business-job
+admission is added.

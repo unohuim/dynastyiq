@@ -28,7 +28,7 @@ beforeEach(function (): void {
     Cache::store('database')->flush();
     $this->mock(\App\Services\PlatformState::class)->shouldReceive('seeded')->andReturn(true);
     $this->mock(\App\Services\NhlSeasonGameEvaluation::class)->shouldReceive('readiness')->andReturn(['ready' => false, 'reasons' => []]);
-    $this->mock(\App\Services\NhlPregameWorkerActivity::class)->shouldReceive('snapshot', 'sourceSnapshot')->andReturn(['available' => true, 'workers' => []]);
+    $this->mock(\App\Services\NhlPregameWorkerActivity::class)->shouldReceive('snapshot', 'sourceSnapshot', 'fleet')->andReturn(['available' => true, 'workers' => []]);
     $this->admin = User::factory()->create(['name' => 'Research Admin', 'email' => 'research-admin@example.test']);
     $role = Role::firstOrCreate(['slug' => 'super-admin'], ['name' => 'Super Admin', 'level' => 99]);
     $this->admin->roles()->attach($role->id, ['organization_id' => null]);

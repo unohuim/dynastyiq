@@ -46,9 +46,36 @@ beforeEach(function (): void {
     {
         public array $sets = [];
         public array $expiries = [];
+        public array $values = [];
         public bool $failWrite = false;
         public bool $failRead = false;
         public bool $failDelete = false;
+
+        public function setex(string $key, int $seconds, string $value): void
+        {
+            if ($this->failWrite) {
+                throw new RuntimeException('Redis unavailable');
+            }
+            $this->values[$key] = $value;
+        }
+
+        public function get(string $key): string|false
+        {
+            if ($this->failRead) {
+                throw new RuntimeException('Redis unavailable');
+            }
+            return $this->values[$key] ?? false;
+        }
+
+        public function mget(array $keys): array
+        {
+            return array_map(fn ($key) => $this->get($key), $keys);
+        }
+
+        public function del(string $key): void
+        {
+            unset($this->values[$key]);
+        }
 
         public function zadd(string $key, int $score, string $member): void
         {
@@ -97,6 +124,13 @@ beforeEach(function (): void {
     $this->tracker = Mockery::mock(NhlPregameWorkerActivity::class)->makePartial()->shouldAllowMockingProtectedMethods();
     $this->tracker->shouldReceive('redis')->byDefault()->andReturn($this->redis);
     $this->tracker->shouldReceive('identity')->byDefault()->andReturn(['server' => 'queue-one', 'pid' => 42]);
+    $this->tracker->shouldReceive('supervisors')->byDefault()->andReturn([]);
+    $this->tracker->shouldReceive('queueDepth')->byDefault()->andReturn(['ready' => 0, 'delayed' => 0, 'reserved' => 0]);
+    $this->fleetCapacity = function (int $count = 2, string $status = 'running', string $queues = 'projections'): void {
+        $this->tracker->shouldReceive('supervisors')->andReturn([(object) [
+            'name' => 'queue-one:supervisor', 'status' => $status, 'processes' => ['redis:'.$queues => $count],
+        ]]);
+    };
     app()->instance(NhlPregameWorkerActivity::class, $this->tracker);
     $this->makeJob = function (?object $command = null, array $extra = [], int $attempt = 1): Job {
         $command ??= new PrepareNhlPregameContextRunJob($this->run->id);
@@ -129,6 +163,206 @@ beforeEach(function (): void {
 afterEach(function (): void {
     Http::assertNothingSent();
     $this->travelBack();
+});
+
+it('uses live Horizon process counts rather than configured maximums for fleet capacity', function (): void {
+    ($this->fleetCapacity)(2);
+    config(['horizon.defaults.supervisor-projections.maxProcesses' => 99]);
+    $fleet = $this->tracker->fleet();
+    expect($fleet['capacity'])->toBe(2)->and($fleet['idle'])->toBe(0)->and($fleet['unknown'])->toBe(2);
+});
+
+it('records an idle process independently of task allocation', function (): void {
+    ($this->fleetCapacity)();
+    $this->tracker->looping(new \Illuminate\Queue\Events\Looping('redis', 'projections'));
+    $fleet = $this->tracker->fleet();
+    expect($fleet['idle'])->toBe(1)->and($fleet['busy'])->toBe(0)->and($fleet['unknown'])->toBe(1)
+        ->and($fleet['workers'][0]['pid'])->toBe(42)->and($fleet['workers'][0]['task'])->toBe('Waiting for work');
+});
+
+it('shows other feature jobs occupying a shared queue without restoring their commands', function (): void {
+    ($this->fleetCapacity)();
+    ($this->start)(($this->makeJob)(new NhlPregameActivitySerializationCanary(),
+        ['data' => ['commandName' => 'App\\Jobs\\RunNhlGamePredictionJob']]));
+    $fleet = $this->tracker->fleet();
+    expect($fleet['busy'])->toBe(1)->and($fleet['workers'][0]['job'])->toBe('RunNhlGamePredictionJob');
+    expect(json_encode($fleet))->not->toContain('command', 'serialized');
+    expect(($this->snapshot)()['workers'])->toBe([]);
+});
+
+it('changes the same process from busy to idle when its own job finishes', function (): void {
+    ($this->fleetCapacity)();
+    $job = ($this->start)();
+    expect($this->tracker->fleet()['busy'])->toBe(1);
+    $this->tracker->finished(new JobProcessed('redis', $job));
+    $fleet = $this->tracker->fleet();
+    expect($fleet['busy'])->toBe(0)->and($fleet['idle'])->toBe(1)->and($fleet['workers'])->toHaveCount(1);
+});
+
+it('does not create idle capacity from a failure callback outside a registered worker', function (): void {
+    ($this->fleetCapacity)();
+    $this->tracker->finished(new JobFailed('redis', ($this->makeJob)(), new RuntimeException('Fixture')));
+    expect($this->tracker->fleet()['idle'])->toBe(0)->and($this->tracker->fleet()['unknown'])->toBe(2);
+});
+
+it('expires an idle observation rather than assuming a dead process is free', function (): void {
+    ($this->fleetCapacity)();
+    $this->tracker->looping(new \Illuminate\Queue\Events\Looping('redis', 'projections'));
+    $this->travel(46)->seconds();
+    $fleet = $this->tracker->fleet();
+    expect($fleet['idle'])->toBe(0)->and($fleet['unknown'])->toBe(2)->and($fleet['workers'])->toBe([]);
+});
+
+it('retains a busy observation for its job timeout rather than the idle heartbeat duration', function (): void {
+    ($this->fleetCapacity)();
+    ($this->start)();
+    $this->travel(46)->seconds();
+    expect($this->tracker->fleet()['busy'])->toBe(1);
+    $this->travel(45)->seconds();
+    expect($this->tracker->fleet()['busy'])->toBe(0);
+});
+
+it('removes only the stopping process from fleet observations', function (): void {
+    ($this->fleetCapacity)();
+    $this->tracker->looping(new \Illuminate\Queue\Events\Looping('redis', 'projections'));
+    $this->tracker->shouldReceive('identity')->andReturn(['server' => 'queue-one', 'pid' => 43]);
+    $this->tracker->looping(new \Illuminate\Queue\Events\Looping('redis', 'projections'));
+    $this->tracker->stopping(new \Illuminate\Queue\Events\WorkerStopping());
+    $fleet = $this->tracker->fleet();
+    expect($fleet['workers'])->toHaveCount(1)->and($fleet['workers'][0]['pid'])->toBe(42);
+});
+
+it('preserves multi queue process assignment across busy and idle transitions', function (): void {
+    ($this->fleetCapacity)(2, 'running', 'default,projections');
+    $this->tracker->looping(new \Illuminate\Queue\Events\Looping('redis', 'default,projections'));
+    $job = ($this->start)();
+    expect($this->tracker->fleet()['workers'][0]['queues'])->toBe(['default', 'projections']);
+    $this->tracker->finished(new JobProcessed('redis', $job));
+    expect($this->tracker->fleet()['workers'][0]['queues'])->toBe(['default', 'projections']);
+});
+
+it('keeps paused supervisor capacity separate from observed idle process counts', function (): void {
+    ($this->fleetCapacity)(2, 'paused');
+    $this->tracker->looping(new \Illuminate\Queue\Events\Looping('redis', 'projections'));
+    $fleet = $this->tracker->fleet();
+    expect($fleet['paused'])->toBe(2)->and($fleet['idle'])->toBe(1);
+});
+
+it('never counts reserved queue jobs as executing processes', function (): void {
+    ($this->fleetCapacity)();
+    $this->tracker->shouldReceive('queueDepth')->andReturn(['ready' => 5, 'delayed' => 7, 'reserved' => 99]);
+    ($this->start)();
+    $fleet = $this->tracker->fleet();
+    expect($fleet['busy'])->toBe(1)->and($fleet['queues'][0]['ready'])->toBe(5)
+        ->and($fleet['queues'][0]['reserved'])->toBe(99);
+});
+
+it('attaches only matching execution progress to a busy fleet process', function (): void {
+    ($this->fleetCapacity)();
+    ($this->start)();
+    $fleet = $this->tracker->fleet([['server' => 'queue-one', 'pid' => 42, 'job_id' => 'fixture-job',
+        'game_id' => 2025020001, 'game_date' => '2025-10-10', 'pool' => 'context', 'task' => 'Building game context',
+        'work_progress' => ['label' => '3 / 5 games']]]);
+    expect($fleet['workers'][0]['game_id'])->toBe(2025020001)
+        ->and($fleet['workers'][0]['work_progress']['label'])->toBe('3 / 5 games')
+        ->and($fleet['workers'][0]['tier'])->toBe(3);
+});
+
+it('withholds progress belonging to a previous job on the same process', function (): void {
+    ($this->fleetCapacity)();
+    ($this->start)();
+    $fleet = $this->tracker->fleet([['server' => 'queue-one', 'pid' => 42, 'job_id' => 'old-job',
+        'game_id' => 2025029999, 'work_progress' => ['label' => 'Old progress']]]);
+    expect($fleet['workers'][0]['game_id'])->toBeNull()->and($fleet['workers'][0]['work_progress'])->toBeNull();
+});
+
+it('matches workstream task identity without exposing its execution claim', function (): void {
+    ($this->fleetCapacity)();
+    ($this->start)(($this->makeJob)(new \App\Jobs\WorkNhlPregameWorkstreamTaskJob(7, 'private-worker-claim')));
+    $fleet = $this->tracker->fleet([['server' => 'queue-one', 'pid' => 42, 'job_id' => 'workstream-task-7',
+        'task_id' => 7, 'game_id' => 2025020001, 'task' => 'Preparing repaired game values', 'pool' => 'league']]);
+    expect($fleet['workers'][0]['game_id'])->toBe(2025020001)->and($fleet['workers'][0]['task_id'])->toBe(7);
+    expect(json_encode($fleet))->not->toContain('private-worker-claim', 'claimToken');
+});
+
+it('does not mark a different current job idle when an older failure callback arrives', function (): void {
+    ($this->fleetCapacity)();
+    ($this->start)(($this->makeJob)(null, ['uuid' => 'current-job']));
+    $this->tracker->finished(new JobFailed('redis', ($this->makeJob)(null, ['uuid' => 'old-job']), new RuntimeException('Old failure')));
+    $fleet = $this->tracker->fleet();
+    expect($fleet['busy'])->toBe(1)->and($fleet['workers'][0]['job_id'])->toBe('current-job');
+});
+
+it('retains capacity and execution when queue depth is unavailable', function (): void {
+    ($this->fleetCapacity)();
+    $this->tracker->shouldReceive('queueDepth')->andThrow(new RuntimeException('Depth unavailable'));
+    ($this->start)();
+    $fleet = $this->tracker->fleet();
+    expect($fleet['available'])->toBeTrue()->and($fleet['capacity'])->toBe(2)
+        ->and($fleet['queues'][0]['ready'])->toBeNull()->and($fleet['busy'])->toBe(1);
+});
+
+it('keeps fleet counts unknown when shared process telemetry cannot be read', function (): void {
+    ($this->fleetCapacity)();
+    $this->redis->failRead = true;
+    $fleet = $this->tracker->fleet();
+    expect($fleet['available'])->toBeFalse()->and($fleet['capacity'])->toBeNull()->and($fleet['idle'])->toBeNull();
+});
+
+it('marks supervisor and process count disagreement explicitly during reconciliation', function (): void {
+    ($this->fleetCapacity)(0);
+    $this->tracker->looping(new \Illuminate\Queue\Events\Looping('redis', 'projections'));
+    expect($this->tracker->fleet()['reconciling'])->toBeTrue();
+});
+
+it('publishes fleet metadata through the authorized activity read without dispatching work', function (): void {
+    ($this->fleetCapacity)();
+    $admin = User::factory()->create();
+    $role = Role::firstOrCreate(['slug' => 'super-admin'], ['name' => 'Super Admin', 'level' => 99]);
+    $admin->roles()->attach($role->id, ['organization_id' => null]);
+    Event::dispatch(new \Illuminate\Queue\Events\Looping('redis', 'projections'));
+    $this->actingAs($admin)->getJson('/admin/nhl-sat-models/pregame/activity')->assertOk()
+        ->assertJsonPath('worker_fleet.capacity', 2)->assertJsonPath('worker_fleet.idle', 1)
+        ->assertJsonPath('worker_fleet.workers.0.server', 'queue-one');
+    Bus::assertNothingDispatched();
+});
+
+it('bounds fleet process details without treating omitted processes as idle', function (): void {
+    ($this->fleetCapacity)(400);
+    $pid = 1000;
+    $this->tracker->shouldReceive('identity')->andReturnUsing(function () use (&$pid): array {
+        return ['server' => 'queue-one', 'pid' => $pid];
+    });
+    foreach (range(1, 305) as $index) {
+        $pid = 1000 + $index;
+        $this->tracker->looping(new \Illuminate\Queue\Events\Looping('redis', 'projections'));
+    }
+    $fleet = $this->tracker->fleet();
+    expect($fleet['workers'])->toHaveCount(300)->and($fleet['truncated'])->toBeTrue()
+        ->and($fleet['idle'])->toBe(300)->and($fleet['unknown'])->toBe(100);
+});
+
+it('keeps fleet writes best effort when shared telemetry is unavailable', function (): void {
+    ($this->fleetCapacity)();
+    $this->redis->failWrite = true;
+    $this->tracker->looping(new \Illuminate\Queue\Events\Looping('redis', 'projections'));
+    ($this->start)();
+    expect($this->tracker->fleet()['unknown'])->toBe(2);
+});
+
+it('withholds global capacity rather than presenting a truncated supervisor subset as all workers', function (): void {
+    $this->tracker->shouldReceive('supervisors')->andReturn(array_fill(0, 201, (object) [
+        'name' => 'queue-supervisor', 'status' => 'running', 'processes' => ['redis:projections' => 1],
+    ]));
+    $fleet = $this->tracker->fleet();
+    expect($fleet['capacity'])->toBeNull()->and($fleet['unknown'])->toBeNull()->and($fleet['truncated'])->toBeTrue();
+});
+
+it('does not register synchronous executions as queue worker capacity', function (): void {
+    ($this->fleetCapacity)();
+    $this->tracker->looping(new \Illuminate\Queue\Events\Looping('sync', 'default'));
+    $this->tracker->started(new JobProcessing('sync', ($this->makeJob)()));
+    expect($this->tracker->fleet()['workers'])->toBe([]);
 });
 
 it('records an actual preparation execution with worker identity and queue', function (): void {
@@ -287,7 +521,7 @@ it('prunes dead execution records after the bounded uncertainty period', functio
 it('bounds the worker payload and exposes truncation', function (): void {
     ($this->start)();
     $record = ($this->snapshot)()['workers'][0];
-    $key = array_key_first($this->redis->sets);
+    $key = 'nhl-pregame-worker-activity:model:'.$this->pilot->id;
     for ($index = 0; $index < 205; $index++) {
         $this->redis->zadd($key, now()->timestamp + 90, json_encode([...$record, 'job_id' => 'extra-'.$index]));
     }

@@ -50,6 +50,116 @@ beforeEach(() => {
 });
 afterEach(() => { app?.unmount(); app = null; host?.remove(); vi.useRealTimers(); vi.unstubAllGlobals(); });
 
+const fleetFixture = () => ({ available: true, capacity: 3, busy: 1, idle: 1, unknown: 1, paused: 0,
+    observed_at: '2026-11-26T16:00:00Z', workers: [
+        { id: 'queue:42', server: 'queue', pid: 42, queues: ['projections'], state: 'busy', tier: 3,
+            task: 'Preparing repaired game values', game_id: 2022020120, game_date: '2022-10-27',
+            started_at: '2026-11-26T15:55:00Z', work_progress: { label: '64 / 214 groups' } },
+        { id: 'queue:43', server: 'queue', pid: 43, queues: ['games-processing'], state: 'idle', task: 'Waiting for work' },
+    ], queues: [{ key: 'redis:projections', queues: ['projections'], capacity: 2, busy: 1, idle: 0,
+        unknown: 1, paused: 0, ready: 4, delayed: 2, reserved: 20 }] });
+async function mountFleet(extra = {}) {
+    mount({ pregameActivity: { source_id: 1, worker_fleet: fleetFixture(), ...extra } });
+    await click('Pregame');
+    return () => host.querySelector('[data-worker-fleet]');
+}
+
+it('shows Horizon capacity separately from busy idle and unobserved workers', async () => {
+    const panel = await mountFleet();
+    expect(panel().querySelector('[data-fleet-capacity]').textContent).toBe('3');
+    expect(panel().querySelector('[data-fleet-busy]').textContent).toBe('1');
+    expect(panel().querySelector('[data-fleet-idle]').textContent).toBe('1');
+    expect(panel().querySelector('[data-fleet-unknown]').textContent).toBe('1');
+    expect(panel().textContent).toContain('not counted as idle');
+});
+
+it('shows each busy workers tier task game progress and elapsed time', async () => {
+    const panel = await mountFleet();
+    const worker = panel().querySelector('[data-fleet-worker]');
+    expect(worker.textContent).toContain('queue / 42');
+    expect(worker.textContent).toContain('Tier 3');
+    expect(worker.textContent).toContain('Preparing repaired game values');
+    expect(worker.textContent).toContain('2022020120');
+    expect(worker.textContent).toContain('64 / 214 groups');
+    expect(worker.textContent).toContain('5m 0s');
+});
+
+it('filters worker observations without requesting or changing queue work', async () => {
+    const panel = await mountFleet();
+    const before = mocks.get.mock.calls.length;
+    const select = panel().querySelector('[aria-label="Filter workers"]');
+    select.value = 'idle'; select.dispatchEvent(new Event('change', { bubbles: true })); await nextTick();
+    expect(panel().querySelectorAll('[data-fleet-worker]')).toHaveLength(1);
+    expect(panel().querySelector('[data-fleet-worker]').textContent).toContain('queue / 43');
+    expect(mocks.get.mock.calls.length).toBe(before);
+    expect(mocks.post).not.toHaveBeenCalled();
+});
+
+it('shows ready delayed and reserved jobs without treating reservations as busy workers', async () => {
+    const panel = await mountFleet();
+    expect(panel().querySelector('[data-fleet-queue]').textContent).toContain('4 ready · 2 delayed · 20 reserved');
+    expect(panel().querySelector('[data-fleet-busy]').textContent).toBe('1');
+});
+
+it('makes paused supervisor capacity explicit instead of implying idle workers are available', async () => {
+    const fleet = fleetFixture(); fleet.paused = 2;
+    const panel = await mountFleet({ worker_fleet: fleet });
+    expect(panel().textContent).toContain('2 workers belong to paused supervisors');
+    expect(panel().textContent).toContain('idle does not mean available');
+});
+
+it('shows unobserved fleet metadata as unavailable instead of zero available workers', async () => {
+    const panel = await mountFleet({ worker_fleet: { available: false, workers: [], queues: [] } });
+    expect(panel().querySelector('[data-fleet-capacity]').textContent).toBe('—');
+    expect(panel().querySelector('[data-fleet-idle]').textContent).toBe('—');
+    expect(panel().querySelector('[data-fleet-unavailable]')).not.toBeNull();
+});
+
+it('retains the worker panel and rows during quiet process updates', async () => {
+    const panel = await mountFleet();
+    const element = panel(); const row = element.querySelector('[data-fleet-worker]');
+    props.pregameActivity.worker_fleet.workers[0].work_progress.label = '96 / 214 groups';
+    await nextTick();
+    expect(panel()).toBe(element);
+    expect(panel().querySelector('[data-fleet-worker]')).toBe(row);
+    expect(row.textContent).toContain('96 / 214 groups');
+    expect(mocks.post).not.toHaveBeenCalled();
+});
+
+it('shows the exact pending prerequisite and zero allocation in the repair task sample', async () => {
+    const panel = await mountFleet({ workstream_goals: { areas: [], repair_activity: { tasks: [
+        { task_id: 70, area: 'league', game_date: '2022-10-27', state: 'pending', worker_limit: 1,
+            prerequisite_task_ids: [9] },
+        { task_id: 71, area: 'players', game_date: '2022-10-28', state: 'pending', worker_limit: 0 },
+    ] } } });
+    expect(panel().querySelectorAll('[data-fleet-waiting]')[0].textContent).toContain('Waiting for task #9');
+    expect(panel().querySelectorAll('[data-fleet-waiting]')[1].textContent).toContain('Allocation is 0');
+});
+
+it('warns when worker observations and Horizon process counts are reconciling', async () => {
+    const fleet = fleetFixture(); fleet.reconciling = true;
+    const panel = await mountFleet({ worker_fleet: fleet });
+    expect(panel().textContent).toContain('Capacity is not yet confirmed');
+});
+
+it('retains prior worker rows as last observed when telemetry becomes unavailable', async () => {
+    const panel = await mountFleet();
+    props.pregameActivity = { source_id: 1, worker_fleet: { available: false, workers: [], queues: [] } };
+    await nextTick(); await settle();
+    expect(panel().querySelector('[data-fleet-capacity]').textContent).toBe('—');
+    expect(panel().querySelector('[data-fleet-worker]').textContent).toContain('Last observed');
+    expect(panel().querySelector('[data-fleet-worker]').textContent).toContain('queue / 42');
+});
+
+it('does not attach another workspace sources worker snapshot to this panel', async () => {
+    const panel = await mountFleet();
+    const otherFleet = fleetFixture(); otherFleet.workers[0].server = 'other-source-worker';
+    props.pregameActivity = { source_id: 999, worker_fleet: otherFleet };
+    await nextTick(); await settle();
+    expect(panel().querySelector('[data-fleet-capacity]').textContent).toBe('—');
+    expect(panel().textContent).not.toContain('other-source-worker');
+});
+
 it('shows structured model information without legacy row HTML', () => {
     mount(); expect(host.querySelector('[data-model-id="1"]').textContent).toContain('Sep2026');
     expect(host.querySelector('[data-admin-sat-models]')).toBeNull();
