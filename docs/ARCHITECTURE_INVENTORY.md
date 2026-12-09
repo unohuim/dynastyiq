@@ -4926,3 +4926,10 @@ replacements retain their generation and recovery budget. Reconciliation of an
 already committed same-run revision still precedes recovery decisions. Authority
 is `architecture/stats/NhlGamePredictionHistory.yaml`; operational counter meanings
 remain in `ENUMS.md`. No migration, timeout or prediction calculation changes.
+
+Tier 3 blockers now show an inline repair-status card with the exact waiting
+task/date, observed worker identity, allocation, scoped progress, last update and
+next action. Bounded activity adds prerequisite task IDs and stored update times;
+the UI never infers execution from allocation or borrowed downstream progress.
+Canonical rules remain in `architecture/stats/NhlPregameHygiene.yaml` and
+`UI_DESIGN.md`; this is read-only visibility, not a maintenance pipeline change.

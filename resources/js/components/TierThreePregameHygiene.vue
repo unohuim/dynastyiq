@@ -111,28 +111,79 @@ const repairPanels = computed(() => Object.fromEntries(areas.value.map(area => {
         executing: known ? uniqueWorkers.length : null, updated, queued: queued.length, blocked: blocked.length, savedProgress, truncated: base.truncated || missing }];
 })));
 function findingRepair(finding) {
-    const repair = props.sourceRepairs.find(row => Number(row.game_id) === Number(finding.game_id) && row.status === 'passed');
-    if (!repair) return null;
-    const context = repair.pregame;
+    const repair = props.sourceRepairs.find(row => Number(row.game_id) === Number(finding.game_id));
+    const activity = props.goals.repair_activity;
+    const game = activity?.games?.find(row => Number(row.game_id) === Number(finding.game_id));
+    const context = repair ? repair.pregame : (game ? { ...game, run_id: activity.run_id, run_status: activity.run_status } : null);
+    const unknown = detail => ({ label: 'Repair details unavailable', detail, waiting: 'Matching task evidence is unavailable',
+        worker: 'Worker activity unavailable', progress: 'Not available', next: 'Inspect this blocker to review its latest checks.' });
     if (context && props.goals.repair_activity?.available && Number(context.run_id) !== Number(props.goals.repair_activity.run_id)) {
-        return { label: 'Source & fact checks passed', detail: 'Pregame worker changed; refresh its details.' };
+        return { ...unknown('Pregame worker changed; refresh its details.'), label: repair?.status === 'passed' ? 'Source & fact checks passed' : 'Repair details unavailable' };
     }
-    if (!context) return { label: 'Source & fact checks passed', detail: 'Pregame status unavailable.' };
-    if (context.state === 'complete') return { label: 'Pregame saved', detail: 'Waiting for the Tier 3 assessment to update.' };
-    if (['paused', 'pausing', 'stopped'].includes(context.run_status)) return { label: `Pregame ${context.run_status}`, detail: 'Inspect its repair workers below.' };
-    if (context.run_status === 'failed' || context.state === 'failed' || context.state === 'blocked' && !context.recovering) {
-        return { label: 'Pregame blocked', detail: 'Inspect its repair workers below.' };
-    }
-    const running = props.activityAvailable && (props.goals.areas ?? []).some(goal => (goal.workers ?? []).some(worker =>
+    if (!context) return { ...unknown('Pregame status unavailable.'), label: repair?.status === 'passed' ? 'Source & fact checks passed' : 'Repair details unavailable' };
+    const tasks = activity?.available ? (activity.tasks ?? []).filter(task => Number(task.game_id) === Number(finding.game_id)) : [];
+    const reference = tasks.find(task => task.kind === 'reference' && task.state !== 'complete');
+    const dateTask = activity?.available ? activity.tasks?.find(task => task.kind === 'date' && task.game_date === finding.date) : null;
+    const current = !context.references_ready && (reference || dateTask) ? reference ?? dateTask
+        : tasks.find(task => task.kind === 'game' && task.area === 'teams' && task.state !== 'complete')
+            ?? tasks.find(task => task.kind === 'game' && task.state !== 'complete');
+    const prerequisiteId = current?.prerequisite_task_ids?.[0];
+    const prerequisite = prerequisiteId == null ? null : activity.tasks.find(task => Number(task.task_id) === Number(prerequisiteId));
+    const task = prerequisite ?? current;
+    const workers = props.activityAvailable ? (props.goals.areas ?? []).flatMap(goal => goal.workers ?? []).filter(worker =>
         worker.state === 'running' && Number(worker.run_id) === Number(context.run_id)
-        && (Number(worker.game_id) === Number(finding.game_id)
-            || worker.game_id == null && finding.date && worker.game_date === finding.date)));
+        && !(prerequisiteId != null && !prerequisite)
+        && (task && worker.task_id != null ? Number(worker.task_id) === Number(task.task_id)
+            : prerequisiteId == null && (Number(worker.game_id) === Number(finding.game_id)
+                || worker.game_id == null && finding.date && worker.game_date === finding.date))) : [];
+    const uniqueWorkers = [...new Map(workers.map(worker => [`${worker.server}:${worker.pid}`, worker])).values()];
+    const running = uniqueWorkers.length > 0;
+    const taskNames = { date: 'Date-wide comparison values', reference: 'Repaired-game comparison values', game: 'Save pregame values', cleanup: 'Release completed comparisons' };
+    const taskStates = { pending: 'Queued', claimed: 'Queued', working: 'Running', blocked: 'Blocked', failed: 'Failed', complete: 'Complete', stopped: 'Stopped' };
+    const taskLabel = task ? `Tier 3 · ${taskNames[task.kind] ?? task.kind} · ${task.game_date ?? finding.date} · Task #${task.task_id}` : null;
+    const checkpoint = context.references_ready ? null : context.progress;
+    const recordedProgress = prerequisiteId != null || task?.kind === 'date' ? null : checkpoint;
+    const total = Number(task?.total);
+    const completed = Math.max(0, Number(task?.completed ?? 0));
+    const percent = total > 0 ? Math.min(100, Math.round(100 * completed / total))
+        : recordedProgress?.total > 0 ? Math.min(100, Math.round(100 * recordedProgress.completed / recordedProgress.total)) : null;
+    const card = {
+        task_id: task?.task_id, prerequisite_id: prerequisiteId,
+        waiting: prerequisiteId != null ? (taskLabel && prerequisite ? `${taskLabel} · ${taskStates[prerequisite.state] ?? prerequisite.state}` : `Tier 3 · Task #${prerequisiteId} · details unavailable`)
+            : taskLabel ? `${taskLabel} · ${taskStates[task.state] ?? task.state}` : 'Specific task details are unavailable',
+        worker: !props.activityAvailable ? 'Worker activity unavailable' : running
+            ? uniqueWorkers.map(worker => `${worker.server} / ${worker.pid}`).join(' · ') : 'No worker executing',
+        allocation: task?.worker_limit == null ? null : Number(task.worker_limit),
+        progress: recordedProgress ? recoveryProgress(recordedProgress)
+            : total > 0 ? `${completed} / ${total} units` : task?.progress_label ?? uniqueWorkers[0]?.work_progress?.label
+                ?? (completed > 0 ? `${completed} units · total not recorded` : 'Not recorded yet'),
+        percent, updated_at: recordedProgress?.updated_at ?? task?.last_activity_at ?? game?.last_activity,
+        next: prerequisiteId != null && !prerequisite ? 'Inspect worker tasks to find the missing prerequisite details.'
+            : running ? 'This task is executing; pregame continues after it finishes.'
+                : ['failed', 'blocked', 'stopped'].includes(task?.state) ? 'Inspect this task’s blocker before the repair can continue.'
+                    : task?.worker_limit === 0 ? 'Increase this task area’s worker allocation above 0.'
+                        : task ? 'Continues automatically when a worker claims the waiting task.' : 'Inspect worker tasks below to find the missing task evidence.',
+    };
+    if (repair && repair.status !== 'passed') return { ...card, label: 'Tier 1 / Tier 2 needs attention',
+        detail: repair.error || 'Source or fact checks have not passed.', next: 'Inspect this blocker’s failed source or fact checks.' };
+    if (context.state === 'complete') return { ...card, label: 'Pregame saved', detail: 'Waiting for the Tier 3 assessment to update.',
+        waiting: 'Tier 3 assessment', progress: 'Pregame values saved', percent: null, next: 'Refresh assessment to check whether this blocker can clear.' };
+    if (['paused', 'pausing', 'stopped'].includes(context.run_status)) return { ...card, label: `Pregame ${context.run_status}`,
+        detail: 'Inspect its repair workers below.', next: 'Resume the Tier 3 worker before this repair can continue.' };
+    if (context.run_status === 'failed' || context.state === 'failed' || prerequisite?.state === 'failed'
+        || context.state === 'blocked' && !context.recovering) {
+        return { ...card, label: 'Pregame blocked', detail: task?.reason || activity?.run_reason || 'Inspect its repair workers below.',
+            next: 'Inspect the failed task in repair workers below.' };
+    }
     const status = !props.activityAvailable ? 'Worker activity unavailable' : running ? 'Running' : 'Queued';
-    return { label: `Source & fact checks passed · ${status}`,
+    return { ...card, label: `${repair?.status === 'passed' ? 'Source & fact checks passed' : 'Tier 3 repair'} · ${status}`,
         detail: context.references_ready ? (running ? 'Saving context and comparisons' : 'Waiting to save context and comparisons')
-            : recoveryProgress(context.progress) || (running ? 'Preparing league references' : 'Waiting for league references'),
-        updated_at: context.progress?.updated_at };
+            : prerequisiteId != null ? 'The date-wide Tier 3 calculation must finish before this game’s repair can continue.'
+                : task?.reason || (running ? 'Calculating Tier 3 comparison values' : 'Waiting for a Tier 3 worker'),
+        next: activity?.truncated && !task ? 'Task details are limited; inspect worker tasks for the full inventory.' : card.next };
 }
+const findingRepairs = computed(() => Object.fromEntries([...new Map(areas.value.flatMap(area => blockerFindings(area))
+    .map(finding => [finding.game_id, finding])).values()].map(finding => [finding.game_id, findingRepair(finding)])));
 function openRepair(gameId) {
     const area = areas.value.find(row => blockerFindings(row).some(finding => Number(finding.game_id) === Number(gameId)))
         ?? areas.value.find(row => row.key === 'players');
@@ -191,14 +242,26 @@ const repairAllowed = sample => props.pilotId === sample.source_model_id && !sam
                 <div class="space-y-2 pt-2">
                     <section v-if="findingsOpen[area.key]" data-hygiene-findings class="border-y border-sky-300/20 px-1.5 py-1 sm:px-0" :aria-label="`${area.name} ${findingsOpen[area.key]}`">
                         <div class="flex items-center justify-between"><strong class="text-[10px] text-slate-100">{{ findingsOpen[area.key] === 'blockers' ? 'Blockers' : 'Errors' }} · {{ findingsFor(area).length }} saved findings</strong><button type="button" class="text-sky-300" @click="delete findingsOpen[area.key]">Close findings</button></div>
-                        <div class="max-h-56 overflow-y-auto">
+                        <div class="overflow-y-auto" :class="findingsOpen[area.key] === 'blockers' ? 'max-h-96' : 'max-h-56'">
                             <article v-for="(finding, index) in findingsFor(area)" :key="index" :data-hygiene-game="finding.game_id" class="border-b border-slate-800 py-1">
                                 <button v-if="findingTargets(finding).length || finding.operational && finding.game_id" type="button" data-hygiene-finding class="w-full text-left text-sky-200 underline decoration-dotted underline-offset-2 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-sky-300" @click="followFinding(finding, null, area.key)">{{ finding.date }} · {{ finding.game_id }} · {{ finding.cause }}<span v-if="finding.player_id"> · {{ finding.player_name || `Player ${finding.player_id}` }}</span><span v-if="finding.nhl_event_id != null"> · Event {{ finding.nhl_event_id }}</span><span v-if="finding.metric"> · {{ finding.metric }} · {{ finding.window }} · {{ finding.strength }}</span></button>
                                 <p v-else class="text-red-200">{{ finding.date }} · {{ finding.game_id }} · {{ finding.cause }}<span v-if="finding.metric"> · {{ finding.metric }}</span></p>
-                                <div v-if="findingsOpen[area.key] === 'blockers' && findingRepair(finding)" data-finding-repair-progress class="h-10 overflow-y-auto text-[8px] text-cyan-200">
-                                    <p>{{ findingRepair(finding).label }}</p><p>{{ findingRepair(finding).detail }}</p>
-                                    <p v-if="findingRepair(finding).updated_at" class="text-slate-500">Last progress {{ new Date(findingRepair(finding).updated_at).toLocaleString('en-CA', { month: 'short', day: 'numeric', hour: 'numeric', minute: '2-digit' }) }}</p>
-                                </div>
+                                <section v-if="findingsOpen[area.key] === 'blockers'" data-finding-repair-progress
+                                    :aria-label="`Repair status for game ${finding.game_id}`"
+                                    class="mt-1.5 min-h-40 rounded-md border border-cyan-300/20 bg-[#101d29] px-2 py-2 text-[9px] shadow-sm shadow-black/20">
+                                    <div class="flex items-start gap-2"><span aria-hidden="true" class="mt-1 size-1.5 shrink-0 rounded-full bg-cyan-300" />
+                                        <p class="min-w-0 font-semibold text-cyan-100">{{ findingRepairs[finding.game_id].label }}</p></div>
+                                    <p class="mt-1 text-slate-300">{{ findingRepairs[finding.game_id].detail }}</p>
+                                    <dl class="mt-2 grid grid-cols-[4.25rem,minmax(0,1fr)] gap-x-2 gap-y-1 text-[8px] leading-relaxed">
+                                        <dt class="text-slate-500">Waiting on</dt><dd data-finding-waiting class="break-words text-slate-200">{{ findingRepairs[finding.game_id].waiting }}</dd>
+                                        <dt class="text-slate-500">Worker</dt><dd data-finding-worker class="break-words text-slate-200">{{ findingRepairs[finding.game_id].worker }}<span v-if="findingRepairs[finding.game_id].allocation != null" class="text-slate-400"> · {{ findingRepairs[finding.game_id].allocation }} allocated {{ findingRepairs[finding.game_id].allocation === 1 ? 'slot' : 'slots' }}</span></dd>
+                                        <dt class="text-slate-500">Progress</dt><dd data-finding-progress class="text-cyan-200">{{ findingRepairs[finding.game_id].progress }}</dd>
+                                        <dt class="text-slate-500">Last update</dt><dd data-finding-updated class="text-slate-300">{{ findingRepairs[finding.game_id].updated_at ? new Date(findingRepairs[finding.game_id].updated_at).toLocaleString('en-CA', { month: 'short', day: 'numeric', hour: 'numeric', minute: '2-digit' }) : 'Not recorded' }}</dd>
+                                    </dl>
+                                    <div class="mt-1.5 h-1"><progress v-if="findingRepairs[finding.game_id].percent != null" :value="findingRepairs[finding.game_id].percent" max="100"
+                                        :aria-label="`Repair task progress for game ${finding.game_id}`" class="block h-1 w-full overflow-hidden rounded bg-slate-700 accent-cyan-300" /></div>
+                                    <p data-finding-next class="mt-2 border-t border-slate-700/70 pt-1.5 text-[8px] text-slate-300"><span class="font-semibold text-slate-100">Next · </span>{{ findingRepairs[finding.game_id].next }}</p>
+                                </section>
                                 <button v-for="target in findingTargets(finding).slice(1)" :key="`${target.tier}:${target.dataset}:${target.game_id}`" type="button" class="mr-2 text-sky-300" @click="followFinding(finding, target, area.key)">Tier {{ target.tier }} · {{ target.dataset }} · {{ target.game_id }}</button>
                                 <button v-if="!finding.operational && repairAllowed(finding)" type="button" :disabled="busy" class="text-sky-300 disabled:opacity-40" @click="emit('repair', finding)">{{ confirmation === finding.game_id ? 'Confirm repair this game' : 'Repair this game' }}</button>
                             </article>

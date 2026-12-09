@@ -1199,13 +1199,22 @@ the original repair request's dataset. Retain genuine execution errors; replace
 generic stopped-loop guidance with the actionable finding. A stopped check does
 not show a running progress bar. This UI does not authorize automatic retries.
 
-Beside the affected Tier 3 blocker, show source/fact success separately from
-pregame phase, reference group counts and last saved progress. Match exact game
-and context-run identities. Paused, blocked, unavailable or changed-worker evidence
-stays explicit. Source success must not remove a blocker or change its count;
-canonical context/comparison completion and assessment own clearance. If context
-is saved but the finding remains, label it awaiting assessment. Keep this compact
-status within a reserved height so quiet polling does not shift the page.
+Beneath each affected Tier 3 blocker, use a compact graphite repair-status card
+with a subtle cyan border, readable labels and restrained rounded corners. Show
+source/fact success separately from the pregame phase. Include Waiting on (the
+specific Tier 3 task, date, identifier and state), Worker (observed host/PID or
+explicitly no execution/unavailable telemetry), allocated slots, scoped progress,
+last recorded update and the next automatic step or required operator action.
+Resolve prerequisite task identities from recorded task metadata rather than
+interpreting a generic waiting sentence. An allocated slot is not an executing
+worker. Use the prerequisite's own progress when waiting on it; never substitute
+the downstream game's checkpoint. Missing timestamps, totals and task details
+remain explicit. Paused, blocked and changed-worker evidence stays explicit.
+Match exact game, context run and task identity. Source success must not remove a
+blocker or change its count; canonical context/comparison completion and assessment
+own clearance. If context is saved but the finding remains, label it awaiting
+assessment. Keep cards mounted during quiet refresh, reserve progress-bar space,
+and avoid a separate scrolling region inside each card.
 
 Inside the existing Tier 3 blocker repair-worker region, retain the last saved
 reference phase, team/player group counts and timestamp between worker pages.

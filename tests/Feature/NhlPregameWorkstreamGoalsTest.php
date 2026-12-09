@@ -1708,7 +1708,75 @@ it('identifies an unfinished date prerequisite in repair activity without claimi
     $response = $this->actingAs($this->admin)->getJson('/admin/nhl-sat-models/pregame/activity')->assertOk();
     $reference = collect($response->json('workstream_goals.repair_activity.tasks'))->firstWhere('kind', 'reference');
     expect($reference['reason'])->toBe('Waiting for 2022-10-10 league references (task #'.$date->id.').');
+    expect($reference['prerequisite_task_ids'])->toBe([(int) $date->id]);
+    expect($reference['last_activity_at'])->not->toBeNull();
     expect($response->json('workstream_goals.areas.3.workers'))->toBe([]);
+});
+
+it('exposes prerequisite task allocation progress and timestamp without exposing claim secrets', function (): void {
+    $run = ($this->recovery)();
+    $this->service->recheckVerifiedSources($run);
+    $date = DB::table('nhl_pregame_workstream_tasks')->where('run_id', $run->id)->where('kind', 'date')->first();
+    DB::table('nhl_pregame_workstream_tasks')->where('id', $date->id)->update(['state' => 'pending',
+        'completed_units' => 8, 'total_units' => 20, 'updated_at' => now(), 'claim_token' => 'private-fixture-token']);
+    $before = DB::table('nhl_pregame_workstream_tasks')->where('run_id', $run->id)->orderBy('id')->get()->toArray();
+
+    $response = $this->actingAs($this->admin)->getJson('/admin/nhl-sat-models/pregame/activity')->assertOk();
+    $tasks = collect($response->json('workstream_goals.repair_activity.tasks'));
+    $reference = $tasks->firstWhere('kind', 'reference');
+    $prerequisite = $tasks->firstWhere('task_id', $reference['prerequisite_task_ids'][0]);
+    expect($prerequisite['task_id'])->toBe((int) $date->id)
+        ->and($prerequisite['worker_limit'])->toBe(1)
+        ->and($prerequisite['completed'])->toBe(8)->and($prerequisite['total'])->toBe(20)
+        ->and($prerequisite['last_activity_at'])->toBe(now()->toIso8601String());
+    expect(json_encode($response->json('workstream_goals.repair_activity')))->not->toContain('private-fixture-token');
+    expect(DB::table('nhl_pregame_workstream_tasks')->where('run_id', $run->id)->orderBy('id')->get()->toArray())->toEqual($before);
+});
+
+it('does not keep a completed date as an unfinished reference prerequisite', function (): void {
+    $run = ($this->recovery)();
+    $this->service->recheckVerifiedSources($run);
+    DB::table('nhl_pregame_workstream_tasks')->where('run_id', $run->id)->where('kind', 'date')->update(['state' => 'complete']);
+    $response = $this->actingAs($this->admin)->getJson('/admin/nhl-sat-models/pregame/activity')->assertOk();
+    $reference = collect($response->json('workstream_goals.repair_activity.tasks'))->firstWhere('kind', 'reference');
+    expect($reference['prerequisite_task_ids'])->toBe([]);
+});
+
+it('keeps absent repair activity timestamps unknown instead of inventing a current update', function (): void {
+    $run = ($this->recovery)();
+    $this->service->recheckVerifiedSources($run);
+    DB::table('nhl_pregame_workstream_tasks')->where('run_id', $run->id)->where('kind', 'reference')->update(['updated_at' => null]);
+    $response = $this->actingAs($this->admin)->getJson('/admin/nhl-sat-models/pregame/activity')->assertOk();
+    $reference = collect($response->json('workstream_goals.repair_activity.tasks'))->firstWhere('kind', 'reference');
+    expect($reference['last_activity_at'])->toBeNull();
+});
+
+it('retains saved date calculation progress between workers without inventing a denominator', function (): void {
+    $run = ($this->recovery)();
+    $this->service->recheckVerifiedSources($run);
+    DB::table('nhl_pregame_context_run_days')->where('run_id', $run->id)->update([
+        'league_cursor' => 3, 'league_entity_cursor' => PHP_INT_MAX]);
+    $response = $this->actingAs($this->admin)->getJson('/admin/nhl-sat-models/pregame/activity')->assertOk();
+    $date = collect($response->json('workstream_goals.repair_activity.tasks'))->firstWhere('kind', 'date');
+    expect($date['progress_label'])->toBe('3 comparison sets complete · finalizing values')
+        ->and($date['total'])->toBeNull();
+});
+
+it('requires authentication to read repair task and prerequisite activity', function (): void {
+    $this->getJson('/admin/nhl-sat-models/pregame/activity')->assertUnauthorized();
+});
+
+it('requires super admin permission to read repair task and prerequisite activity', function (): void {
+    $this->actingAs(User::factory()->create())->getJson('/admin/nhl-sat-models/pregame/activity')->assertForbidden();
+});
+
+it('retains the canonical blocked date admission rule in reference diagnostics', function (): void {
+    $run = ($this->recovery)();
+    $this->service->recheckVerifiedSources($run);
+    DB::table('nhl_pregame_workstream_tasks')->where('run_id', $run->id)->where('kind', 'date')->update(['state' => 'blocked']);
+    $response = $this->actingAs($this->admin)->getJson('/admin/nhl-sat-models/pregame/activity')->assertOk();
+    $reference = collect($response->json('workstream_goals.repair_activity.tasks'))->firstWhere('kind', 'reference');
+    expect($reference['prerequisite_task_ids'])->toBe([]);
 });
 
 it('prioritizes the pending date needed by repaired references over ordinary earlier dates', function (): void {

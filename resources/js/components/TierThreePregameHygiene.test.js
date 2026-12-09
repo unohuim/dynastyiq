@@ -493,7 +493,7 @@ it('shows pending pregame progress beside the blocker after source checks pass',
     const finding = root.querySelector('[data-hygiene-game="2022020120"]');
     expect(finding.querySelector('[data-finding-repair-progress]').textContent).toContain('Source & fact checks passed · Queued');
     expect(finding.textContent).toContain('Finalizing team references · 64 / 214 groups');
-    expect(finding.textContent).toContain('Last progress');
+    expect(finding.textContent).toContain('Last update');
     expect(root.querySelector('[data-metric="blockers"]').textContent).toBe('1');
     expect(events).toEqual([]);
 });
@@ -519,13 +519,15 @@ it('retains the saved blocker while pregame completion awaits its assessment', a
 it('does not attach another games repair progress to a blocker', async () => {
     const { props } = await openRepair();
     props.sourceRepairs = [{ game_id: 2022020999, status: 'passed', pregame: { run_id: 253, state: 'pending', run_status: 'running' } }];
-    await nextTick(); expect(root.querySelector('[data-finding-repair-progress]')).toBeNull();
+    await nextTick(); expect(root.querySelector('[data-finding-repair-progress]')).not.toBeNull();
+    expect(root.querySelector('[data-finding-repair-progress]').textContent).not.toContain('Source & fact checks passed');
 });
 
 it('does not describe source checks as passed while their repair still needs attention', async () => {
     const { props } = await openRepair();
     props.sourceRepairs = [{ game_id: 2022020120, status: 'attention', pregame: { run_id: 253, state: 'pending', run_status: 'running' } }];
-    await nextTick(); expect(root.querySelector('[data-finding-repair-progress]')).toBeNull();
+    await nextTick(); expect(root.querySelector('[data-finding-repair-progress]').textContent).toContain('Tier 1 / Tier 2 needs attention');
+    expect(root.querySelector('[data-finding-repair-progress]').textContent).not.toContain('Source & fact checks passed');
 });
 
 it('withholds another runs pregame phase from the current blocker worker', async () => {
@@ -606,4 +608,117 @@ it('describes context saving as current only when an actual worker is executing'
     expect(root.querySelector('[data-finding-repair-progress]').textContent).toContain('Saving context and comparisons');
     props.goals.areas[0].workers = []; await nextTick();
     expect(root.querySelector('[data-finding-repair-progress]').textContent).toContain('Waiting to save context and comparisons');
+});
+
+async function openWaitingCard() {
+    const result = await openRepair();
+    result.props.sourceRepairs = [passedRepair()];
+    result.props.goals.repair_activity.tasks = [
+        { task_id: 70, area: 'league', kind: 'reference', game_id: 2022020120, game_date: '2022-10-27',
+            state: 'pending', worker_limit: 1, prerequisite_task_ids: [9], completed: 0, total: null },
+        { task_id: 9, area: 'league', kind: 'date', game_id: null, game_date: '2022-10-27',
+            state: 'pending', worker_limit: 1, prerequisite_task_ids: [], completed: 8, total: 20,
+            last_activity_at: '2026-11-26T15:05:00Z' },
+    ];
+    await nextTick();
+    return { ...result, card: () => root.querySelector('[data-finding-repair-progress]') };
+}
+
+it('renders each waiting repair as a labelled card with its own status fields', async () => {
+    const { card } = await openWaitingCard();
+    expect(card().tagName).toBe('SECTION');
+    expect(card().getAttribute('aria-label')).toBe('Repair status for game 2022020120');
+    expect([...card().querySelectorAll('dt')].map(node => node.textContent)).toEqual(['Waiting on', 'Worker', 'Progress', 'Last update']);
+    expect(card().querySelector('[data-finding-next]')).not.toBeNull();
+    expect(card().classList.contains('h-10')).toBe(false);
+    expect(card().classList.contains('overflow-y-auto')).toBe(false);
+});
+
+it('names the precise prerequisite task rather than substituting game checkpoint progress', async () => {
+    const { card } = await openWaitingCard();
+    expect(card().querySelector('[data-finding-waiting]').textContent).toContain('Tier 3 · Date-wide comparison values · 2022-10-27 · Task #9 · Queued');
+    expect(card().querySelector('[data-finding-progress]').textContent).toBe('8 / 20 units');
+    expect(card().textContent).not.toContain('424 / 1184');
+    expect(card().querySelector('progress').value).toBe(40);
+});
+
+it('distinguishes an allocated slot from an executing repair worker', async () => {
+    const { card } = await openWaitingCard();
+    expect(card().querySelector('[data-finding-worker]').textContent).toContain('No worker executing · 1 allocated slot');
+    expect(card().querySelector('[data-finding-next]').textContent).toContain('when a worker claims the waiting task');
+});
+
+it('shows the actual prerequisite worker identity and execution status', async () => {
+    const { props, card } = await openWaitingCard();
+    props.goals.repair_activity.tasks[1].state = 'working';
+    props.goals.areas.push({ key: 'league', workers: [referenceWorker({ task_id: 9, game_id: null })] });
+    await nextTick();
+    expect(card().querySelector('[data-finding-worker]').textContent).toContain('horizon / 42');
+    expect(card().querySelector('[data-finding-waiting]').textContent).toContain('Task #9 · Running');
+    expect(card().textContent).toContain('Source & fact checks passed · Running');
+});
+
+it('excludes workers for a different task even when run and date match', async () => {
+    const { props, card } = await openWaitingCard();
+    props.goals.areas.push({ key: 'league', workers: [referenceWorker({ task_id: 10, game_id: null, server: 'unrelated' })] });
+    await nextTick();
+    expect(card().querySelector('[data-finding-worker]').textContent).toContain('No worker executing');
+    expect(card().textContent).not.toContain('unrelated');
+});
+
+it('explains the required action when the prerequisite has zero allocated slots', async () => {
+    const { props, card } = await openWaitingCard();
+    props.goals.repair_activity.tasks[1].worker_limit = 0;
+    await nextTick();
+    expect(card().querySelector('[data-finding-worker]').textContent).toContain('0 allocated slots');
+    expect(card().querySelector('[data-finding-next]').textContent).toContain('Increase this task area’s worker allocation above 0');
+});
+
+it('retains explicit unknown worker telemetry without claiming zero workers', async () => {
+    const { props, card } = await openWaitingCard();
+    props.activityAvailable = false;
+    await nextTick();
+    expect(card().querySelector('[data-finding-worker]').textContent).toContain('Worker activity unavailable');
+    expect(card().querySelector('[data-finding-worker]').textContent).not.toContain('No worker executing');
+    expect(card().querySelector('[data-finding-progress]').textContent).toBe('8 / 20 units');
+});
+
+it('does not invent a progress denominator or last update for an unchecked task', async () => {
+    const { props, card } = await openWaitingCard();
+    Object.assign(props.goals.repair_activity.tasks[1], { completed: 0, total: null, last_activity_at: null });
+    await nextTick();
+    expect(card().querySelector('[data-finding-progress]').textContent).toBe('Not recorded yet');
+    expect(card().querySelector('[data-finding-updated]').textContent).toBe('Not recorded');
+    expect(card().querySelector('progress')).toBeNull();
+});
+
+it('updates the existing repair card quietly as the prerequisite advances', async () => {
+    const { props, card, events } = await openWaitingCard();
+    const element = card();
+    props.goals.repair_activity.tasks[1].completed = 12;
+    await nextTick();
+    expect(card()).toBe(element);
+    expect(card().querySelector('[data-finding-progress]').textContent).toBe('12 / 20 units');
+    expect(card().querySelector('progress').value).toBe(60);
+    expect(events).toEqual([]);
+});
+
+it('retains the prerequisite saved calculation phase between worker executions', async () => {
+    const { props, card } = await openWaitingCard();
+    Object.assign(props.goals.repair_activity.tasks[1], { total: null, completed: 0,
+        progress_label: '3 comparison sets complete · finalizing values' });
+    await nextTick();
+    expect(card().querySelector('[data-finding-worker]').textContent).toContain('No worker executing');
+    expect(card().querySelector('[data-finding-progress]').textContent).toBe('3 comparison sets complete · finalizing values');
+    expect(card().querySelector('progress')).toBeNull();
+});
+
+it('keeps an omitted prerequisite explicit rather than borrowing another task progress', async () => {
+    const { props, card } = await openWaitingCard();
+    props.goals.repair_activity.tasks.pop();
+    props.goals.repair_activity.truncated = true;
+    await nextTick();
+    expect(card().querySelector('[data-finding-waiting]').textContent).toContain('Task #9 · details unavailable');
+    expect(card().querySelector('[data-finding-next]').textContent).toContain('missing prerequisite details');
+    expect(card().textContent).not.toContain('8 / 20 units');
 });

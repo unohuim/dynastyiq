@@ -1097,7 +1097,8 @@ class NhlPregameWorkstreams
             ->where(fn ($scope) => $scope->whereIn('task.nhl_game_id', $selected->pluck('nhl_game_id'))
                 ->orWhere(fn ($date) => $date->whereNull('task.nhl_game_id')->whereIn('day.game_date', $selected->pluck('game_date')->unique())))
             ->orderBy('task.id')->limit(1001)->get(['task.id', 'task.nhl_game_id', 'task.kind', 'task.state', 'task.last_error',
-                'task.completed_units', 'task.total_units', 'goal.area', 'goal.worker_limit', 'day.game_date']);
+                'task.completed_units', 'task.total_units', 'task.updated_at', 'goal.area', 'goal.worker_limit',
+                'day.game_date', 'day.league_cursor', 'day.league_entity_cursor']);
 
         return ['available' => true, 'run_id' => (int) $run->id, 'run_status' => $run->status, 'run_reason' => $run->last_error,
             'games' => $selected->map(fn ($game): array => ['game_id' => (int) $game->nhl_game_id, 'game_date' => $game->game_date,
@@ -1105,14 +1106,17 @@ class NhlPregameWorkstreams
                 'context_saved' => $game->snapshot_completed_at !== null && $game->comparisons_completed_at !== null,
                 'progress' => data_get(json_decode($game->readiness ?? '{}', true), 'source_recovery.league.progress'),
                 'references_ready' => (bool) data_get(json_decode($game->readiness ?? '{}', true), 'source_recovery.references_ready', false),
+                'recovering' => (bool) data_get(json_decode($game->readiness ?? '{}', true), 'source_recovery.pending', false),
                 'last_activity' => $game->updated_at,
             ])->values()->all(),
             'tasks' => $tasks->take(1000)->map(function ($task) use ($tasks): array {
                 $reason = $task->last_error;
+                $prerequisites = [];
                 if ($task->kind === 'reference' && $task->state === 'pending') {
                     $date = $tasks->first(fn ($row): bool => $row->kind === 'date' && $row->game_date === $task->game_date);
                     if ($date !== null && ! in_array($date->state, ['complete', 'blocked'], true)) {
                         $reason = 'Waiting for '.$task->game_date.' league references (task #'.$date->id.').';
+                        $prerequisites[] = (int) $date->id;
                     }
                 }
                 return ['task_id' => (int) $task->id, 'area' => $task->area,
@@ -1120,6 +1124,11 @@ class NhlPregameWorkstreams
                     'game_date' => $task->game_date, 'state' => $task->state, 'reason' => $reason,
                     'worker_limit' => (int) $task->worker_limit, 'completed' => (int) $task->completed_units,
                     'total' => $task->total_units === null ? null : (int) $task->total_units,
+                    'prerequisite_task_ids' => $prerequisites,
+                    'last_activity_at' => $task->updated_at === null ? null : \Carbon\CarbonImmutable::parse($task->updated_at, 'UTC')->toIso8601String(),
+                    'progress_label' => $task->kind === 'date' && ((int) $task->league_cursor > 0 || (int) $task->league_entity_cursor > 0)
+                        ? (int) $task->league_cursor.' comparison sets complete · '
+                            .((int) $task->league_entity_cursor === PHP_INT_MAX ? 'finalizing values' : 'reading prior games') : null,
                 ];
             })->all(), 'truncated' => $games->count() > 100 || $tasks->count() > 1000];
     }
