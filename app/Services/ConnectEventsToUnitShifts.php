@@ -34,6 +34,8 @@ class ConnectEventsToUnitShifts
 
         $events = PlayByPlay::where('nhl_game_id', $this->gameId)
             ->orderBy('seconds_in_game')
+            ->orderBy('sort_order')
+            ->orderBy('id')
             ->get();
 
         if ($events->isEmpty()) {
@@ -290,28 +292,54 @@ class ConnectEventsToUnitShifts
             return null;
         }
 
+        $players = $this->nhlPlayerIdsByTeamSweater();
+        $teams = $this->teamIdsByAbbrev();
+
         return [
-            'events' => $this->matchedHtmlRows($events, $htmlEvents),
-            'players' => $this->nhlPlayerIdsByTeamSweater(),
+            'events' => $this->matchedHtmlRows($events, $htmlEvents, $players, $teams),
+            'players' => $players,
             'toi_shifts' => $this->htmlToiShifts($reportUrls),
-            'team_ids' => $this->teamIdsByAbbrev(),
+            'team_ids' => $teams,
         ];
     }
 
     /**
-     * Match imported API events to parsed HTML rows in source order.
+     * Match penalties by team and penalized player, never by same-clock row order.
      *
      * @param \Illuminate\Support\Collection<int,PlayByPlay> $events
      * @param array<int,array<string,mixed>> $htmlEvents
+     * @param array<string,array<int,int>> $players Game-time team/sweater NHL identities.
+     * @param array<string,int> $teams Game team abbreviations and NHL identities.
      * @return array<string,array<string,mixed>>
      */
-    private function matchedHtmlRows(\Illuminate\Support\Collection $events, array $htmlEvents): array
+    private function matchedHtmlRows(\Illuminate\Support\Collection $events, array $htmlEvents, array $players, array $teams): array
     {
-        $availableHtmlRows = array_values($htmlEvents);
+        $htmlEvents = array_values($htmlEvents);
+        $availableHtmlRows = $htmlEvents;
         $matches = [];
 
         foreach ($events as $event) {
             $matchIndex = null;
+
+            if ($event->type_desc_key === 'penalty') {
+                // Resolve against the original populations: consuming a row must not
+                // turn an ambiguous same-player penalty pair into a unique match.
+                $candidates = array_filter($htmlEvents,
+                    fn (array $row): bool => NhlHtmlPbpReportParser::penaltyRowMatches($event, $row, $players, $teams));
+                if (count($candidates) !== 1) {
+                    continue;
+                }
+                $index = array_key_first($candidates);
+                if (! isset($availableHtmlRows[$index]) || $events->filter(
+                    fn (PlayByPlay $candidate): bool => NhlHtmlPbpReportParser::penaltyRowMatches($candidate, $candidates[$index], $players, $teams)
+                )->count() !== 1) {
+                    continue;
+                }
+                $matches[$this->eventKey($event)] = $candidates[$index];
+                unset($availableHtmlRows[$index]);
+
+                continue;
+            }
 
             foreach ($availableHtmlRows as $index => $htmlEvent) {
                 if (
@@ -330,7 +358,6 @@ class ConnectEventsToUnitShifts
 
             $matches[$this->eventKey($event)] = $availableHtmlRows[$matchIndex];
             unset($availableHtmlRows[$matchIndex]);
-            $availableHtmlRows = array_values($availableHtmlRows);
         }
 
         return $matches;

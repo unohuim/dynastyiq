@@ -137,6 +137,20 @@ class VerifyNhlHtmlPlayByPlay
 
         foreach ($htmlEvents as $htmlEvent) {
             $apiEvent = $this->matchApiEvent($apiEvents, $htmlEvent, $matchedApiEventKeys);
+            $uniquePenalty = false;
+            if (($htmlEvent['type'] ?? null) === 'penalty') {
+                $penalties = $apiEvents->filter(fn (PlayByPlay $event): bool => NhlHtmlPbpReportParser::penaltyRowMatches(
+                    $event, $htmlEvent, $context['penalty_players'], $context['team_ids']));
+                if ($penalties->count() === 1) {
+                    $candidate = $penalties->first();
+                    $reportMatches = collect($htmlEvents)->filter(fn (array $row): bool => NhlHtmlPbpReportParser::penaltyRowMatches(
+                        $candidate, $row, $context['penalty_players'], $context['team_ids']));
+                    if ($reportMatches->count() === 1 && ! isset($matchedApiEventKeys[$this->apiEventKey($candidate)])) {
+                        $apiEvent = $candidate;
+                        $uniquePenalty = true;
+                    }
+                }
+            }
 
             if (! $apiEvent) {
                 $mismatches[] = $this->mismatch('event_missing_in_api', NhlPbpSourceMismatch::SEVERITY_HIGH, null, $htmlEvent, $sourceUrl);
@@ -154,7 +168,9 @@ class VerifyNhlHtmlPlayByPlay
 
             $resolvedHtmlPlayers = $this->resolvedHtmlOnIcePlayers($htmlEvent, $context);
             $key = $this->participantMatchKey($apiEvent->period, $apiEvent->time_in_period, $apiEvent->type_desc_key);
-            if ($eventMismatches === [] && ($apiCounts[$key] ?? 0) === 1 && ($htmlCounts[$key] ?? 0) === 1) {
+            $uniqueParticipants = ($htmlEvent['type'] ?? null) === 'penalty' ? $uniquePenalty
+                : (($apiCounts[$key] ?? 0) === 1 && ($htmlCounts[$key] ?? 0) === 1);
+            if ($eventMismatches === [] && $uniqueParticipants) {
                 $evidence = $this->participantEvidence($apiEvent, $htmlEvent, $resolvedHtmlPlayers, $sourceUrl, $context);
                 if ($evidence !== null) {
                     $participantEvidence[(int) $apiEvent->id] = $evidence;
@@ -191,6 +207,9 @@ class VerifyNhlHtmlPlayByPlay
         foreach (['id', 'nhl_game_id', 'nhl_event_id', 'period', 'period_type', 'time_in_period',
             'seconds_in_game', 'sort_order', 'type_desc_key', 'event_owner_team_id', 'situation_code'] as $field) {
             $identity[$field] = isset($event->{$field}) ? (string) $event->{$field} : null;
+        }
+        if ($event->type_desc_key === 'penalty') {
+            $identity['committed_by_player_id'] = isset($event->committed_by_player_id) ? (string) $event->committed_by_player_id : null;
         }
         $identity['provider_event'] = $metadata['event'] ?? null;
 
@@ -750,6 +769,14 @@ class VerifyNhlHtmlPlayByPlay
         $boxscores = DB::table('nhl_boxscores')->where('nhl_game_id', $gameId)
             ->get(['nhl_team_id', 'sweater_number', 'nhl_player_id']);
         $jerseys = $boxscores->keyBy(fn (object $row): string => ((int) $row->nhl_team_id).':'.((int) $row->sweater_number));
+        $penaltyPlayers = [];
+        foreach ($teamIds as $abbrev => $teamId) {
+            foreach ($boxscores->where('nhl_team_id', $teamId) as $box) {
+                if ($box->sweater_number !== null) {
+                    $penaltyPlayers[$abbrev][(int) $box->sweater_number] = (int) $box->nhl_player_id;
+                }
+            }
+        }
         $explicitIds = collect($htmlEvents)->flatMap(fn (array $event) => $this->htmlIdentityCandidates($event))
             ->pluck('nhl_player_id')->map(fn ($id): int => (int) $id);
         $playerIds = DB::table('players')->whereIn('nhl_id', $boxscores->pluck('nhl_player_id')->merge($explicitIds)->filter()->unique())
@@ -790,6 +817,7 @@ class VerifyNhlHtmlPlayByPlay
         unset($players);
 
         return ['game' => $game, 'boxscores' => $boxscores, 'team_ids' => $teamIds, 'jerseys' => $jerseys,
+            'penalty_players' => $penaltyPlayers,
             'roster_fingerprint' => self::participantRosterFingerprint($boxscores),
             'participant_teams' => $boxscores->mapWithKeys(fn ($row) => [(int) $row->nhl_player_id => (int) $row->nhl_team_id])->all(),
             'player_ids' => $playerIds, 'event_players' => $eventPlayers, 'position_shifts' => $positionShifts,

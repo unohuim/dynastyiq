@@ -10,6 +10,39 @@ namespace App\Services;
 class NhlHtmlPbpReportParser
 {
     /**
+     * Compare penalty identity using game-time jersey ownership, independently of report row order.
+     *
+     * @param array<string,mixed> $row
+     * @param array<string,array<int,int>> $players
+     * @param array<string,int> $teams
+     */
+    public static function penaltyRowMatches(object $event, array $row, array $players, array $teams): bool
+    {
+        $clock = static function (string $value): string {
+            $parts = explode(':', $value);
+
+            return count($parts) === 2 ? sprintf('%02d:%02d', (int) $parts[0], (int) $parts[1]) : $value;
+        };
+        $team = strtoupper((string) ($row['team'] ?? ''));
+        if ($event->type_desc_key !== 'penalty' || ($row['type'] ?? null) !== 'penalty'
+            || (int) ($row['period'] ?? 0) !== (int) $event->period
+            || $clock((string) ($row['time_in_period'] ?? '')) !== $clock((string) $event->time_in_period)
+            || ! isset($teams[$team]) || $teams[$team] !== (int) $event->event_owner_team_id) {
+            return false;
+        }
+        if ((int) $event->committed_by_player_id <= 0) {
+            // Bench penalties need a unique team match and must not borrow an individual player's row.
+            return ! preg_match('/^\s*[A-Z]{2,4}\s+#\d+\b/i', (string) ($row['description'] ?? ''));
+        }
+        if (! preg_match('/^\s*([A-Z]{2,4})\s+#(\d{1,2})\b/i', (string) ($row['description'] ?? ''), $actor)
+            || strtoupper($actor[1]) !== $team) {
+            return false;
+        }
+
+        return ($players[$team][(int) $actor[2]] ?? null) === (int) $event->committed_by_player_id;
+    }
+
+    /**
      * Parse an HTML PBP report.
      *
      * @return array<int,array<string,mixed>>

@@ -483,7 +483,13 @@ class NhlTierOneHealth
                     $boxIssues[] = $side.' skater SOG do not match the game total.';
                 }
                 $expected = (int) $game->{$side.'_team_score'} - ($shootout && $game->{$side.'_team_score'} > $game->{($side === 'home' ? 'away' : 'home').'_team_score'} ? 1 : 0);
-                if ($game->{$side.'_team_score'} !== null && (int) $skaters->sum('goals') !== $expected) {
+                $goalieGoals = $goalies->sum(function ($goalie) use ($boxscoreEvents, $team): int {
+                    // NHL goalie boxscores can omit offensive goals, including goalie empty-net goals.
+                    return (int) $goalie->goals > 0 ? (int) $goalie->goals : $boxscoreEvents
+                        ->where('event_owner_team_id', $team)->where('type_desc_key', 'goal')
+                        ->where('scoring_player_id', (int) $goalie->nhl_player_id)->count();
+                });
+                if ($game->{$side.'_team_score'} !== null && (int) $skaters->sum('goals') + $goalieGoals !== $expected) {
                     $boxIssues[] = $side.' skater goals do not match the game total (excluding shootout credit).';
                 }
             }

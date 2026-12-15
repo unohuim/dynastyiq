@@ -112,6 +112,15 @@ beforeEach(function (): void {
         ($this->acceptBoxEvents)($events);
     };
     $this->boxCheck = fn () => $this->health->assessGame(DB::table('nhl_games')->where('nhl_game_id', 2026020001)->first(), onlySource: 'boxscore')['sources']['boxscore'];
+    $this->goalieGoalCase = function (string $side = 'away'): void {
+        ($this->ready)();
+        $team = $side === 'home' ? 1 : 2;
+        $goalie = $side === 'home' ? 102 : 202;
+        DB::table('nhl_games')->update([$side.'_team_score' => 1, $side.'_team_sog' => 1]);
+        $goal = ($this->boxEvent)(1052, 'goal', ['eventOwnerTeamId' => $team,
+            'scoringPlayerId' => $goalie, 'shotType' => 'wrist']);
+        ($this->acceptBoxEvents)([$goal]);
+    };
     $this->assess = function (): array {
         $response = $this->actingAs($this->admin)->postJson($this->base.'/assess', $this->scope)->assertAccepted();
         $id = $response->json('assessment.id');
@@ -650,6 +659,61 @@ it('does not count goalie SOG twice when already supplied in the boxscore', func
     DB::table('nhl_boxscores')->where('nhl_player_id', 202)->update(['sog' => 1]);
     expect(($this->boxCheck)()['quality'])->toBe('pass');
 });
+
+it('includes a verified goalie goal when the official goalie row omits offensive goals', function (string $side): void {
+    ($this->goalieGoalCase)($side);
+    expect(($this->boxCheck)()['quality'])->toBe('pass');
+    $this->assertDatabaseHas('nhl_boxscores', ['nhl_game_id' => 2026020001,
+        'nhl_player_id' => $side === 'home' ? 102 : 202, 'goals' => 0, 'sog' => 0]);
+})->with(['home', 'away']);
+
+it('publishes the goalie goal assessment through the saved source inspector without changing player totals', function (): void {
+    ($this->goalieGoalCase)();
+    ($this->assess)();
+    ($this->get)(['filter' => 'all'])->assertOk()
+        ->assertJsonPath('games.0.sources.boxscore.quality', 'pass')
+        ->assertJsonPath('games.0.sources.pbp.quality', 'pass');
+    $this->assertDatabaseHas('nhl_boxscores', ['nhl_game_id' => 2026020001, 'nhl_player_id' => 202, 'goals' => 0]);
+    Bus::assertNotDispatched(RepairNhlTierOneSourceJob::class);
+});
+
+it('counts an explicitly supplied goalie goal once rather than supplementing it twice', function (): void {
+    ($this->goalieGoalCase)();
+    DB::table('nhl_boxscores')->where('nhl_player_id', 202)->update(['goals' => 1]);
+    expect(($this->boxCheck)()['quality'])->toBe('pass');
+});
+
+it('keeps an unexplained goal difference after including the verified goalie goal', function (): void {
+    ($this->goalieGoalCase)();
+    DB::table('nhl_games')->update(['away_team_score' => 2]);
+    expect(($this->boxCheck)()['issues'])->toContain('away skater goals do not match the game total (excluding shootout credit).');
+});
+
+it('does not count a shootout goalie attempt as a normal offensive goal', function (): void {
+    ($this->goalieGoalCase)();
+    DB::table('play_by_plays')->where('nhl_event_id', '1052')->update(['period_type' => 'SO']);
+    expect(($this->boxCheck)()['issues'])->toContain('away skater goals do not match the game total (excluding shootout credit).');
+});
+
+it('preserves the shootout winner credit exclusion alongside an offensive goalie goal', function (): void {
+    ($this->goalieGoalCase)();
+    DB::table('nhl_games')->update(['period_type' => 'SO', 'away_team_score' => 2]);
+    expect(($this->boxCheck)()['quality'])->toBe('pass');
+});
+
+it('rejects unverified goalie scoring evidence instead of hiding the team goal mismatch', function (string $mutation): void {
+    ($this->goalieGoalCase)();
+    if ($mutation === 'pending') {
+        DB::table('nhl_pbp_processing_states')->update(['pending_version' => 2]);
+    } elseif ($mutation === 'withdrawn') {
+        DB::table('play_by_plays')->where('nhl_event_id', '1052')->update(['withdrawn_at' => now()]);
+    } elseif ($mutation === 'wrong team') {
+        DB::table('play_by_plays')->where('nhl_event_id', '1052')->update(['event_owner_team_id' => 1]);
+    } else {
+        DB::table('play_by_plays')->where('nhl_event_id', '1052')->update(['scoring_player_id' => 102]);
+    }
+    expect(($this->boxCheck)()['issues'])->toContain('away skater goals do not match the game total (excluding shootout credit).');
+})->with(['pending', 'withdrawn', 'wrong team', 'different goalie']);
 
 it('retains a genuine team shot discrepancy after including a verified goalie shot', function (): void {
     ($this->goalieShotCase)();

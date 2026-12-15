@@ -123,6 +123,164 @@ afterEach(function (): void {
     Str::createUuidsNormally();
 });
 
+describe('identified same-clock fighting penalties', function (): void {
+    beforeEach(function (): void {
+        $this->fightingLinks = function (string $mutation = ''): array {
+            ($this->game)();
+            $groups = [
+                ['BOS', 1, 'F', [101, 103, 104], 2400, 2409],
+                ['BOS', 1, 'F', [102, 103, 104], 2409, 2430],
+                ['BOS', 1, 'D', [105, 106], 2400, 2430],
+                ['BOS', 1, 'G', [107], 2400, 2430],
+                ['TOR', 2, 'F', [201, 203, 204], 2400, 2430],
+                ['TOR', 2, 'D', [205, 206], 2400, 2430],
+                ['TOR', 2, 'G', [207], 2400, 2430],
+            ];
+            $created = $shifts = [];
+            foreach ($groups as [$abbrev, $team, $type, $ids, $from, $to]) {
+                foreach ($ids as $id) {
+                    if (isset($created[$id])) {
+                        continue;
+                    }
+                    $created[$id] = true;
+                    Player::withoutEvents(fn () => Player::create(['nhl_id' => $id,
+                        'first_name' => 'Boundary', 'last_name' => 'Player'.$id, 'position' => $type === 'F' ? 'C' : $type,
+                        'pos_type' => $type, 'is_goalie' => $type === 'G']));
+                    DB::table('nhl_boxscores')->insert(['nhl_game_id' => 2026020001, 'nhl_team_id' => $team,
+                        'nhl_player_id' => $id, 'sweater_number' => $id % 100, 'position' => $type === 'F' ? 'C' : $type]);
+                    $start = $id === 102 ? 2409 : 2400;
+                    $end = $id === 101 ? 2409 : 2430;
+                    DB::table('nhl_shifts')->insert(['nhl_game_id' => 2026020001, 'nhl_player_id' => $id,
+                        'shift_number' => 1, 'period' => 3, 'start_time' => $start === 2409 ? '00:09' : '00:00',
+                        'end_time' => $end === 2409 ? '00:09' : '00:30', 'shift_start_seconds' => $start,
+                        'shift_end_seconds' => $end, 'shift_duration_seconds' => $end - $start,
+                        'team_abbrev' => $abbrev, 'team_name' => $abbrev, 'first_name' => 'Boundary', 'last_name' => 'Player'.$id]);
+                }
+                $unit = app(ResolveNhlUnit::class)->resolve($type, $ids, $abbrev);
+                $shifts[] = DB::table('nhl_unit_shifts')->insertGetId(['nhl_game_id' => 2026020001,
+                    'unit_id' => $unit->id, 'team_id' => $team, 'team_abbrev' => $abbrev, 'period' => 3,
+                    'start_game_seconds' => $from, 'end_game_seconds' => $to, 'seconds' => $to - $from]);
+            }
+            // Insert in reverse source order; HTML also starts with the other team's penalty.
+            $events = [];
+            foreach ([744 => [201, 2, 20], 740 => [101, 1, 10]] as $number => [$player, $team, $order]) {
+                $events[$number] = DB::table('play_by_plays')->insertGetId(['nhl_game_id' => 2026020001,
+                    'nhl_event_id' => (string) $number, 'period' => 3, 'period_type' => 'REG', 'time_in_period' => '00:09',
+                    'seconds_in_game' => 2409, 'sort_order' => $order, 'type_desc_key' => 'penalty',
+                    'event_owner_team_id' => $team, 'committed_by_player_id' => $player,
+                    'drawn_by_player_id' => $team === 1 ? 201 : 101, 'duration' => 5, 'penalty_type_code' => 'MAJ',
+                    'strength' => 'EV', 'situation_code' => '1551', 'metadata' => json_encode(['provider' => 'preserve'])]);
+            }
+            $this->fightingRows = [];
+            foreach (['TOR' => 102, 'BOS' => 101] as $penalizedTeam => $homeForward) {
+                $roster = [];
+                foreach (['BOS' => [$homeForward, 103, 104, 105, 106, 107], 'TOR' => [201, 203, 204, 205, 206, 207]] as $abbrev => $ids) {
+                    foreach ($ids as $id) {
+                        $roster[] = ['team_abbrev' => $abbrev, 'nhl_player_id' => $id,
+                            'sweater_number' => $id % 100, 'position_code' => $id % 100 === 7 ? 'G' : ($id % 100 >= 5 ? 'D' : 'C')];
+                    }
+                }
+                $this->fightingRows[] = ['period' => 3, 'time_in_period' => '0:09', 'type' => 'penalty',
+                    'team' => $penalizedTeam, 'description' => $penalizedTeam.' #1 PLAYER Fighting (maj)(5 min)',
+                    'on_ice_players' => $roster];
+            }
+            if ($mutation === 'duplicate html') {
+                $this->fightingRows[] = $this->fightingRows[1];
+            } elseif ($mutation === 'duplicate api') {
+                $duplicate = (array) DB::table('play_by_plays')->where('id', $events[740])->first();
+                unset($duplicate['id']);
+                DB::table('play_by_plays')->insert([...$duplicate, 'nhl_event_id' => '741', 'sort_order' => 11]);
+            } elseif ($mutation === 'unknown jersey') {
+                $this->fightingRows[1]['description'] = 'BOS #99 PLAYER Fighting (maj)(5 min)';
+            }
+            $this->mock(\App\Services\NhlHtmlPbpReportLocator::class)->shouldReceive('reportUrls')
+                ->with(2026020001)->andReturn(['playByPlay' => 'https://example.test/fighting-penalties']);
+            $this->mock(\App\Services\NhlHtmlPbpReportParser::class)->shouldReceive('parse')->andReturnUsing(fn () => $this->fightingRows);
+            Http::fake(['https://example.test/fighting-penalties' => Http::response('fixed fighting report', 200)]);
+            $linker = app()->make(\App\Services\ConnectEventsToUnitShifts::class, ['gameId' => 2026020001]);
+
+            return compact('events', 'shifts', 'linker');
+        };
+        $this->fightingMetadata = fn (int $event): array => json_decode(DB::table('play_by_plays')->where('id', $event)->value('metadata'), true) ?: [];
+    });
+
+    it('links the outgoing penalized player rather than the replacement from another same-clock penalty', function (): void {
+        $fixture = ($this->fightingLinks)();
+        $fixture['linker']->connect();
+        $this->assertDatabaseHas('event_unit_shifts', ['event_id' => $fixture['events'][740], 'unit_shift_id' => $fixture['shifts'][0]]);
+        $this->assertDatabaseMissing('event_unit_shifts', ['event_id' => $fixture['events'][740], 'unit_shift_id' => $fixture['shifts'][1]]);
+        $this->assertDatabaseHas('event_unit_shifts', ['event_id' => $fixture['events'][744], 'unit_shift_id' => $fixture['shifts'][1]]);
+    });
+
+    it('saves independent roster evidence for each uniquely identified fighting penalty', function (): void {
+        $fixture = ($this->fightingLinks)();
+        $fixture['linker']->connect();
+        app(\App\Services\VerifyNhlHtmlPlayByPlay::class)->verify(2026020001);
+        foreach ([740 => 101, 744 => 102] as $number => $expected) {
+            $metadata = ($this->fightingMetadata)($fixture['events'][$number]);
+            expect(array_column($metadata['html_on_ice']['players'], 'nhl_player_id'))->toContain($expected)
+                ->not->toContain($expected === 101 ? 102 : 101);
+            expect($metadata['provider'])->toBe('preserve');
+        }
+        $result = app(NhlTierTwoFactAudit::class)->assess(2026020001, 'units');
+        expect(implode(' ', $result['issues']))->not->toContain('missing an on-ice link')
+            ->and(implode(' ', $result['unchecked']))->not->toContain('ambiguous shift-boundary participant');
+    });
+
+    it('retains ending-shift links and withholds confirmation for unresolved penalty identity', function (string $mutation): void {
+        $fixture = ($this->fightingLinks)($mutation);
+        $fixture['linker']->connect();
+        app(\App\Services\VerifyNhlHtmlPlayByPlay::class)->verify(2026020001);
+        $this->assertDatabaseHas('event_unit_shifts', ['event_id' => $fixture['events'][740], 'unit_shift_id' => $fixture['shifts'][0]]);
+        $this->assertDatabaseMissing('event_unit_shifts', ['event_id' => $fixture['events'][740], 'unit_shift_id' => $fixture['shifts'][1]]);
+        expect(($this->fightingMetadata)($fixture['events'][740]))->not->toHaveKey('html_on_ice');
+    })->with(['duplicate html', 'duplicate api', 'unknown jersey']);
+
+    it('shows the repaired penalty participants through the authorized event inspector', function (): void {
+        $fixture = ($this->fightingLinks)();
+        $fixture['linker']->connect();
+        app(\App\Services\VerifyNhlHtmlPlayByPlay::class)->verify(2026020001);
+        $response = $this->actingAs($this->admin)->getJson(($this->eventUrl)(['event_id' => 740]))->assertOk();
+        $ids = collect($response->json('units'))->flatMap(fn ($unit) => array_column($unit['members'], 'nhl_player_id'))->all();
+        expect($ids)->toContain(101)->not->toContain(102);
+    });
+
+    it('invalidates independent penalty roster proof when the penalized player changes', function (): void {
+        $fixture = ($this->fightingLinks)();
+        $fixture['linker']->connect();
+        app(\App\Services\VerifyNhlHtmlPlayByPlay::class)->verify(2026020001);
+        $saved = ($this->fightingMetadata)($fixture['events'][740])['html_on_ice']['fingerprint'];
+        DB::table('play_by_plays')->where('id', $fixture['events'][740])->update(['committed_by_player_id' => 102]);
+        $event = DB::table('play_by_plays')->where('id', $fixture['events'][740])->first();
+        expect(\App\Services\VerifyNhlHtmlPlayByPlay::participantFingerprint($event))->not->toBe($saved);
+    });
+
+    it('rejects a penalty report row with a conflicting event or actor identity', function (array $overrides): void {
+        $event = (object) ['type_desc_key' => 'penalty', 'period' => 3, 'time_in_period' => '00:09',
+            'event_owner_team_id' => 1, 'committed_by_player_id' => 101];
+        $row = ['period' => 3, 'time_in_period' => '0:09', 'type' => 'penalty', 'team' => 'BOS',
+            'description' => 'BOS #1 PLAYER Fighting (maj)(5 min)', ...$overrides];
+        expect(\App\Services\NhlHtmlPbpReportParser::penaltyRowMatches($event, $row,
+            ['BOS' => [1 => 101], 'TOR' => [1 => 201]], ['BOS' => 1, 'TOR' => 2]))->toBeFalse();
+    })->with([
+        'other period' => [['period' => 2]], 'other clock' => [['time_in_period' => '00:10']],
+        'other type' => [['type' => 'faceoff']], 'other team' => [['team' => 'TOR']],
+        'other actor' => [['description' => 'BOS #99 PLAYER Fighting (maj)(5 min)']],
+        'opponent actor in description' => [['description' => 'TOR #1 PLAYER Fighting (maj)(5 min)']],
+        'unresolved actor' => [['description' => 'BOS PLAYER Fighting (maj)(5 min)']],
+    ]);
+
+    it('matches a bench penalty only to its own team without borrowing a named player', function (): void {
+        $event = (object) ['type_desc_key' => 'penalty', 'period' => 1, 'time_in_period' => '00:09',
+            'event_owner_team_id' => 1, 'committed_by_player_id' => null];
+        $row = ['period' => 1, 'time_in_period' => '0:09', 'type' => 'penalty', 'team' => 'BOS',
+            'description' => 'BOS TEAM Too many men on the ice(2 min)'];
+        expect(\App\Services\NhlHtmlPbpReportParser::penaltyRowMatches($event, $row, [], ['BOS' => 1]))->toBeTrue()
+            ->and(\App\Services\NhlHtmlPbpReportParser::penaltyRowMatches($event,
+                [...$row, 'description' => 'BOS #1 PLAYER Fighting (maj)(5 min)'], ['BOS' => [1 => 101]], ['BOS' => 1]))->toBeFalse();
+    });
+});
+
 it('retains a focused game after an authorized checker action without changing the season denominator', function (): void {
     ($this->shot)();
     $this->actingAs($this->admin)->putJson($this->base.'/monitor', [...$this->scope, 'enabled' => true])->assertOk();

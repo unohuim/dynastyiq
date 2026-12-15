@@ -115,6 +115,7 @@ rules:
   - Unit-shift import writes use NhlUnitShift::upsertForImport with the existing natural-key constraint. Do not create a nested savepoint per inserted shift. Preserve caller-owned atomic transactions and existing IDs, creation timestamps and columns outside each transformation's supplied values.
   - Event-unit links are naturally identified by event_id plus unit_shift_id.
   - Event-unit linking must treat shiftchart rows that start or end exactly at an event timestamp as ambiguous, and may use the matched HTML play-by-play event row as the event-level on-ice authority when the parsed HTML players fully resolve to existing unit shifts.
+  - Same-clock penalties must match HTML rows by period, clock, event type, penalized team and the penalized player's game-time team/jersey identity, using NhlHtmlPbpReportParser.penaltyRowMatches in linking and verification. Require a unique match in both original source populations, regardless of row order or prior row consumption. Bench penalties require a unique team match without borrowing a named player's row. Unresolved or duplicate identities cannot override ordinary ending-shift links or produce independent roster confirmation. Fully resolved unique penalty rows may retain separate boundary roster evidence even when other penalties share their clock; all existing source, roster, fingerprint and manpower guards still apply.
   - At shared interval endpoints, core and HTML event-unit selection must reject skater units whose EV/PP/PK type disagrees with confirmed event-specific penalty history. Ordinary events may use intervals starting at their clock; goals and other stoppages retain eligible ending intervals, and subsequent same-clock faceoffs use their own post-stoppage state. HTML roster agreement alone cannot attach an expired opposite-strength unit alongside a new interval. Unknown penalty evidence retains inspectable candidates; goalie exposure continues through the shared exposure-second policy.
   - HTML/TOI corrections must bound each new skater interval to contiguous confirmed penalty-timeline exposure of that interval's strength. Event-specific strength cannot be extended backward before a penalty starts or forward beyond expiry or a goal release. Decline corrections with unknown exposure or overlapping opposite-strength player exposure. Validate all proposed groups before saving any corrected unit shift; retain existing evidence for inspection when a correction cannot safely be represented. Goalie windows retain their separate shared strength-fragment policy.
   - Event-unit linking must revalidate and lock referenced play-by-play and unit-shift rows immediately before bulk inserting links so stale rows from overlapping reprocesses cannot violate foreign keys.
@@ -171,6 +172,7 @@ public_interface:
   - NhlGameContextImporter
   - NhlHtmlPbpReportLocator
   - NhlHtmlPbpReportParser
+  - NhlHtmlPbpReportParser.penaltyRowMatches
   - VerifyNhlHtmlPlayByPlay
   - VerifyNhlHtmlPlayByPlay.participantFingerprint
   - VerifyNhlHtmlPlayByPlay.participantRosterFingerprint
