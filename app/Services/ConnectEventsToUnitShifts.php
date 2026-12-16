@@ -294,13 +294,50 @@ class ConnectEventsToUnitShifts
 
         $players = $this->nhlPlayerIdsByTeamSweater();
         $teams = $this->teamIdsByAbbrev();
+        $matches = $this->matchedHtmlRows($events, $htmlEvents, $players, $teams);
+        foreach ($events as $event) {
+            $key = $this->eventKey($event);
+            if ($event->type_desc_key === 'penalty' && isset($matches[$key])
+                && ! $this->penaltyRosterAdmissible($event, $matches[$key], $players, $teams)) {
+                unset($matches[$key]);
+            }
+        }
 
         return [
-            'events' => $this->matchedHtmlRows($events, $htmlEvents, $players, $teams),
+            'events' => $matches,
             'players' => $players,
             'toi_shifts' => $this->htmlToiShifts($reportUrls),
             'team_ids' => $teams,
         ];
+    }
+
+    /**
+     * Reject penalty HTML overrides that cannot become independently confirmed roster evidence.
+     *
+     * @param array<string,mixed> $row
+     * @param array<string,array<int,int>> $players
+     * @param array<string,int> $teams Home team first, then away, as returned by teamIdsByAbbrev.
+     */
+    private function penaltyRosterAdmissible(PlayByPlay $event, array $row, array $players, array $teams): bool
+    {
+        if (count($teams) !== 2) {
+            return false;
+        }
+        $counts = $seen = [];
+        foreach ($row['on_ice_players'] ?? [] as $player) {
+            $team = strtoupper((string) ($player['team_abbrev'] ?? ''));
+            $id = ! empty($player['nhl_player_id']) ? (int) $player['nhl_player_id']
+                : (int) ($players[$team][(int) ($player['sweater_number'] ?? 0)] ?? 0);
+            if ($id <= 0 || isset($seen[$id]) || ! isset($teams[$team])
+                || ! in_array($id, $players[$team] ?? [], true)) {
+                return false;
+            }
+            $seen[$id] = true;
+            $counts[$teams[$team]] = ($counts[$teams[$team]] ?? 0) + 1;
+        }
+        [$homeId, $awayId] = array_values($teams);
+
+        return NhlHtmlPbpReportParser::rosterCountsMatchSituation($event, $counts, $homeId, $awayId);
     }
 
     /**

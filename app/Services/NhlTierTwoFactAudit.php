@@ -768,13 +768,9 @@ class NhlTierTwoFactAudit
             $players[$id] = true;
             $counts[$team] = ($counts[$team] ?? 0) + 1;
         }
-        if (count($counts) !== 2 || min($counts) < 3 || max($counts) > 7) {
-            return null;
-        }
-        $code = (string) $event->situation_code;
-        if (preg_match('/^[01][3-6][3-6][01]$/', $code)
-            && ($counts[(int) $game->away_team_id] !== (int) $code[0] + (int) $code[1]
-                || $counts[(int) $game->home_team_id] !== (int) $code[2] + (int) $code[3])) {
+        if (! NhlHtmlPbpReportParser::rosterCountsMatchSituation(
+            $event, $counts, (int) $game->home_team_id, (int) $game->away_team_id
+        )) {
             return null;
         }
 

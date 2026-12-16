@@ -25,7 +25,7 @@ class NhlPenaltyTimeline
     {
         $this->normalizer = new NhlPbpEventNormalizer();
         $ordered = $plays->filter(fn ($play) => ($play->withdrawn_at ?? null) === null && ($play->period_type ?? null) !== 'SO')
-            ->sortBy([['seconds_in_game', 'asc'], ['sort_order', 'asc'], ['id', 'asc']]);
+            ->sortBy([['seconds_in_game', 'asc'], ['sort_order', 'asc'], ['id', 'asc']])->values();
         $groups = $ordered->where('type_desc_key', 'penalty')->groupBy(fn ($play) => ($play->period ?? 0).':'.($play->seconds_in_game ?? 'unknown'));
         if ($ordered->isEmpty() || $homeId <= 0 || $awayId <= 0 || $homeId === $awayId) {
             $this->issues['penalty_history_unconfirmed'] = true;
@@ -37,15 +37,19 @@ class NhlPenaltyTimeline
             $this->issues['penalty_history_unconfirmed'] = true;
         }
         $this->frame(0);
-        foreach ($ordered as $play) {
+        foreach ($ordered as $index => $play) {
             if ($play->seconds_in_game === null) {
                 $this->issues['missing_event_clock'] = true;
                 continue;
             }
             $second = (int) $play->seconds_in_game;
             $this->advance($second);
+            $adjustment = $this->reconcileRoundedMinorExpiry($play, $ordered->get($index + 1));
             $state = $this->state();
             $this->events[(int) $play->id] = $this->eventState($play, $state);
+            if ($adjustment !== null) {
+                $this->events[(int) $play->id]['expiry_adjustment'] = $adjustment;
+            }
             if ($play->type_desc_key === 'goal' && $this->events[(int) $play->id]['quality'] === 'pass'
                 && ! $this->normalizer->isPenaltyShotAttempt($play)) {
                 $owner = (int) $play->event_owner_team_id;
@@ -107,6 +111,9 @@ class NhlPenaltyTimeline
             $strength = $state['quality'] === 'pass' ? ($state['teams'][(int) $play->event_owner_team_id] ?? 'EV') : $play->strength;
             $metadata = $this->metadata($play);
             $marker = ['version' => self::VERSION, 'quality' => $state['quality'], 'issues' => $state['issues']];
+            if (isset($state['expiry_adjustment'])) {
+                $marker['expiry_adjustment'] = $state['expiry_adjustment'];
+            }
             if ($play->strength === $strength && ($metadata['penalty_state'] ?? null) === $marker) {
                 continue;
             }
@@ -117,6 +124,60 @@ class NhlPenaltyTimeline
         foreach (array_chunk($rows, 200) as $chunk) {
             DB::table('play_by_plays')->upsert($chunk, ['id'], ['strength', 'metadata', 'updated_at']);
         }
+    }
+
+    /**
+     * Resolve a one-second terminal-minor expiry only from a settled faceoff and the next play.
+     *
+     * @return array<string,int>|null Auditable derived adjustment; provider clocks remain untouched.
+     */
+    private function reconcileRoundedMinorExpiry(object $play, ?object $next): ?array
+    {
+        if ($this->issues !== [] || $play->type_desc_key !== 'faceoff' || $next === null
+            || ! preg_match('/^1[3-5][3-5]1$/', (string) ($play->situation_code ?? ''))
+            || (int) ($play->fo_winning_player_id ?? 0) <= 0 || (int) ($play->fo_losing_player_id ?? 0) <= 0
+            || $play->fo_winning_player_id === $play->fo_losing_player_id
+            || ! in_array((int) ($play->event_owner_team_id ?? 0), [$this->homeId, $this->awayId], true)
+            || ! in_array((int) ($next->event_owner_team_id ?? 0), [$this->homeId, $this->awayId], true)
+            || (int) ($play->period ?? 0) <= 0 || (int) $next->period !== (int) $play->period
+            || ! in_array($next->type_desc_key, ['faceoff', 'shot-on-goal', 'missed-shot', 'blocked-shot', 'hit', 'giveaway', 'takeaway'], true)
+            || ! empty($this->waiting[$this->homeId]) || ! empty($this->waiting[$this->awayId])) {
+            return null;
+        }
+        $second = (int) $play->seconds_in_game;
+        $nextSecond = (int) ($next->seconds_in_game ?? 0);
+        $recorded = $this->normalizer->manpowerStrength($play->situation_code, $this->homeId, $this->homeId, $this->awayId);
+        if ($recorded === $this->state()[$this->homeId] || $nextSecond <= $second || $nextSecond > $second + 60
+            || $this->normalizer->manpowerStrength($next->situation_code ?? null, $this->homeId, $this->homeId, $this->awayId) !== $recorded) {
+            return null;
+        }
+        $candidates = [];
+        foreach ([$this->homeId, $this->awayId] as $team) {
+            foreach ($this->active[$team] ?? [] as $key => $penalty) {
+                if ($penalty['end'] === $second + 1 && $penalty['minor'] && $penalty['remaining'] === []
+                    && is_numeric($penalty['player']) && (int) $penalty['player'] > 0) {
+                    $candidates[] = ['team' => $team, 'key' => $key, 'penalty' => $penalty];
+                } elseif ($penalty['end'] <= $nextSecond) {
+                    // Another expiry or successive segment would make the confirmation ambiguous.
+                    return null;
+                }
+            }
+        }
+        if (count($candidates) !== 1) {
+            return null;
+        }
+        $candidate = $candidates[0];
+        $home = count($this->active[$this->homeId] ?? []) - (int) ($candidate['team'] === $this->homeId);
+        $away = count($this->active[$this->awayId] ?? []) - (int) ($candidate['team'] === $this->awayId);
+        $afterExpiry = $home === $away ? 'EV' : ($home < $away ? 'PP' : 'PK');
+        if ($afterExpiry !== $recorded) {
+            return null;
+        }
+        $this->finish($candidate['team'], $candidate['key'], $second);
+
+        return ['team_id' => $candidate['team'], 'penalty_player_id' => (int) $candidate['penalty']['player'],
+            'scheduled_expiry_second' => $second + 1, 'effective_expiry_second' => $second,
+            'faceoff_event_id' => (int) $play->id, 'confirmation_event_id' => (int) $next->id];
     }
 
     /** Return event-before-termination evidence; unknown inputs never become a fabricated EV decision. */

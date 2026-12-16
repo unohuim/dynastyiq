@@ -261,17 +261,11 @@ class VerifyNhlHtmlPlayByPlay
             $roster[$id] = ['nhl_player_id' => $id, 'team_id' => $team];
         }
         $counts = collect($roster)->countBy('team_id');
-        if (count($context['team_ids']) !== 2 || $counts->count() !== 2
-            || $counts->contains(fn ($count) => $count < 3 || $count > 7)) {
+        $game = $context['game'];
+        if ($game === null || ! NhlHtmlPbpReportParser::rosterCountsMatchSituation(
+            $event, $counts->all(), (int) $game->home_team_id, (int) $game->away_team_id
+        )) {
             return null;
-        }
-        $code = (string) $event->situation_code;
-        if (preg_match('/^[01][3-6][3-6][01]$/', $code)) {
-            $game = $context['game'];
-            if ($counts[(int) $game->away_team_id] !== (int) $code[0] + (int) $code[1]
-                || $counts[(int) $game->home_team_id] !== (int) $code[2] + (int) $code[3]) {
-                return null;
-            }
         }
         ksort($roster, SORT_NUMERIC);
 

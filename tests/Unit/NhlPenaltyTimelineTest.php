@@ -16,6 +16,79 @@ beforeEach(function (): void {
     $this->timeline = fn (array $plays) => new NhlPenaltyTimeline(collect([
         ($this->play)(1, 'period-start', 0), ...$plays,
     ]), 1, 2);
+    $this->roundedExpiryPlays = fn (): array => [
+        ($this->penalty)(970, 3434, 1),
+        ($this->penalty)(1002, 3553, 2),
+        ($this->play)(999, 'faceoff', 3553, 2, ['sort_order' => 1003, 'situation_code' => '1451',
+            'fo_winning_player_id' => 9001, 'fo_losing_player_id' => 9002]),
+        ($this->play)(1007, 'shot-on-goal', 3583, 2, ['situation_code' => '0551']),
+    ];
+});
+
+it('reconciles the CBJ VAN one second expiry using the settled faceoff and confirming play', function (): void {
+    $plays = ($this->roundedExpiryPlays)();
+    $timeline = ($this->timeline)($plays);
+    expect($timeline->at(1, 3552))->toBe('PK')->and($timeline->at(1, 3553))->toBe('PP')
+        ->and($timeline->forEvent(999)['quality'])->toBe('pass')
+        ->and($timeline->forEvent(1007)['teams'][2])->toBe('PK')
+        ->and($timeline->forEvent(1007)['quality'])->toBe('pass')
+        ->and($timeline->forEvent(999)['expiry_adjustment'])->toBe([
+            'team_id' => 1, 'penalty_player_id' => 1970, 'scheduled_expiry_second' => 3554,
+            'effective_expiry_second' => 3553, 'faceoff_event_id' => 999, 'confirmation_event_id' => 1007,
+        ])
+        ->and($plays[0]->seconds_in_game)->toBe(3434)->and($plays[2]->situation_code)->toBe('1451');
+});
+
+it('does not carry the rounded expiry disagreement into subsequent PK attempts', function (): void {
+    $plays = ($this->roundedExpiryPlays)();
+    $plays[] = ($this->play)(1009, 'blocked-shot', 3586, 2, ['situation_code' => '0551']);
+    $plays[] = ($this->play)(1010, 'blocked-shot', 3588, 2, ['situation_code' => '0551']);
+    $timeline = ($this->timeline)($plays);
+    foreach ([1007, 1009, 1010] as $id) {
+        expect($timeline->forEvent($id)['teams'][2])->toBe('PK')
+            ->and($timeline->forEvent($id)['quality'])->toBe('pass')
+            ->and($timeline->forEvent($id)['issues'])->toBe([]);
+    }
+});
+
+it('leaves insufficient or conflicting one second expiry evidence unconfirmed', function (string $mutation): void {
+    $plays = ($this->roundedExpiryPlays)();
+    match ($mutation) {
+        'two second gap' => $plays[0]->seconds_in_game = 3435,
+        'major' => [$plays[0]->seconds_in_game = 3254, $plays[0]->duration = 5, $plays[0]->penalty_type_code = 'MAJ'],
+        'successive minor' => $plays[0]->duration = 4,
+        'unnamed penalty' => $plays[0]->committed_by_player_id = null,
+        'no faceoff winner' => $plays[2]->fo_winning_player_id = null,
+        'same faceoff participants' => $plays[2]->fo_losing_player_id = 9001,
+        'goalie absent at faceoff' => $plays[2]->situation_code = '0451',
+        'confirmation disagrees' => $plays[3]->situation_code = '1551',
+        'confirmation absent' => array_pop($plays),
+        'another assessment first' => $plays[3]->type_desc_key = 'penalty',
+        'goal first' => $plays[3]->type_desc_key = 'goal',
+        'different period' => $plays[3]->period = 4,
+        'unknown confirmation clock' => $plays[3]->seconds_in_game = null,
+        'unrelated confirmation team' => $plays[3]->event_owner_team_id = 99,
+    };
+    $timeline = ($this->timeline)($plays);
+    expect($timeline->forEvent(999))->not->toHaveKey('expiry_adjustment')
+        ->and($timeline->forEvent(999)['quality'])->toBe('unknown');
+})->with(['two second gap', 'major', 'successive minor', 'unnamed penalty', 'no faceoff winner',
+    'same faceoff participants', 'goalie absent at faceoff', 'confirmation disagrees', 'confirmation absent',
+    'another assessment first', 'goal first', 'different period', 'unknown confirmation clock', 'unrelated confirmation team']);
+
+it('does not choose between multiple near expiry penalty clocks', function (): void {
+    $plays = ($this->roundedExpiryPlays)();
+    $plays[] = ($this->penalty)(971, 3434, 2);
+    $timeline = ($this->timeline)($plays);
+    expect($timeline->forEvent(999))->not->toHaveKey('expiry_adjustment');
+});
+
+it('preserves unrelated preexisting uncertainty rather than using expiry tolerance to clear it', function (): void {
+    $plays = ($this->roundedExpiryPlays)();
+    array_unshift($plays, ($this->penalty)(900, 3300, 2, 3));
+    $timeline = ($this->timeline)($plays);
+    expect($timeline->forEvent(999))->not->toHaveKey('expiry_adjustment')
+        ->and($timeline->forEvent(999)['issues'])->toContain('unsupported_penalty_assessment');
 });
 
 it('starts at even strength without an assessed penalty', function (): void {

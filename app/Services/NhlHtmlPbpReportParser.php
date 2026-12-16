@@ -10,6 +10,24 @@ namespace App\Services;
 class NhlHtmlPbpReportParser
 {
     /**
+     * Share the independent roster's team-size and recorded-manpower admission rules.
+     *
+     * @param array<int,int> $counts Distinct canonical participants per NHL team, including goalies.
+     */
+    public static function rosterCountsMatchSituation(object $event, array $counts, int $homeId, int $awayId): bool
+    {
+        if ($homeId <= 0 || $awayId <= 0 || $homeId === $awayId || count($counts) !== 2
+            || ! isset($counts[$homeId], $counts[$awayId]) || min($counts) < 3 || max($counts) > 7) {
+            return false;
+        }
+        $code = (string) ($event->situation_code ?? '');
+
+        return ! preg_match('/^[01][3-6][3-6][01]$/', $code)
+            || ($counts[$awayId] === (int) $code[0] + (int) $code[1]
+                && $counts[$homeId] === (int) $code[2] + (int) $code[3]);
+    }
+
+    /**
      * Compare penalty identity using game-time jersey ownership, independently of report row order.
      *
      * @param array<string,mixed> $row
