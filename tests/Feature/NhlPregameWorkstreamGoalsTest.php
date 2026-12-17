@@ -1968,6 +1968,76 @@ it('retains saved date calculation progress between workers without inventing a 
         ->and($date['total'])->toBeNull();
 });
 
+it('shows committed comparison group progress between date calculation workers', function (): void {
+    $run = ($this->recovery)();
+    $this->service->recheckVerifiedSources($run);
+    DB::table('nhl_pregame_context_run_days')->where('run_id', $run->id)->update([
+        'league_cursor' => 3, 'league_entity_cursor' => PHP_INT_MAX]);
+    DB::table('nhl_pregame_workstream_tasks')->where('run_id', $run->id)->where('kind', 'date')->update([
+        'state' => 'pending', 'completed_units' => 416, 'total_units' => 1277]);
+    $response = $this->actingAs($this->admin)->getJson('/admin/nhl-sat-models/pregame/activity')->assertOk();
+    $date = collect($response->json('workstream_goals.repair_activity.tasks'))->firstWhere('kind', 'date');
+    expect($date['progress_label'])->toBe('3 comparison sets complete · 416 / 1277 comparison groups finalized')
+        ->and($date['completed'])->toBe(416)->and($date['total'])->toBe(1277)->and($date['state'])->toBe('pending');
+});
+
+it('commits date group progress alongside its bounded worker page', function (): void {
+    $run = ($this->recovery)();
+    $this->service->recheckVerifiedSources($run);
+    $task = DB::table('nhl_pregame_workstream_tasks')->where('run_id', $run->id)->where('kind', 'date')->first();
+    $token = '11111111-1111-4111-8111-111111111111';
+    DB::table('nhl_pregame_workstream_tasks')->where('id', $task->id)->update([
+        'state' => 'claimed', 'claim_token' => $token, 'lease_expires_at' => now()->addMinutes(10)]);
+    $this->mock(\App\Services\NhlPregameLeagueResults::class)->shouldReceive('buildNextAverages')->once()
+        ->andReturnUsing(function ($owner, $day): bool {
+            $day->workstreamGroupProgress = ['completed' => 416, 'total' => 1277];
+
+            return false;
+        });
+    $this->service->execute((int) $task->id, $token);
+    $this->assertDatabaseHas('nhl_pregame_workstream_tasks', ['id' => $task->id,
+        'state' => 'pending', 'completed_units' => 416, 'total_units' => 1277, 'claim_token' => null]);
+});
+
+it('calculates finalized group counts from the actual bounded league population', function (): void {
+    $run = ($this->recovery)();
+    $run->update(['options' => [...$run->options, 'source_preflight' => false]]);
+    $day = \App\Models\NhlPregameContextRunDay::where('run_id', $run->id)->firstOrFail();
+    $day->update(['league_cursor' => 1, 'league_entity_cursor' => PHP_INT_MAX]);
+    $cutoff = DB::table('nhl_games')->where('nhl_game_id', 2022020001)->value('start_time_utc');
+    foreach (['goals', 'points'] as $metric) {
+        $average = DB::table('nhl_pregame_context_league_averages')->insertGetId(['run_id' => $run->id,
+            'run_day_id' => $day->id, 'model_run_id' => $run->model_run_id, 'game_date' => $day->game_date->format('Y-m-d'),
+            'source_cutoff_at' => $cutoff, 'entity_type' => 'player', 'metric_key' => $metric,
+            'window_key' => 'l10', 'strength' => 'EV', 'league_average' => 0, 'rank_population' => 0]);
+        DB::table('nhl_pregame_context_league_peers')->insert(['league_average_id' => $average, 'entity_id' => 101, 'value' => 2, 'league_rank' => 0]);
+    }
+    config(['nhl-pregame.league_rank_group_page_size' => 1]);
+    $builder = $this->mock(NhlPregameContextBuilder::class);
+    $builder->shouldReceive('contextGame')->andReturnUsing(fn ($owner, $game) => $game);
+    $results = new NhlPregameLeagueResults($builder);
+    expect($results->buildNextAverages($run, $day))->toBeFalse()
+        ->and($day->workstreamGroupProgress)->toBe(['completed' => 1, 'total' => 2])
+        ->and(array_key_exists('workstreamGroupProgress', $day->getAttributes()))->toBeFalse();
+    $next = $day->fresh();
+    expect($results->buildNextAverages($run, $next))->toBeTrue()
+        ->and($next->workstreamGroupProgress)->toBe(['completed' => 2, 'total' => 2]);
+    expect(DB::table('nhl_pregame_context_league_averages')->where('run_id', $run->id)->where('rank_population', 1)->count())->toBe(2);
+});
+
+it('clears a previous population denominator when a date worker returns to reading history', function (): void {
+    $run = ($this->recovery)();
+    $this->service->recheckVerifiedSources($run);
+    $task = DB::table('nhl_pregame_workstream_tasks')->where('run_id', $run->id)->where('kind', 'date')->first();
+    $token = '11111111-1111-4111-8111-111111111111';
+    DB::table('nhl_pregame_workstream_tasks')->where('id', $task->id)->update(['state' => 'claimed', 'claim_token' => $token,
+        'lease_expires_at' => now()->addMinutes(10), 'completed_units' => 416, 'total_units' => 1277]);
+    $this->mock(NhlPregameLeagueResults::class)->shouldReceive('buildNextAverages')->once()->andReturnFalse();
+    $this->service->execute((int) $task->id, $token);
+    $this->assertDatabaseHas('nhl_pregame_workstream_tasks', ['id' => $task->id, 'state' => 'pending',
+        'completed_units' => 0, 'total_units' => null]);
+});
+
 it('requires authentication to read repair task and prerequisite activity', function (): void {
     $this->getJson('/admin/nhl-sat-models/pregame/activity')->assertUnauthorized();
 });

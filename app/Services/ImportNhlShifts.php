@@ -265,6 +265,29 @@ class ImportNhlShifts
     }
 
     /**
+     * Share only current, source-bound unused-goalie identities with downstream readiness checks.
+     *
+     * @return array<int,int>
+     */
+    public static function verifiedUnusedGoalieIds(int $gameId): array
+    {
+        $source = DB::table('nhl_game_source_statuses')->where('nhl_game_id', $gameId)
+            ->where('source', NhlGameSourceStatus::SOURCE_SHIFTS)->first(['status', 'details']);
+        $details = json_decode($source->details ?? '{}', true);
+        $entries = is_array($details) ? ($details['unused_goalie_appearances'] ?? []) : [];
+        if (($source->status ?? null) !== NhlGameSourceStatus::STATUS_AVAILABLE || ! is_array($entries) || $entries === []
+            || ! is_string($details['unused_goalie_evidence'] ?? null)
+            || ! hash_equals($details['unused_goalie_evidence'], self::unusedGoalieEvidenceFingerprint($gameId))) {
+            return [];
+        }
+
+        return collect($entries)->filter(fn ($entry, $key): bool => is_array($entry)
+            && ($entry['reason'] ?? null) === 'unused_goalie_one_second_boxscore'
+            && (int) ($entry['nhl_player_id'] ?? 0) > 0 && (int) $key === (int) $entry['nhl_player_id'])
+            ->pluck('nhl_player_id')->map(fn ($id): int => (int) $id)->values()->all();
+    }
+
+    /**
      * Record an official-report contradiction only for an otherwise unused one-second goalie.
      * Missing report evidence leaves the existing source failure intact; raw sources are retained.
      *

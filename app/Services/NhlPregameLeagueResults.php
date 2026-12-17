@@ -310,6 +310,7 @@ class NhlPregameLeagueResults
      */
     public function buildNextAverages(NhlPregameContextRun $run, NhlPregameContextRunDay $day, ?Closure $isStopped = null): bool
     {
+        $day->workstreamGroupProgress = null;
         $cutoffs = $this->cutoffs($run, $day);
         $cursor = (int) $day->league_cursor;
         if ($cursor >= count($cutoffs) * 2) {
@@ -474,9 +475,11 @@ class NhlPregameLeagueResults
                 $this->cachePeerGroups($run, $game, $entityType, (clone $averages)->whereIn('id', $ids)->get());
             }
             $more = (clone $averages)->where('rank_population', 0)->exists();
+            // Transfer this committed page's current-population counts to the owning task ledger.
+            $total = (clone $averages)->count();
+            $remaining = (clone $averages)->where('rank_population', 0)->count();
+            $day->workstreamGroupProgress = ['completed' => $total - $remaining, 'total' => $total];
             if (isset($day->source_recovery_game_id)) {
-                $total = (clone $averages)->count();
-                $remaining = (clone $averages)->where('rank_population', 0)->count();
                 $day->source_recovery_progress = ['stage' => 'finalizing', 'entity' => $entityType,
                     'completed' => $total - $remaining, 'total' => $total, 'updated_at' => now()->toIso8601String()];
             }

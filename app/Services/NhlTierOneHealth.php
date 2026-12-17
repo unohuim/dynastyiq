@@ -548,7 +548,7 @@ class NhlTierOneHealth
         $shiftDetails = json_decode($provider->get('shifts')->details ?? '{}', true);
         $unusedGoalies = is_array($shiftDetails) ? ($shiftDetails['unused_goalie_appearances'] ?? []) : [];
         $reconciledGoalies = [];
-        $currentEvidence = null;
+        $verifiedUnusedGoalies = null;
         foreach ($boxes->where('toi_seconds', '>', 0) as $box) {
             if (! $shifts->contains(fn ($shift): bool => $shift->nhl_player_id === $box->nhl_player_id && $shift->shift_end_seconds > $shift->shift_start_seconds)) {
                 $reconciliation = $unusedGoalies[(string) $box->nhl_player_id] ?? null;
@@ -556,8 +556,8 @@ class NhlTierOneHealth
                     && ($reconciliation['reason'] ?? null) === 'unused_goalie_one_second_boxscore'
                     && strtoupper((string) $box->position) === 'G' && (int) $box->toi_seconds === 1
                     && is_string($shiftDetails['unused_goalie_evidence'] ?? null)) {
-                    $currentEvidence ??= ImportNhlShifts::unusedGoalieEvidenceFingerprint($id);
-                    if (hash_equals($shiftDetails['unused_goalie_evidence'], $currentEvidence)) {
+                    $verifiedUnusedGoalies ??= ImportNhlShifts::verifiedUnusedGoalieIds($id);
+                    if (in_array((int) $box->nhl_player_id, $verifiedUnusedGoalies, true)) {
                         $reconciledGoalies[] = $reconciliation;
                         continue;
                     }

@@ -11,6 +11,9 @@ use Illuminate\Database\Eloquent\Relations\HasMany;
 /** Durable day-level progress for batched pregame snapshots and benchmarks. */
 class NhlPregameContextRunDay extends Model
 {
+    /** @var array{completed:int,total:int}|null Committed page result; never a database attribute. */
+    public ?array $workstreamGroupProgress = null;
+
     public const STATE_PENDING = 'pending';
     public const STATE_PROCESSING = 'processing';
     public const STATE_COMPLETE = 'complete';

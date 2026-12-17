@@ -430,6 +430,11 @@ class NhlPregameSourceRepairs
             throw new \InvalidArgumentException('Source health requires at most 250 explicitly selected games.');
         }
         $issues = [];
+        $unusedGoalies = [];
+        $isUnusedGoalie = static function (int $gameId, int $playerId, int $toi) use (&$unusedGoalies): bool {
+            return $toi === 1 && in_array($playerId,
+                $unusedGoalies[$gameId] ??= ImportNhlShifts::verifiedUnusedGoalieIds($gameId), true);
+        };
         $add = static function (int $id, string $code, string $detail, array $evidence = []) use (&$issues): void {
             $issues[$id] ??= [];
             foreach ($issues[$id] as &$issue) {
@@ -453,7 +458,8 @@ class NhlPregameSourceRepairs
                 foreach (['home', 'away'] as $side) {
                     $teamId = (int) $game->{$side.'_team_id'};
                     $box = $boxscores->get($game->nhl_game_id, collect())->where('nhl_team_id', $teamId);
-                    $goalies = $box->filter(fn ($row): bool => ($row->is_goalie || $row->pos_type === 'G') && $row->toi_seconds > 0);
+                    $goalies = $box->filter(fn ($row): bool => ($row->is_goalie || $row->pos_type === 'G') && $row->toi_seconds > 0
+                        && ! $isUnusedGoalie((int) $game->nhl_game_id, (int) $row->nhl_player_id, (int) $row->toi_seconds));
                     $known = $summaries->get($game->nhl_game_id, collect())->where('nhl_team_id', $teamId);
                     if ($box->isEmpty() || $goalies->isEmpty() || $goalies->contains(fn ($goalie): bool => ! $known->contains(
                         fn ($summary): bool => (int) $summary->nhl_player_id === (int) $goalie->nhl_player_id && $summary->toi > 0))) {
@@ -483,6 +489,9 @@ class NhlPregameSourceRepairs
                     ->whereColumn('strength.nhl_game_id', 'summary.nhl_game_id')->whereColumn('strength.nhl_player_id', 'summary.nhl_player_id')->where('strength.toi', '>', 0))
                 ->get(['summary.nhl_game_id', 'summary.nhl_player_id', 'summary.toi', 'player.full_name']);
             foreach ($withoutExposure as $row) {
+                if ($isUnusedGoalie((int) $row->nhl_game_id, (int) $row->nhl_player_id, (int) $row->toi)) {
+                    continue;
+                }
                 $shiftSeconds = (int) ($shiftSecondsByPlayer->get($row->nhl_game_id.':'.$row->nhl_player_id)?->seconds ?? 0);
                 $add((int) $row->nhl_game_id, $shiftSeconds > 0 ? 'strength_exposure' : 'missing_shifts',
                     $shiftSeconds > 0 ? 'Player shifts exist but strength/on-ice exposure is missing.' : 'A positive-TOI participant has no usable imported shift interval.',
@@ -575,9 +584,17 @@ class NhlPregameSourceRepairs
             $withoutExposure = DB::table('nhl_game_summaries as summary')->whereIn('summary.nhl_game_id', $ids)->where('summary.toi', '>', 0)
                 ->whereNotExists(fn ($exposure) => $exposure->selectRaw('1')->from('nhl_player_game_strength_summaries as strength')
                     ->whereColumn('strength.nhl_game_id', 'summary.nhl_game_id')->whereColumn('strength.nhl_player_id', 'summary.nhl_player_id'))
-                ->distinct()->pluck('summary.nhl_game_id');
-            foreach ($withoutExposure as $id) {
-                $gaps[(int) $id][] = 'Missing player strength/on-ice summaries for this historical game.';
+                ->get(['summary.nhl_game_id', 'summary.nhl_player_id', 'summary.toi']);
+            $unusedGoalies = [];
+            foreach ($withoutExposure as $row) {
+                if ((int) $row->toi === 1 && in_array((int) $row->nhl_player_id,
+                    $unusedGoalies[$row->nhl_game_id] ??= ImportNhlShifts::verifiedUnusedGoalieIds((int) $row->nhl_game_id), true)) {
+                    continue;
+                }
+                $message = 'Missing player strength/on-ice summaries for this historical game.';
+                if (! in_array($message, $gaps[(int) $row->nhl_game_id] ?? [], true)) {
+                    $gaps[(int) $row->nhl_game_id][] = $message;
+                }
             }
             $badStrength = DB::table('nhl_shot_attempts_facts as fact')->whereIn('fact.nhl_game_id', $ids)
                 ->where('fact.is_shot_attempt', true)

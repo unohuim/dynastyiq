@@ -1005,4 +1005,50 @@ describe('corroborated unused goalie appearances', function (): void {
         ($this->importGoalieShifts)();
         expect(($this->shiftCheck)()['quality'])->toBe('fail');
     });
+
+    it('uses the same verified unused goalie evidence in Tier 3 source exposure auditing', function (): void {
+        ($this->importGoalieShifts)();
+        DB::table('nhl_game_summaries')->updateOrInsert(['nhl_game_id' => 2026020001, 'nhl_player_id' => 102], ['nhl_team_id' => 1, 'toi' => 1]);
+        $issues = app(\App\Services\NhlPregameSourceRepairs::class)->auditGames(collect([DB::table('nhl_games')->first()]));
+        $players = collect($issues[2026020001] ?? [])->flatMap(fn ($issue): array => $issue['evidence'])->pluck('player_id');
+        expect($players->all())->not->toContain(102)->toContain(101);
+        $this->assertDatabaseHas('nhl_game_summaries', ['nhl_game_id' => 2026020001, 'nhl_player_id' => 102, 'toi' => 1]);
+        $this->assertDatabaseMissing('nhl_player_game_strength_summaries', ['nhl_game_id' => 2026020001, 'nhl_player_id' => 102]);
+    });
+
+    it('does not let stale unused goalie evidence bypass Tier 3 missing exposure', function (): void {
+        ($this->importGoalieShifts)();
+        DB::table('nhl_game_summaries')->updateOrInsert(['nhl_game_id' => 2026020001, 'nhl_player_id' => 102], ['nhl_team_id' => 1, 'toi' => 1]);
+        DB::table('nhl_boxscores')->where('nhl_player_id', 102)->update(['shots_against' => 1]);
+        $issues = app(\App\Services\NhlPregameSourceRepairs::class)->auditGames(collect([DB::table('nhl_games')->first()]));
+        $players = collect($issues[2026020001] ?? [])->flatMap(fn ($issue): array => $issue['evidence'])->pluck('player_id');
+        expect($players->all())->toContain(102);
+    });
+
+    it('does not exempt a longer derived appearance using a one second unused goalie proof', function (): void {
+        ($this->importGoalieShifts)();
+        DB::table('nhl_game_summaries')->updateOrInsert(['nhl_game_id' => 2026020001, 'nhl_player_id' => 102], ['nhl_team_id' => 1, 'toi' => 2]);
+        $issues = app(\App\Services\NhlPregameSourceRepairs::class)->auditGames(collect([DB::table('nhl_games')->first()]));
+        expect(collect($issues[2026020001] ?? [])->flatMap(fn ($issue): array => $issue['evidence'])->pluck('player_id')->all())->toContain(102);
+    });
+
+    it('honors current unused goalie proof in the older maintenance source gap check', function (): void {
+        ($this->importGoalieShifts)();
+        DB::table('nhl_game_summaries')->updateOrInsert(['nhl_game_id' => 2026020001, 'nhl_player_id' => 102], ['nhl_team_id' => 1, 'toi' => 1]);
+        foreach (DB::table('nhl_game_summaries')->where('nhl_player_id', '<>', 102)->get() as $summary) {
+            DB::table('nhl_player_game_strength_summaries')->insert(['nhl_game_id' => 2026020001,
+                'player_id' => Player::where('nhl_id', $summary->nhl_player_id)->value('id'),
+                'nhl_player_id' => $summary->nhl_player_id, 'team_id' => $summary->nhl_team_id, 'strength' => 'EV', 'toi' => $summary->toi]);
+        }
+        $model = \App\Models\NhlModelRun::create(['run_key' => 'unused-goalie-context', 'name' => 'Sep2026',
+            'model_family' => 'sat', 'workflow_stage' => 'training', 'model_version' => 'fixture', 'status' => 'complete']);
+        $this->mock(\App\Services\NhlSatPregameWorkspace::class)->shouldReceive('pilot')->andReturn($model);
+        $run = \App\Models\NhlPregameContextRun::create(['model_run_id' => $model->id, 'action' => 'backfill',
+            'status' => 'running', 'season_ids' => ['20262027'],
+            'options' => ['workstream_pipeline' => true, 'repair_sources' => true, 'source_audit_version' => 1]]);
+        $service = app(\App\Services\NhlPregameSourceRepairs::class);
+        expect($service->gaps($run)[2026020001] ?? [])->not->toContain('Missing player strength/on-ice summaries for this historical game.');
+        DB::table('nhl_boxscores')->where('nhl_player_id', 102)->update(['shots_against' => 1]);
+        expect($service->gaps($run)[2026020001] ?? [])->toContain('Missing player strength/on-ice summaries for this historical game.');
+    });
 });

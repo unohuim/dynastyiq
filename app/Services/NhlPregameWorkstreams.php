@@ -821,6 +821,8 @@ class NhlPregameWorkstreams
                     $page['complete'] = $results->buildRecoveryAverages($run, $day, (int) $task->nhl_game_id, $check);
                 } elseif ($goal->area === 'league') {
                     $page['complete'] = $results->buildNextAverages($run, $day, $check);
+                    $page['completed_units'] = (int) data_get($day->workstreamGroupProgress, 'completed', 0);
+                    $page['total'] = data_get($day->workstreamGroupProgress, 'total');
                 } elseif ($task->kind === 'cleanup') {
                     $page['complete'] = ! $results->releaseDayPeerPage($run, $day, $check);
                 } elseif ($goal->area === 'rankings') {
@@ -835,7 +837,7 @@ class NhlPregameWorkstreams
                 }
                 DB::table(self::TASKS)->where('id', $taskId)->where('claim_token', $token)->update([
                     'state' => $page['complete'] ? 'complete' : 'pending', 'cursor' => $page['cursor'],
-                    'completed_units' => (int) $task->completed_units + $page['processed'], 'total_units' => $page['total'],
+                    'completed_units' => $page['completed_units'] ?? ((int) $task->completed_units + $page['processed']), 'total_units' => $page['total'],
                     'claim_token' => null, 'lease_expires_at' => null, 'attempts' => 0, 'last_error' => null,
                     'completed_at' => $page['complete'] ? now() : null, 'updated_at' => now(),
                 ]);
@@ -1198,7 +1200,8 @@ class NhlPregameWorkstreams
                     $progress = null;
                     if ($task->total_units > 0) {
                         $progress = ['percent' => min(100, round(100 * $task->completed_units / $task->total_units, 1)),
-                            'label' => $task->completed_units.' / '.$task->total_units.' entities processed'];
+                            'label' => $task->completed_units.' / '.$task->total_units
+                                .($area === 'league' && $task->kind === 'date' ? ' comparison groups finalized' : ' entities processed')];
                     } elseif ($area === 'league') {
                         $recovery = json_decode($task->game_readiness ?? '{}', true)['source_recovery']['league'] ?? [];
                         $cursor = $task->kind === 'reference' ? (int) ($recovery['cursor'] ?? 0) : (int) $task->league_cursor;
@@ -1312,7 +1315,9 @@ class NhlPregameWorkstreams
                     'last_activity_at' => $task->updated_at === null ? null : \Carbon\CarbonImmutable::parse($task->updated_at, 'UTC')->toIso8601String(),
                     'progress_label' => $task->kind === 'date' && ((int) $task->league_cursor > 0 || (int) $task->league_entity_cursor > 0)
                         ? (int) $task->league_cursor.' comparison sets complete · '
-                            .((int) $task->league_entity_cursor === PHP_INT_MAX ? 'finalizing values' : 'reading prior games') : null,
+                            .((int) $task->league_entity_cursor === PHP_INT_MAX
+                                ? ($task->total_units !== null ? (int) $task->completed_units.' / '.(int) $task->total_units.' comparison groups finalized' : 'finalizing values')
+                                : 'reading prior games') : null,
                 ];
             })->all(), 'truncated' => $games->count() > 100 || $tasks->count() > 1000];
     }
