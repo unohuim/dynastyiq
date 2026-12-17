@@ -380,6 +380,7 @@ Route::middleware(GlobalFreshInstallGuard::class)->group(function () {
                         Route::get('/game-repairs', 'gameRepairs')->name('game-repairs');
                         Route::post('/reimport', 'reimport')->name('reimport');
                         Route::post('/auto-repair', 'automaticRepair')->name('auto-repair');
+                        Route::post('/pregame', 'recalculatePregame')->name('pregame');
                         Route::put('/monitor', 'monitor')->name('monitor');
                         Route::post('/repair', 'repair')->name('repair');
                     });

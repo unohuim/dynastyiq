@@ -132,6 +132,212 @@ afterEach(function (): void {
     $this->travelBack();
 });
 
+describe('explicit verified game recalculation', function (): void {
+    beforeEach(function (): void {
+        $this->pregameAction = '/admin/nhl-game-imports/facts/pregame';
+        $this->pregameEvidenceUrl = '/admin/nhl-game-imports/facts?season=20222023&game_id=2022020001&resolve_prerequisite=1';
+        $this->readyGameRepair = function (): array {
+            $run = ($this->recovery)();
+            $this->partialMock(\App\Services\NhlSatPregameWorkspace::class)->shouldReceive('tierOneInventory')->andReturn(['20222023' => [2022020001]]);
+            $token = $this->actingAs($this->admin)->getJson($this->pregameEvidenceUrl)->assertOk()->json('evidence_token');
+            Bus::fake();
+            return [$run, ['season' => '20222023', 'game_id' => 2022020001, 'confirmed' => true, 'evidence_token' => $token]];
+        };
+    });
+
+    it('offers recalculation after all saved prerequisites pass without running calculations on GET', function (): void {
+        [$run] = ($this->readyGameRepair)();
+        $this->actingAs($this->admin)->getJson($this->pregameEvidenceUrl)->assertOk()
+            ->assertJsonPath('pregame.status', 'ready')->assertJsonPath('pregame.can_recalculate', true)
+            ->assertJsonPath('pregame.workers', 0);
+        expect(data_get($run->fresh()->options, 'requested_game_repairs'))->toBeNull();
+        Bus::assertNothingDispatched();
+    });
+
+    it('queues the selected game on its existing owner and exposes queued progress after a new read', function (): void {
+        [$run, $body] = ($this->readyGameRepair)();
+        $this->actingAs($this->admin)->postJson($this->pregameAction, $body)->assertAccepted()
+            ->assertJsonPath('pregame.run_id', $run->id)->assertJsonPath('pregame.status', 'queued');
+        expect(data_get($run->fresh()->options, 'requested_game_repairs.2022020001.status'))->toBe('queued');
+        expect(NhlPregameContextRun::count())->toBe(1);
+        $this->actingAs($this->admin)->getJson($this->pregameEvidenceUrl)->assertOk()->assertJsonPath('pregame.status', 'queued');
+        Bus::assertDispatchedTimes(CoordinateNhlPregameWorkstreamsJob::class, 1);
+    });
+
+    it('coalesces repeated recalculation requests without resetting game checkpoints', function (): void {
+        [$run, $body] = ($this->readyGameRepair)();
+        $this->actingAs($this->admin)->postJson($this->pregameAction, $body)->assertAccepted();
+        $before = $run->fresh()->options;
+        $this->actingAs($this->admin)->postJson($this->pregameAction, $body)->assertAccepted();
+        expect($run->fresh()->options)->toBe($before);
+        Bus::assertDispatchedTimes(CoordinateNhlPregameWorkstreamsJob::class, 1);
+    });
+
+    it('rejects stale prerequisite proof before queuing any calculation', function (): void {
+        [$run, $body] = ($this->readyGameRepair)();
+        app(\App\Services\NhlTierOneHealth::class)->cache()->forever('pregame-dependency-change:2022020001', now()->addSecond()->toIso8601String());
+        $this->actingAs($this->admin)->postJson($this->pregameAction, $body)->assertConflict();
+        expect(data_get($run->fresh()->options, 'requested_game_repairs'))->toBeNull();
+        Bus::assertNothingDispatched();
+    });
+
+    it('rejects current proof when a required source is no longer verified', function (): void {
+        [$run, $body] = ($this->readyGameRepair)();
+        $health = app(\App\Services\NhlTierTwoFactHealth::class);
+        $saved = $health->cache()->get($health->key('20222023', 2));
+        $saved['rows'][2022020001]['units']['quality'] = 'fail';
+        $health->cache()->forever($health->key('20222023', 2), $saved);
+        $body['evidence_token'] = $this->actingAs($this->admin)->getJson($this->pregameEvidenceUrl)->json('evidence_token');
+        $this->actingAs($this->admin)->postJson($this->pregameAction, $body)->assertConflict();
+        expect(data_get($run->fresh()->options, 'requested_game_repairs'))->toBeNull();
+        Bus::assertNothingDispatched();
+    });
+
+    it('requires explicit confirmation for recalculation', function (): void {
+        [, $body] = ($this->readyGameRepair)();
+        $this->actingAs($this->admin)->postJson($this->pregameAction, [...$body, 'confirmed' => false])->assertUnprocessable();
+        Bus::assertNothingDispatched();
+    });
+
+    it('blocks guests from recalculation', function (): void {
+        $this->postJson($this->pregameAction, [])->assertUnauthorized();
+    });
+
+    it('blocks ordinary members from recalculation', function (): void {
+        $this->actingAs(User::factory()->create())->postJson($this->pregameAction, [])->assertForbidden();
+    });
+
+    it('rejects recalculation outside the shared inventory', function (): void {
+        [, $body] = ($this->readyGameRepair)();
+        $this->actingAs($this->admin)->postJson($this->pregameAction, [...$body, 'game_id' => 2022020999])->assertUnprocessable();
+        Bus::assertNothingDispatched();
+    });
+
+    it('keeps paused maintenance paused and explains the required action', function (): void {
+        [$run, $body] = ($this->readyGameRepair)();
+        $run->update(['status' => 'paused']);
+        $this->actingAs($this->admin)->getJson($this->pregameEvidenceUrl)->assertOk()
+            ->assertJsonPath('pregame.status', 'paused')->assertJsonPath('pregame.can_recalculate', false);
+        $this->actingAs($this->admin)->postJson($this->pregameAction, $body)->assertConflict();
+        expect($run->fresh()->status)->toBe('paused');
+        Bus::assertNothingDispatched();
+    });
+
+    it('admits an explicit recent request without waiting for the automatic stale scan', function (): void {
+        [$run, $body] = ($this->readyGameRepair)();
+        DB::table('nhl_pregame_context_run_games')->where('run_id', $run->id)->update(['updated_at' => now()]);
+        $this->actingAs($this->admin)->postJson($this->pregameAction, $body)->assertAccepted();
+        expect($this->service->recheckVerifiedSources($run->fresh()))->toBe(1);
+        expect(data_get($run->fresh()->options, 'requested_game_repairs.2022020001'))->toBeNull();
+        $this->actingAs($this->admin)->getJson($this->pregameEvidenceUrl)->assertOk()
+            ->assertJsonPath('pregame.status', 'queued')->assertJsonPath('pregame.phase', 'Preparing league comparisons');
+    });
+
+    it('shows claimed delivery as queued and a live working lease as running', function (): void {
+        [$run] = ($this->readyGameRepair)();
+        $this->service->recheckVerifiedSources($run);
+        $task = DB::table('nhl_pregame_workstream_tasks')->where('run_id', $run->id)->where('kind', 'reference')->first();
+        DB::table('nhl_pregame_workstream_tasks')->where('id', $task->id)->update(['state' => 'claimed', 'lease_expires_at' => now()->addMinute()]);
+        $this->actingAs($this->admin)->getJson($this->pregameEvidenceUrl)->assertOk()
+            ->assertJsonPath('pregame.status', 'queued')->assertJsonPath('pregame.workers', 0);
+        DB::table('nhl_pregame_workstream_tasks')->where('id', $task->id)->update(['state' => 'working']);
+        $this->actingAs($this->admin)->getJson($this->pregameEvidenceUrl)->assertOk()
+            ->assertJsonPath('pregame.status', 'running')->assertJsonPath('pregame.workers', 1);
+    });
+
+    it('exposes failed recovery and accepts an explicit retry on the same owner', function (): void {
+        [$run] = ($this->readyGameRepair)();
+        $this->service->recheckVerifiedSources($run);
+        DB::table('nhl_pregame_workstream_tasks')->where('run_id', $run->id)->where('kind', 'reference')
+            ->update(['state' => 'failed', 'last_error' => 'Reference calculation failed.']);
+        $evidence = $this->actingAs($this->admin)->getJson($this->pregameEvidenceUrl)->assertOk()
+            ->assertJsonPath('pregame.status', 'failed')->assertJsonPath('pregame.reason', 'Reference calculation failed.')->json();
+        $this->actingAs($this->admin)->postJson($this->pregameAction, ['season' => '20222023', 'game_id' => 2022020001,
+            'confirmed' => true, 'evidence_token' => $evidence['evidence_token']])->assertAccepted();
+        expect($this->service->recheckVerifiedSources($run->fresh()))->toBe(1);
+        expect(DB::table('nhl_pregame_workstream_tasks')->where('run_id', $run->id)->where('kind', 'reference')->value('state'))->toBe('pending');
+    });
+
+    it('reports admission failure when prerequisites change after the click without retrying it indefinitely', function (): void {
+        [$run, $body] = ($this->readyGameRepair)();
+        $this->actingAs($this->admin)->postJson($this->pregameAction, $body)->assertAccepted();
+        app(\App\Services\NhlTierOneHealth::class)->cache()->forever('pregame-dependency-change:2022020001', now()->addSecond()->toIso8601String());
+        expect($this->service->recheckVerifiedSources($run->fresh()))->toBe(0);
+        expect(data_get($run->fresh()->options, 'requested_game_repairs.2022020001.status'))->toBe('failed');
+        $this->actingAs($this->admin)->getJson($this->pregameEvidenceUrl)->assertOk()->assertJsonPath('pregame.status', 'failed');
+    });
+
+    it('reports completed only after snapshots and comparisons commit after the source change', function (): void {
+        [$run] = ($this->readyGameRepair)();
+        DB::table('nhl_pregame_context_run_games')->where('run_id', $run->id)->update(['state' => 'complete',
+            'snapshot_completed_at' => now(), 'comparisons_completed_at' => now()]);
+        $this->actingAs($this->admin)->getJson($this->pregameEvidenceUrl)->assertOk()
+            ->assertJsonPath('pregame.status', 'completed')->assertJsonPath('pregame.can_recalculate', false);
+        app(\App\Services\NhlTierOneHealth::class)->cache()->forever('pregame-dependency-change:2022020001', now()->addSecond()->toIso8601String());
+        $this->actingAs($this->admin)->getJson($this->pregameEvidenceUrl)->assertOk()->assertJsonPath('pregame.status', 'ready');
+    });
+
+    it('creates a game restricted hygiene run when the old maintenance has ended', function (): void {
+        [$run, $body] = ($this->readyGameRepair)();
+        $run->update(['status' => 'completed']);
+        $response = $this->actingAs($this->admin)->postJson($this->pregameAction, $body)->assertAccepted();
+        $new = NhlPregameContextRun::findOrFail($response->json('pregame.run_id'));
+        expect($new->id)->not->toBe($run->id)->and(data_get($new->options, 'game_ids'))->toBe([2022020001])
+            ->and(data_get($new->options, 'hygiene_pipeline'))->toBeTrue()->and(data_get($new->options, 'repair_sources'))->toBeFalse();
+    });
+
+    it('keeps supplemental seasons outside this historical calculation pathway', function (): void {
+        ($this->readyGameRepair)();
+        ($this->game)(2026020001, '2026-11-26');
+        DB::table('nhl_games')->where('nhl_game_id', 2026020001)->update(['season_id' => '20262027']);
+        $status = $this->service->gameRepairProgress($this->model, 2026020001);
+        expect($status['status'])->toBe('unavailable')->and($status['can_recalculate'])->toBeFalse();
+        expect(fn () => $this->service->requestGameRepair($this->model, 2026020001, $this->admin->id))
+            ->toThrow(\Symfony\Component\HttpKernel\Exception\HttpException::class);
+        expect(NhlPregameContextRun::count())->toBe(1);
+        Bus::assertNothingDispatched();
+    });
+
+    it('reports zero allocation for queued calculation work', function (): void {
+        [$run] = ($this->readyGameRepair)();
+        $this->service->recheckVerifiedSources($run);
+        DB::table('nhl_pregame_workstream_goals')->where('model_run_id', $this->model->id)->where('area', 'league')->update(['worker_limit' => 0]);
+        $this->actingAs($this->admin)->getJson($this->pregameEvidenceUrl)->assertOk()
+            ->assertJsonPath('pregame.status', 'queued')->assertJsonPath('pregame.workers', 0);
+        expect($this->service->gameRepairProgress($this->model, 2022020001)['reason'])->toContain('allocation is 0');
+    });
+
+    it('does not display old task completion as progress for a newly requested recalculation', function (): void {
+        [$run, $body] = ($this->readyGameRepair)();
+        DB::table('nhl_pregame_workstream_tasks')->where('run_id', $run->id)->update(['state' => 'complete']);
+        $this->actingAs($this->admin)->postJson($this->pregameAction, $body)->assertAccepted()
+            ->assertJsonPath('pregame.status', 'queued')->assertJsonPath('pregame.completed_tasks', 0)
+            ->assertJsonPath('pregame.total_tasks', 0)->assertJsonPath('pregame.progress', null);
+    });
+
+    it('consumes a request without restarting context that completed while admission was waiting', function (): void {
+        [$run, $body] = ($this->readyGameRepair)();
+        $this->actingAs($this->admin)->postJson($this->pregameAction, $body)->assertAccepted();
+        DB::table('nhl_pregame_context_run_games')->where('run_id', $run->id)->update(['state' => 'complete',
+            'snapshot_completed_at' => now()->addSecond(), 'comparisons_completed_at' => now()->addSecond()]);
+        expect($this->service->recheckVerifiedSources($run->fresh()))->toBe(0);
+        expect(data_get($run->fresh()->options, 'requested_game_repairs.2022020001'))->toBeNull();
+        expect(DB::table('nhl_pregame_workstream_tasks')->where('run_id', $run->id)->where('kind', 'reference')->count())->toBe(0);
+        $this->actingAs($this->admin)->getJson($this->pregameEvidenceUrl)->assertOk()->assertJsonPath('pregame.status', 'completed');
+    });
+
+    it('keeps accepted calculation requests alive while an import temporarily prevents admission', function (): void {
+        [$run, $body] = ($this->readyGameRepair)();
+        $this->actingAs($this->admin)->postJson($this->pregameAction, $body)->assertAccepted();
+        DB::table('nhl_import_progress')->insert(['game_id' => 2022020001, 'season_id' => '20222023',
+            'game_date' => '2022-10-10', 'import_type' => 'pbp', 'status' => 'running']);
+        $this->service->coordinate($this->model->id);
+        expect($run->fresh()->status)->toBe('running')
+            ->and(data_get($run->fresh()->options, 'requested_game_repairs.2022020001.status'))->toBe('queued');
+        expect(DB::table('nhl_pregame_workstream_tasks')->where('run_id', $run->id)->where('kind', 'reference')->count())->toBe(0);
+    });
+});
+
 it('admits a verified legacy source blocker without restarting its maintenance run', function (): void {
     $run = ($this->recovery)();
     expect($this->service->recheckVerifiedSources($run))->toBe(1);

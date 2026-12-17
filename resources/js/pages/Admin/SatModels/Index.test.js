@@ -1361,6 +1361,7 @@ async function openGenericPrerequisite(evidence = prerequisiteEvidence(), respon
     mocks.get.mockImplementation((url, options) => {
         if (url === '/admin/nhl-game-imports/facts' && options?.params?.resolve_prerequisite) return typeof response === 'function'
             ? response() : response ?? Promise.resolve({ data: evidence });
+        if (url === '/admin/nhl-game-imports/facts/game-repairs') return Promise.resolve({ data: { games: [] } });
         return Promise.resolve({ data: { games: [{ game_id: 2022020467, date: '2022-12-14', coverage: 'partial', quality: 'fail', records: 40,
             issues: ['Event 36 in period 1 is linked to a period 2 shift.'], unchecked: [], issue_count: 1, prerequisites: [] }],
             total: 1, page: 1, last_page: 1, focus: { game_id: 2022020467, date: '2022-12-14', away: 'DET', home: 'MIN' } } });
@@ -1371,6 +1372,126 @@ async function openGenericPrerequisite(evidence = prerequisiteEvidence(), respon
     host.querySelector('[data-metric="blockers"]').click(); await settle();
     host.querySelector('[data-hygiene-finding]').click(); await settle(); await settle();
 }
+
+const readyPregameEvidence = (extra = {}) => {
+    const evidence = prerequisiteEvidence();
+    return { ...evidence, evidence_token: 'a'.repeat(64),
+        checks: evidence.checks.map(check => ({ ...check, coverage: 'complete', quality: 'pass', verified: true, issues: [] })),
+        pregame: { run_id: 253, status: 'ready', can_recalculate: true, phase: 'Ready to recalculate',
+            workers: 0, completed_tasks: 0, total_tasks: 0, progress: null, last_activity_at: null, reason: null, ...extra } };
+};
+
+it('offers a Tier 3 calculation action beside the passed source finding', async () => {
+    await openGenericPrerequisite(readyPregameEvidence());
+    const card = host.querySelector('[data-prerequisite-pregame]');
+    expect(card.textContent).toContain('Tier 3 · Pregame calculation');
+    expect(card.textContent).toContain('Ready');
+    expect(card.querySelector('[data-recalculate-pregame]')).not.toBeNull();
+    expect(mocks.post).not.toHaveBeenCalled();
+});
+
+it('queues only the selected game with its saved proof and keeps progress in the drawer', async () => {
+    await openGenericPrerequisite(readyPregameEvidence());
+    mocks.post.mockResolvedValue({ data: { ...readyPregameEvidence({ status: 'queued', can_recalculate: false,
+        phase: 'Waiting for recovery admission' }), message: 'Pregame calculation accepted for this game.' } });
+    await click('Recalculate pregame');
+    expect(mocks.post).toHaveBeenCalledWith('/admin/nhl-game-imports/facts/pregame', {
+        season: '20222023', game_id: 2022020467, evidence_token: 'a'.repeat(64), confirmed: true,
+    }, expect.any(Object));
+    expect(host.querySelector('[data-prerequisite-pregame]').textContent).toContain('Queued');
+    expect(host.querySelector('[data-recalculate-pregame]')).toBeNull();
+    expect(host.querySelector('[data-prerequisite-resolution]')).not.toBeNull();
+});
+
+it('prevents repeated clicks while calculation admission is pending', async () => {
+    await openGenericPrerequisite(readyPregameEvidence());
+    mocks.post.mockReturnValue(new Promise(() => {}));
+    await click('Recalculate pregame');
+    expect(host.querySelector('[data-recalculate-pregame]').disabled).toBe(true);
+    host.querySelector('[data-recalculate-pregame]').click(); await settle();
+    expect(mocks.post).toHaveBeenCalledTimes(1);
+});
+
+it('shows running workers task counts and saved reference progress without offering a duplicate action', async () => {
+    await openGenericPrerequisite(readyPregameEvidence({ status: 'running', can_recalculate: false,
+        workers: 2, completed_tasks: 3, total_tasks: 6, phase: 'Preparing league comparisons',
+        progress: { stage: 'finalizing', entity: 'player', completed: 344, total: 1184 } }));
+    const card = host.querySelector('[data-prerequisite-pregame]');
+    expect(card.textContent).toContain('Running');
+    expect(card.textContent).toContain('2 workers executing');
+    expect(card.textContent).toContain('3 / 6 tasks complete');
+    expect(card.textContent).toContain('344 / 1184 groups');
+    expect(card.querySelector('[data-recalculate-pregame]')).toBeNull();
+});
+
+it('shows a failed calculation and lets the user explicitly retry it', async () => {
+    await openGenericPrerequisite(readyPregameEvidence({ status: 'failed', can_recalculate: true,
+        reason: 'Reference calculation failed.' }));
+    const card = host.querySelector('[data-prerequisite-pregame]');
+    expect(card.textContent).toContain('Failed');
+    expect(card.textContent).toContain('Reference calculation failed.');
+    expect(card.querySelector('[data-recalculate-pregame]')).not.toBeNull();
+});
+
+it('shows a completed calculation without another start button', async () => {
+    await openGenericPrerequisite(readyPregameEvidence({ status: 'completed', can_recalculate: false,
+        phase: 'Pregame context and comparisons saved' }));
+    expect(host.querySelector('[data-prerequisite-pregame]').textContent).toContain('Completed');
+    expect(host.querySelector('[data-recalculate-pregame]')).toBeNull();
+});
+
+it('explains paused calculation ownership without resuming maintenance automatically', async () => {
+    await openGenericPrerequisite(readyPregameEvidence({ status: 'paused', can_recalculate: false,
+        reason: 'Resume or finish the existing maintenance before recalculating this game.' }));
+    expect(host.querySelector('[data-prerequisite-pregame]').textContent).toContain('Resume or finish');
+    expect(host.querySelector('[data-recalculate-pregame]')).toBeNull();
+    expect(mocks.post).not.toHaveBeenCalled();
+});
+
+it('retains an actionable admission error in the same calculation card', async () => {
+    await openGenericPrerequisite(readyPregameEvidence());
+    mocks.post.mockRejectedValue({ response: { data: { message: 'Saved checks changed. Refresh before recalculating.' } } });
+    await click('Recalculate pregame');
+    expect(host.querySelector('[data-prerequisite-pregame]').textContent).toContain('Saved checks changed.');
+    expect(host.querySelector('[data-recalculate-pregame]').disabled).toBe(false);
+});
+
+it('ignores a calculation admission response after its drawer is closed', async () => {
+    await openGenericPrerequisite(readyPregameEvidence());
+    let resolve;
+    mocks.post.mockReturnValue(new Promise(done => { resolve = done; }));
+    await click('Recalculate pregame');
+    await click('Close panel');
+    resolve({ data: { ...readyPregameEvidence({ status: 'queued', can_recalculate: false }), message: 'Queued.' } });
+    await settle();
+    expect(host.querySelector('[data-prerequisite-pregame]')).toBeNull();
+    expect(mocks.notify).not.toHaveBeenCalled();
+});
+
+it('updates calculation progress quietly in the mounted drawer without a page refresh', async () => {
+    let evidence = readyPregameEvidence({ status: 'running', can_recalculate: false, workers: 1 });
+    await openGenericPrerequisite(evidence, () => Promise.resolve({ data: evidence }));
+    const card = host.querySelector('[data-prerequisite-pregame]');
+    evidence = readyPregameEvidence({ status: 'completed', can_recalculate: false,
+        phase: 'Pregame context and comparisons saved' });
+    await vi.advanceTimersByTimeAsync(30000); await settle();
+    expect(host.querySelector('[data-prerequisite-pregame]')).toBe(card);
+    expect(card.textContent).toContain('Completed');
+    expect(mocks.post).not.toHaveBeenCalled();
+});
+
+it('retains the previous calculation checkpoint silently when background refresh fails', async () => {
+    let failed = false;
+    const evidence = readyPregameEvidence({ status: 'running', can_recalculate: false, workers: 1 });
+    await openGenericPrerequisite(evidence, () => failed ? Promise.reject(new Error('offline')) : Promise.resolve({ data: evidence }));
+    const card = host.querySelector('[data-prerequisite-pregame]');
+    const text = card.textContent;
+    failed = true;
+    await vi.advanceTimersByTimeAsync(30000); await settle();
+    expect(host.querySelector('[data-prerequisite-pregame]')).toBe(card);
+    expect(card.textContent).toBe(text);
+    expect(mocks.notify).not.toHaveBeenCalled();
+});
 
 it('resolves a generic blocker to the saved on ice failure without asking the user to choose a dataset', async () => {
     await openGenericPrerequisite();

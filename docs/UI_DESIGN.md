@@ -27,6 +27,14 @@ task inspector. Keep actual workers separate from configured task slots. Unknown
 telemetry displays unavailable metrics and retains prior rows as Last observed.
 Reuse quiet polling, preserve mounted rows and mobile/desktop layout, and add no
 worker operations or automatic repair actions to this read-only panel.
+When a finding's drawer reports that saved source checks pass, keep a compact
+Tier 3 calculation card in that same drawer. Show Ready, Queued, Running, Failed,
+Completed, Paused or Unavailable, the actual working count, task counts and saved
+reference progress when known. Offer Recalculate pregame only when eligible;
+disable it during admission and show user-action errors inline. Retain this card
+and its last checkpoint during quiet polling failures. Never equate passed
+prerequisites with finished calculations or remove the drawer during refresh.
+
 Inside Tier 3, use compact collapsed Skaters, Teams, Goalies, League averages,
 Rankings & comparisons and Travel & rest cards. Reuse Tier 1's density, Play/Pause,
 health strip, quiet updates and mobile square/flush disclosure treatment. Label

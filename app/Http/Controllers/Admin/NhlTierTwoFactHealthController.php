@@ -34,6 +34,29 @@ class NhlTierTwoFactHealthController extends Controller
         return $this->admitGameRepair($request, $workspace, true);
     }
 
+    /** Confirm prepared upstream evidence and wake the existing game-scoped Pregame calculation. */
+    public function recalculatePregame(Request $request, NhlSatPregameWorkspace $workspace): JsonResponse
+    {
+        $input = $request->validate(['season' => $this->rules()['season'], 'game_id' => ['required', 'integer', 'min:1'],
+            'confirmed' => ['required', 'accepted'], 'evidence_token' => ['required', 'string', 'size:64']]);
+        $gameId = (int) $input['game_id'];
+        $inventory = $this->inventory($input['season']);
+        abort_unless(in_array($gameId, array_map('intval', $inventory[$input['season']]), true),
+            422, 'Choose a game in this shared season inventory.');
+        abort_unless(DB::table('nhl_games')->where('nhl_game_id', $gameId)->where('season_id', $input['season'])
+            ->where('game_type', 2)->whereIn('game_state', ['FINAL', 'OFF'])->exists(), 409, 'Choose a completed inventory game.');
+        $pilot = $workspace->pilot();
+        abort_if($pilot === null, 409, 'The historical Pregame source is unavailable.');
+        $evidence = $workspace->prerequisiteEvidence($input['season'], $gameId);
+        abort_unless(hash_equals($evidence['evidence_token'], $input['evidence_token']), 409, 'Saved checks changed. Refresh before recalculating.');
+        abort_unless(count($evidence['checks']) === 10 && collect($evidence['checks'])->every('verified', true),
+            409, 'Repair and verify Tier 1 and Tier 2 prerequisites first.');
+        app(\App\Services\NhlPregameWorkstreams::class)->requestGameRepair($pilot, $gameId, (int) $request->user()->id);
+
+        return response()->json(['message' => 'Pregame calculation accepted for this game.',
+            ...$workspace->prerequisiteEvidence($input['season'], $gameId)], 202)->header('Cache-Control', 'no-store');
+    }
+
     /** Preserve legacy explicit import admission while sharing its authorization and identity validation. */
     private function admitGameRepair(Request $request, NhlSatPregameWorkspace $workspace, bool $automatic): JsonResponse
     {

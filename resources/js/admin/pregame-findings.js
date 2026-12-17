@@ -72,7 +72,8 @@ export function findingSeason(gameId) {
 export function resolvePrerequisiteFinding(finding, evidence) {
     const gameId = Number(finding.game_id);
     const matchingGame = Number(evidence.game_id) === gameId;
-    const original = (matchingGame ? evidence.original_error : null) ?? finding.detail ?? finding.cause ?? '';
+    const original = (matchingGame ? evidence.original_error : null) ?? finding.resolution?.original_error
+        ?? finding.origin?.detail ?? finding.detail ?? finding.cause ?? '';
     const checks = [...new Map((matchingGame ? evidence.checks ?? [] : []).filter(check =>
         Number(check.game_id) === gameId && datasets[check.tier]?.includes(check.dataset))
         .map(check => [`${check.tier}:${check.dataset}`, check])).values()];
@@ -89,6 +90,8 @@ export function resolvePrerequisiteFinding(finding, evidence) {
         stale: Boolean(originalCheck?.stale), checked_at: originalCheck?.checked_at ?? null });
     const allVerified = checks.length === 10 && checks.every(check => check.verified === true);
     return { status: attention.length ? 'attention' : allVerified ? 'ready' : 'unknown', original_error: original,
+        game_id: gameId, evidence_token: matchingGame ? evidence.evidence_token ?? null : null,
+        pregame: matchingGame ? evidence.pregame ?? null : null,
         original_resolved: originalCheck?.verified === true, targets,
         message: attention.length ? `${targets.length} saved source ${targets.length === 1 ? 'finding needs' : 'findings need'} attention.`
             : allVerified ? 'All saved source checks pass. Pregame context can be recalculated.'

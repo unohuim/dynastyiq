@@ -76,6 +76,127 @@ class NhlPregameWorkstreams
         return $run;
     }
 
+    /** Explicitly queue one verified game's existing recovery pathway without restarting active maintenance. */
+    public function requestGameRepair(NhlModelRun $model, int $gameId, ?int $userId): NhlPregameContextRun
+    {
+        abort_unless((int) app(NhlSatPregameWorkspace::class)->pilot()?->id === (int) $model->id,
+            409, 'The historical Pregame source changed. Refresh before recalculating.');
+        return app(NhlSatPregameWorkspace::class)->healthCache()->lock('pregame-explicit-game-repair:'.$gameId, 30)
+            ->block(1, function () use ($model, $gameId, $userId): NhlPregameContextRun {
+                $progress = $this->gameRepairProgress($model, $gameId);
+                $run = NhlPregameContextRun::latestForModel((int) $model->id);
+                if (in_array($progress['status'], ['queued', 'running', 'completed'], true)) {
+                    abort_if($run === null, 409, 'The calculation owner changed. Refresh this game.');
+                    return $run;
+                }
+                abort_unless($progress['can_recalculate'], 409, $progress['reason'] ?? 'This game cannot be recalculated yet.');
+                if ($run === null || ! in_array($run->status, ['queued', 'running', 'pausing', 'paused'], true)) {
+                    return $this->repair($model, $userId, [$gameId], hygiene: true);
+                }
+                DB::transaction(function () use ($run, $gameId, $userId): void {
+                    $owner = NhlPregameContextRun::whereKey($run->id)->lockForUpdate()->firstOrFail();
+                    abort_unless($owner->status === 'running'
+                        && (int) NhlPregameContextRun::latestForModel((int) $owner->model_run_id)?->id === (int) $owner->id,
+                        409, 'Maintenance changed. Refresh this game before recalculating.');
+                    $options = $owner->options ?? [];
+                    $existing = $options['requested_game_repairs'][(string) $gameId] ?? null;
+                    if ($existing === null || ($existing['status'] ?? 'queued') === 'failed') {
+                        $options['requested_game_repairs'][(string) $gameId] = [
+                            'status' => 'queued', 'requested_at' => now()->toIso8601String(), 'requested_by' => $userId];
+                    }
+                    $owner->update(['options' => $options]);
+                    DB::afterCommit(fn () => CoordinateNhlPregameWorkstreamsJob::dispatch((int) $owner->model_run_id));
+                });
+                return $run->fresh();
+            });
+    }
+
+    /** Read only this game's current checkpoints and its date prerequisite; never assess or dispatch. */
+    public function gameRepairProgress(NhlModelRun $model, int $gameId): array
+    {
+        $run = NhlPregameContextRun::latestForModel((int) $model->id);
+        $base = ['run_id' => $run?->id, 'status' => 'ready', 'can_recalculate' => true,
+            'phase' => 'Ready to recalculate', 'completed_tasks' => 0, 'total_tasks' => 0,
+            'workers' => 0, 'progress' => null, 'last_activity_at' => null, 'reason' => null];
+        if (! $this->available()) {
+            return [...$base, 'status' => 'unavailable', 'can_recalculate' => false, 'phase' => 'Calculation unavailable', 'reason' => 'Pregame workstream storage is unavailable.'];
+        }
+        $season = DB::table('nhl_games')->where('nhl_game_id', $gameId)->value('season_id');
+        if (! in_array((string) $season, $model->pregameContextSeasonIds(), true)) {
+            return [...$base, 'status' => 'unavailable', 'can_recalculate' => false,
+                'phase' => 'Different source ownership',
+                'reason' => 'This game is outside the historical Pregame source. Its source ownership is retained.'];
+        }
+        $work = $run === null ? null : DB::table('nhl_pregame_context_run_games')->where('run_id', $run->id)
+            ->where('nhl_game_id', $gameId)->first();
+        $changed = app(NhlTierOneHealth::class)->cache()->get('pregame-dependency-change:'.$gameId);
+        if ($work?->state === 'complete' && $work->snapshot_completed_at !== null && $work->comparisons_completed_at !== null
+            && ($changed === null || \Carbon\CarbonImmutable::parse($work->comparisons_completed_at)->gt(\Carbon\CarbonImmutable::parse($changed)))) {
+            return [...$base, 'status' => 'completed', 'can_recalculate' => false,
+                'phase' => 'Pregame context and comparisons saved', 'last_activity_at' => $work->updated_at === null ? null
+                    : \Carbon\CarbonImmutable::parse($work->updated_at, 'UTC')->toIso8601String()];
+        }
+        if ($run === null || ! in_array($run->status, ['queued', 'running', 'pausing', 'paused'], true)) {
+            if ($run?->status === 'failed') {
+                return [...$base, 'status' => 'failed', 'phase' => 'Calculation failed', 'reason' => $run->last_error ?? 'The calculation owner failed. Retry this game.'];
+            }
+            $request = data_get($run?->options, 'requested_game_repairs.'.$gameId);
+            if (($request['status'] ?? null) === 'failed') {
+                return [...$base, 'status' => 'failed', 'phase' => 'Calculation admission failed', 'reason' => $request['error'] ?? 'Calculation admission failed.'];
+            }
+            return $work?->state === 'failed' ? [...$base, 'status' => 'failed', 'phase' => 'Calculation failed', 'reason' => $work->last_error] : $base;
+        }
+        if (in_array($run->status, ['pausing', 'paused'], true) || ! data_get($run->options, 'workstream_pipeline')) {
+            return [...$base, 'status' => 'paused', 'can_recalculate' => false,
+                'phase' => 'Existing maintenance needs attention',
+                'reason' => 'Resume or finish the existing maintenance before recalculating this game.'];
+        }
+        if ($run->status === 'queued' || ! data_get($run->options, 'workstream_seeded')) {
+            $selected = data_get($run->options, 'game_ids', []);
+            if ($selected !== [] && ! in_array($gameId, array_map('intval', $selected), true)) {
+                return [...$base, 'can_recalculate' => false, 'phase' => 'Waiting for existing maintenance',
+                    'reason' => 'This game is outside active maintenance. Finish or stop that maintenance first.'];
+            }
+            return [...$base, 'status' => 'queued', 'can_recalculate' => false, 'phase' => 'Preparing maintenance tasks'];
+        }
+        if ($work === null) {
+            return [...$base, 'can_recalculate' => false, 'phase' => 'Waiting for existing maintenance',
+                'reason' => 'This game is outside active maintenance. Finish or stop that maintenance first.'];
+        }
+        $tasks = DB::table(self::TASKS)->where(self::TASKS.'.run_id', $run->id)
+            ->join('nhl_pregame_context_run_days as day', 'day.id', '=', self::TASKS.'.run_day_id')
+            ->join(self::GOALS.' as goal', 'goal.id', '=', self::TASKS.'.goal_id')
+            ->where(fn ($query) => $query->where(self::TASKS.'.nhl_game_id', $gameId)
+                ->orWhere(fn ($date) => $date->whereNull(self::TASKS.'.nhl_game_id')->where(self::TASKS.'.kind', 'date')
+                    ->whereDate('day.game_date', $work->game_date)->whereNotIn(self::TASKS.'.state', ['complete', 'blocked'])))
+            ->orderBy(self::TASKS.'.id')->limit(20)->get([self::TASKS.'.*', 'goal.area', 'goal.worker_limit']);
+        $working = $tasks->filter(fn ($task) => $task->state === 'working' && $task->lease_expires_at > now()->toDateTimeString());
+        $claimed = $tasks->whereIn('state', ['working', 'claimed'])->isNotEmpty();
+        $request = data_get($run->options, 'requested_game_repairs.'.$gameId);
+        $requested = $request !== null && ($request['status'] ?? 'queued') === 'queued';
+        $readiness = json_decode($work->readiness ?? '{}', true);
+        $recovering = ! empty($readiness['source_recovery']['pending']);
+        $failed = $tasks->first(fn ($task) => $task->state === 'failed'
+            || $recovering && $task->kind === 'reference' && $task->state === 'blocked');
+        $pending = $tasks->whereIn('state', ['pending', 'claimed', 'working'])->isNotEmpty();
+        $unallocated = $tasks->where('state', 'pending');
+        $unallocated = $unallocated->isNotEmpty() && $unallocated->every(fn ($task) => (int) $task->worker_limit === 0);
+        $lastActivity = $tasks->max('updated_at') ?? $work->updated_at;
+        if ($requested && strtotime($request['requested_at']) > strtotime($lastActivity ?? '1970-01-01')) {
+            $lastActivity = $request['requested_at'];
+        }
+        $status = $requested ? 'queued' : ($working->isNotEmpty() ? 'running'
+            : ($failed || $work->state === 'failed' || ($request['status'] ?? null) === 'failed' ? 'failed' : ($pending ? 'queued' : 'ready')));
+        return [...$base, 'status' => $status, 'can_recalculate' => in_array($status, ['ready', 'failed'], true) && ! $claimed,
+            'phase' => $requested ? 'Waiting for recovery admission' : ($recovering && empty($readiness['source_recovery']['references_ready'])
+                ? 'Preparing league comparisons' : ($status === 'ready' ? 'Ready to recalculate' : 'Calculating pregame values')),
+            'completed_tasks' => $requested ? 0 : $tasks->where('state', 'complete')->count(), 'total_tasks' => $requested ? 0 : $tasks->count(),
+            'workers' => $working->count(), 'progress' => $requested ? null : data_get($readiness, 'source_recovery.league.progress'),
+            'last_activity_at' => $lastActivity === null ? null : \Carbon\CarbonImmutable::parse($lastActivity, 'UTC')->toIso8601String(),
+            'reason' => $status === 'failed' ? ($request['error'] ?? $failed?->last_error ?? $work->last_error ?? 'Inspect this game’s failed calculation.')
+                : ($unallocated ? 'Worker allocation is 0 for the pending work. Increase its allocation in Tier 3 to continue.' : null)];
+    }
+
     /** Identify older pilot area repairs which cannot adopt the corrected source audit by resuming. */
     public static function isOutdatedRepair(NhlPregameContextRun $run): bool
     {
@@ -495,13 +616,23 @@ class NhlPregameWorkstreams
         $dependencies = app(NhlPregameDependencies::class);
         $assessments = [];
         $admitted = 0;
-        $blocked = DB::table('nhl_pregame_context_run_games')->where('run_id', $run->id)->where('state', 'blocked')
-            ->where('updated_at', '<', now()->subMinute())->orderBy('updated_at')->orderBy('id')->limit(4)->get();
+        $requests = array_filter(data_get($run->fresh()->options, 'requested_game_repairs', []),
+            fn (array $request): bool => ($request['status'] ?? 'queued') === 'queued');
+        $requestedIds = array_map('intval', array_keys($requests));
+        $blocked = DB::table('nhl_pregame_context_run_games')->where('run_id', $run->id)
+            ->where(fn ($query) => $query->where(fn ($automatic) => $automatic->where('state', 'blocked')->where('updated_at', '<', now()->subMinute()))
+                ->orWhereIn('nhl_game_id', $requestedIds))
+            ->orderByRaw($requestedIds === [] ? 'id ASC' : 'CASE WHEN nhl_game_id IN ('.implode(',', $requestedIds).') THEN 0 ELSE 1 END')
+            ->orderBy('updated_at')->orderBy('id')->limit(4)->get();
         foreach ($blocked as $work) {
+            $requested = isset($requests[(string) $work->nhl_game_id]);
             DB::table('nhl_pregame_context_run_games')->where('id', $work->id)->where('state', 'blocked')
                 ->update(['updated_at' => now()]);
             $game = DB::table('nhl_games')->where('nhl_game_id', $work->nhl_game_id)->first();
             if ($game === null || ! in_array($game->game_state, ['FINAL', 'OFF'], true)) {
+                if ($requested) {
+                    $this->failRequestedGameRepair($run, (int) $work->nhl_game_id, 'The completed game is no longer available for calculation.');
+                }
                 continue;
             }
             $season = (string) $game->season_id;
@@ -523,30 +654,53 @@ class NhlPregameWorkstreams
             }
             $token = hash('sha256', 'source-recovery-v1|'.$work->nhl_game_id.'|'.($changed ?? 'legacy'));
             $readiness = json_decode($work->readiness ?? '{}', true);
-            if (! $verified || ($readiness['source_recovery']['token'] ?? null) === $token
-                || in_array($one->cache()->get('nhl-tier-one-repair:'.$work->nhl_game_id)['status'] ?? null, ['queued', 'running'], true)
-                || DB::table('nhl_import_progress')->where('game_id', (string) $work->nhl_game_id)->where('status', 'running')->exists()
-                || app(NhlPregameSourceRepairs::class)->auditGames(collect([$game])) !== []) {
+            if (! $verified) {
+                if ($requested) {
+                    $this->failRequestedGameRepair($run, (int) $work->nhl_game_id, 'Tier 1 or Tier 2 verification changed. Refresh and repair those prerequisites first.');
+                }
                 continue;
             }
-            $admitted += DB::transaction(function () use ($run, $work, $token, $one, $changed): int {
+            if ((! $requested && ($readiness['source_recovery']['token'] ?? null) === $token)
+                || in_array($one->cache()->get('nhl-tier-one-repair:'.$work->nhl_game_id)['status'] ?? null, ['queued', 'running'], true)
+                || DB::table('nhl_import_progress')->where('game_id', (string) $work->nhl_game_id)->where('status', 'running')->exists()) {
+                continue;
+            }
+            $audit = app(NhlPregameSourceRepairs::class)->auditGames(collect([$game]));
+            if ($audit !== []) {
+                if ($requested) {
+                    $this->failRequestedGameRepair($run, (int) $work->nhl_game_id,
+                        (string) data_get($audit, $work->nhl_game_id.'.0.detail', 'The source readiness audit still needs attention. Inspect this game’s Tier 1 and Tier 2 findings.'));
+                }
+                continue;
+            }
+            $admitted += DB::transaction(function () use ($run, $work, $token, $one, $changed, $requested): int {
                 $owner = NhlPregameContextRun::whereKey($run->id)->lockForUpdate()->firstOrFail();
                 $current = DB::table('nhl_pregame_context_run_games')->where('id', $work->id)->lockForUpdate()->first();
                 $day = NhlPregameContextRunDay::where('run_id', $run->id)->whereDate('game_date', $work->game_date)->firstOrFail();
-                if ($owner->status !== 'running' || $current->state !== 'blocked'
+                if ($owner->status !== 'running' || (! $requested && $current->state !== 'blocked')
                     || (int) NhlPregameContextRun::latestForModel((int) $run->model_run_id)?->id !== (int) $run->id
                     || $one->cache()->get('pregame-dependency-change:'.$work->nhl_game_id) !== $changed
                     || $this->tasks($run)->where('run_day_id', $day->id)->whereIn('state', ['claimed', 'working'])->exists()) {
                     return 0;
                 }
+                $request = data_get($owner->options, 'requested_game_repairs.'.$work->nhl_game_id);
+                if ($requested && $current->state === 'complete' && $current->snapshot_completed_at !== null
+                    && $current->comparisons_completed_at !== null && $request !== null
+                    && strtotime($current->comparisons_completed_at) >= strtotime($request['requested_at'])
+                    && ($changed === null || \Carbon\CarbonImmutable::parse($current->comparisons_completed_at)->gt(\Carbon\CarbonImmutable::parse($changed)))) {
+                    $options = $owner->options ?? [];
+                    unset($options['requested_game_repairs'][(string) $work->nhl_game_id]);
+                    $owner->update(['options' => $options]);
+                    return 0;
+                }
                 $readiness = json_decode($current->readiness ?? '{}', true);
-                if (($readiness['source_recovery']['token'] ?? null) === $token) {
+                if (! $requested && ($readiness['source_recovery']['token'] ?? null) === $token) {
                     return 0;
                 }
                 unset($readiness['comparison_progress'], $readiness['incomplete_player_ids']);
                 $readiness['source_recovery'] = ['token' => $token, 'pending' => true, 'references_ready' => false,
                     'excluded_at_seed' => ! empty($readiness['source_blockers']) || ! empty($readiness['source_recovery']['excluded_at_seed']),
-                    'original_error' => $work->last_error, 'verified_at' => now()->toIso8601String(),
+                    'original_error' => $work->last_error ?? data_get($readiness, 'source_recovery.original_error'), 'verified_at' => now()->toIso8601String(),
                     'league' => ['cursor' => 0, 'entity_cursor' => 0, 'seconds' => 0]];
                 DB::table('nhl_pregame_context_run_games')->where('id', $work->id)->update([
                     'state' => 'pending', 'readiness' => json_encode($readiness, JSON_THROW_ON_ERROR), 'updated_at' => now()]);
@@ -565,6 +719,11 @@ class NhlPregameWorkstreams
                 $this->tasks($run)->where('run_day_id', $day->id)->where('kind', 'cleanup')->whereIn('state', ['blocked', 'complete'])
                     ->update(['state' => 'pending', 'last_error' => null, 'completed_at' => null, 'updated_at' => now()]);
                 $day->update(['context_state' => 'pending', 'context_completed_at' => null]);
+                if ($requested) {
+                    $options = $owner->options ?? [];
+                    unset($options['requested_game_repairs'][(string) $work->nhl_game_id]);
+                    $owner->update(['options' => $options]);
+                }
                 if (! app(NhlPregameLeagueResults::class)->hasOriginalCutoffs($run, $day)) {
                     $this->tasks($run)->where('run_day_id', $day->id)->where('kind', 'date')->where('state', 'blocked')
                         ->update(['state' => 'complete', 'last_error' => null, 'completed_at' => now(), 'updated_at' => now()]);
@@ -576,6 +735,22 @@ class NhlPregameWorkstreams
         }
 
         return $admitted;
+    }
+
+    /** Persist an explicit admission failure without retrying it or rewriting unrelated tasks. */
+    private function failRequestedGameRepair(NhlPregameContextRun $run, int $gameId, string $error): void
+    {
+        DB::transaction(function () use ($run, $gameId, $error): void {
+            $owner = NhlPregameContextRun::whereKey($run->id)->lockForUpdate()->firstOrFail();
+            $options = $owner->options ?? [];
+            $request = $options['requested_game_repairs'][(string) $gameId] ?? null;
+            if ($owner->status !== 'running' || $request === null || ($request['status'] ?? 'queued') !== 'queued') {
+                return;
+            }
+            $options['requested_game_repairs'][(string) $gameId] = [...$request, 'status' => 'failed',
+                'error' => mb_substr($error, 0, 500)];
+            $owner->update(['options' => $options]);
+        });
     }
 
     /** Read dependency-ready work without counting claimed jobs as executing workers. */
@@ -927,18 +1102,27 @@ class NhlPregameWorkstreams
     private function finishRun(NhlPregameContextRun $run): void
     {
         app(NhlPregameContextOrchestrator::class)->refreshRunCounts($run);
-        if ($this->tasks($run)->whereIn('state', ['pending', 'claimed', 'working'])->exists()) {
-            return;
+        $finished = DB::transaction(function () use ($run): bool {
+            $owner = NhlPregameContextRun::whereKey($run->id)->lockForUpdate()->firstOrFail();
+            $requested = collect(data_get($owner->options, 'requested_game_repairs', []))
+                ->contains(fn ($request) => ($request['status'] ?? 'queued') === 'queued');
+            if (! in_array($owner->status, ['running', 'pausing'], true) || $requested
+                || $this->tasks($owner)->whereIn('state', ['pending', 'claimed', 'working'])->exists()) {
+                return false;
+            }
+            $failed = $this->tasks($owner)->where('state', 'failed')->exists();
+            $accounted = (int) $owner->completed_games + (int) $owner->blocked_games + (int) $owner->failed_games;
+            if ($accounted !== (int) $owner->total_games) {
+                $owner->update(['status' => 'failed', 'last_error' => 'Workstream outcomes do not account for every selected game. Investigate task completion before retrying.']);
+                return false;
+            }
+            $owner->update(['status' => $failed ? 'failed' : 'completed', 'current_game_date' => null,
+                'last_error' => $failed ? 'A workstream task failed. View issues for the specific task and repair action.' : null]);
+            return true;
+        });
+        if ($finished) {
+            app(NhlSatPregameWorkspace::class)->afterMaintenance((int) $run->model_run_id);
         }
-        $failed = $this->tasks($run)->where('state', 'failed')->exists();
-        $accounted = (int) $run->completed_games + (int) $run->blocked_games + (int) $run->failed_games;
-        if ($accounted !== (int) $run->total_games) {
-            $run->update(['status' => 'failed', 'last_error' => 'Workstream outcomes do not account for every selected game. Investigate task completion before retrying.']);
-            return;
-        }
-        $run->update(['status' => $failed ? 'failed' : 'completed', 'current_game_date' => null,
-            'last_error' => $failed ? 'A workstream task failed. View issues for the specific task and repair action.' : null]);
-        app(NhlSatPregameWorkspace::class)->afterMaintenance((int) $run->model_run_id);
     }
 
     /** Publish goal status from actual tasks, limits and source generations rather than decorated run bars. */

@@ -1566,6 +1566,8 @@ class NhlSatPregameWorkspace
             }
         }
 
-        return ['game_id' => $gameId, 'run_id' => $run?->id, 'original_error' => $work->last_error ?? $work->prior_error ?? null, 'checks' => $checks];
+        return ['game_id' => $gameId, 'run_id' => $run?->id, 'original_error' => $work->last_error ?? $work->prior_error ?? null,
+            'checks' => $checks, 'evidence_token' => hash('sha256', json_encode([$pilot?->id, $run?->id, $gameId, $changed, $checks], JSON_THROW_ON_ERROR)),
+            'pregame' => $pilot === null ? null : app(NhlPregameWorkstreams::class)->gameRepairProgress($pilot, $gameId)];
     }
 }

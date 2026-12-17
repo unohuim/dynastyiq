@@ -203,3 +203,26 @@ it('does not invent a reference percentage for absent progress', () => {
 it('describes a verified empty reference population without dividing by zero', () => {
     expect(recoveryProgress({ stage: 'finalizing', entity: 'team', completed: 0, total: 0 })).toBe('Team references checked · no eligible groups');
 });
+
+it('retains same-game pregame status and proof without converting source success into calculation completion', () => {
+    const status = { status: 'queued', can_recalculate: false, workers: 0 };
+    const result = resolvePrerequisiteFinding(generic, { game_id: generic.game_id, evidence_token: 'proof', pregame: status,
+        checks: ['schedule', 'pbp', 'boxscore', 'shifts', 'players', 'arenas'].map(dataset => savedCheck(dataset, { tier: 1 }))
+            .concat(['shot_facts', 'game_summaries', 'on_ice', 'units'].map(dataset => savedCheck(dataset))) });
+    expect(result.pregame).toBe(status);
+    expect(result.evidence_token).toBe('proof');
+    expect(result.pregame.status).toBe('queued');
+});
+
+it('does not attach another games calculation or admission proof', () => {
+    const result = resolvePrerequisiteFinding(generic, { game_id: 2022020002, evidence_token: 'wrong-game',
+        pregame: { status: 'completed' }, checks: [] });
+    expect(result.pregame).toBeNull();
+    expect(result.evidence_token).toBeNull();
+});
+
+it('preserves the original blocker during calculation status polling after source checks pass', () => {
+    const result = resolvePrerequisiteFinding({ ...generic, detail: 'Saved source checks passed',
+        resolution: { original_error: 'Missing goalie exposure.' } }, { game_id: generic.game_id, checks: [] });
+    expect(result.original_error).toBe('Missing goalie exposure.');
+});

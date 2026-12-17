@@ -8,7 +8,7 @@ import TierOneSourceIcon from '../../../components/TierOneSourceIcon.vue';
 import TierTwoFactFindings from '../../../components/TierTwoFactFindings.vue';
 import TierThreePregameHygiene from '../../../components/TierThreePregameHygiene.vue';
 import { tierOneMonitorBody } from '../../../admin/tier-one-monitor';
-import { findingSeason, resolvePrerequisiteFinding } from '../../../admin/pregame-findings';
+import { findingSeason, resolvePrerequisiteFinding, recoveryProgress } from '../../../admin/pregame-findings';
 import { DialogRoot, DialogPortal, DialogOverlay, DialogContent, DialogTitle, DialogDescription } from 'reka-ui';
 
 const props = defineProps({ models: { type: Array, default: () => [] }, pagination: { type: Array, default: () => [] },
@@ -115,7 +115,50 @@ const findingTrail = ref([]);
 const eventContext = ref(null);
 const highlightedFinding = ref(null);
 const prerequisiteResolution = ref(null);
+const pregameRepairBusy = ref(false);
+const pregameRepairError = ref('');
+let prerequisiteRefreshing = false;
+const prerequisitePregameLabel = status => ({ ready: 'Ready', queued: 'Queued', running: 'Running',
+    failed: 'Failed', completed: 'Completed', paused: 'Paused', unavailable: 'Unavailable' })[status] ?? 'Unavailable';
 let prerequisiteRequest = 0;
+
+async function refreshFocusedPrerequisites() {
+    const finding = highlightedFinding.value;
+    if (disposed || prerequisiteRefreshing || panel.value !== 'tier-two' || !finding?.game_id
+        || prerequisiteResolution.value?.status !== 'ready') return;
+    const identity = prerequisiteRequest;
+    prerequisiteRefreshing = true;
+    try {
+        const { data } = await axios.get(factEndpoint, { ...requestOptions, params: {
+            season: findingSeason(finding.game_id), game_id: finding.game_id, resolve_prerequisite: 1 }, timeout: 15000 });
+        if (!disposed && identity === prerequisiteRequest && panel.value === 'tier-two'
+            && highlightedFinding.value?.game_id === finding.game_id && Number(data.game_id) === finding.game_id) {
+            prerequisiteResolution.value = resolvePrerequisiteFinding(finding, data);
+        }
+    } catch { /* Retain the displayed checkpoint quietly during background refresh failures. */ }
+    finally { prerequisiteRefreshing = false; }
+}
+async function recalculatePrerequisitePregame() {
+    const evidence = prerequisiteResolution.value;
+    const identity = prerequisiteRequest;
+    if (pregameRepairBusy.value || evidence?.status !== 'ready' || !evidence.pregame?.can_recalculate || !evidence.evidence_token) return;
+    pregameRepairBusy.value = true; pregameRepairError.value = '';
+    try {
+        const { data } = await axios.post(`${factEndpoint}/pregame`, { season: findingSeason(evidence.game_id),
+            game_id: evidence.game_id, evidence_token: evidence.evidence_token, confirmed: true }, requestOptions);
+        if (!disposed && identity === prerequisiteRequest && panel.value === 'tier-two'
+            && highlightedFinding.value?.game_id === evidence.game_id && Number(data.game_id) === evidence.game_id) {
+            prerequisiteResolution.value = resolvePrerequisiteFinding(highlightedFinding.value, data);
+            notify({ message: data.message, type: 'success' });
+            await Promise.allSettled([loadActivity(), loadGameRepairs()]);
+            schedule();
+        }
+    } catch (error) {
+        if (!disposed && identity === prerequisiteRequest && panel.value === 'tier-two') {
+            pregameRepairError.value = error.response?.data?.message ?? 'Unable to queue this game’s pregame calculation.';
+        }
+    } finally { if (!disposed) pregameRepairBusy.value = false; }
+}
 const gameRepairs = ref([]);
 const completedRepairsOpen = ref(false);
 const completedRepairsVisited = ref(false);
@@ -493,7 +536,7 @@ const sourceRepairCounts = computed(() => ({ total: sourceRepairs.value.length,
     failed: sourceRepairs.value.filter(game => game.state === 'failed').length }));
 const repairStep = state => ({ queued: 'Queued', discovering: 'Discovering', importing: 'Importing',
     building_context: 'Building context', repaired: 'Repaired', failed: 'Failed', paused: 'Paused' }[state] ?? label(state));
-const active = computed(() => gameRepairs.value.some(row => row.status === 'passed' && row.pregame?.state !== 'complete' && row.pregame?.run_status === 'running') || gameRepairs.value.some(row => ['queued', 'running', 'checking', 'waiting', 'waiting_import', 'pausing'].includes(row.status)) || Object.values(tierTwo.value.monitors ?? {}).some(monitor => ['queued', 'checking', 'pausing'].includes(monitor.status)
+const active = computed(() => ['queued', 'running'].includes(prerequisiteResolution.value?.pregame?.status) || gameRepairs.value.some(row => row.status === 'passed' && row.pregame?.state !== 'complete' && row.pregame?.run_status === 'running') || gameRepairs.value.some(row => ['queued', 'running', 'checking', 'waiting', 'waiting_import', 'pausing'].includes(row.status)) || Object.values(tierTwo.value.monitors ?? {}).some(monitor => ['queued', 'checking', 'pausing'].includes(monitor.status)
     || ['queued', 'running'].includes(monitor.automatic_repair?.status))
     || goalAreas.value.some(area => ['working', 'queued', 'assessing', 'outdated'].includes(area.state)) || (fleet.value.busy ?? 0) > 0
     || (fleet.value.queues ?? []).some(queue => queue.ready > 0) || (pregame.value?.worker_activity?.workers ?? []).some(worker => worker.state === 'running') || props.models.some(model => model.status === 'running' || ['queued', 'running', 'pausing'].includes(model.pregame?.status)) || ['queued', 'running', 'pausing'].includes(run.value?.status));
@@ -647,6 +690,7 @@ async function navigateFinding(target, trailIndex = null) {
     eventContext.value = null;
     if (target.origin?.area && trailIndex == null && !target.resolution) clearFindingTrail();
     const resolutionIdentity = ++prerequisiteRequest;
+    pregameRepairError.value = '';
     prerequisiteResolution.value = target.resolution ?? null;
     const destination = { ...target, tier: Number(target.tier), game_id: Number(target.game_id), origin: target.origin ?? findingTrail.value[0]?.origin };
     if (trailIndex != null) findingTrail.value = findingTrail.value.slice(0, trailIndex + 1);
@@ -751,7 +795,7 @@ function refresh() {
     if (disposed || refreshing) return;
     refreshing = true;
     if (tab.value === 'pregame') {
-        Promise.allSettled([loadHealth(), loadActivity(), loadGameRepairs()]).finally(() => { refreshing = false; schedule(); });
+        Promise.allSettled([loadHealth(), loadActivity(), loadGameRepairs(), refreshFocusedPrerequisites()]).finally(() => { refreshing = false; schedule(); });
         return;
     }
     router.reload({ only: ['models', 'pagination', 'headerSummary'], preserveState: true, preserveScroll: true, showProgress: false,
@@ -1157,6 +1201,18 @@ const findingDescription = computed(() => {
                             <p v-if="prerequisiteResolution.original_error" class="mt-1 text-[10px]" :class="prerequisiteResolution.original_resolved ? 'text-emerald-300' : 'text-slate-400'">{{ prerequisiteResolution.original_resolved ? 'Previous issue now passes' : 'Recorded cause' }}: {{ prerequisiteResolution.original_error }}</p>
                             <div class="mt-2 flex flex-wrap gap-2"><button v-for="target in prerequisiteResolution.targets" :key="`${target.tier}:${target.dataset}`" type="button" data-resolved-prerequisite class="text-left text-sky-200 underline decoration-dotted underline-offset-2" @click="navigateFinding({ ...target, origin: findingTrail[0]?.origin, resolution: prerequisiteResolution })">Tier {{ target.tier }} · {{ target.tier === 1 ? tierOneNames[target.dataset] : factDefinitions.find(row => row.key === target.dataset)?.name }}<span v-if="target.stale"> · awaiting recheck</span></button></div>
                         </template>
+                        <section v-if="prerequisiteResolution.status === 'ready'" data-prerequisite-pregame aria-label="Tier 3 pregame calculation" class="mt-3 rounded border border-sky-500/25 bg-[#0b1823] p-3">
+                            <div class="flex items-center justify-between gap-2"><h3 class="font-semibold text-slate-100">Tier 3 · Pregame calculation</h3><span role="status" :class="prerequisiteResolution.pregame?.status === 'completed' ? 'text-emerald-300' : prerequisiteResolution.pregame?.status === 'failed' ? 'text-amber-200' : 'text-sky-200'">{{ prerequisitePregameLabel(prerequisiteResolution.pregame?.status) }}</span></div>
+                            <template v-if="prerequisiteResolution.pregame"><p class="mt-2 text-slate-300">{{ prerequisiteResolution.pregame.phase }}</p>
+                                <div class="mt-1 flex flex-wrap gap-x-4 gap-y-1 text-[10px] text-slate-400"><span>{{ prerequisiteResolution.pregame.workers }} workers executing</span><span v-if="prerequisiteResolution.pregame.total_tasks">{{ prerequisiteResolution.pregame.completed_tasks }} / {{ prerequisiteResolution.pregame.total_tasks }} tasks complete</span><span v-if="prerequisiteResolution.pregame.run_id">Worker #{{ prerequisiteResolution.pregame.run_id }}</span></div>
+                                <progress v-if="prerequisiteResolution.pregame.total_tasks" aria-label="Pregame calculation tasks" :value="prerequisiteResolution.pregame.completed_tasks" :max="prerequisiteResolution.pregame.total_tasks" class="mt-2 h-1 w-full accent-sky-400" />
+                                <p v-if="recoveryProgress(prerequisiteResolution.pregame.progress)" class="mt-1 text-[10px] text-slate-300">{{ recoveryProgress(prerequisiteResolution.pregame.progress) }}</p>
+                                <p v-if="prerequisiteResolution.pregame.last_activity_at" class="mt-1 text-[9px] text-slate-500">Last progress {{ time(prerequisiteResolution.pregame.last_activity_at) }}</p>
+                                <p v-if="prerequisiteResolution.pregame.reason" class="mt-2 text-[10px] text-amber-200">{{ prerequisiteResolution.pregame.reason }}</p>
+                                <button v-if="prerequisiteResolution.pregame.can_recalculate" type="button" data-recalculate-pregame :disabled="pregameRepairBusy || !prerequisiteResolution.evidence_token" class="mt-3 rounded bg-sky-600 px-3 py-1.5 text-[11px] font-semibold text-white transition-colors duration-150 hover:bg-sky-500 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-sky-300 disabled:opacity-40 motion-reduce:transition-none" @click="recalculatePrerequisitePregame">{{ pregameRepairBusy ? 'Queuing…' : 'Recalculate pregame' }}</button>
+                            </template><p v-else class="mt-2 text-slate-400">Calculation status is unavailable. Refresh saved checks.</p>
+                            <p class="mt-1 min-h-4 text-[10px] text-amber-200" :role="pregameRepairError ? 'alert' : undefined">{{ pregameRepairError }}</p>
+                        </section>
                         <button v-if="!prerequisiteResolution.loading" type="button" class="mt-2 text-sky-200 underline" @click="navigateFinding({ ...highlightedFinding, dataset: '', tier: 2, resolution: null }, findingTrail.length - 1)">Refresh saved checks</button>
                     </section>
                     <SourceHealth v-if="panel === 'tier-one' && tierOneSeasons.length" :key="`${tierOneSource}:${sourceFocusedGameId}`" :initial-source="tierOneSource" :initial-game-id="sourceFocusedGameId" :initial-season="tierOneInitialSeason" :scope-seasons="tierOneSeasons" :workspace="true" @changed="loadHealth" @context-change="clearFindingTrail" />
