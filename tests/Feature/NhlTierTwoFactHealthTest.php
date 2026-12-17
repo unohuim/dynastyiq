@@ -1112,6 +1112,31 @@ it('passes event links and exposure backed by raw shift intervals', function ():
     expect(app(NhlTierTwoFactAudit::class)->assess(2026020001, 'units')['quality'])->toBe('pass');
 });
 
+it('audits ordinary unit links and penalty counts for the foul awarding a penalty shot', function (): void {
+    [$event] = ($this->graph)();
+    DB::table('play_by_plays')->where('id', $event)->update(['type_desc_key' => 'penalty',
+        'desc_key' => 'ps-slash-on-breakaway', 'penalty_type_code' => 'PS', 'duration' => 0,
+        'shooting_player_id' => null, 'committed_by_player_id' => 101, 'drawn_by_player_id' => 201,
+        'metadata' => json_encode(['is_penalty_shot_attempt' => false])]);
+    foreach (['nhl_player_game_strength_summaries', 'nhl_unit_game_strength_summaries', 'nhl_unit_game_summaries'] as $table) {
+        DB::table($table)->where('nhl_game_id', 2026020001)->update(['sf' => 0, 'sa' => 0, 'satf' => 0, 'sata' => 0, 'ff' => 0, 'fa' => 0]);
+        DB::table($table)->where('nhl_game_id', 2026020001)->where('team_id', 1)->update(['penalties_f' => 1]);
+        DB::table($table)->where('nhl_game_id', 2026020001)->where('team_id', 2)->update(['penalties_a' => 1]);
+    }
+    foreach (['on_ice', 'units'] as $type) {
+        expect(app(NhlTierTwoFactAudit::class)->assess(2026020001, $type)['quality'])->toBe('pass');
+    }
+});
+
+it('still rejects ordinary unit links on the actual penalty-shot attempt', function (): void {
+    [$event] = ($this->graph)();
+    DB::table('play_by_plays')->where('id', $event)->update(['metadata' => json_encode(['is_penalty_shot_attempt' => true])]);
+    foreach (['on_ice', 'units'] as $type) {
+        expect(implode(' ', app(NhlTierTwoFactAudit::class)->assess(2026020001, $type)['issues']))
+            ->toContain('Penalty-shot event 1 has normal on-ice unit links.');
+    }
+});
+
 it('flags cross-period unit links even when their elapsed-time intervals contain the event', function (): void {
     ($this->graph)();
     DB::table('nhl_unit_shifts')->where('nhl_game_id', 2026020001)->update(['period' => 2]);

@@ -173,6 +173,11 @@ class NhlPbpEventNormalizer
 
     public function isPenaltyShotAttempt(mixed $event): bool
     {
+        // A PS assessment awards an attempt; it is still an ordinary penalty event.
+        if (! in_array((string) ($event->type_desc_key ?? ''), ['shot-on-goal', 'goal', 'missed-shot'], true)) {
+            return false;
+        }
+
         $metadata = $event->metadata ?? [];
 
         if (is_string($metadata)) {

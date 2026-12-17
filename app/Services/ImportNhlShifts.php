@@ -14,6 +14,7 @@ use App\Models\PlayByPlay;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Http\Client\ConnectionException;
 use Illuminate\Http\Client\RequestException;
+use Illuminate\Support\Facades\Http;
 
 class ImportNhlShifts
 {
@@ -229,7 +230,170 @@ class ImportNhlShifts
             );
         }
 
+        $this->reconcileUnusedGoalieAppearances($nhlGame, $shiftsData);
+
         return $shiftsCount;
+    }
+
+    /**
+     * Bind a report reconciliation to the exact saved game sources, never to a player globally.
+     * Source refreshes and corrections invalidate the evidence without inventing shift intervals.
+     */
+    public static function unusedGoalieEvidenceFingerprint(int $gameId): string
+    {
+        $evidence = [];
+        $columns = [
+            'nhl_games' => ['nhl_game_id', 'game_state', 'season_id', 'home_team_id', 'away_team_id'],
+            'nhl_boxscores' => ['nhl_player_id', 'nhl_team_id', 'position', 'sweater_number', 'toi_seconds', 'shifts', 'saves', 'shots_against', 'goals_against'],
+            'nhl_shifts' => ['nhl_player_id', 'period', 'shift_number', 'shift_start_seconds', 'shift_end_seconds', 'shift_duration_seconds'],
+            'play_by_plays' => ['nhl_event_id', 'period', 'period_type', 'type_desc_key', 'event_owner_team_id',
+                'shooting_player_id', 'scoring_player_id', 'goalie_in_net_player_id', 'assist1_player_id', 'assist2_player_id',
+                'blocking_player_id', 'hitting_player_id', 'hittee_player_id', 'fo_winning_player_id', 'fo_losing_player_id',
+                'nhl_player_id', 'committed_by_player_id', 'drawn_by_player_id'],
+            'nhl_pbp_processing_states' => ['pending_version', 'processed_version', 'pending_payload', 'last_error', 'removal_candidate'],
+        ];
+        foreach ($columns as $table => $fields) {
+            $query = DB::table($table)->where('nhl_game_id', $gameId);
+            if ($table === 'play_by_plays') {
+                $query->whereNull('withdrawn_at');
+            }
+            $evidence[$table] = $query->get($fields)->map(fn (object $row): string => json_encode((array) $row, JSON_THROW_ON_ERROR))
+                ->sort()->values()->all();
+        }
+
+        return hash('sha256', json_encode($evidence, JSON_THROW_ON_ERROR));
+    }
+
+    /**
+     * Record an official-report contradiction only for an otherwise unused one-second goalie.
+     * Missing report evidence leaves the existing source failure intact; raw sources are retained.
+     *
+     * @param array<int,array<string,mixed>> $rawShifts
+     */
+    private function reconcileUnusedGoalieAppearances(NhlGame $game, array $rawShifts): void
+    {
+        if (! in_array($game->game_state, ['FINAL', 'OFF'], true)) {
+            return;
+        }
+        $gameId = (int) $game->nhl_game_id;
+        if (! NhlBoxscore::query()->where('nhl_game_id', $gameId)->where('position', 'G')->where('toi_seconds', 1)->exists()) {
+            return;
+        }
+        $sourceEvidence = self::unusedGoalieEvidenceFingerprint($gameId);
+        $boxes = NhlBoxscore::query()->where('nhl_game_id', $gameId)->get();
+        $candidates = $boxes->filter(fn (NhlBoxscore $box): bool => strtoupper((string) $box->position) === 'G'
+            && $box->toi_seconds === 1 && (int) $box->shifts === 0
+            && $box->saves !== null && (int) $box->saves === 0
+            && $box->shots_against !== null && (int) $box->shots_against === 0
+            && $box->goals_against !== null && (int) $box->goals_against === 0
+            && ! collect($rawShifts)->contains(fn (array $shift): bool => (int) ($shift['playerId'] ?? 0) === (int) $box->nhl_player_id));
+        if ($candidates->isEmpty()) {
+            return;
+        }
+        $state = DB::table('nhl_pbp_processing_states')->where('nhl_game_id', $gameId)->first();
+        $snapshot = json_decode($state->pending_payload ?? '{}', true);
+        $plays = DB::table('play_by_plays')->where('nhl_game_id', $gameId)->whereNull('withdrawn_at')->get();
+        $providerIds = collect($snapshot['plays'] ?? [])->pluck('eventId')->map('strval')->sort()->values();
+        if ($state === null || (int) $state->pending_version <= 0
+            || (int) $state->pending_version !== (int) $state->processed_version
+            || $state->last_error !== null || $state->removal_candidate !== null
+            || (int) ($snapshot['id'] ?? 0) !== $gameId || $plays->isEmpty()
+            || $providerIds->isEmpty() || $providerIds->duplicates()->isNotEmpty()
+            || $providerIds->all() !== $plays->pluck('nhl_event_id')->map('strval')->sort()->values()->all()) {
+            return;
+        }
+        $url = 'https://www.nhl.com/scores/htmlreports/'.$game->season_id.'/GS'.substr((string) $gameId, -6).'.HTM';
+        try {
+            $html = Http::timeout(20)->connectTimeout(5)->accept('text/html')->get($url)->throw()->body();
+        } catch (ConnectionException|RequestException $exception) {
+            return;
+        }
+        $document = new \DOMDocument();
+        $previous = libxml_use_internal_errors(true);
+        try {
+            $loaded = $html !== '' && $document->loadHTML($html);
+        } finally {
+            libxml_clear_errors();
+            libxml_use_internal_errors($previous);
+        }
+        if (! $loaded) {
+            return;
+        }
+        $xpath = new \DOMXPath($document);
+        $rows = [];
+        foreach ($xpath->query('//tr') as $row) {
+            $cells = [];
+            foreach ($xpath->query('./td', $row) as $cell) {
+                $cells[] = trim(preg_replace('/[\s\x{00a0}]+/u', ' ', $cell->textContent) ?? '');
+            }
+            if (count($cells) === 12 && $cells[1] === 'G') {
+                $rows[] = $cells;
+            }
+        }
+        $reconciliations = [];
+        foreach ($candidates as $box) {
+            $playerId = (int) $box->nhl_player_id;
+            $player = Player::query()->where('nhl_id', $playerId)->first();
+            if (! $player || ! $player->first_name || ! $player->last_name || (int) $box->sweater_number <= 0) {
+                continue;
+            }
+            $name = mb_strtoupper($player->last_name.', '.$player->first_name);
+            $matching = array_values(array_filter($rows, fn (array $row): bool => (int) $row[0] === (int) $box->sweater_number
+                && mb_strtoupper($row[2]) === $name));
+            $roles = ['shooting_player_id', 'scoring_player_id', 'goalie_in_net_player_id', 'assist1_player_id',
+                'assist2_player_id', 'blocking_player_id', 'hitting_player_id', 'hittee_player_id',
+                'fo_winning_player_id', 'fo_losing_player_id', 'nhl_player_id', 'committed_by_player_id', 'drawn_by_player_id'];
+            $storedReference = $plays->contains(function (object $play) use ($roles, $playerId): bool {
+                foreach ($roles as $role) {
+                    if ((int) ($play->{$role} ?? 0) === $playerId) {
+                        return true;
+                    }
+                }
+
+                return false;
+            });
+            $rawReference = collect($snapshot['plays'] ?? [])->contains(function (array $play) use ($playerId): bool {
+                foreach ($play['details'] ?? [] as $key => $value) {
+                    if ((str_ends_with($key, 'PlayerId') || $key === 'goalieInNetId') && (int) $value === $playerId) {
+                        return true;
+                    }
+                }
+
+                return false;
+            });
+            if (count($matching) !== 1 || array_filter(array_slice($matching[0], 3), fn (string $cell): bool => $cell !== '') !== []
+                || $storedReference || $rawReference
+                || DB::table('nhl_shifts')->where('nhl_game_id', $gameId)->where('nhl_player_id', $playerId)->exists()) {
+                continue;
+            }
+            // A blank row is evidence only beside a same-team goalie with matching official TOI.
+            $teammates = $boxes->filter(fn (NhlBoxscore $other): bool => (int) $other->nhl_team_id === (int) $box->nhl_team_id
+                && strtoupper((string) $other->position) === 'G' && $other->toi_seconds > 1);
+            $corroborated = $teammates->contains(function (NhlBoxscore $other) use ($rows, $gameId): bool {
+                $identity = Player::query()->where('nhl_id', $other->nhl_player_id)->first();
+                if (! $identity || ! $identity->last_name || ! $identity->first_name) {
+                    return false;
+                }
+                $name = mb_strtoupper($identity->last_name.', '.$identity->first_name);
+                $matches = array_values(array_filter($rows, fn (array $row): bool => (int) $row[0] === (int) $other->sweater_number
+                    && preg_replace('/\s+\(OT\)$/', '', mb_strtoupper($row[2])) === $name));
+
+                return count($matches) === 1 && preg_match('/^(\d+):(\d{2})$/', $matches[0][6], $clock)
+                    && (int) $clock[1] * 60 + (int) $clock[2] === (int) $other->toi_seconds
+                    && DB::table('nhl_shifts')->where('nhl_game_id', $gameId)->where('nhl_player_id', $other->nhl_player_id)
+                        ->whereColumn('shift_end_seconds', '>', 'shift_start_seconds')->exists();
+            });
+            if ($corroborated) {
+                $reconciliations[(string) $playerId] = ['nhl_player_id' => $playerId, 'report_url' => $url,
+                    'boxscore_toi_seconds' => 1, 'report_toi_seconds' => 0,
+                    'reason' => 'unused_goalie_one_second_boxscore', 'checked_at' => now()->toIso8601String()];
+            }
+        }
+        if ($reconciliations !== [] && hash_equals($sourceEvidence, self::unusedGoalieEvidenceFingerprint($gameId))) {
+            $source = NhlGameSourceStatus::query()->where('nhl_game_id', $gameId)->where('source', NhlGameSourceStatus::SOURCE_SHIFTS)->firstOrFail();
+            $source->update(['details' => [...($source->details ?? []), 'unused_goalie_appearances' => $reconciliations,
+                'unused_goalie_evidence' => $sourceEvidence]]);
+        }
     }
 
     /**

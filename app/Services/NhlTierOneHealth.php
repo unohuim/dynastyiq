@@ -412,7 +412,7 @@ class NhlTierOneHealth
             ? DB::table('nhl_boxscores')->where('nhl_game_id', $id)->get() : collect();
         $shifts = $onlySource === null || in_array($onlySource, ['shifts', 'players'], true)
             ? DB::table('nhl_shifts')->where('nhl_game_id', $id)->get(['nhl_player_id', 'period', 'shift_start_seconds', 'shift_end_seconds', 'updated_at']) : collect();
-        $provider = DB::table('nhl_game_source_statuses')->where('nhl_game_id', $id)->get(['source', 'status', 'reason', 'checked_at'])->keyBy('source');
+        $provider = DB::table('nhl_game_source_statuses')->where('nhl_game_id', $id)->get(['source', 'status', 'reason', 'details', 'checked_at'])->keyBy('source');
         $state = $onlySource === null || in_array($onlySource, ['pbp', 'boxscore'], true)
             ? DB::table('nhl_pbp_processing_states')->where('nhl_game_id', $id)
                 ->first(['pending_version', 'processed_version', 'pending_payload', 'removal_candidate', 'last_error']) : null;
@@ -545,8 +545,23 @@ class NhlTierOneHealth
                 $shiftIncomplete = true;
             }
         }
+        $shiftDetails = json_decode($provider->get('shifts')->details ?? '{}', true);
+        $unusedGoalies = is_array($shiftDetails) ? ($shiftDetails['unused_goalie_appearances'] ?? []) : [];
+        $reconciledGoalies = [];
+        $currentEvidence = null;
         foreach ($boxes->where('toi_seconds', '>', 0) as $box) {
             if (! $shifts->contains(fn ($shift): bool => $shift->nhl_player_id === $box->nhl_player_id && $shift->shift_end_seconds > $shift->shift_start_seconds)) {
+                $reconciliation = $unusedGoalies[(string) $box->nhl_player_id] ?? null;
+                if (is_array($reconciliation) && ($provider->get('shifts')->status ?? null) === 'available'
+                    && ($reconciliation['reason'] ?? null) === 'unused_goalie_one_second_boxscore'
+                    && strtoupper((string) $box->position) === 'G' && (int) $box->toi_seconds === 1
+                    && is_string($shiftDetails['unused_goalie_evidence'] ?? null)) {
+                    $currentEvidence ??= ImportNhlShifts::unusedGoalieEvidenceFingerprint($id);
+                    if (hash_equals($shiftDetails['unused_goalie_evidence'], $currentEvidence)) {
+                        $reconciledGoalies[] = $reconciliation;
+                        continue;
+                    }
+                }
                 $shiftIssues[] = 'Player '.$box->nhl_player_id.' has official ice time but no usable shift interval.';
                 $shiftIncomplete = true;
             }
@@ -557,6 +572,7 @@ class NhlTierOneHealth
         $sources['pbp'] = $this->result($plays->isNotEmpty(), $playIssues, $playUnknown, $plays->max('updated_at'), $plays->count(), $playIncomplete);
         $sources['boxscore'] = $this->result($boxes->isNotEmpty(), $boxIssues, $boxUnknown, $boxes->max('updated_at'), $boxes->count(), $boxIncomplete);
         $sources['shifts'] = $this->result($shifts->isNotEmpty(), $shiftIssues, $shiftUnknown, $shifts->max('updated_at'), $shifts->count(), $shiftIncomplete);
+        $sources['shifts']['reconciliations'] = $reconciledGoalies;
         $playerIds = $boxes->pluck('nhl_player_id')->merge($shifts->pluck('nhl_player_id'));
         foreach (['shooting_player_id', 'scoring_player_id', 'goalie_in_net_player_id', 'assist1_player_id', 'assist2_player_id',
             'blocking_player_id', 'hitting_player_id', 'hittee_player_id', 'fo_winning_player_id', 'fo_losing_player_id',

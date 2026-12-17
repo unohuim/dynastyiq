@@ -8,6 +8,7 @@ use App\Models\Player;
 use App\Models\Role;
 use App\Models\User;
 use App\Services\ImportNhlBoxscore;
+use App\Services\ImportNhlShifts;
 use App\Services\NhlTierOneHealth;
 use Illuminate\Contracts\Cache\Repository;
 use Illuminate\Support\Facades\Bus;
@@ -198,7 +199,9 @@ it('does not substitute another source game when a focused finding has not been 
 });
 
 afterEach(function (): void {
-    Http::assertNothingSent();
+    if (! ($this->importsSourceEvidence ?? false)) {
+        Http::assertNothingSent();
+    }
     DB::disableQueryLog();
     DB::flushQueryLog();
     \Illuminate\Support\Str::createUuidsNormally();
@@ -812,4 +815,194 @@ it('does not treat an ordinary shot goal as an awarded-goal exception', function
     unset($event);
     $query->update(['pending_payload' => json_encode($payload)]);
     expect(($this->boxCheck)()['issues'])->toContain('Goalie 102: saves plus goals against differ from shots against.');
+});
+
+describe('corroborated unused goalie appearances', function (): void {
+    beforeEach(function (): void {
+        // Only explicit import tests may contact the fake providers; health reads stay provider-free.
+        $this->importsSourceEvidence = true;
+        ($this->ready)();
+        Player::withoutEvents(fn () => Player::where('nhl_id', 102)->update(['first_name' => 'Mackenzie', 'last_name' => 'Blackwood']));
+        Player::withoutEvents(fn () => Player::create(['nhl_id' => 103, 'first_name' => 'Scott', 'last_name' => 'Wedgewood',
+            'nhl_team_id' => 1, 'is_goalie' => true]));
+        DB::table('nhl_boxscores')->where('nhl_player_id', 102)->update(['sweater_number' => 39, 'toi_seconds' => 1,
+            'shifts' => 0, 'saves' => 0, 'shots_against' => 0, 'goals_against' => 0]);
+        DB::table('nhl_boxscores')->insert(['nhl_game_id' => 2026020001, 'nhl_team_id' => 1, 'nhl_player_id' => 103,
+            'position' => 'G', 'sweater_number' => 41, 'toi_seconds' => 60, 'shifts' => 0, 'saves' => 0,
+            'shots_against' => 0, 'goals_against' => 0, 'updated_at' => now()]);
+        DB::table('nhl_shifts')->where('nhl_player_id', 102)->delete();
+        $state = DB::table('nhl_pbp_processing_states')->where('nhl_game_id', 2026020001);
+        $payload = json_decode($state->value('pending_payload'), true);
+        $payload['id'] = 2026020001;
+        $payload['rosterSpots'][] = ['playerId' => 103, 'teamId' => 1];
+        $state->update(['pending_payload' => json_encode($payload)]);
+        $this->goalieRawShifts = [];
+        foreach ([101 => 10, 103 => 60, 201 => 10, 202 => 10] as $playerId => $seconds) {
+            $this->goalieRawShifts[] = ['id' => $playerId, 'playerId' => $playerId, 'typeCode' => 517, 'shiftNumber' => 1,
+                'period' => 1, 'startTime' => '00:00', 'endTime' => sprintf('%02d:%02d', intdiv($seconds, 60), $seconds % 60),
+                'duration' => sprintf('%02d:%02d', intdiv($seconds, 60), $seconds % 60),
+                'teamAbbrev' => $playerId < 200 ? 'BOS' : 'TOR', 'teamName' => 'Team', 'firstName' => 'Test', 'lastName' => 'Player'];
+        }
+        $this->goalieReport = '<table><tr><td>39</td><td>G</td><td>BLACKWOOD, MACKENZIE</td>'
+            .str_repeat('<td>&nbsp;</td>', 9).'</tr><tr><td>41</td><td>G</td><td>WEDGEWOOD, SCOTT (OT)</td>'
+            .'<td>01:00</td><td>00:00</td><td>00:00</td><td>01:00</td><td>0-0</td><td>0-0</td><td>0-0</td><td>0-0</td><td>0-0</td></tr></table>';
+        $this->importGoalieShifts = function (int $reportStatus = 200): void {
+            Http::fake([
+                'https://api.nhle.com/stats/rest/en/shiftcharts*' => Http::response(['data' => $this->goalieRawShifts, 'total' => count($this->goalieRawShifts)]),
+                'https://www.nhl.com/scores/htmlreports/20262027/GS020001.HTM' => function () use ($reportStatus) {
+                    if (isset($this->beforeGoalieReport)) {
+                        ($this->beforeGoalieReport)();
+                    }
+
+                    return Http::response($this->goalieReport, $reportStatus);
+                },
+            ]);
+            app(ImportNhlShifts::class)->import('2026020001');
+        };
+        $this->shiftCheck = fn (): array => $this->health->assessGame(DB::table('nhl_games')->first(), onlySource: 'shifts')['sources']['shifts'];
+    });
+
+    it('imports report evidence and exposes the reconciliation through the saved health inspector', function (): void {
+        ($this->importGoalieShifts)();
+        $this->assertDatabaseHas('nhl_boxscores', ['nhl_game_id' => 2026020001, 'nhl_player_id' => 102, 'toi_seconds' => 1]);
+        $this->assertDatabaseMissing('nhl_shifts', ['nhl_game_id' => 2026020001, 'nhl_player_id' => 102]);
+        $proof = json_decode(DB::table('nhl_game_source_statuses')->where('source', 'shifts')->value('details'), true);
+        expect($proof['unused_goalie_appearances'][102]['report_toi_seconds'])->toBe(0)
+            ->and($proof['data_count'])->toBe(4)->and(($this->shiftCheck)()['quality'])->toBe('pass');
+        ($this->assess)();
+        ($this->get)(['source' => 'shifts'])->assertJsonPath('games.0.sources.shifts.quality', 'pass')
+            ->assertJsonPath('games.0.sources.shifts.reconciliations.0.nhl_player_id', 102);
+        Http::assertSentCount(2);
+    });
+
+    it('keeps the missing-shift failure when the game report is unavailable', function (): void {
+        ($this->importGoalieShifts)(503);
+        expect(($this->shiftCheck)()['quality'])->toBe('fail');
+    });
+
+    it('requires an exact named goalie row rather than a missing report row', function (): void {
+        $this->goalieReport = str_replace('BLACKWOOD, MACKENZIE', 'ANOTHER, GOALIE', $this->goalieReport);
+        ($this->importGoalieShifts)();
+        expect(($this->shiftCheck)()['quality'])->toBe('fail');
+    });
+
+    it('requires the report sweater number to match the game boxscore', function (): void {
+        $this->goalieReport = str_replace('<td>39</td>', '<td>40</td>', $this->goalieReport);
+        ($this->importGoalieShifts)();
+        expect(($this->shiftCheck)()['quality'])->toBe('fail');
+    });
+
+    it('does not reconcile a report that records actual backup ice time', function (): void {
+        $this->goalieReport = preg_replace('/<td>&nbsp;<\/td>/', '<td>00:01</td>', $this->goalieReport, 1);
+        ($this->importGoalieShifts)();
+        expect(($this->shiftCheck)()['quality'])->toBe('fail');
+    });
+
+    it('requires the other goalie report time to match the boxscore', function (): void {
+        $this->goalieReport = str_replace('01:00', '02:00', $this->goalieReport);
+        ($this->importGoalieShifts)();
+        expect(($this->shiftCheck)()['quality'])->toBe('fail');
+    });
+
+    it('does not waive missing shifts for a skater with one second', function (): void {
+        DB::table('nhl_boxscores')->where('nhl_player_id', 102)->update(['position' => 'D']);
+        ($this->importGoalieShifts)();
+        expect(($this->shiftCheck)()['quality'])->toBe('fail');
+    });
+
+    it('does not waive a longer missing goalie appearance', function (): void {
+        DB::table('nhl_boxscores')->where('nhl_player_id', 102)->update(['toi_seconds' => 2]);
+        ($this->importGoalieShifts)();
+        expect(($this->shiftCheck)()['quality'])->toBe('fail');
+    });
+
+    it('retains a genuine one-second goalie shift without applying the unused exception', function (): void {
+        $this->goalieRawShifts[] = ['id' => 102, 'playerId' => 102, 'typeCode' => 517, 'shiftNumber' => 1,
+            'period' => 1, 'startTime' => '00:00', 'endTime' => '00:01', 'duration' => '00:01',
+            'teamAbbrev' => 'BOS', 'teamName' => 'Team', 'firstName' => 'Mackenzie', 'lastName' => 'Blackwood'];
+        ($this->importGoalieShifts)();
+        $this->assertDatabaseHas('nhl_shifts', ['nhl_game_id' => 2026020001, 'nhl_player_id' => 102, 'shift_duration_seconds' => 1]);
+        expect(($this->shiftCheck)()['quality'])->toBe('pass')->and(($this->shiftCheck)()['reconciliations'])->toBe([]);
+        Http::assertSentCount(1);
+    });
+
+    it('does not excuse a goalie whose raw shift exists but is unusable', function (): void {
+        $this->goalieRawShifts[] = ['id' => 102, 'playerId' => 102, 'typeCode' => 517, 'shiftNumber' => 1,
+            'period' => 1, 'startTime' => '00:00', 'endTime' => '00:00', 'duration' => '00:00',
+            'teamAbbrev' => 'BOS', 'teamName' => 'Team', 'firstName' => 'Mackenzie', 'lastName' => 'Blackwood'];
+        ($this->importGoalieShifts)();
+        expect(($this->shiftCheck)()['quality'])->toBe('fail')->and(($this->shiftCheck)()['reconciliations'])->toBe([]);
+    });
+
+    it('does not waive a goalie who faced a shot', function (): void {
+        DB::table('nhl_boxscores')->where('nhl_player_id', 102)->update(['shots_against' => 1, 'saves' => 1]);
+        ($this->importGoalieShifts)();
+        expect(($this->shiftCheck)()['quality'])->toBe('fail');
+    });
+
+    it('does not waive a goalie referenced by accepted play by play', function (): void {
+        $event = ($this->boxEvent)(2, 'shot-on-goal', ['eventOwnerTeamId' => 2, 'shootingPlayerId' => 201, 'goalieInNetId' => 102, 'shotType' => 'wrist']);
+        ($this->acceptBoxEvents)([$event]);
+        ($this->importGoalieShifts)();
+        expect(($this->shiftCheck)()['quality'])->toBe('fail');
+    });
+
+    it('does not waive a goalie referenced only in accepted raw event details', function (): void {
+        $state = DB::table('nhl_pbp_processing_states');
+        $payload = json_decode($state->value('pending_payload'), true);
+        $payload['plays'][0]['details']['goalieInNetId'] = 102;
+        $state->update(['pending_payload' => json_encode($payload)]);
+        ($this->importGoalieShifts)();
+        expect(($this->shiftCheck)()['quality'])->toBe('fail');
+    });
+
+    it('does not reconcile while an accepted PBP revision is unfinished', function (): void {
+        DB::table('nhl_pbp_processing_states')->update(['pending_version' => 2]);
+        ($this->importGoalieShifts)();
+        expect(($this->shiftCheck)()['quality'])->toBe('fail');
+    });
+
+    it('does not reconcile an incomplete accepted event manifest', function (): void {
+        DB::table('play_by_plays')->insert(['nhl_game_id' => 2026020001, 'nhl_event_id' => 'missing-from-snapshot', 'period' => 1, 'type_desc_key' => 'stoppage']);
+        ($this->importGoalieShifts)();
+        expect(($this->shiftCheck)()['quality'])->toBe('fail');
+    });
+
+    it('invalidates saved reconciliation after a boxscore correction', function (): void {
+        ($this->importGoalieShifts)();
+        DB::table('nhl_boxscores')->where('nhl_player_id', 102)->update(['shots_against' => 1]);
+        expect(($this->shiftCheck)()['quality'])->toBe('fail')->and(($this->shiftCheck)()['reconciliations'])->toBe([]);
+    });
+
+    it('does not publish reconciliation when sources change while the report is being fetched', function (): void {
+        $this->beforeGoalieReport = fn () => DB::table('nhl_boxscores')->where('nhl_player_id', 102)->update(['shots_against' => 1]);
+        ($this->importGoalieShifts)();
+        expect(($this->shiftCheck)()['quality'])->toBe('fail')->and(($this->shiftCheck)()['reconciliations'])->toBe([]);
+    });
+
+    it('invalidates saved reconciliation after a PBP participant correction', function (): void {
+        ($this->importGoalieShifts)();
+        DB::table('play_by_plays')->where('nhl_event_id', '1')->update(['goalie_in_net_player_id' => 102]);
+        expect(($this->shiftCheck)()['quality'])->toBe('fail');
+    });
+
+    it('invalidates saved reconciliation after a raw interval correction', function (): void {
+        ($this->importGoalieShifts)();
+        DB::table('nhl_shifts')->where('nhl_player_id', 103)->update(['shift_end_seconds' => 59]);
+        expect(($this->shiftCheck)()['quality'])->toBe('fail');
+    });
+
+    it('preserves reconciliation through derived enrichment without source changes', function (): void {
+        ($this->importGoalieShifts)();
+        DB::table('play_by_plays')->update(['metadata' => json_encode(['html_enriched' => true])]);
+        DB::table('nhl_shifts')->update(['pos_type' => 'G']);
+        expect(($this->shiftCheck)()['quality'])->toBe('pass');
+    });
+
+    it('replaces old reconciliation evidence when a later report no longer corroborates it', function (): void {
+        ($this->importGoalieShifts)();
+        $this->goalieReport = '<html>Report unavailable</html>';
+        ($this->importGoalieShifts)();
+        expect(($this->shiftCheck)()['quality'])->toBe('fail');
+    });
 });

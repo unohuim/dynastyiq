@@ -1454,3 +1454,32 @@ describe('season sync after a completed Full import', function (): void {
         Bus::assertDispatched(\App\Jobs\SeasonSumJob::class, fn ($job): bool => $job->seasonId === '20262027');
     });
 });
+
+it('keeps a PS foul distinct from the penalty shot it awards', function (): void {
+    $normalizer = new NhlPbpEventNormalizer();
+    $foul = (object) ['type_desc_key' => 'penalty', 'desc_key' => 'ps-slash-on-breakaway',
+        'metadata' => ['is_penalty_shot_attempt' => false, 'details' => ['typeCode' => 'PS']]];
+    $shot = (object) ['type_desc_key' => 'shot-on-goal', 'desc_key' => 'penalty-shot-attempt',
+        'metadata' => ['is_penalty_shot_attempt' => true]];
+    expect($normalizer->isPenaltyShotAttempt($foul))->toBeFalse()
+        ->and($normalizer->isPenaltyShotAttempt($shot))->toBeTrue()
+        ->and($normalizer->isShotOnGoal($shot))->toBeTrue();
+});
+
+it('never treats non-attempt events as penalty shots even with misleading text or metadata', function (string $type): void {
+    expect((new NhlPbpEventNormalizer())->isPenaltyShotAttempt((object) ['type_desc_key' => $type,
+        'desc_key' => 'ps-slash-on-breakaway', 'description' => 'Penalty shot awarded',
+        'metadata' => ['is_penalty_shot_attempt' => true]]))->toBeFalse();
+})->with(['penalty', 'stoppage', 'faceoff', 'blocked-shot', 'period-end']);
+
+it('retains marked penalty-shot attempts for each supported shot outcome', function (string $type): void {
+    expect((new NhlPbpEventNormalizer())->isPenaltyShotAttempt((object) ['type_desc_key' => $type,
+        'metadata' => json_encode(['is_penalty_shot_attempt' => true])]))->toBeTrue();
+})->with(['shot-on-goal', 'goal', 'missed-shot']);
+
+it('retains penalty-shot description evidence on actual attempts', function (): void {
+    $normalizer = new NhlPbpEventNormalizer();
+    expect($normalizer->isPenaltyShotAttempt((object) ['type_desc_key' => 'goal', 'description' => 'Penalty Shot Goal']))->toBeTrue()
+        ->and($normalizer->isPenaltyShotAttempt((object) ['type_desc_key' => 'missed-shot', 'desc_key' => 'ps-missed']))->toBeTrue()
+        ->and($normalizer->isPenaltyShotAttempt((object) ['type_desc_key' => 'shot-on-goal', 'desc_key' => 'ordinary-shot']))->toBeFalse();
+});
