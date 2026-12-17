@@ -28,6 +28,7 @@ rules:
   - Each shot fact row must link to exactly one source play_by_plays row.
   - Shootout attempts must be excluded or isolated from normal game shot-attempt analysis.
   - Penalty-shot attempts may be tracked as shot facts but must remain distinguishable from normal in-play attempts.
+  - BuildNhlShotAttemptFacts uses NhlPbpEventNormalizer for penalty-shot attempt identity, including its shot-event-type guard. PS foul assessments never become attempts even when their description or metadata suggests a penalty shot. A game-scoped rebuild removes obsolete foul facts through its existing transactional replacement while retaining genuine attempt rows; no raw PBP correction or full import is required.
   - Shot geometry facts must reuse the canonical ShotGeometryService-derived distance and angle semantics.
   - Stored `abs_shot_angle` must be folded into a 0-90 goalie-facing angle where 0 is straight-on through the net center and 90 is goal-line/sharp angle.
   - Folded absolute angle values above 90 are invalid QA conditions and must not be presented as real angle categories.

@@ -1483,3 +1483,71 @@ it('retains penalty-shot description evidence on actual attempts', function (): 
         ->and($normalizer->isPenaltyShotAttempt((object) ['type_desc_key' => 'missed-shot', 'desc_key' => 'ps-missed']))->toBeTrue()
         ->and($normalizer->isPenaltyShotAttempt((object) ['type_desc_key' => 'shot-on-goal', 'desc_key' => 'ordinary-shot']))->toBeFalse();
 });
+
+describe('penalty-shot fact rebuilding', function (): void {
+    beforeEach(function (): void {
+        Http::preventStrayRequests();
+        $this->penaltyShotFacts = function (string $outcome = 'shot-on-goal'): array {
+            ($this->insertGame)();
+            $base = ['nhl_game_id' => 2026020001, 'period' => 2, 'period_type' => 'REG',
+                'event_owner_team_id' => 10, 'seconds_in_game' => 1768, 'time_in_period' => '09:28',
+                'time_remaining' => '10:32', 'situation_code' => '1551', 'strength' => 'EV'];
+            $foul = DB::table('play_by_plays')->insertGetId([...$base, 'nhl_event_id' => '86', 'sort_order' => 404,
+                'type_desc_key' => 'penalty', 'desc_key' => 'ps-slash-on-breakaway', 'penalty_type_code' => 'PS', 'duration' => 0,
+                'committed_by_player_id' => 101, 'drawn_by_player_id' => 201,
+                'metadata' => json_encode(['is_penalty_shot_attempt' => false, 'event' => ['eventId' => 86, 'typeDescKey' => 'penalty']])]);
+            $attempt = DB::table('play_by_plays')->insertGetId([...$base, 'nhl_event_id' => '274', 'sort_order' => 408,
+                'type_desc_key' => $outcome, 'situation_code' => '0101', 'shooting_player_id' => 201,
+                'scoring_player_id' => $outcome === 'goal' ? 201 : null, 'goalie_in_net_player_id' => 102,
+                'shot_type' => 'snap', 'shot_distance' => 20, 'shot_angle' => 0,
+                'metadata' => json_encode(['is_penalty_shot_attempt' => true])]);
+            DB::table('nhl_shot_attempts_facts')->insert(['play_by_play_id' => $foul, 'nhl_game_id' => 2026020001,
+                'nhl_event_id' => '86', 'event_type' => 'penalty', 'attempt_result' => 'penalty_shot', 'fact_version' => 'shot_attempt_facts_v2']);
+
+            return [$foul, $attempt];
+        };
+    });
+
+    it('removes an obsolete PS foul fact while retaining the actual same-clock attempt', function (string $outcome): void {
+        [$foul, $attempt] = ($this->penaltyShotFacts)($outcome);
+        $builder = app(BuildNhlShotAttemptFacts::class);
+        expect($builder->buildForGame(2026020001, false))->toBe(1);
+        $this->assertDatabaseMissing('nhl_shot_attempts_facts', ['play_by_play_id' => $foul]);
+        $this->assertDatabaseHas('nhl_shot_attempts_facts', ['play_by_play_id' => $attempt,
+            'event_type' => $outcome, 'attempt_result' => 'penalty_shot', 'is_goal' => $outcome === 'goal']);
+        $this->assertDatabaseHas('play_by_plays', ['id' => $foul, 'type_desc_key' => 'penalty', 'desc_key' => 'ps-slash-on-breakaway']);
+        expect(data_get(json_decode(DB::table('play_by_plays')->where('id', $foul)->value('metadata'), true), 'event.eventId'))->toBe(86);
+        expect($builder->buildForGame(2026020001, false))->toBe(1)
+            ->and(DB::table('nhl_shot_attempts_facts')->where('nhl_game_id', 2026020001)->count())->toBe(1);
+        Http::assertNothingSent();
+    })->with(['shot-on-goal', 'goal', 'missed-shot']);
+
+    it('does not recreate a foul fact even when stale metadata labels it an attempt', function (): void {
+        [$foul] = ($this->penaltyShotFacts)();
+        DB::table('play_by_plays')->where('id', $foul)->update(['metadata' => json_encode(['is_penalty_shot_attempt' => true])]);
+        app(BuildNhlShotAttemptFacts::class)->buildForGame(2026020001, false);
+        $this->assertDatabaseMissing('nhl_shot_attempts_facts', ['play_by_play_id' => $foul]);
+    });
+
+    it('retains ordinary shots alongside the genuine penalty-shot attempt', function (): void {
+        [$foul, $attempt] = ($this->penaltyShotFacts)();
+        $ordinary = DB::table('play_by_plays')->insertGetId(['nhl_game_id' => 2026020001, 'nhl_event_id' => '300',
+            'period' => 2, 'period_type' => 'REG', 'seconds_in_game' => 1780, 'sort_order' => 420,
+            'type_desc_key' => 'shot-on-goal', 'event_owner_team_id' => 10, 'situation_code' => '1551',
+            'strength' => 'EV', 'shooting_player_id' => 201, 'goalie_in_net_player_id' => 102, 'shot_type' => 'wrist']);
+        expect(app(BuildNhlShotAttemptFacts::class)->buildForGame(2026020001, false))->toBe(2);
+        $this->assertDatabaseHas('nhl_shot_attempts_facts', ['play_by_play_id' => $ordinary, 'attempt_result' => 'saved_shot']);
+        $this->assertDatabaseHas('nhl_shot_attempts_facts', ['play_by_play_id' => $attempt, 'attempt_result' => 'penalty_shot']);
+        $this->assertDatabaseMissing('nhl_shot_attempts_facts', ['play_by_play_id' => $foul]);
+    });
+
+    it('limits obsolete fact removal to the game being rebuilt', function (): void {
+        ($this->penaltyShotFacts)();
+        ($this->insertGame)(2026020002);
+        $other = DB::table('play_by_plays')->insertGetId(['nhl_game_id' => 2026020002, 'nhl_event_id' => '86',
+            'period' => 2, 'period_type' => 'REG', 'type_desc_key' => 'penalty', 'desc_key' => 'ps-slash-on-breakaway']);
+        DB::table('nhl_shot_attempts_facts')->insert(['play_by_play_id' => $other, 'nhl_game_id' => 2026020002, 'attempt_result' => 'penalty_shot']);
+        app(BuildNhlShotAttemptFacts::class)->buildForGame(2026020001, false);
+        $this->assertDatabaseHas('nhl_shot_attempts_facts', ['play_by_play_id' => $other, 'nhl_game_id' => 2026020002]);
+    });
+});

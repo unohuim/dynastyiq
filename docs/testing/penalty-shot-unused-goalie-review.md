@@ -3,6 +3,7 @@
 ## Files changed
 
 - `app/Services/NhlPbpEventNormalizer.php`
+- `app/Services/BuildNhlShotAttemptFacts.php` (follow-up: use the shared classifier).
 - `app/Services/ImportNhlShifts.php`
 - `app/Services/NhlTierOneHealth.php`
 - `tests/Unit/NhlImportPipelineFoundationTest.php`
@@ -10,6 +11,7 @@
 - `tests/Feature/NhlTierTwoFactHealthTest.php`
 - `docs/architecture/imports/NhlGameDataImportServices.yaml`
 - `docs/architecture/imports/NhlTierOneSourceHealth.yaml`
+- `docs/architecture/stats/NhlShotAttemptFacts.yaml` (follow-up builder contract).
 - `docs/ENUMS.md`
 - This review.
 
@@ -65,7 +67,7 @@ Not applicable: no frontend files changed.
 
 Counts are `it(...)` declarations, before dataset expansion.
 
-- `tests/Unit/NhlImportPipelineFoundationTest.php`: 74.
+- `tests/Unit/NhlImportPipelineFoundationTest.php`: 78.
 - `tests/Feature/NhlTierOneHealthTest.php`: 101.
 - `tests/Feature/NhlTierTwoFactHealthTest.php`: 171.
 
@@ -78,3 +80,22 @@ php artisan test tests/Unit/NhlImportPipelineFoundationTest.php tests/Feature/Nh
 ```
 
 No production writes were performed. After deployment, the existing Repair action can recheck/rebuild the two affected games. This push does not restart repairs, alter source data on production or certify that all remaining game findings pass.
+
+## Follow-up: repair 654 recreating the PS assessment as a shot fact
+
+The shot-fact builder retained a separate copy of the old classifier. It now
+delegates to NhlPbpEventNormalizer, so the existing transactional replacement
+removes the obsolete assessment fact rather than recreating it.
+
+| Requirement | Coverage | Test |
+| --- | --- | --- |
+| Remove stale assessment fact; preserve real saved/scored/missed attempt and raw foul; repeated rebuild stays stable | COVERED | `removes an obsolete PS foul fact while retaining the actual same-clock attempt` (three outcome cases) |
+| Misleading attempt metadata cannot turn a foul into a shot | COVERED | `does not recreate a foul fact even when stale metadata labels it an attempt` |
+| Ordinary shots retain their normal classification | COVERED | `retains ordinary shots alongside the genuine penalty-shot attempt` |
+| Rebuilding one game cannot remove another game's facts | COVERED | `limits obsolete fact removal to the game being rebuilt` |
+
+Follow-up requirements: SATISFIED in authored code/coverage. Endpoint × verb
+authorization/scope and frontend checklists: not applicable to this follow-up;
+no endpoint, permission or frontend changes. No schema or enum changes.
+The test file still exceeds twenty it declarations. Tests remain unexecuted;
+the only executed verification is `git diff --check`.

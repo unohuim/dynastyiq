@@ -314,23 +314,10 @@ class BuildNhlShotAttemptFacts
         return $this->isShotOnGoalFact($play) || (string) $play->type_desc_key === 'missed-shot';
     }
 
+    /** Use the same attempt-versus-assessment policy as summaries and source audits. */
     private function isPenaltyShotAttempt(PlayByPlay $play): bool
     {
-        $metadata = $play->metadata ?? [];
-
-        if (is_string($metadata)) {
-            $metadata = json_decode($metadata, true) ?: [];
-        }
-
-        if (is_array($metadata) && ($metadata['is_penalty_shot_attempt'] ?? false) === true) {
-            return true;
-        }
-
-        $details = is_array($metadata) ? ($metadata['details'] ?? []) : [];
-        $description = strtolower((string) ($play->html_description ?? ''));
-
-        return str_starts_with(strtolower((string) ($play->desc_key ?? $details['descKey'] ?? '')), 'ps-')
-            || str_contains($description, 'penalty shot');
+        return app(NhlPbpEventNormalizer::class)->isPenaltyShotAttempt($play);
     }
 
     private function isEmptyNetAgainst(PlayByPlay $play, ?int $homeTeamId, ?int $awayTeamId): bool
