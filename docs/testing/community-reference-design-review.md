@@ -1,92 +1,104 @@
-# Communities reference design review
+# Communities responsive design review
 
-## Scope and files
+## Scope and changed files
 
-Approved reference: `docs/designs/communities-notifications-reference.png`.
+References:
+- `docs/designs/communities-notifications-reference.png` (desktop)
+- `docs/designs/communities-mobile-reference.png` (mobile inspiration)
 
 UI files:
-- `resources/js/pages/Communities/Index.vue`
 - `resources/js/pages/Communities/CommunityWorkspace.vue`
 - `resources/js/pages/Communities/CommunityNotifications.vue`
 - `resources/js/pages/Communities/NotificationActions.vue`
 
-Existing shared desktop/mobile navigation, data endpoints, authorizations,
-configuration forms, manual delivery admission and saved schedule behavior are
-retained. No backend, schema, dependency or production-data changes.
+Regression files:
+- `resources/js/pages/Communities/CommunityWorkspace.test.js`
+- `resources/js/pages/Communities/CommunityNotifications.test.js`
 
-The reference is an imported image asset; an SVG viewport displays only its arena
-region, excluding sample text and controls. Counts, initials, community names,
-report filters, schedules and destinations continue to use real supplied data.
+Shared app navigation and scoreboard, data endpoints, permissions, configuration
+forms and manual delivery services remain in place. No database, dependency,
+production-data or automatic-scheduling changes.
 
 ## Minimum coverage matrix
 
 | Requirement | Coverage |
 | --- | --- |
-| Dark default with retained local theme toggle | COVERED: `defaults to the reference dark community theme`; `switches the workspace and dialogs together using the retained theme toggle` |
-| Community/league selection and Home content remain functional | COVERED: existing sidebar selection, Home group, section navigation and scoped endpoint cases in CommunityWorkspace.test.js |
-| Real header identity and counts | COVERED: `uses community identity and live totals in the reference header`; `retains the supplied community initials inside the shield treatment` |
-| Thin desktop inventory / responsive mobile rows | COVERED by source inspection of separate responsive views; browser appearance not executed |
-| Visible Play; collapsed Gear/Copy/Trash | COVERED: `keeps Play visible and management actions inside a collapsed disclosure`; existing icon/helper and Gear/Copy cases |
-| Disclosure selection, Escape and outside dismissal | COVERED: `closes the action disclosure after selecting Edit`; `dismisses the action disclosure with Escape and restores summary focus`; `dismisses the action disclosure on an outside pointer press` |
-| Correct row scope, read-only state and unique IDs | COVERED: `keeps overflow actions scoped to the selected notification`; `does not expose a manager overflow control to read only members`; `uses separate disclosure target IDs in desktop and mobile rows` |
-| Lifecycle cleanup | COVERED: `removes action disclosure listeners when leaving Notifications`; existing request/timer cleanup cases |
-| Existing creation/edit/copy/delete and send flows | COVERED: retained inventory regression cases now open the disclosure before invoking management actions |
-| No delivery without storage, no implicit scheduled sends | COVERED: `keeps Play disabled until delivery storage is available`; existing idle and explicit-send cases |
+| Tabs before the community identity and selectors | COVERED: `places the five tabs before the community identity and selectors` |
+| Compact mobile identity and actual totals | COVERED by responsive source inspection and `uses community identity and live totals in the reference header`; browser visual checks not executed |
+| No duplicate league sidebar navigation | COVERED: `keeps the community selector without a duplicated league sidebar list` |
+| Thin mobile community selection uses authorized supplied URLs | COVERED: `switches communities through the thin mobile selector using the supplied URL`; `ignores an unknown community selector value` |
+| Actionable counts and linked-service overview | COVERED: `uses the compact totals as direct links to their sections`; `opens a linked league from the Home overview` |
+| Dark default and retained desktop theme toggle | COVERED: existing default-dark and synchronized-theme cases |
+| All four action icons directly visible | COVERED: `keeps all four actions visible without an overflow disclosure`; existing Gear/Copy and helper tests |
+| Active send guards do not disable unrelated row actions | COVERED: `disables only Play while a saved send is active`; existing deduplicated-send tests |
+| Home overview uses three real report configurations without inventory filters | COVERED: `limits the Home notification overview to three real configurations without filters`; `shows an honest empty state in the Home overview` |
+| Home preview supports existing send and create pathways | COVERED: `sends a saved report directly from the Home overview`; `uses the existing creation form from the Home overview` |
+| Full inventory remains accessible | COVERED: `opens the full Notifications tab through the Home overview callback`; existing tab and inventory cases |
+| Read-only users do not gain mutation controls | COVERED: `keeps the Home notification overview read only for non managers`; existing workspace and inventory non-manager cases |
+| Unique accessible helper IDs across view instances | COVERED: `uses unique helper IDs for desktop and mobile actions` |
+| Existing CRUD, validation, filters, scope and lifecycle behavior | COVERED: retained workspace and inventory regression cases |
 
-Coverage describes authored cases and inspected contracts, not passing execution.
+Coverage means authored cases or identified source contracts, not passing tests.
 
 ## Numbered requirements
 
-1. SATISFIED in source: use reference dark/cyan styling, sidebar, arena header and underlined tabs.
-2. SATISFIED in source: notification report icons, thin rows, search/filter controls and cyan Create action.
-3. SATISFIED in source: keep Play visible and icon-only management actions inside More actions.
-4. SATISFIED in source: preserve existing real data, management permissions, forms and sends.
-5. SATISFIED in source: keep mobile layout local and responsive; floating actions reserve no new rows.
-6. SATISFIED in source: canonical UI docs and existing regression coverage updated.
+1. SATISFIED in source: Gear, Copy, Trash and Play stay directly visible without a dropdown.
+2. SATISFIED in source: tabs appear before the community selector and identity.
+3. SATISFIED in source: mobile has a compact name/settings row and narrow actionable totals, without a large banner or description.
+4. SATISFIED in source: remove the duplicated sidebar league list while preserving the Leagues tab and existing league routes.
+5. SATISFIED in source: Home surfaces linked services, real notification actions and available draft activity; detailed desktop Home panels remain.
+6. SATISFIED in source: reuse existing authorized configuration/read/send pathways, without automatic delivery.
+7. SATISFIED in source: canonical UI/architecture docs and affected regression coverage reflect the mobile reference and direct-action design.
 
 ## Endpoint / verb authorization and scope
 
-No endpoint, verb, controller, policy or permission changed. The existing matrices
-in `community-notification-configurations-review.md` and
-`community-notification-sending-review.md` remain applicable. UI allow/deny is
-covered by `hides create and edit controls from non managers`,
-`does not expose a manager overflow control to read only members`, and the
-workspace non-editor case. Row identity is covered by
-`keeps overflow actions scoped to the selected notification`.
+No endpoint, controller, policy, verb or permission changed. Existing matrices in
+`community-notification-configurations-review.md` and
+`community-notification-sending-review.md` remain applicable.
+
+UI scope mappings:
+- Non-manager: `hides create and edit controls from non managers` and
+  `keeps the Home notification overview read only for non managers`.
+- Permitted manager: existing create/update/copy/delete/manual-send cases and
+  `sends a saved report directly from the Home overview`.
+- Supplied community identity: mobile selector URL and unknown-value cases.
+- Guest and foreign-organization enforcement: existing unchanged backend matrices.
 
 ## Frontend component checklist
 
-- [x] Dark/light transition and matching dialog state.
-- [x] Native disclosure keyboard toggle; Escape closes and restores summary focus.
-- [x] Outside pointer dismissal and listener removal on unmount.
-- [x] Distinct disclosure/tooltip IDs for desktop and mobile instances.
-- [x] Existing pending/sent/error states and disabled Play admission remain intact.
-- [x] Filters and disclosures issue no network calls.
-- [x] Fixed clocks, deterministic UUID stub, mocked fetch; no external calls.
-- [x] Tailwind-only styling in materially touched workspace and notifications.
-- [x] No application-global state, shell replacement or automatic schedule admission.
-- [ ] Browser visual comparison and keyboard testing: not executed.
+- [x] All five tabs remain available, retaining Home as the default.
+- [x] Home mounts the compact notification overview; Notifications mounts the full inventory.
+- [x] Community selection uses provided URLs and ignores unknown values.
+- [x] Totals navigate to the relevant existing section.
+- [x] Row actions use explicit labels and hover/focus helpers; no overflow disclosure.
+- [x] Pending/sent/error feedback and duplicate-send protection remain intact.
+- [x] Read-only users receive report information without mutation actions.
+- [x] Filters and navigation callbacks do not send reports.
+- [x] Existing request/timer cleanup is retained across tab changes.
+- [x] Fixed clocks, deterministic UUIDs and mocked network calls.
+- [x] Tailwind utilities, component-local state, no new dependencies.
+- [ ] Browser visual/keyboard comparison: not executed.
 
 ## Test counts and execution
 
 | File | Literal it(...) cases |
 | --- | ---: |
-| resources/js/pages/Communities/CommunityWorkspace.test.js | 33 |
+| resources/js/pages/Communities/CommunityWorkspace.test.js | 38 |
 | resources/js/pages/Communities/CommunityNotifications.test.js | 48 |
 
-Both files retain at least 20 cases. No PHP tests changed.
+Both modified files have at least 20 cases. No PHP tests changed.
 
-Checks actually run: source/diff review, literal test-case counts, image dimension
-inspection, and `git diff --check`. No tests, builds, CI, migrations or operational
-commands were executed, as required by AGENTS.md.
+Checks actually run: source/diff review, literal test-case counts and
+`git diff --check`. No tests, builds, CI, migrations or operational commands run.
 
-Human validation command:
+Human validation:
 
 ```sh
 npx vitest run resources/js/pages/Communities/CommunityWorkspace.test.js resources/js/pages/Communities/CommunityNotifications.test.js
 npm run build
 ```
 
-Visually compare the Notifications tab with the reference on desktop and at 350px
-mobile width. Exercise all overflow actions, keyboard dismissal, theme switching,
-configuration forms and manual-send feedback.
+Compare Home and Notifications at 350px, 420px and desktop widths. Exercise all
+four icons, community selection, totals navigation, create/edit/delete forms and
+manual send feedback. Home source links indicate stored linkage, not a newly
+performed provider-health check. Scheduled delivery remains inactive.

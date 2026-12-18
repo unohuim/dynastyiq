@@ -21,7 +21,7 @@ when_not_to_use:
   - Standalone admin pages.
   - Non-community public pages.
 rules:
-  - Preserve the left community and league selector, community identity header, and existing Home panel groups across the Vue migration.
+  - Keep the desktop community selector without a duplicate league list. Community tabs precede selectors and identity. Mobile uses a compact name/settings row and actionable totals, with the supplied-URL community selector integrated into the name. Home shows linked services, real saved notifications and draft activity; detailed overview groups remain on desktop.
   - The workspace defaults to the approved dark reference; its local theme toggle must keep panels, forms, draft content and dialogs consistent.
   - /communities renders Communities/Index through Inertia and the existing AppLayout desktop and mobile navigation.
   - The migrated index uses Vue components and structured draft JSON; it must not mount Alpine, Livewire, executable Blade scripts or server-rendered HTML panels.

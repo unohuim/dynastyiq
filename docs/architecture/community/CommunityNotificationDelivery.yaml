@@ -26,7 +26,7 @@ rules:
   - Discord messages disable mentions and require a confirmed message ID. Other webhooks receive the community report JSON contract. Their receiving URLs and reports are never mixed with global partner subscriptions or prediction events.
   - One queued job owns one bounded attempt and at most one delivery POST. No automatic HTTP replay occurs. Uncertain transport or expired-worker outcomes instruct the manager to inspect the destination before retrying.
   - Only remote confirmation marks an attempt sent. Expired leases and safe failures are durable; provider exception bodies, URLs, tokens and snapshots never enter public status or logs.
-  - Only active attempts are polled, quietly and without layout shifts. Polls and requests stop on unmount. Row actions are icon-only with hover/focus helpers and screen-reader labels. Play stays visible; Gear, Copy and Trash use a row-local native disclosure with outside dismissal and Escape focus restoration. Its listeners are removed on unmount.
+  - Only active attempts are polled, quietly and without layout shifts. Polls and requests stop on unmount. Gear, Copy, Trash and Play remain directly visible with hover/focus helpers and screen-reader labels on desktop, mobile and the Home overview. No overflow menu hides these actions.
 public_interface:
   - POST /communities/{organization}/notifications/{notification}/send
   - GET /communities/{organization}/notifications/deliveries/{delivery}

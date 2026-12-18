@@ -1,7 +1,7 @@
 # Community manual send review
 
 Scope: icon-only Gear/Edit, Copy/Duplicate, Trash/Delete and Play/Send now actions
-on desktop and mobile notification rows, with hover/focus helpers. Play stays visible; Gear, Copy and Trash are in the row-local More actions disclosure. Play is the
+on desktop and mobile notification rows, with hover/focus helpers. Gear, Copy, Trash and Play remain directly visible, including the Home overview. Play is the
 only entrypoint that admits a report attempt. Saved schedules remain inactive.
 
 ## Migration required

@@ -1175,8 +1175,11 @@ $memberships = $organization->memberships()->with(['user', 'tier'])->get();
 The `/communities` index uses `Communities/Index.vue` and `CommunityWorkspace.vue`
 within the standard Inertia AppLayout. The approved community notification
 reference defines the default dark/cyan treatment, sidebar, arena identity banner
-and compact report inventory. Play remains visible; a local native disclosure
-holds Gear/Copy/Trash. The workspace retains its light/dark toggle and Home groups.
+and compact report inventory. Gear, Copy, Trash and Play remain directly visible.
+Tabs precede identity; mobile uses a small name/settings row and actionable totals.
+Home reuses the inventory's three-row overview beside linked services; the full
+Notifications tab retains its search and configuration tools. The desktop sidebar
+selects communities without duplicating the Leagues tab.
 League panels consume normalized draft JSON;
 the legacy Blade hub remains available for unmigrated detail routes. Shared state
 factories live in `resources/js/components/community-state.js`. See the canonical

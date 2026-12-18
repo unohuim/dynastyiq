@@ -50,7 +50,7 @@ All route names below have prefix `communities.notifications.`.
 
 ## Frontend checklist
 
-- [x] Inventory fetch is lazy to the Notifications tab; no idle polling.
+- [x] Inventory fetch occurs only in the mounted Home overview or Notifications tab; no idle polling.
 - [x] Search and method filtering do not request data or change page position.
 - [x] Create/Edit right slide-over, mobile sizing, accessible dialog primitives,
   retained fields/errors, focus management and reduced-motion transitions.

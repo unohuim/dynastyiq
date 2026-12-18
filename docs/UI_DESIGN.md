@@ -8,16 +8,30 @@ Do not embed legacy Blade/Alpine panels or executable HTML responses
 inside the migrated workspace. Use the app shell's shared toast provider.
 Use `docs/designs/communities-notifications-reference.png` as the visual authority
 for the Communities workspace: near-black navy background, cyan accents, a 300px
-left community/league selector, thin sidebar divider, shield-framed initials,
-arena identity banner, outlined Settings and underlined tabs. The default is dark;
+desktop community selector, thin sidebar divider, shield-framed initials,
+arena identity banner, outlined Settings and underlined tabs. Do not duplicate
+league navigation in the sidebar; the Leagues tab supplies it. The default is dark;
 the retained local theme toggle changes workspace, panels, controls and dialogs
 together. Preserve the real community identity, counts, Home as the default tab,
 and Home panel groups: Members, Drafting, Syncs, League Overview and Integrations.
 Use only the arena region of the reference as decorative banner artwork; sample
 names, records, menus and numbers in the image must never become live data.
-Keep the existing AppLayout navigation and scoreboard. On mobile the selector
-stacks above the workspace, tabs scroll within their own region, and notifications
-use compact divided rows with wrapped details and no horizontal page scrolling.
+Keep the existing AppLayout navigation and scoreboard. The five community tabs
+come first below the scoreboard, before the community selector and identity
+header. All five fit together on mobile, retaining the Notifications label.
+Use `docs/designs/communities-mobile-reference.png` as additional mobile inspiration:
+a compact name/shield/settings row, no large mobile arena banner or description,
+and one narrow Members / Leagues / Connections count strip. For multiple
+communities, the name becomes a thin native selector using supplied community
+URLs. The desktop community selector remains available. Home first shows linked
+services and up to three real saved notification configurations with direct
+actions and access to the full Notifications tab. Linked services are not a
+certification that the remote provider is healthy. Show draft activity when
+available; preserve the existing detailed overview panels on desktop. Home and
+Notifications reuse one mounted inventory component and the existing authorized
+endpoint; neither loading nor changing tabs admits delivery work.
+Notifications uses compact divided mobile rows with wrapped details and no
+horizontal page scrolling.
 Notifications uses a flat, thin-row desktop inventory with report-category icons,
 Report / Window and Filters / Schedule / Destination columns, a search icon,
 delivery-method filter and cyan Create notification action. Create/Edit
@@ -31,11 +45,9 @@ only pending writes disable an otherwise populated form. It uses the same named 
 URL pattern as /admin/webhooks, with community ownership. Show a concise notice
 that Play sends now while scheduled delivery remains inactive. Row actions are
 icon-only: Gear for Edit, overlapping Copy for Duplicate, Trash for Delete and
-Play for Send now. Keep Play visible beside the three-dot More actions disclosure;
-Gear, Copy and Trash appear inside it. All controls are icon-only with hover/focus
-helpers and accessible labels on desktop and mobile. The native disclosure
-supports keyboard toggling, Escape with focus restoration, and outside-pointer
-dismissal; its floating controls do not resize rows. Active sends replace Play with a fixed-size spinner, without
+Play for Send now. All four action icons remain directly visible on desktop,
+mobile and the Home overview; do not put them in an overflow menu. Provide
+hover/focus helpers and accessible labels, with distinct helper IDs per view. Active sends replace Play with a fixed-size spinner, without
 moving rows; success requires remote confirmation and errors use existing toasts.
 Explicit saves
 reuse shell toasts, retain values on errors, and never replace the surrounding

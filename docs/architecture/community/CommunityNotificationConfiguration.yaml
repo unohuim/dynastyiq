@@ -9,7 +9,7 @@ location:
   - resources/js/pages/Communities/notification-config.js
 purpose: Persist community report intent, schedules and destinations independently from report generation and delivery.
 when_to_use:
-  - Managing report configurations in the community Notifications tab.
+  - Managing report configurations in the community Notifications tab or its compact Home overview.
   - Selecting a community Discord server and channel for bot delivery intent, or a receiving URL for webhook delivery intent.
   - Creating a reusable community webhook destination inside the notification editor.
 when_not_to_use:
@@ -24,7 +24,7 @@ rules:
   - Explicit manual sends are governed separately by CommunityNotificationDelivery.yaml. Saved schedule fields do not admit jobs.
   - Report/filter compatibility is defined once in the catalog and validated server-side. Vocabulary remains canonical in ENUMS.md.
   - Schedule times are local wall-clock times in the saved IANA timezone. Daily schedules have no weekday restriction; weekly schedules require distinct selected weekdays.
-  - The inventory loads only when its tab is visited. Editor, search, requests and inline webhook state remain page-local and are disposed on unmount.
+  - The inventory loads only when its Notifications tab or Home overview is mounted; only one of those views is mounted at a time. Editor, search, requests and inline webhook state remain page-local and are disposed on unmount.
 public_interface:
   - GET and POST /communities/{organization}/notifications
   - PUT and DELETE /communities/{organization}/notifications/{notification}
