@@ -2,8 +2,10 @@
 
 This feature creates, reads, edits, duplicates and deletes community report
 configurations. It saves bot/webhook destinations and local daily/weekly schedule
-intent. It does not produce reports, schedule delivery jobs, create remote Discord
-webhooks or contact receiving URLs. Existing partner webhooks remain unchanged.
+intent. Configuration CRUD does not produce reports, schedule delivery jobs,
+create remote Discord webhooks or contact receiving URLs. Explicit Play/Send now
+is covered separately in `community-notification-sending-review.md`; saved
+daily/weekly schedules remain inactive. Existing partner webhooks remain unchanged.
 
 ## Migration required
 
@@ -66,7 +68,7 @@ All route names below have prefix `communities.notifications.`.
 | Authored/modified suite | `it` cases |
 | --- | ---: |
 | tests/Feature/CommunityNotificationsTest.php | 46 |
-| resources/js/pages/Communities/CommunityNotifications.test.js | 33 |
+| resources/js/pages/Communities/CommunityNotifications.test.js | 39 |
 | resources/js/pages/Communities/CommunityWorkspace.test.js | 31 |
 
 Fixed clocks, seeded fixtures, blocked/mocked external requests and fake buses
@@ -82,8 +84,8 @@ npx vitest run resources/js/pages/Communities/CommunityNotifications.test.js res
 npm run build
 ```
 
-The report catalog currently defines saved intent. Statistical aggregation,
-injury-return rules, report payload generation, channel send permissions,
-delivery scheduling and delivery-time URL/network checks belong to later work.
+The report catalog defines saved intent. Explicit manual report generation,
+delivery permissions and network checks now follow the manual-send review.
+Automatic schedule admission remains outside this feature.
 Receiving URLs define webhook destinations without requiring a Discord
 connection. Server/channel discovery and validation apply only to bot delivery.

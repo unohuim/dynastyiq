@@ -496,7 +496,7 @@ class NhlStatsDashboardPayload
     }
 
     /** Read scored on-ice xGF from one existing goal model, deduplicating linked attempts. */
-    private function expectedFor(string $season, ?int $model, ?array $gameIds = null): Collection
+    private function expectedFor(string $season, ?int $model, ?array $gameIds = null, bool $byGame = false): Collection
     {
         if ($model === null) {
             return collect();
@@ -518,11 +518,13 @@ class NhlStatsDashboardPayload
             ->where(fn ($query) => $query->whereNull('f.period_type')->orWhere('f.period_type', '!=', 'SO'))
             ->whereColumn('s.nhl_game_id', 'f.nhl_game_id')->whereColumn('s.team_id', 'f.team_id')
             ->whereNotNull('player.nhl_id')->distinct()->select(['player.nhl_id', 'f.id'])
+            ->when($byGame, fn ($query) => $query->addSelect('f.nhl_game_id'))
             ->selectRaw($this->historicalGoalExpectation().' AS xg');
 
         return DB::query()->fromSub($attempts, 'attempts')->groupBy('nhl_id')
+            ->when($byGame, fn ($query) => $query->addSelect('nhl_game_id')->groupBy('nhl_game_id'))
             ->selectRaw('nhl_id, CASE WHEN COUNT(xg) = COUNT(*) THEN SUM(xg) ELSE NULL END AS xgf')
-            ->get()->keyBy('nhl_id');
+            ->get()->keyBy(fn ($row) => $byGame ? $row->nhl_id.':'.$row->nhl_game_id : $row->nhl_id);
     }
 
     /**
@@ -639,7 +641,7 @@ class NhlStatsDashboardPayload
     }
 
     /** Sum scored goalie-facing expectations, withholding partially scored attempt sets. */
-    private function expectedAgainst(string $season, int $model, ?array $gameIds = null): Collection
+    private function expectedAgainst(string $season, int $model, ?array $gameIds = null, bool $byGame = false): Collection
     {
         return DB::table('nhl_shot_attempts_facts as f')
             ->join('nhl_games as g', 'g.nhl_game_id', '=', 'f.nhl_game_id')
@@ -654,10 +656,29 @@ class NhlStatsDashboardPayload
             ->where(fn ($query) => $query->whereNull('f.is_empty_net')->orWhere('f.is_empty_net', false))
             ->where(fn ($query) => $query->whereNull('f.period_type')->orWhere('f.period_type', '!=', 'SO'))
             ->groupBy('f.goalie_player_id')
+            ->when($byGame, fn ($query) => $query->addSelect('f.nhl_game_id')->groupBy('f.nhl_game_id'))
             ->selectRaw('f.goalie_player_id, COUNT(DISTINCT f.nhl_game_id) AS games, COUNT(*) AS attempts, COUNT(p.xg) AS scored_attempts,
+                SUM(CASE WHEN f.is_shot_on_goal THEN 1 ELSE 0 END) AS shots_on_goal,
                 SUM(CASE WHEN f.is_goal THEN 1 ELSE 0 END) AS goals_against,
                 CASE WHEN COUNT(p.xg) = COUNT(*) THEN SUM('.$this->historicalGoalExpectation().') ELSE NULL END AS xga')
-            ->get()->keyBy('goalie_player_id');
+            ->get()->keyBy(fn ($row) => $byGame ? $row->goalie_player_id.':'.$row->nhl_game_id : $row->goalie_player_id);
+    }
+
+    /**
+     * Reuse dashboard scoring precedence and completeness, retaining per-game reporting boundaries.
+     *
+     * @param array<int,int> $gameIds
+     * @return Collection<string,object>
+     */
+    public function reportExpectations(string $season, array $gameIds, string $through, bool $goalies = false): Collection
+    {
+        $model = $this->goalModelId($season, 2, ['date_to' => $through]);
+        if ($model === null || $gameIds === []) {
+            return collect();
+        }
+
+        return $goalies ? $this->expectedAgainst($season, $model, $gameIds, true)
+            : $this->expectedFor($season, $model, $gameIds, true);
     }
 
     /** Prepare per-game team facts once, retaining historical team identity and explicit coverage. */

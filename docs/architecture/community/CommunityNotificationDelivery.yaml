@@ -1,0 +1,39 @@
+name: Community Manual Report Delivery
+type: Explicit Report Outbox
+location:
+  - app/Models/CommunityNotificationDelivery.php
+  - app/Services/CommunityNotificationReport.php
+  - app/Services/CommunityNotificationSender.php
+  - app/Services/CommunityNotificationTransport.php
+  - app/Jobs/SendCommunityNotificationJob.php
+  - resources/js/pages/Communities/NotificationActions.vue
+purpose: Generate and deliver a community's saved report only after an explicit manager Send now request.
+when_to_use:
+  - Play action in the community notification inventory.
+  - Tracking that explicit attempt through report building and remote confirmation.
+when_not_to_use:
+  - Configuration CRUD, saved daily or weekly schedules, automatic delivery or prediction publication.
+  - Running NHL imports, fact rebuilds or prediction calculations.
+rules:
+  - Send and status routes require selected-community membership and the workspace management permission. Every notification and delivery identity is organization-scoped.
+  - Admission locks only the selected notification. A unique client request ID deduplicates retransmission and one active attempt is reused per configuration. Different notifications can run independently on existing projections workers.
+  - Capture immutable configuration and encrypted destination snapshots at admission. Queue identifiers only. Deleting a configuration prevents its not-yet-sent report from being delivered; configuration edits do not rewrite an active snapshot.
+  - Reports read completed regular-season boxscores, summaries, on-ice facts and existing scored expectations. They never import or predict. Reuse homepage qualification for Last Night Top Performers and existing rookie eligibility and xG score precedence.
+  - Calendar windows are inclusive in the configured timezone. Recent-game windows are per player, team or line appearance within the current stored regular season; pooled ratios use their actual denominators. Team per-60 uses game duration, not summed skater minutes. Possession comparisons use the existing EV population for players and teams.
+  - Current injuries are the current stored status at send time. Returns require an explicit available observation immediately following the same provider's unavailable observation and cannot be inferred from an absent injury record. Requested date or appearance windows apply to return observations.
+  - Reports rank at most ten entities with stable ties. Unknown derived facts cannot become zero; disclose excluded populations and fail when no candidate has the required evidence. Empty factual populations produce an explicit empty report.
+  - Bot delivery verifies current channel membership in an organization-owned connected guild. Webhooks reuse public HTTPS endpoint validation and pinned DNS from PredictionWebhookDelivery, with redirects and proxies disabled and TLS verification retained.
+  - Discord messages disable mentions and require a confirmed message ID. Other webhooks receive the community report JSON contract. Their receiving URLs and reports are never mixed with global partner subscriptions or prediction events.
+  - One queued job owns one bounded attempt and at most one delivery POST. No automatic HTTP replay occurs. Uncertain transport or expired-worker outcomes instruct the manager to inspect the destination before retrying.
+  - Only remote confirmation marks an attempt sent. Expired leases and safe failures are durable; provider exception bodies, URLs, tokens and snapshots never enter public status or logs.
+  - Only active attempts are polled, quietly and without layout shifts. Polls and requests stop on unmount. Row actions are icon-only with hover/focus helpers and screen-reader labels.
+public_interface:
+  - POST /communities/{organization}/notifications/{notification}/send
+  - GET /communities/{organization}/notifications/deliveries/{delivery}
+  - CommunityNotificationSender::enqueue
+  - CommunityNotificationReport::build
+  - SendCommunityNotificationJob
+example_usage: |
+  A manager presses Play on Top Goals. An immutable attempt is admitted and a
+  projections worker reads the saved window, builds the factual report, and
+  posts it to the configured destination. Sent appears only after acceptance.

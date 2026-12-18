@@ -2563,3 +2563,39 @@ preparation cannot hold this game's worker. This operational change adds no
 partner payload fields and does not change forecast formulas, confidence,
 lineup authority or requested-market pricing. The internal admin activity
 channel and worker claim tokens are not partner interfaces.
+
+### Community report webhooks (manual Send now)
+
+Community managers can explicitly send a configured report to a community-owned
+receiving URL. This is separate from global partner prediction subscriptions and
+does not change the prediction API or its signed webhook contract. Community
+report schedules remain configuration only; only Send now admits an attempt.
+
+Native incoming Discord webhook URLs receive an embed with mention parsing
+disabled and confirmed-message delivery. Other public HTTPS destinations receive
+JSON with `X-DIQ-Event: community.report` and `X-DIQ-Delivery-Id` equal to the
+explicit action's UUID. This community report transport does not add a partner
+HMAC signature. Receiving URLs should carry their own access identity when needed.
+
+```json
+{
+  "event": "community.report",
+  "id": "d79ad8f2-6010-470b-9acc-000000000001",
+  "data": {
+    "title": "Morning goals",
+    "report": "Top Goals · Totals",
+    "period": "Last night only · 2026-12-17 → 2026-12-17",
+    "season_id": "20262027",
+    "timezone": "America/Toronto",
+    "generated_at": "2026-12-18T10:00:00+00:00",
+    "rows": [{ "id": "8470001", "name": "Player One", "value": 2, "detail": "2", "games": 1 }],
+    "note": "Completed regular-season games · stored DIQ facts"
+  }
+}
+```
+
+Reports contain at most ten ranked entities. Empty windows are explicit; missing
+derived evidence is withheld and noted rather than converted to zero. A saved
+schedule is not a promise that a report has been sent. Transport failures are not
+automatically replayed; an uncertain outcome requires checking the destination
+before another explicit Send now action.

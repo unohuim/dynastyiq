@@ -2131,9 +2131,26 @@ These values select future report intent; no report generation or delivery is ac
   `community_webhook_destinations` row and stores null Discord server/channel
   fields. Webhook destinations require only a name and HTTPS receiving URL.
 
-No enabled flag, next-run admission, delivery attempt, or delivery status is implied
-by a configuration row. These community destinations are separate from global
+No enabled flag or next-run admission is implied by a configuration row. These community destinations are separate from global
 partner subscriptions and do not require an API client.
+
+### Community manual notification delivery
+
+Storage: `community_notification_deliveries.status`.
+
+- `queued`: an explicit Send now request was admitted; its worker has not claimed it.
+- `building`: the worker is preparing the saved report from stored facts.
+- `sending`: the report is prepared and delivery is being attempted.
+- `sent`: a webhook accepted the request, or Discord confirmed a message ID.
+- `failed`: preparation, transport, worker execution or lease expiry prevented confirmation.
+
+The event name is `community.report`, separate from `prediction.available`.
+Client UUID `request_id` identifies one explicit action and deduplicates repeats.
+Active states are queued/building/sending; they never imply completed delivery.
+Saved schedules do not trigger these records. There is one delivery POST per
+claimed attempt and no automatic HTTP replay; managers explicitly retry with a
+new action after checking uncertain outcomes. Queue admission expires after an
+hour; a claimed worker has five minutes, beyond the job's four-minute bound.
 
 ## Provider Accounts & Memberships
 

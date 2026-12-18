@@ -1122,6 +1122,11 @@ return Socialite::driver('discord')
 
 ### Community Notification Configuration
 
+Explicit Play/Send now actions use the separate community manual-report outbox:
+`docs/architecture/community/CommunityNotificationDelivery.yaml`. It snapshots
+configuration, builds stored-fact reports on projections workers and records
+remote confirmation. Saved schedules remain inactive.
+
 Community-owned report configurations and encrypted webhook destinations are
 managed through the Vue Notifications tab. The report catalog supplies compatible
 filters and saved daily/weekly schedule intent. CRUD never generates reports,

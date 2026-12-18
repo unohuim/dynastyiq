@@ -2,6 +2,7 @@
 import { computed, inject, onBeforeUnmount, onMounted, reactive, ref } from 'vue';
 import { DialogRoot, DialogPortal, DialogOverlay, DialogContent, DialogTitle, DialogDescription } from 'reka-ui';
 import { emptyNotificationForm, normalizeReportFilters, notificationPayload, scheduleLabel, windowLabel } from './notification-config';
+import NotificationActions from './NotificationActions.vue';
 
 const props = defineProps({ url: { type: String, required: true }, theme: { type: String, default: 'light' } });
 const notify = inject('notify', () => {});
@@ -10,6 +11,11 @@ const webhooks = ref([]);
 const servers = ref([]);
 const catalog = ref({ reports: [], windows: {}, aggregations: {}, entities: {}, positions: {}, rookies: {} });
 const canManage = ref(false);
+const deliveryReady = ref(false);
+const sending = reactive(new Set());
+const activeStatus = value => ['queued', 'building', 'sending'].includes(value);
+let pollTimer;
+const announced = new Set();
 const loading = ref(true);
 const loadError = ref('');
 const failure = ref('');
@@ -60,11 +66,43 @@ async function load() {
         const data = await request(props.url);
         rows.value = data.notifications; webhooks.value = data.webhooks; servers.value = data.servers;
         catalog.value = data.catalog; canManage.value = data.can_manage;
+        deliveryReady.value = Boolean(data.manual_delivery_ready);
         storeUrl = data.store_url; webhookStoreUrl = data.webhook_store_url;
+        scheduleDeliveryPoll();
     } catch (error) { if (!disposed) loadError.value = error.message; }
     finally { if (!disposed) loading.value = false; }
 }
 function reportLabel(row) { return catalog.value.reports.find(option => option.key === row.report_key)?.label || row.report_key; }
+function updateDelivery(id, delivery, announce = false) {
+    rows.value = rows.value.map(row => row.id === id ? { ...row, latest_delivery: delivery } : row);
+    if (announce && !activeStatus(delivery.status) && !announced.has(delivery.id)) {
+        announced.add(delivery.id);
+        notify({ type: delivery.status === 'sent' ? 'success' : 'error', message: delivery.status === 'sent' ? 'Notification sent.' : delivery.error || 'Notification delivery failed.' });
+    }
+}
+function scheduleDeliveryPoll() {
+    clearTimeout(pollTimer);
+    if (!disposed && canManage.value && rows.value.some(row => activeStatus(row.latest_delivery?.status))) pollTimer = setTimeout(pollDeliveries, 2000);
+}
+async function pollDeliveries() {
+    const active = rows.value.filter(row => activeStatus(row.latest_delivery?.status));
+    await Promise.allSettled(active.map(async row => {
+        const data = await request(row.latest_delivery.status_url);
+        updateDelivery(row.id, data.delivery, true);
+    }));
+    scheduleDeliveryPoll();
+}
+async function sendNow(row) {
+    if (!canManage.value || !deliveryReady.value || sending.has(row.id) || activeStatus(row.latest_delivery?.status)) return;
+    sending.add(row.id);
+    try {
+        const data = await request(row.send_url, 'POST', { request_id: crypto.randomUUID() });
+        updateDelivery(row.id, data.delivery, true);
+        if (activeStatus(data.delivery.status)) notify({ type: 'info', message: 'Preparing notification for delivery.' });
+        scheduleDeliveryPoll();
+    } catch (error) { if (!disposed) notify({ type: 'error', message: error.message }); }
+    finally { if (!disposed) sending.delete(row.id); }
+}
 function filterLabel(row) { return [catalog.value.entities[row.entity], row.entity === 'player' ? catalog.value.positions[row.position] : '', row.rookie_status !== 'all' ? catalog.value.rookies[row.rookie_status] : ''].filter(Boolean).join(' · '); }
 function changeReport() { normalizeReportFilters(form, catalog.value); }
 async function open(row = null, duplicate = false) {
@@ -136,20 +174,20 @@ async function destroy() {
 }
 function closeEditor(value) { if (!saving.value && !webhookSaving.value) { editor.value = value; if (!value) { channelsVersion++; webhookForm.receiving_url = ''; } } }
 onMounted(load);
-onBeforeUnmount(() => { disposed = true; channelsVersion++; requests.forEach(controller => controller.abort()); requests.clear(); webhookForm.receiving_url = ''; });
+onBeforeUnmount(() => { disposed = true; clearTimeout(pollTimer); channelsVersion++; requests.forEach(controller => controller.abort()); requests.clear(); webhookForm.receiving_url = ''; });
 </script>
 
 <template>
     <section class="notification-scope rounded-lg border p-4 sm:p-5" :data-theme="theme" aria-label="Notifications" data-testid="notifications-panel">
-        <div class="flex flex-wrap items-center justify-between gap-3"><div><h2 class="text-lg font-semibold">Notifications</h2><p class="muted mt-1 text-xs">Saved report configurations. Delivery is not enabled yet.</p></div><button v-if="canManage" type="button" class="primary" @click="open()">+ Create notification</button></div>
+        <div class="flex flex-wrap items-center justify-between gap-3"><div><h2 class="text-lg font-semibold">Notifications</h2><p class="muted mt-1 text-xs">Play sends the saved report now. Scheduled delivery remains inactive.</p></div><button v-if="canManage" type="button" class="primary" @click="open()">+ Create notification</button></div>
         <p v-if="loading" role="status" class="muted py-8 text-sm">Loading notification configurations…</p>
         <div v-else-if="loadError" role="alert" class="mt-4 rounded-lg bg-red-50 p-4 text-sm text-red-700">{{ loadError }} <button type="button" @click="load">Retry</button></div>
         <template v-else>
             <div class="mt-4 flex flex-wrap gap-2"><input v-model="search" type="search" aria-label="Search notifications" placeholder="Search notifications…" class="min-w-0 flex-1"><select v-model="methodFilter" aria-label="Filter delivery method" class="!w-auto"><option value="all">All delivery methods</option><option value="bot">DIQ Bot</option><option value="webhook">Webhook</option></select></div>
             <p v-if="!visible.length" class="muted py-8 text-center text-sm">{{ rows.length ? 'No matching notifications.' : 'No notifications configured yet.' }}</p>
             <div v-else>
-                <div class="mt-4 hidden overflow-x-auto md:block"><table class="w-full text-left text-xs"><thead class="muted"><tr><th>Name / Report</th><th>Window / Filters</th><th>Schedule</th><th>Destination</th><th v-if="canManage"><span class="sr-only">Actions</span></th></tr></thead><tbody><tr v-for="row in visible" :key="row.id" :data-notification-id="row.id"><td><strong>{{ row.name }}</strong><p class="muted mt-1">{{ reportLabel(row) }}</p></td><td>{{ windowLabel(row, catalog) }} · {{ catalog.aggregations[row.aggregation] }}<p class="muted mt-1">{{ filterLabel(row) }}</p></td><td>{{ scheduleLabel(row) }}</td><td>{{ row.delivery_method === 'bot' ? 'DIQ Bot' : row.webhook_name || 'Webhook' }}<p v-if="row.delivery_method === 'bot'" class="muted mt-1">{{ row.server_name || 'Server unavailable' }} · #{{ row.channel_name }}</p></td><td v-if="canManage"><div class="flex gap-1"><button type="button" :aria-label="`Edit ${row.name}`" @click="open(row)">Edit</button><button type="button" :aria-label="`Duplicate ${row.name}`" @click="open(row, true)">Duplicate</button><button type="button" :aria-label="`Delete ${row.name}`" @click="failure = ''; removing = row">Delete</button></div></td></tr></tbody></table></div>
-                <div class="mt-4 divide-y md:hidden"><article v-for="row in visible" :key="row.id" class="py-3 text-xs"><div class="flex items-center justify-between gap-2"><h3 class="font-semibold">{{ row.name }}</h3><span class="muted">{{ row.delivery_method === 'bot' ? 'DIQ Bot' : 'Webhook' }}</span></div><p class="mt-1">{{ reportLabel(row) }} · {{ windowLabel(row, catalog) }}</p><p class="muted mt-1">{{ catalog.aggregations[row.aggregation] }} · {{ filterLabel(row) }}</p><p class="muted mt-1">{{ scheduleLabel(row) }}</p><p v-if="row.delivery_method === 'bot'" class="mt-1">{{ row.server_name || 'Server unavailable' }} · #{{ row.channel_name }}</p><p v-else class="muted mt-1">{{ row.webhook_name || 'Webhook' }}</p><div v-if="canManage" class="mt-2 flex gap-2"><button type="button" @click="open(row)">Edit</button><button type="button" @click="open(row, true)">Duplicate</button><button type="button" @click="failure = ''; removing = row">Delete</button></div></article></div>
+                <div class="mt-4 hidden overflow-x-auto md:block"><table class="w-full text-left text-xs"><thead class="muted"><tr><th>Name / Report</th><th>Window / Filters</th><th>Schedule</th><th>Destination</th><th v-if="canManage"><span class="sr-only">Actions</span></th></tr></thead><tbody><tr v-for="row in visible" :key="row.id" :data-notification-id="row.id"><td><strong>{{ row.name }}</strong><p class="muted mt-1">{{ reportLabel(row) }}</p></td><td>{{ windowLabel(row, catalog) }} · {{ catalog.aggregations[row.aggregation] }}<p class="muted mt-1">{{ filterLabel(row) }}</p></td><td>{{ scheduleLabel(row) }}</td><td>{{ row.delivery_method === 'bot' ? 'DIQ Bot' : row.webhook_name || 'Webhook' }}<p v-if="row.delivery_method === 'bot'" class="muted mt-1">{{ row.server_name || 'Server unavailable' }} · #{{ row.channel_name }}</p></td><td v-if="canManage"><NotificationActions :row="row" prefix="desktop" :pending="sending.has(row.id)" :ready="deliveryReady" @edit="open(row)" @duplicate="open(row, true)" @delete="failure = ''; removing = row" @send="sendNow(row)" /></td></tr></tbody></table></div>
+                <div class="mt-4 divide-y md:hidden"><article v-for="row in visible" :key="row.id" class="py-3 text-xs"><div class="flex items-center justify-between gap-2"><h3 class="font-semibold">{{ row.name }}</h3><span class="muted">{{ row.delivery_method === 'bot' ? 'DIQ Bot' : 'Webhook' }}</span></div><p class="mt-1">{{ reportLabel(row) }} · {{ windowLabel(row, catalog) }}</p><p class="muted mt-1">{{ catalog.aggregations[row.aggregation] }} · {{ filterLabel(row) }}</p><p class="muted mt-1">{{ scheduleLabel(row) }}</p><p v-if="row.delivery_method === 'bot'" class="mt-1">{{ row.server_name || 'Server unavailable' }} · #{{ row.channel_name }}</p><p v-else class="muted mt-1">{{ row.webhook_name || 'Webhook' }}</p><NotificationActions v-if="canManage" class="mt-2" :row="row" prefix="mobile" :pending="sending.has(row.id)" :ready="deliveryReady" @edit="open(row)" @duplicate="open(row, true)" @delete="failure = ''; removing = row" @send="sendNow(row)" /></article></div>
             </div>
         </template>
         <DialogRoot :open="editor" @update:open="closeEditor"><DialogPortal force-mount>

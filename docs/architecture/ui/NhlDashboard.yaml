@@ -16,6 +16,7 @@ when_not_to_use:
   - Publishing invented editorial, injury information, performance statistics or forecasts.
   - Reading private league data into shared dashboard caches.
 rules:
+  - Explicit community Last Night Top Performers reports reuse rankReportPerformers with an explicitly selected participant/game population. This exposes existing qualification and ordering without fetching editorial feeds or changing homepage selection.
   - The approved image docs/designs/diq-dashboard-desktop-design.png is the visual reference for the dashboard grid, editorial cards, panels and desktop chrome. The complete DynastyIQ logo replaces the reference image's text branding. Mobile adapts the grid and retains the existing bottom navigation.
   - The default desktop overview keeps all dashboard panels above the fold at supported desktop viewport sizes. The performers, signings and injuries row stays compact and aligned. Shorter desktop viewports may scroll lists within their panels; cards and source records must not be removed to make the overview fit. Explicit search and expanded headlines return to normal page flow so requested content remains accessible. Mobile remains a naturally scrolling layout.
   - The root URI is public and renders the same component as the authenticated dashboard URI. Existing route names, authentication and navigation eligibility remain unchanged. The separate /games page retains its game index and operational controls.

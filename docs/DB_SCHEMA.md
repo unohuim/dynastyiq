@@ -5354,3 +5354,16 @@ rows. New webhook destinations need no Discord metadata; saving webhook report
 configurations clears server/channel fields. Bot configurations still require
 validated server/channel evidence. Rollback refuses to impose NOT NULL while
 channel-free rows exist, preserving saved configurations without invented values.
+
+## Community manual notification deliveries
+
+Migration `2026_12_18_000003_create_community_notification_deliveries_table.php`
+adds `community_notification_deliveries`: organization ownership, nullable
+`notification_id` (retained history after configuration deletion), unique UUID
+`request_id`, status, JSON configuration snapshot, encrypted destination,
+nullable JSON report, HTTP status, remote message ID, safe last error, expiry,
+sent-at and timestamps. `(notification_id,id)` supports latest-attempt reads.
+Organizations cascade-delete their attempts. Status responses omit snapshots,
+destination URLs, generated report bodies and remote message identities.
+This is separate from partner prediction `webhook_deliveries`; saved community
+configuration and schedule mutations do not create attempts.

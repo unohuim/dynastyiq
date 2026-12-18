@@ -20,7 +20,12 @@ those fields and selects a saved receiving URL destination. Webhook creation is
 inline, and Save Webhook enables when name and receiving URL are entered;
 only pending writes disable an otherwise populated form. It uses the same named HTTPS receiving
 URL pattern as /admin/webhooks, with community ownership. Show a concise notice
-that these are saved configurations and delivery is not enabled. Explicit saves
+that Play sends now while scheduled delivery remains inactive. Row actions are
+icon-only: Gear for Edit, overlapping Copy for Duplicate, Trash for Delete and
+Play for Send now. Provide hover/focus helpers and accessible labels on both
+desktop and mobile. Active sends replace Play with a fixed-size spinner, without
+moving rows; success requires remote confirmation and errors use existing toasts.
+Explicit saves
 reuse shell toasts, retain values on errors, and never replace the surrounding
 community layout or refresh it in the background.
 

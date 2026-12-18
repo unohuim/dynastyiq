@@ -16,6 +16,12 @@ use Illuminate\Support\Facades\DB;
 /** Assemble bounded public dashboard facts without using fantasy or prediction data. */
 class NhlDashboardPayload
 {
+    /** Reuse the homepage's exact performer qualification and ordering without loading editorial feeds. */
+    public function rankReportPerformers(Collection $rows, Collection $games): array
+    {
+        return $this->performers($rows, $games);
+    }
+
     /** Inject the shared, cached NHL editorial reader. */
     public function __construct(private readonly NhlDashboardNews $news)
     {

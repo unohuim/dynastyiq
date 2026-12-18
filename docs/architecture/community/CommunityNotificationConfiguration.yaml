@@ -21,6 +21,7 @@ rules:
   - Discord server and channel selection applies only to bot delivery. Webhook destinations require only a name and HTTPS receiving URL; webhook report configurations require an owned destination and save no Discord server/channel fields.
   - Receiving URLs are validated HTTPS, encrypted at rest and write-only. Responses expose safe destination metadata, never webhook tokens, provider credentials or signing secrets.
   - Saving configurations or destinations contacts no receiving URL, creates no remote webhook, sends no message and dispatches no work. Channel discovery performs only a bounded authenticated read of existing Discord text channels.
+  - Explicit manual sends are governed separately by CommunityNotificationDelivery.yaml. Saved schedule fields do not admit jobs.
   - Report/filter compatibility is defined once in the catalog and validated server-side. Vocabulary remains canonical in ENUMS.md.
   - Schedule times are local wall-clock times in the saved IANA timezone. Daily schedules have no weekday restriction; weekly schedules require distinct selected weekdays.
   - The inventory loads only when its tab is visited. Editor, search, requests and inline webhook state remain page-local and are disposed on unmount.

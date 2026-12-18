@@ -21,6 +21,22 @@ class PredictionWebhookDelivery
 {
     private const MAX_ATTEMPTS = 5;
 
+    /**
+     * Share established public HTTPS/DNS validation without staging a prediction delivery.
+     *
+     * @return array{0:string,1:string}
+     */
+    public function publicDestination(string $url): array
+    {
+        return $this->destination($url);
+    }
+
+    /** Share native incoming Discord URL recognition with other approved report delivery callers. */
+    public function isDiscordDestination(string $url): bool
+    {
+        return $this->discordUrl($url);
+    }
+
     /** Stage enabled subscribers atomically with publication; subscription CRUD never calls this. */
     public function stage(int $revisionId): void
     {

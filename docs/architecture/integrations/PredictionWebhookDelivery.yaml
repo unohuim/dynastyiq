@@ -14,6 +14,7 @@ when_not_to_use:
   - Saved prediction reads, research replays, unsuccessful predictions or noncanonical overrides.
   - Subscription CRUD or historical notification backfills.
 rules:
+  - Other approved delivery services may reuse publicDestination and isDiscordDestination for endpoint validation and recognition only; this does not stage prediction events or change prediction delivery behavior.
   - Stage subscriber outbox records in the revision publication transaction and dispatch only after commit. Unique subscription/revision/event identity prevents repeated staging. Existing saved revisions are immutable and never automatically backfilled.
   - Only enabled subscriptions with active API clients authorized for NHL reads qualify. Recheck subscription eligibility and unchanged destination before claiming delivery. Inventory authorization remains governed by WebhookSubscriptions.yaml.
   - Store an encrypted destination snapshot and a whitelisted public revision payload. Queue identifiers only. Never expose tokens, signing secrets, raw request bodies or provider exceptions through delivery status or logs.
@@ -23,6 +24,8 @@ rules:
   - Missing delivery storage does not block prediction publication or subscription inventory. Apply the delivery migration before relying on notifications; pre-migration revisions are not queued later automatically.
   - Canonical event, transport and status vocabulary belongs to ENUMS.md. Schema details belong to migrations and DB_SCHEMA.md.
 public_interface:
+  - PredictionWebhookDelivery::publicDestination
+  - PredictionWebhookDelivery::isDiscordDestination
   - PredictionWebhookDelivery::stage
   - PredictionWebhookDelivery::deliver
   - PredictionWebhookDelivery::dispatchDue

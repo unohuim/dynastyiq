@@ -143,12 +143,14 @@ Route::middleware(GlobalFreshInstallGuard::class)->group(function () {
             ->middleware(['auth', 'can:view-nav-communities'])
             ->name('communities.index');
 
-        // Community notification configuration (no delivery work).
+        // Community notification configuration and explicit manual sends.
         Route::prefix('/communities/{organization}/notifications')->name('communities.notifications.')
             ->middleware('auth')->controller(\App\Http\Controllers\CommunityNotificationController::class)->group(function (): void {
                 Route::get('/', 'index')->name('index');
                 Route::post('/', 'store')->name('store');
                 Route::post('/webhooks', 'storeWebhook')->name('webhooks.store');
+                Route::post('/{notification}/send', 'send')->name('send');
+                Route::get('/deliveries/{delivery}', 'delivery')->name('delivery');
                 Route::get('/servers/{discordServer}/channels', 'channels')->name('channels');
                 Route::put('/{notification}', 'update')->name('update');
                 Route::delete('/{notification}', 'destroy')->name('destroy');

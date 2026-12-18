@@ -5,10 +5,12 @@ declare(strict_types=1);
 namespace App\Http\Controllers;
 
 use App\Models\CommunityNotificationConfig;
+use App\Models\CommunityNotificationDelivery;
 use App\Models\CommunityWebhookDestination;
 use App\Models\DiscordServer;
 use App\Models\Organization;
 use App\Services\CommunityNotificationCatalog;
+use App\Services\CommunityNotificationSender;
 use Closure;
 use Illuminate\Http\JsonResponse;
 use Illuminate\Http\Request;
@@ -19,7 +21,7 @@ use Illuminate\Validation\Rule;
 use Illuminate\Validation\ValidationException;
 use Throwable;
 
-/** Community-owned report configuration only; no scheduler, report calculation or delivery. */
+/** Community-owned configuration and explicit manual send/status; saved schedules never admit work. */
 class CommunityNotificationController extends Controller
 {
     /** Return the selected community inventory, public catalog and safe destination options. */
@@ -27,11 +29,12 @@ class CommunityNotificationController extends Controller
     {
         $this->authorizeScope($request, $organization, false);
         $this->requireStorage();
+        $deliveryReady = Schema::hasTable('community_notification_deliveries');
 
         return response()->json([
             'notifications' => CommunityNotificationConfig::where('organization_id', $organization->id)
-                ->with(['discordServer', 'webhookDestination'])->orderBy('name')->orderBy('id')->get()
-                ->map(fn (CommunityNotificationConfig $row): array => $this->payload($row)),
+                ->with(['discordServer', 'webhookDestination'])->when($deliveryReady, fn ($q) => $q->with('latestDelivery'))->orderBy('name')->orderBy('id')->get()
+                ->map(fn (CommunityNotificationConfig $row): array => $this->payload($row, $deliveryReady)),
             'webhooks' => CommunityWebhookDestination::where('organization_id', $organization->id)->orderBy('name')->get()
                 ->map(fn (CommunityWebhookDestination $row): array => $this->webhookPayload($row)),
             'servers' => $organization->discordServers()->orderBy('discord_guild_name')->get()
@@ -41,9 +44,31 @@ class CommunityNotificationController extends Controller
                 ]),
             'catalog' => CommunityNotificationCatalog::payload(),
             'can_manage' => $this->canManage($request, $organization),
+            'manual_delivery_ready' => $deliveryReady,
             'store_url' => route('communities.notifications.store', $organization, false),
             'webhook_store_url' => route('communities.notifications.webhooks.store', $organization, false),
         ])->header('Cache-Control', 'no-store, private');
+    }
+
+    /** Admit an explicit manager Send now request; no schedule or configuration save calls this. */
+    public function send(Request $request, Organization $organization, CommunityNotificationConfig $notification, CommunityNotificationSender $sender): JsonResponse
+    {
+        $this->authorizeScope($request, $organization);
+        abort_unless((int) $notification->organization_id === (int) $organization->id, 404);
+        abort_unless(Schema::hasTable('community_notification_deliveries'), 503, 'Manual notification delivery requires the pending migration.');
+        $data = $request->validate(['request_id' => ['required', 'uuid']]);
+        $row = $sender->enqueue($notification, $data['request_id']);
+
+        return response()->json(['delivery' => $this->deliveryPayload($row->fresh())], 202);
+    }
+
+    /** Return safe durable status to the same community manager, including refresh recovery. */
+    public function delivery(Request $request, Organization $organization, CommunityNotificationDelivery $delivery): JsonResponse
+    {
+        $this->authorizeScope($request, $organization);
+        abort_unless((int) $delivery->organization_id === (int) $organization->id, 404);
+
+        return response()->json(['delivery' => $this->deliveryPayload($delivery)])->header('Cache-Control', 'no-store, private');
     }
 
     /** Persist a validated report definition without executing any work. */
@@ -211,9 +236,11 @@ class CommunityNotificationController extends Controller
     }
 
     /** @return array<string,mixed> Public configuration without provider or webhook credentials. */
-    private function payload(CommunityNotificationConfig $row): array
+    private function payload(CommunityNotificationConfig $row, ?bool $deliveryReady = null): array
     {
         $row->loadMissing(['discordServer', 'webhookDestination']);
+        $deliveryReady ??= Schema::hasTable('community_notification_deliveries');
+        $latest = $deliveryReady ? $row->loadMissing('latestDelivery')->latestDelivery : null;
 
         return $row->only([
             'id', 'name', 'report_key', 'time_window', 'rolling_days', 'aggregation', 'entity', 'rookie_status', 'position',
@@ -225,6 +252,20 @@ class CommunityNotificationController extends Controller
             'updated_at' => $row->updated_at?->toIso8601String(),
             'update_url' => route('communities.notifications.update', [$row->organization_id, $row], false),
             'delete_url' => route('communities.notifications.destroy', [$row->organization_id, $row], false),
+            'send_url' => route('communities.notifications.send', [$row->organization_id, $row], false),
+            'latest_delivery' => $latest ? $this->deliveryPayload($latest) : null,
+        ];
+    }
+
+    /** @return array<string,mixed> No configuration snapshot, receiving URL or generated body is exposed. */
+    private function deliveryPayload(CommunityNotificationDelivery $row): array
+    {
+        app(CommunityNotificationSender::class)->expire($row);
+
+        return [
+            'id' => $row->id, 'status' => $row->status, 'error' => $row->last_error,
+            'sent_at' => $row->sent_at?->toIso8601String(), 'updated_at' => $row->updated_at?->toIso8601String(),
+            'status_url' => route('communities.notifications.delivery', [$row->organization_id, $row], false),
         ];
     }
 
