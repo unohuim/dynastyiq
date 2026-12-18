@@ -27,7 +27,7 @@ rules:
   - The migrated index uses Vue components and structured draft JSON; it must not mount Alpine, Livewire, executable Blade scripts or server-rendered HTML panels.
   - Community and league selection remain page-local; remount the workspace when the active organization changes.
   - Preserve existing scoped routes, provider binding rules and authorization for every migrated action.
-  - Home remains the default tab. Notifications is a blank tab with no notification delivery behavior.
+  - Home remains the default tab. Notifications manages community report configuration under CommunityNotificationConfiguration.yaml; no report generation or delivery runs from this UI.
   - The internal draft-summary structured=1 response includes normalized drafting data and null live_html; legacy consumers retain their existing HTML response.
   - Legacy community league detail routes retain their shared Blade hub until separately migrated.
   - Abort pending requests and remove timers, reconciliation listeners and OAuth message listeners when leaving the workspace.

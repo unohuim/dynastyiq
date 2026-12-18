@@ -3,6 +3,7 @@ import { computed, inject, nextTick, onBeforeUnmount, onMounted, reactive, ref }
 import { Link, router } from '@inertiajs/vue3';
 import { createCommunityHub, createCommunityMembersStore } from '../../components/community-state';
 import CommunityLeaguePanel from './CommunityLeaguePanel.vue';
+import CommunityNotifications from './CommunityNotifications.vue';
 import WorkspaceDialog from './WorkspaceDialog.vue';
 
 const props = defineProps({
@@ -240,7 +241,7 @@ onBeforeUnmount(() => {
                 <article class="flex flex-wrap items-center justify-between gap-3 rounded-lg border divider p-3"><div class="text-sm">{{ patreon?.name || 'Patreon' }}<p class="text-xs muted">{{ patreon ? 'Members and tiers sync enabled' : 'Not connected' }}</p></div><div v-if="canEdit" class="flex gap-2"><a :href="endpoints.patreonConnect">{{ patreon ? 'Change account' : 'Connect Patreon' }}</a><button v-if="patreon" type="button" :disabled="pending.has('patreon-sync')" @click="action('patreon-sync', patreon.syncUrl)">Sync now</button><button v-if="patreon" type="button" @click="removal = { ...patreon, removeUrl: patreon.disconnectUrl, kind: 'patreon' }">Disconnect</button></div></article>
                 <article class="rounded-lg border divider p-3 text-sm">Fantrax <span class="text-xs muted">{{ fantraxConnected ? `${fantraxOptions.length} available league(s)` : 'Not connected' }}</span></article>
             </section>
-            <section v-else-if="hub.activeTab === 'notifications'" aria-label="Notifications" data-testid="notifications-panel"></section>
+            <CommunityNotifications v-else-if="hub.activeTab === 'notifications'" :url="endpoints.notifications" :theme="hub.theme" />
         </template>
         <template v-else>
             <nav aria-label="League sections" class="flex gap-1 overflow-x-auto"><template v-for="tab in leagueTabs" :key="tab"><button v-if="(tab !== 'setup' || canEdit) && (tab !== 'transactions' || hub.selectedLeague.transactionsUrl)" type="button" class="capitalize" :aria-pressed="hub.activeLeagueTab === tab" @click="hub.openCommunityLeagueTab(tab)">{{ tab }}</button></template></nav>

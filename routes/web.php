@@ -143,6 +143,17 @@ Route::middleware(GlobalFreshInstallGuard::class)->group(function () {
             ->middleware(['auth', 'can:view-nav-communities'])
             ->name('communities.index');
 
+        // Community notification configuration (no delivery work).
+        Route::prefix('/communities/{organization}/notifications')->name('communities.notifications.')
+            ->middleware('auth')->controller(\App\Http\Controllers\CommunityNotificationController::class)->group(function (): void {
+                Route::get('/', 'index')->name('index');
+                Route::post('/', 'store')->name('store');
+                Route::post('/webhooks', 'storeWebhook')->name('webhooks.store');
+                Route::get('/servers/{discordServer}/channels', 'channels')->name('channels');
+                Route::put('/{notification}', 'update')->name('update');
+                Route::delete('/{notification}', 'destroy')->name('destroy');
+            });
+
         // Leagues
         Route::post('/organizations/{organization}/leagues/{league?}', [LeaguesController::class, 'store'])
             ->middleware('auth')

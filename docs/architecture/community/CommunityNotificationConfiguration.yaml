@@ -1,0 +1,35 @@
+name: Community Notification Configuration
+type: Community-owned Report Configuration
+location:
+  - app/Models/CommunityNotificationConfig.php
+  - app/Models/CommunityWebhookDestination.php
+  - app/Services/CommunityNotificationCatalog.php
+  - app/Http/Controllers/CommunityNotificationController.php
+  - resources/js/pages/Communities/CommunityNotifications.vue
+  - resources/js/pages/Communities/notification-config.js
+purpose: Persist community report intent, schedules and destinations independently from report generation and delivery.
+when_to_use:
+  - Managing report configurations in the community Notifications tab.
+  - Selecting a community Discord server and channel for bot or webhook delivery intent.
+  - Creating a reusable community webhook destination inside the notification editor.
+when_not_to_use:
+  - Generating statistics, scheduling jobs or sending messages.
+  - Managing global partner API webhook subscriptions.
+rules:
+  - Every record belongs to one organization. Reads require current community membership; mutations and channel reads require the same management rule as the community workspace.
+  - Server and webhook identities must belong to the authorized community. Discord text-channel names come from scoped provider evidence, never browser-supplied labels.
+  - A webhook configuration must retain its saved destination's server and channel association. This association records manager intent and does not certify a remote URL's actual destination.
+  - Receiving URLs are validated HTTPS, encrypted at rest and write-only. Responses expose safe destination metadata, never webhook tokens, provider credentials or signing secrets.
+  - Saving configurations or destinations contacts no receiving URL, creates no remote webhook, sends no message and dispatches no work. Channel discovery performs only a bounded authenticated read of existing Discord text channels.
+  - Report/filter compatibility is defined once in the catalog and validated server-side. Vocabulary remains canonical in ENUMS.md.
+  - Schedule times are local wall-clock times in the saved IANA timezone. Daily schedules have no weekday restriction; weekly schedules require distinct selected weekdays.
+  - The inventory loads only when its tab is visited. Editor, search, requests and inline webhook state remain page-local and are disposed on unmount.
+public_interface:
+  - GET and POST /communities/{organization}/notifications
+  - PUT and DELETE /communities/{organization}/notifications/{notification}
+  - POST /communities/{organization}/notifications/webhooks
+  - GET /communities/{organization}/notifications/servers/{discordServer}/channels
+example_usage: |
+  A community manager saves Top Goals, Last night, Totals, Skaters,
+  daily at 05:00 America/Toronto, DIQ Bot, server and channel.
+  The row appears in the inventory; no calculation or delivery is scheduled.

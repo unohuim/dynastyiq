@@ -2096,8 +2096,42 @@ Teams uses the same slice values for GF, GA, Hits, Blocks, SAT, HDSAT, Saves, SO
 **Storage:** Page-local Vue state; optional `/communities?tab=` query. No database enum.
 
 Values: `home` (default), `members`, `leagues`, `connections`, `notifications`.
-Unknown values resolve to `home`. Notifications currently has a blank panel.
+Unknown values resolve to `home`. Notifications manages saved report configuration.
 League sections remain `home`, `draft`, `teams`, `transactions`, `setup`.
+
+### Community report configuration vocabulary
+
+Storage: `community_notification_configs`; validated by `CommunityNotificationCatalog`.
+These values select future report intent; no report generation or delivery is active.
+
+- `report_key`: `top_performers` (homepage Last Night's Top Performers report family);
+  `leaders.goals`, `leaders.assists`, `leaders.sog`, `leaders.sat`, `leaders.ppp`,
+  `leaders.ppg`, `leaders.pkg`, `leaders.hits`, `leaders.blocks`, `leaders.penalties`;
+  `lines.goals`, `lines.corsi`, `lines.corsi_pct`, `lines.shifts`, `lines.toi`;
+  `injuries.current`, `injuries.returned` (returns from injury);
+  `goalies.gaa`, `goalies.sv_pct`, `goalies.shutouts`, `goalies.wins`, `goalies.gsax`;
+  `rookies.goals`, `rookies.assists`, `rookies.points`, `rookies.sog`, `rookies.sat`;
+  `advanced.points_per_game`, `advanced.xgf`, `advanced.corsi`, `advanced.cf_pct`, `advanced.toi`.
+- `time_window`: `last_night`, `season`, `month`, `rolling_days`, `week`,
+  `rolling_7_days`, `last_5_games`, `last_10_games`, `last_20_games`.
+  `week` means Monday–Sunday; rolling days is 1–365. These are saved window choices,
+  not a claim that an existing report provider supports every window yet.
+- `aggregation`: `totals`, `averages`, `per_60`. Native percentage/rate reports
+  permit averages only; performer and injury lists permit totals only.
+- `entity`: `player`, `team`, `line`. Report catalog restricts eligible entities.
+- `rookie_status`: `all`, `rookie`, `non_rookie`. Rookie reports require `rookie`;
+  non-player entities require `all`.
+- `position`: `all`, `F`, `D`, `G`, `skater`, `winger`, `C`. Goalies require `G`;
+  non-player entities require `all`; skater-only reports exclude `G`.
+- `frequency`: `daily`, `weekly`; `weekdays` uses 0=Sunday through 6=Saturday,
+  distinct and sorted. Daily rows store an empty array. `delivery_time` is HH:mm
+  in the saved IANA `timezone`; default editor values are 05:00 America/Toronto.
+- `delivery_method`: `bot`, `webhook`. Both record a connected server and channel;
+  webhook rows additionally reference an owned `community_webhook_destinations` row.
+
+No enabled flag, next-run admission, delivery attempt, or delivery status is implied
+by a configuration row. These community destinations are separate from global
+partner subscriptions and do not require an API client.
 
 ## Provider Accounts & Memberships
 

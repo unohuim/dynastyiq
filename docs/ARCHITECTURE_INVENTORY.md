@@ -1120,6 +1120,15 @@ return Socialite::driver('discord')
 
 ## Community & Membership
 
+### Community Notification Configuration
+
+Community-owned report configurations and encrypted webhook destinations are
+managed through the Vue Notifications tab. The report catalog supplies compatible
+filters and saved daily/weekly schedule intent. CRUD never generates reports,
+contacts a receiving URL or dispatches delivery work. The global partner webhook
+inventory remains separate. Canonical authority:
+`docs/architecture/community/CommunityNotificationConfiguration.yaml`.
+
 ### Organization Community Model
 
 **Name:** Organization Community Model

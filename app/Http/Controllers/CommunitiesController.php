@@ -218,6 +218,7 @@ class CommunitiesController extends Controller
             ] : null,
             'endpoints' => [
                 'members' => route('communities.members.index', $organization, false),
+                'notifications' => route('communities.notifications.index', $organization, false),
                 'tiers' => route('communities.tiers.index', $organization, false),
                 'settings' => route('organizations.settings.update', ['organization' => $id], false),
                 'createLeague' => route('organizations.leagues.store', $id, false),

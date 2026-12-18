@@ -5324,3 +5324,26 @@ manifests retain contributing `entity_ids`. `calculated_at`, `is_stale`
 and timestamps describe evidence, not prediction status or new
 statistical values. PostgreSQL indexes the source dictionary with GIN for exact
 reverse dependency lookup. Existing context/result tables remain authoritative.
+
+## Community notification configuration
+
+Migration authority: `2026_12_18_000001_create_community_notification_configuration_tables.php`.
+
+`community_webhook_destinations` stores a community-owned name, encrypted
+`receiving_url`, connected `discord_server_id`, `channel_id`, `channel_name` and
+timestamps. Organization deletion cascades; removing a connected Discord server
+nulls its reference while retaining destination configuration. The receiving URL
+is write-only in the management interface; inventory exposes its hostname only.
+It is not a global `webhook_subscriptions` record and has no API-client association.
+
+`community_notification_configs` stores organization ownership, name, `report_key`,
+`time_window`, nullable `rolling_days`, `aggregation`, `entity`, `rookie_status`,
+`position`, `frequency`, JSON `weekdays`, local `delivery_time`, IANA `timezone`,
+`delivery_method`, server/channel identity and name, nullable
+`webhook_destination_id`, and timestamps. Organization/name indexes support the
+inventory. Webhook references restrict destination deletion; deleting a report
+configuration retains the reusable destination. Removing a connected server
+nulls the server reference. Enum-like values are defined in `docs/ENUMS.md`.
+
+These tables store intent only. They contain no delivery claims, queued jobs,
+execution history or generated statistical results.

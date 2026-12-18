@@ -15,7 +15,8 @@ let app;
 let host;
 const nativeShowModal = Object.getOwnPropertyDescriptor(HTMLDialogElement.prototype, 'showModal');
 const nativeClose = Object.getOwnPropertyDescriptor(HTMLDialogElement.prototype, 'close');
-const endpoints = { members: '/org/1/members', tiers: '/org/1/tiers', settings: '/org/1/settings', createLeague: '/org/1/leagues', refreshMembers: '/org/1/refresh', discordConnect: '/discord/1', patreonConnect: '/patreon/1' };
+vi.mock('./CommunityNotifications.vue', () => ({ default: { props: ['url', 'theme'], setup: props => () => h('section', { 'aria-label': 'Notifications', 'data-testid': 'notifications-panel', 'data-url': props.url }, 'Notification configurations') } }));
+const endpoints = { notifications: '/org/1/notifications', members: '/org/1/members', tiers: '/org/1/tiers', settings: '/org/1/settings', createLeague: '/org/1/leagues', refreshMembers: '/org/1/refresh', discordConnect: '/discord/1', patreonConnect: '/patreon/1' };
 const league = { id: 3, name: 'Hockey League', platform: 'Fantrax', scope: 'Division A', teamsUrl: '/org/1/leagues/3/teams', draftSummaryUrl: '/org/1/leagues/3/draft?structured=1', removeUrl: '/org/1/leagues/3' };
 const payload = (extra = {}) => ({ activeCommunity: { id: 1, name: 'Community One', role: 'Member', commissionerEnabled: true }, communities: [{ id: 1, name: 'Community One', url: '/communities?active=1' }, { id: 2, name: 'Community Two', url: '/communities?active=2' }], initialMembers: { data: [], meta: { current_page: 1, last_page: 1, total: 0, per_page: 10 } }, initialTiers: [], membershipProviderCounts: { discord: 12, patreon: 2, other: 1 }, endpoints, ...extra });
 const settle = async () => { for (let index = 0; index < 12; index++) await nextTick(); };
@@ -44,7 +45,7 @@ afterEach(() => {
 
 it('opens Home by default', () => { mount(); expect(button('home').getAttribute('aria-current')).toBe('page'); });
 it('offers all five community sections', () => { mount(); for (const name of ['home', 'members', 'leagues', 'connections', 'notifications']) expect(button(name)).toBeDefined(); });
-it('keeps Notifications blank without making requests', async () => { mount(); await click('notifications'); expect(host.querySelector('[data-testid="notifications-panel"]').children).toHaveLength(0); expect(mocks.fetch).not.toHaveBeenCalled(); });
+it('mounts the notification inventory only when its tab is selected', async () => { mount(); expect(host.querySelector('[data-testid="notifications-panel"]')).toBeNull(); await click('notifications'); const panel = host.querySelector('[data-testid="notifications-panel"]'); expect(panel.textContent).toBe('Notification configurations'); expect(panel.dataset.url).toBe('/org/1/notifications'); expect(mocks.fetch).not.toHaveBeenCalled(); });
 it('supports a direct Notifications URL', () => { history.replaceState({}, '', '/communities?tab=notifications'); mount(); expect(button('notifications').getAttribute('aria-current')).toBe('page'); });
 it('rejects unknown tab names', () => { expect(initialCommunityTab('?tab=not-a-tab')).toBe('home'); });
 it('shows full membership totals rather than the page size', () => { mount(); expect(host.querySelector('[aria-label="Community home"]').textContent).toContain('15'); });

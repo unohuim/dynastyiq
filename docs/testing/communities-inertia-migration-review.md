@@ -1,8 +1,11 @@
 # Communities Inertia migration review
 
 Scope: `/communities` uses the standard app layout, Vue, Inertia and Tailwind.
-Home remains default; Notifications is a blank fifth tab. Existing routes and
-backend authorization remain unchanged. No schema migration or production data operation.
+Home remains default; Notifications was initially a blank fifth tab and now
+delegates to the configuration inventory covered in `community-notification-configurations-review.md`. Existing routes and
+backend authorization remain unchanged for the original migration. The later
+notification feature requires the migration documented in its separate review.
+No production data operation was executed.
 
 ## Requirements and coverage
 
@@ -16,7 +19,7 @@ backend authorization remain unchanged. No schema migration or production data o
 | League draft, teams, transactions, players, testing, options and roster sharing | Existing shared factory behavior retained; existing community-members-store suite remains applicable; new teams/draft Vue cases |
 | Structured draft response; legacy compatibility | Pest structured/legacy and foreign organization/league cases |
 | Connections and removal | Vue provider links, bot check, unlink confirmation; existing backend endpoints unchanged |
-| Blank Notifications and default tab | Vue default, query, blank/no-request cases |
+| Notifications mounting and default tab | Vue default, query and lazy inventory delegation cases |
 | Unmount and scoped state | Vue abort, timer, listener and separate-factory cases |
 
 ## Endpoint, verb, authorization and scope matrix
@@ -31,7 +34,7 @@ backend authorization remain unchanged. No schema migration or production data o
 
 ## Frontend checklist
 
-- [x] Default and URL-selected tabs, blank Notifications, community selection.
+- [x] Default and URL-selected tabs, lazy Notifications inventory, community selection.
 - [x] Left community/league selector, original Home panel groups, light default and consistent theme switching.
 - [x] Page-local state with injected requests and shared shell toasts.
 - [x] Member pagination, tier display, member editing and settings save.

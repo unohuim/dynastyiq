@@ -3,14 +3,23 @@
 The `/communities` index uses the standard Vue/Inertia AppLayout, including its
 existing desktop and mobile navigation. Community controls and league panels are
 Vue components, retaining existing scoped actions and permissions. Home is the
-default tab; Notifications follows Connections and is blank until separately
-implemented. Do not embed legacy Blade/Alpine panels or executable HTML responses
+default tab; Notifications follows Connections and manages saved report configurations.
+Do not embed legacy Blade/Alpine panels or executable HTML responses
 inside the migrated workspace. Use the app shell's shared toast provider.
 Preserve the existing left community/league selector (300px on desktop, stacked
 on mobile), community identity header and Home panel groups: Members, Drafting,
 Syncs, League Overview and Integrations. Default to the original light theme;
 the local theme toggle changes the workspace, panels, controls and dialogs
 together. A framework migration must preserve this layout and theme behavior.
+Notifications uses a compact desktop inventory and mobile cards. Create/Edit
+opens an accessible right-side slide-over with a fixed header/footer and a
+scrolling form; transitions respect reduced motion. Report-compatible filters,
+local time, timezone, delivery method, Discord server and channel stay visible
+in summaries. Webhook creation is inline and uses the same named HTTPS receiving
+URL pattern as /admin/webhooks, with community ownership. Show a concise notice
+that these are saved configurations and delivery is not enabled. Explicit saves
+reuse shell toasts, retain values on errors, and never replace the surrounding
+community layout or refresh it in the background.
 
 Game and event findings offer one confirmed Repair action. The system checks
 prerequisites and chooses source refresh or derived-fact rebuilding; do not ask
