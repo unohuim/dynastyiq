@@ -585,7 +585,7 @@ export default {
                 </div>
             </section>
     <template v-if="canEdit">
-        <WorkspaceDialog v-model="rosterShareOpen" :show-header="false" title="Roster share links">
+        <WorkspaceDialog v-model="rosterShareOpen" :theme="theme" :show-header="false" title="Roster share links">
             <div class="border-b border-slate-200 px-6 py-5">
                 <div class="flex items-start justify-between gap-4">
                     <div class="min-w-0">
@@ -651,7 +651,7 @@ export default {
             </div>
         </WorkspaceDialog>
 
-        <WorkspaceDialog v-model="draftOptionsOpen" :show-header="false" title="League options">
+        <WorkspaceDialog v-model="draftOptionsOpen" :theme="theme" :show-header="false" title="League options">
             <div class="flex items-center justify-between border-b border-slate-200 px-5 py-4">
                 <h2 id="community-draft-options-title" class="text-base font-semibold text-slate-950">Draft Options</h2>
                 <button type="button" class="inline-flex h-8 w-8 items-center justify-center rounded-md text-slate-500 transition hover:bg-slate-100 hover:text-slate-900 focus:outline-none focus:ring-2 focus:ring-blue-600" @click="draftOptionsOpen = false" aria-label="Close draft options">

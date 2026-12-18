@@ -6,6 +6,11 @@ Vue components, retaining existing scoped actions and permissions. Home is the
 default tab; Notifications follows Connections and is blank until separately
 implemented. Do not embed legacy Blade/Alpine panels or executable HTML responses
 inside the migrated workspace. Use the app shell's shared toast provider.
+Preserve the existing left community/league selector (300px on desktop, stacked
+on mobile), community identity header and Home panel groups: Members, Drafting,
+Syncs, League Overview and Integrations. Default to the original light theme;
+the local theme toggle changes the workspace, panels, controls and dialogs
+together. A framework migration must preserve this layout and theme behavior.
 
 Game and event findings offer one confirmed Repair action. The system checks
 prerequisites and chooses source refresh or derived-fact rebuilding; do not ask

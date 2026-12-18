@@ -21,6 +21,8 @@ when_not_to_use:
   - Standalone admin pages.
   - Non-community public pages.
 rules:
+  - Preserve the left community and league selector, community identity header, and existing Home panel groups across the Vue migration.
+  - The workspace defaults to light mode; its local theme toggle must keep panels, forms, draft content and dialogs consistent.
   - /communities renders Communities/Index through Inertia and the existing AppLayout desktop and mobile navigation.
   - The migrated index uses Vue components and structured draft JSON; it must not mount Alpine, Livewire, executable Blade scripts or server-rendered HTML panels.
   - Community and league selection remain page-local; remount the workspace when the active organization changes.

@@ -32,6 +32,7 @@ backend authorization remain unchanged. No schema migration or production data o
 ## Frontend checklist
 
 - [x] Default and URL-selected tabs, blank Notifications, community selection.
+- [x] Left community/league selector, original Home panel groups, light default and consistent theme switching.
 - [x] Page-local state with injected requests and shared shell toasts.
 - [x] Member pagination, tier display, member editing and settings save.
 - [x] League navigation, structured draft rows, disconnection confirmation.
@@ -45,7 +46,7 @@ backend authorization remain unchanged. No schema migration or production data o
 | File | Authored cases |
 | --- | ---: |
 | tests/Feature/CommunityMembersUiTest.php | 24 Pest `it` cases |
-| resources/js/pages/Communities/CommunityWorkspace.test.js | 27 Vitest `it` cases |
+| resources/js/pages/Communities/CommunityWorkspace.test.js | 31 Vitest `it` cases |
 
 Cases use a fixed clock, seeded fixtures and mocked/blocked external requests.
 The existing community-members-store suite remains unchanged and continues to
