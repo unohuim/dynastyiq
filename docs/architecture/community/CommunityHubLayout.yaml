@@ -22,12 +22,12 @@ when_not_to_use:
   - Non-community public pages.
 rules:
   - Preserve the left community and league selector, community identity header, and existing Home panel groups across the Vue migration.
-  - The workspace defaults to light mode; its local theme toggle must keep panels, forms, draft content and dialogs consistent.
+  - The workspace defaults to the approved dark reference; its local theme toggle must keep panels, forms, draft content and dialogs consistent.
   - /communities renders Communities/Index through Inertia and the existing AppLayout desktop and mobile navigation.
   - The migrated index uses Vue components and structured draft JSON; it must not mount Alpine, Livewire, executable Blade scripts or server-rendered HTML panels.
   - Community and league selection remain page-local; remount the workspace when the active organization changes.
   - Preserve existing scoped routes, provider binding rules and authorization for every migrated action.
-  - Home remains the default tab. Notifications manages community report configuration under CommunityNotificationConfiguration.yaml; no report generation or delivery runs from this UI.
+  - Home remains the default tab. Notifications configuration follows CommunityNotificationConfiguration.yaml; only explicit manual sends admit delivery work under CommunityNotificationDelivery.yaml. Saved schedules remain inactive.
   - The internal draft-summary structured=1 response includes normalized drafting data and null live_html; legacy consumers retain their existing HTML response.
   - Legacy community league detail routes retain their shared Blade hub until separately migrated.
   - Abort pending requests and remove timers, reconciliation listeners and OAuth message listeners when leaving the workspace.

@@ -5,6 +5,7 @@ import { createCommunityHub, createCommunityMembersStore } from '../../component
 import CommunityLeaguePanel from './CommunityLeaguePanel.vue';
 import CommunityNotifications from './CommunityNotifications.vue';
 import WorkspaceDialog from './WorkspaceDialog.vue';
+import communityReference from '../../../../docs/designs/communities-notifications-reference.png';
 
 const props = defineProps({
     activeCommunity: { type: Object, required: true }, communities: { type: Array, default: () => [] },
@@ -49,7 +50,7 @@ const hub = bindMethods(reactive(createCommunityHub({
 hub.$store = { communityMembers: members };
 hub.$refs = {};
 hub.$nextTick = nextTick;
-hub.theme = 'light';
+hub.theme = 'dark';
 const tabs = ['home', 'members', 'leagues', 'connections', 'notifications'];
 const leagueTabs = ['home', 'draft', 'teams', 'transactions', 'setup'];
 const connectedCount = computed(() => Number(props.servers.length > 0) + Number(Boolean(props.patreon)) + Number(props.fantraxConnected));
@@ -141,56 +142,58 @@ onBeforeUnmount(() => {
 </script>
 
 <template>
-    <div class="mx-auto w-full max-w-7xl px-3 py-5 sm:px-6">
-    <div class="community-workspace min-h-[calc(100vh-8rem)] rounded-lg border" :data-theme="hub.theme">
-    <div class="grid gap-3 p-3 lg:grid-cols-[300px_minmax(0,1fr)] lg:p-4">
-        <aside class="surface self-start !p-4" aria-label="Community navigation">
+    <div class="community-workspace min-h-[calc(100dvh-8rem)] bg-[var(--community-bg)] text-[var(--community-text)] [--community-bg:#f8fafc] [--community-surface:#ffffff] [--community-border:#cbd5e1] [--community-muted:#526477] [--community-hover:#e2e8f0] [--community-text:#0f172a] data-[theme=dark]:[--community-bg:#071218] data-[theme=dark]:[--community-surface:#0d1b24] data-[theme=dark]:[--community-border:#344651] data-[theme=dark]:[--community-muted:#b6c4d0] data-[theme=dark]:[--community-hover:#152833] data-[theme=dark]:[--community-text:#f1f5f9] [&_.surface]:rounded-lg [&_.surface]:border [&_.surface]:border-[var(--community-border)] [&_.surface]:bg-[var(--community-surface)] [&_.surface]:p-5 [&_.muted]:text-[var(--community-muted)] [&_.divider]:border-[var(--community-border)] [&_.border]:border-[var(--community-border)] [&_.subtle]:border-[var(--community-border)] [&_.subtle]:bg-[var(--community-bg)] [&_button]:rounded-md [&_button]:px-3 [&_button]:py-2 [&_button]:text-sm [&_button]:transition-colors [&_button]:duration-150 [&_button:hover]:bg-[var(--community-hover)] [&_button:focus-visible]:outline [&_button:focus-visible]:outline-2 [&_button:focus-visible]:outline-cyan-400 [&_button:disabled]:cursor-not-allowed [&_button:disabled]:opacity-40 motion-reduce:[&_button]:transition-none [&_label]:block [&_label]:text-sm [&_input:not([type=checkbox])]:block [&_input:not([type=checkbox])]:w-full [&_input:not([type=checkbox])]:rounded-md [&_input:not([type=checkbox])]:border [&_input:not([type=checkbox])]:border-[var(--community-border)] [&_input:not([type=checkbox])]:bg-[var(--community-surface)] [&_input:not([type=checkbox])]:px-3 [&_input:not([type=checkbox])]:py-2 [&_input:not([type=checkbox])]:text-sm [&_select]:block [&_select]:w-full [&_select]:rounded-md [&_select]:border [&_select]:border-[var(--community-border)] [&_select]:bg-[var(--community-surface)] [&_select]:px-3 [&_select]:py-2 [&_select]:text-sm [&_textarea]:block [&_textarea]:w-full [&_textarea]:rounded-md [&_textarea]:border [&_textarea]:border-[var(--community-border)] [&_textarea]:bg-[var(--community-surface)] [&_textarea]:px-3 [&_textarea]:py-2 [&_button.border]:border-[var(--community-border)] [&_button[aria-pressed=true]:not(.theme-toggle)]:bg-cyan-400/10 [&_button[aria-pressed=true]:not(.theme-toggle)]:text-cyan-500" :data-theme="hub.theme">
+    <div class="mx-auto w-full max-w-[1600px] px-3 py-5 sm:px-6 lg:py-7">
+    <div class="grid gap-5 lg:grid-cols-[300px_minmax(0,1fr)] lg:gap-6">
+        <aside class="self-start border-b border-[var(--community-border)] pb-5 lg:sticky lg:top-5 lg:min-h-[calc(100dvh-14rem)] lg:border-b-0 lg:border-r lg:pb-0 lg:pr-5" aria-label="Community navigation">
             <div class="flex items-center justify-between gap-3">
-                <div><h2 class="text-lg font-semibold">Communities</h2><div class="mt-2 h-px w-32 bg-indigo-500"></div></div>
-                <button type="button" class="theme-toggle inline-flex h-9 w-16 items-center rounded-full border p-1" aria-label="Toggle light and dark community theme" :aria-pressed="hub.theme === 'dark'" @click="hub.theme = hub.theme === 'dark' ? 'light' : 'dark'">
-                    <span class="inline-flex h-7 w-7 items-center justify-center rounded-full bg-white text-[11px] font-semibold text-slate-700 shadow transition-transform duration-200 motion-reduce:transition-none" :class="hub.theme === 'dark' ? 'translate-x-7' : 'translate-x-0'">{{ hub.theme === 'dark' ? 'D' : 'L' }}</span>
+                <h2 class="text-xl font-semibold tracking-tight sm:text-2xl">Communities</h2>
+                <button type="button" class="theme-toggle inline-flex h-9 w-9 shrink-0 items-center justify-center border border-[var(--community-border)] !p-0" aria-label="Toggle light and dark community theme" :aria-pressed="hub.theme === 'dark'" :title="hub.theme === 'dark' ? 'Switch to light theme' : 'Switch to dark theme'" @click="hub.theme = hub.theme === 'dark' ? 'light' : 'dark'">
+                    <svg aria-hidden="true" class="h-4 w-4" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5"><path v-if="hub.theme === 'dark'" d="M12 3v2m0 14v2M3 12h2m14 0h2M5.6 5.6 7 7m10 10 1.4 1.4M5.6 18.4 7 17M17 7l1.4-1.4"/><circle v-if="hub.theme === 'dark'" cx="12" cy="12" r="4"/><path v-else d="M20 15.5A8.5 8.5 0 0 1 8.5 4a8.5 8.5 0 1 0 11.5 11.5Z"/></svg>
                 </button>
             </div>
-            <nav class="mt-4 space-y-2" aria-label="Choose community">
-                <Link v-for="community in communities" :key="community.id" :href="community.url" class="community-link flex items-center gap-3 rounded-lg border px-3 py-3 text-sm font-semibold" :aria-current="community.id === activeCommunity.id ? 'page' : undefined">
-                    <span class="flex h-9 w-9 shrink-0 items-center justify-center rounded-lg bg-indigo-600 font-bold text-white">{{ community.initials || community.name.slice(0, 2).toUpperCase() }}</span>
+            <nav class="mt-6 flex gap-2 overflow-x-auto pb-1 lg:block lg:space-y-2 lg:overflow-visible" aria-label="Choose community">
+                <Link v-for="community in communities" :key="community.id" :href="community.url" class="community-link flex min-w-52 shrink-0 items-center gap-3 rounded-lg border border-[var(--community-border)] bg-[var(--community-surface)] px-3 py-2.5 text-sm font-semibold transition-colors duration-150 hover:bg-[var(--community-hover)] focus-visible:outline focus-visible:outline-2 focus-visible:outline-cyan-400 motion-reduce:transition-none aria-[current=page]:border-cyan-400 aria-[current=page]:ring-1 aria-[current=page]:ring-cyan-400/20 lg:min-w-0" :aria-current="community.id === activeCommunity.id ? 'page' : undefined">
+                    <span class="relative flex h-10 w-10 shrink-0 items-center justify-center text-[10px] font-bold text-cyan-200"><svg aria-hidden="true" class="absolute inset-0 h-full w-full" viewBox="0 0 48 52" fill="none"><path d="M24 3 44 11v17c0 10-12 17-20 21C16 45 4 38 4 28V11Z" fill="#112b3a" stroke="#9addf7" stroke-width="2"/><path d="m9 23 10-10 6 8 5-5 10 9" stroke="#60cbe9" stroke-width="2"/></svg><span class="relative mt-3">{{ community.initials || community.name.slice(0, 2).toUpperCase() }}</span></span>
                     <span class="min-w-0 flex-1 truncate">{{ community.id === activeCommunity.id ? members.organizationName : community.name }}</span>
                     <span v-if="community.id === activeCommunity.id" class="h-2 w-2 rounded-full bg-emerald-500" aria-label="Selected community"></span>
                 </Link>
             </nav>
             <div class="muted mt-7 flex items-center justify-between text-xs font-semibold uppercase tracking-wide"><span>Leagues</span><span>{{ leagues.length }}</span></div>
             <nav class="mt-3 space-y-2" aria-label="Community league navigation">
-                <button v-for="league in leagues" :key="league.id" type="button" class="league-link flex w-full items-center gap-3 rounded-lg border px-3 py-3 text-left" :aria-current="hub.selectedLeague?.id === league.id ? 'page' : undefined" @click="hub.openCommunityLeague(league, 'draft')">
+                <button v-for="league in leagues" :key="league.id" type="button" class="league-link flex w-full items-center gap-3 rounded-lg border border-[var(--community-border)] bg-[var(--community-surface)] !px-2.5 !py-2.5 text-left aria-[current=page]:border-cyan-400" :aria-current="hub.selectedLeague?.id === league.id ? 'page' : undefined" @click="hub.openCommunityLeague(league, 'draft')">
                     <span class="flex h-9 w-9 shrink-0 items-center justify-center rounded-lg bg-cyan-700 text-xs font-bold text-white">{{ league.name.slice(0, 2).toUpperCase() }}</span>
                     <span class="min-w-0"><span class="block truncate font-semibold">{{ league.name }}</span><span class="muted mt-0.5 block truncate text-xs">{{ league.platform }} / {{ league.scope || 'Connected' }}</span></span>
                 </button>
                 <p v-if="!leagues.length" class="muted rounded-lg border border-dashed px-3 py-4 text-sm">No leagues connected yet.</p>
             </nav>
         </aside>
-        <main class="min-w-0 space-y-5">
-        <header class="surface relative overflow-hidden !p-6">
-            <div class="pointer-events-none absolute inset-y-0 right-0 hidden w-1/2 bg-gradient-to-l to-transparent opacity-70 lg:block" :class="hub.theme === 'dark' ? 'from-indigo-950' : 'from-indigo-100'"></div>
+        <main class="min-w-0 space-y-5 lg:space-y-0">
+        <header class="relative overflow-hidden rounded-lg bg-[var(--community-surface)] px-4 py-5 sm:px-5 sm:py-7 lg:min-h-40">
+            <!-- Render only the reference's arena region, excluding its sample text and controls. -->
+            <svg aria-hidden="true" class="pointer-events-none absolute inset-y-0 right-0 h-full w-full opacity-80 sm:w-2/3" viewBox="1190 173 310 164" preserveAspectRatio="xMidYMid slice"><image :href="communityReference" width="1774" height="887"/></svg>
+            <div class="pointer-events-none absolute inset-0 bg-gradient-to-r from-[var(--community-surface)] via-[var(--community-surface)] to-transparent"></div>
             <div class="relative flex flex-col gap-5 sm:flex-row sm:items-center sm:justify-between">
                 <div class="flex min-w-0 items-center gap-4">
-                    <div class="flex h-20 w-20 shrink-0 items-center justify-center rounded-lg text-3xl font-bold text-white" :class="hub.selectedLeague ? 'bg-cyan-700' : 'bg-indigo-600'">{{ hub.selectedLeague ? hub.selectedLeague.name.slice(0, 2).toUpperCase() : (activeCommunity.initials || members.organizationName.slice(0, 2).toUpperCase()) }}</div>
+                    <div class="relative flex h-20 w-16 shrink-0 items-center justify-center text-xl font-bold text-cyan-100 sm:h-28 sm:w-24"><svg aria-hidden="true" class="absolute inset-0 h-full w-full drop-shadow-lg" viewBox="0 0 96 112" fill="none"><path d="M48 5 90 22v35c0 24-25 41-42 50C31 98 6 81 6 57V22Z" fill="#10293a" stroke="#bce8fb" stroke-width="3"/><path d="m15 46 20-23 14 18 12-14 21 24-25-12-8 10-13-13Z" fill="#e0f2fe"/><path d="m28 74 32 18 10-5M68 74 36 92l-10-5" stroke="#e0f2fe" stroke-width="3" stroke-linecap="round"/></svg><span class="relative mt-2">{{ hub.selectedLeague ? hub.selectedLeague.name.slice(0, 2).toUpperCase() : (activeCommunity.initials || members.organizationName.slice(0, 2).toUpperCase()) }}</span></div>
                     <div class="min-w-0">
-                        <div class="flex flex-wrap items-center gap-2"><h1 class="truncate text-3xl font-semibold">{{ hub.selectedLeague?.name || members.organizationName }}</h1><span class="muted rounded-full border px-2.5 py-1 text-xs font-semibold">{{ hub.selectedLeague?.platform || activeCommunity.role }}</span></div>
+                        <div class="flex flex-wrap items-center gap-2"><h1 class="break-words text-2xl font-semibold tracking-tight sm:text-3xl xl:text-4xl">{{ hub.selectedLeague?.name || members.organizationName }}</h1><span class="muted rounded-full border px-2.5 py-1 text-xs font-semibold">{{ hub.selectedLeague?.platform || activeCommunity.role }}</span></div>
                         <p class="muted mt-2 text-sm">{{ hub.selectedLeague ? 'League setup, teams, draft status, and community boundaries.' : 'Community operations, connected leagues, member access, and integrations.' }}</p>
-                        <div v-if="!hub.selectedLeague" class="muted mt-3 flex flex-wrap gap-3 text-xs"><span>{{ leagues.length }} leagues</span><span>{{ totalMembers }} members</span><span>{{ connectedCount }} connected services</span></div>
-                        <div v-else class="muted mt-3 flex flex-wrap gap-3 text-xs"><span>{{ hub.selectedLeague.scope }}</span><span>{{ hub.selectedLeague.server }}</span><span>{{ members.organizationName }}</span></div>
+                        <div v-if="!hub.selectedLeague" class="mt-3 flex flex-wrap items-center gap-x-4 gap-y-2 text-xs sm:text-sm"><span class="inline-flex items-center gap-2"><svg aria-hidden="true" class="h-4 w-4" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5"><path d="m12 3 9 5-9 5-9-5ZM3 12l9 5 9-5M3 16l9 5 9-5"/></svg>{{ leagues.length }} {{ leagues.length === 1 ? 'league' : 'leagues' }}</span><span class="inline-flex items-center gap-2 border-l border-[var(--community-border)] pl-4"><svg aria-hidden="true" class="h-4 w-4" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5"><circle cx="9" cy="7" r="3"/><path d="M3 21v-3a6 6 0 0 1 12 0v3M16 4a3 3 0 0 1 0 6m2 5a5 5 0 0 1 3 5"/></svg>{{ totalMembers }} members</span><span class="inline-flex items-center gap-2 border-l border-[var(--community-border)] pl-4"><svg aria-hidden="true" class="h-4 w-4" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5"><path d="m10 13 4-4m-5 7-2 2a4 4 0 0 1-6-6l5-5a4 4 0 0 1 6 0m0 10 2-2a4 4 0 0 0 6-6l-5-5a4 4 0 0 0-6 0" transform="translate(2 1)"/></svg>{{ connectedCount }} connected services</span></div>
+                        <div v-else class="mt-3 flex flex-wrap items-center gap-x-4 gap-y-2 text-xs sm:text-sm"><span>{{ hub.selectedLeague.scope }}</span><span>{{ hub.selectedLeague.server }}</span><span>{{ members.organizationName }}</span></div>
                     </div>
                 </div>
-                <button v-if="hub.selectedLeague" type="button" class="shrink-0 border" @click="showTab('leagues')">Back to Leagues</button>
-                <button v-else-if="canEdit" type="button" class="shrink-0 border" aria-label="Edit community settings" @click="members.openSettings()">Settings</button>
+                <button v-if="hub.selectedLeague" type="button" class="shrink-0 border border-[var(--community-border)] bg-[var(--community-bg)]" @click="showTab('leagues')">Back to Leagues</button>
+                <button v-else-if="canEdit" type="button" class="inline-flex shrink-0 items-center justify-center gap-2 self-start border border-[var(--community-border)] bg-[var(--community-bg)] sm:self-auto" aria-label="Edit community settings" @click="members.openSettings()"><svg aria-hidden="true" class="h-4 w-4" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5"><path d="m9 3-1 3-3 1-2 4 2 2v3l3 3 3-1 3 1 3-3v-3l2-2-2-4-3-1-1-3Z"/><circle cx="10.5" cy="11" r="3"/></svg>Settings</button>
             </div>
         </header>
-        <nav v-if="!hub.selectedLeague" aria-label="Community sections" class="surface flex flex-wrap gap-2 !p-2">
-            <button v-for="tab in tabs" :key="tab" type="button" :aria-current="hub.activeTab === tab ? 'page' : undefined" class="community-tab shrink-0 capitalize" @click="showTab(tab)">{{ tab }}</button>
+        <nav v-if="!hub.selectedLeague" aria-label="Community sections" class="flex gap-3 overflow-x-auto border-b border-[var(--community-border)] sm:gap-5 lg:mb-7">
+            <button v-for="tab in tabs" :key="tab" type="button" :aria-current="hub.activeTab === tab ? 'page' : undefined" class="community-tab shrink-0 !rounded-none border-b-[3px] border-transparent !px-2 !py-4 capitalize aria-[current=page]:border-cyan-400 aria-[current=page]:font-semibold aria-[current=page]:text-[var(--community-text)]" @click="showTab(tab)">{{ tab }}</button>
         </nav>
         <p v-if="failure" role="alert" class="rounded-lg bg-rose-500/10 p-3 text-sm text-rose-300">{{ failure }}</p>
 
         <template v-if="!hub.selectedLeague">
-            <section v-if="hub.activeTab === 'home'" aria-label="Community home" class="space-y-4">
+            <section v-if="hub.activeTab === 'home'" aria-label="Community home" class="space-y-4 lg:pt-1">
                 <div class="grid gap-5 xl:grid-cols-3">
                     <article class="surface">
                         <div class="flex items-center justify-between gap-3"><div><h2 class="font-semibold">Members</h2><p class="muted text-sm">Total community members</p></div><button type="button" class="border" @click="showTab('members')">View all</button></div>
@@ -260,38 +263,3 @@ onBeforeUnmount(() => {
     </div>
     </div>
 </template>
-
-<style scoped>
-.community-workspace {
-    --community-surface: #fff;
-    --community-subtle: #f8fafc;
-    --community-border: #e2e8f0;
-    --community-muted: #64748b;
-    --community-hover: #f1f5f9;
-    background: var(--community-subtle);
-    border-color: var(--community-border);
-    color: #0f172a;
-}
-.community-workspace[data-theme='dark'] {
-    --community-surface: #0f172a;
-    --community-subtle: #020617;
-    --community-border: #1e293b;
-    --community-muted: #94a3b8;
-    --community-hover: #1e293b;
-    color: #f1f5f9;
-}
-.surface { @apply rounded-lg border p-5; background: var(--community-surface); border-color: var(--community-border); }
-.muted { color: var(--community-muted); }
-.divider, .community-link, .league-link, .theme-toggle, button.border { border-color: var(--community-border); }
-.subtle { background: var(--community-subtle); border-color: var(--community-border); }
-button, a { @apply rounded-lg px-3 py-2 text-sm transition-colors duration-150 motion-reduce:transition-none focus-visible:outline focus-visible:outline-2 focus-visible:outline-indigo-500 disabled:cursor-not-allowed disabled:opacity-40; }
-button:hover, a:hover { background-color: var(--community-hover); }
-.theme-toggle { @apply p-1; background: var(--community-hover); }
-.community-link[aria-current='page'], .league-link[aria-current='page'] { @apply border-indigo-500 bg-indigo-50 text-indigo-900; }
-[data-theme='dark'] .community-link[aria-current='page'], [data-theme='dark'] .league-link[aria-current='page'] { @apply bg-indigo-500/15 text-white; }
-.community-tab[aria-current='page'] { @apply bg-indigo-600 text-white; }
-input:not([type='checkbox']), select, textarea { @apply block w-full rounded-lg border px-3 py-2 text-sm; background: var(--community-surface); border-color: var(--community-border); color: inherit; }
-label { @apply block text-sm; }
-[aria-pressed='true']:not(.theme-toggle) { @apply bg-indigo-500/15 text-indigo-700; }
-[data-theme='dark'] [aria-pressed='true']:not(.theme-toggle) { @apply text-indigo-300; }
-</style>

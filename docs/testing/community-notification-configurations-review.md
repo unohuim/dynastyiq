@@ -68,7 +68,7 @@ All route names below have prefix `communities.notifications.`.
 | Authored/modified suite | `it` cases |
 | --- | ---: |
 | tests/Feature/CommunityNotificationsTest.php | 46 |
-| resources/js/pages/Communities/CommunityNotifications.test.js | 39 |
+| resources/js/pages/Communities/CommunityNotifications.test.js | 48 |
 | resources/js/pages/Communities/CommunityWorkspace.test.js | 31 |
 
 Fixed clocks, seeded fixtures, blocked/mocked external requests and fake buses

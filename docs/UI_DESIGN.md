@@ -6,12 +6,21 @@ Vue components, retaining existing scoped actions and permissions. Home is the
 default tab; Notifications follows Connections and manages saved report configurations.
 Do not embed legacy Blade/Alpine panels or executable HTML responses
 inside the migrated workspace. Use the app shell's shared toast provider.
-Preserve the existing left community/league selector (300px on desktop, stacked
-on mobile), community identity header and Home panel groups: Members, Drafting,
-Syncs, League Overview and Integrations. Default to the original light theme;
-the local theme toggle changes the workspace, panels, controls and dialogs
-together. A framework migration must preserve this layout and theme behavior.
-Notifications uses a compact desktop inventory and mobile cards. Create/Edit
+Use `docs/designs/communities-notifications-reference.png` as the visual authority
+for the Communities workspace: near-black navy background, cyan accents, a 300px
+left community/league selector, thin sidebar divider, shield-framed initials,
+arena identity banner, outlined Settings and underlined tabs. The default is dark;
+the retained local theme toggle changes workspace, panels, controls and dialogs
+together. Preserve the real community identity, counts, Home as the default tab,
+and Home panel groups: Members, Drafting, Syncs, League Overview and Integrations.
+Use only the arena region of the reference as decorative banner artwork; sample
+names, records, menus and numbers in the image must never become live data.
+Keep the existing AppLayout navigation and scoreboard. On mobile the selector
+stacks above the workspace, tabs scroll within their own region, and notifications
+use compact divided rows with wrapped details and no horizontal page scrolling.
+Notifications uses a flat, thin-row desktop inventory with report-category icons,
+Report / Window and Filters / Schedule / Destination columns, a search icon,
+delivery-method filter and cyan Create notification action. Create/Edit
 opens an accessible right-side slide-over with a fixed header/footer and a
 scrolling form; transitions respect reduced motion. Report-compatible filters,
 local time, timezone and delivery method stay visible in summaries. Discord
@@ -22,8 +31,11 @@ only pending writes disable an otherwise populated form. It uses the same named 
 URL pattern as /admin/webhooks, with community ownership. Show a concise notice
 that Play sends now while scheduled delivery remains inactive. Row actions are
 icon-only: Gear for Edit, overlapping Copy for Duplicate, Trash for Delete and
-Play for Send now. Provide hover/focus helpers and accessible labels on both
-desktop and mobile. Active sends replace Play with a fixed-size spinner, without
+Play for Send now. Keep Play visible beside the three-dot More actions disclosure;
+Gear, Copy and Trash appear inside it. All controls are icon-only with hover/focus
+helpers and accessible labels on desktop and mobile. The native disclosure
+supports keyboard toggling, Escape with focus restoration, and outside-pointer
+dismissal; its floating controls do not resize rows. Active sends replace Play with a fixed-size spinner, without
 moving rows; success requires remote confirmation and errors use existing toasts.
 Explicit saves
 reuse shell toasts, retain values on errors, and never replace the surrounding
