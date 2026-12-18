@@ -30,6 +30,8 @@ class NhlPregameDependencies
 
     private array $demands = [];
 
+    private array $repairStates = [];
+
     /** Allow rolling-deployment reads before the operator applies the migration. */
     public function available(): bool
     {
@@ -180,6 +182,24 @@ class NhlPregameDependencies
         $memo = $manifest->id.'|'.$target->nhl_game_id.'|'.$window.'|'.$strength.'|'.json_encode($requirements);
         if (isset($this->proofs[$memo])) {
             return $this->proofs[$memo];
+        }
+        $repairKeys = [];
+        foreach (array_unique($needed) as $gameId) {
+            foreach ($requirements as $tier => $datasets) {
+                foreach ($datasets as $dataset) {
+                    $key = $tier === 1 ? 'nhl-tier-one-repair:'.$gameId
+                        : 'nhl-tier-two-repair:'.$gameId.':'.($dataset === 'shot_facts' ? 'shots' : 'on-ice');
+                    if (! array_key_exists($key, $this->repairStates)) {
+                        $repairKeys[$key] = true;
+                    }
+                }
+            }
+        }
+        foreach (array_chunk(array_keys($repairKeys), 500) as $keys) {
+            $states = app(NhlTierOneHealth::class)->cache()->many($keys);
+            foreach ($keys as $key) {
+                $this->repairStates[$key] = $states[$key] ?? [];
+            }
         }
         $calculatedAt = json_decode($manifest->calculated_windows, true, flags: JSON_THROW_ON_ERROR)[$window] ?? null;
         $blocked = [];
@@ -357,8 +377,9 @@ class NhlPregameDependencies
         $demand['consumers'][$manifestId.'|'.$target->nhl_game_id.'|'.$window.'|'.$strength] = true;
 
         $cache = app(NhlTierOneHealth::class)->cache();
-        $repair = $cache->get($tier === 1 ? 'nhl-tier-one-repair:'.$gameId
-            : 'nhl-tier-two-repair:'.$gameId.':'.($dataset === 'shot_facts' ? 'shots' : 'on-ice'), []);
+        $key = $tier === 1 ? 'nhl-tier-one-repair:'.$gameId
+            : 'nhl-tier-two-repair:'.$gameId.':'.($dataset === 'shot_facts' ? 'shots' : 'on-ice');
+        $repair = $this->repairStates[$key] ??= $cache->get($key, []);
 
         return in_array($repair['status'] ?? null, ['queued', 'running'], true) ? 'repairing'
             : (($repair['status'] ?? null) === 'completed' ? 'awaiting_verification' : 'queued');

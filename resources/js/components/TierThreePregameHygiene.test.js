@@ -219,6 +219,27 @@ it('shows checked games without explanatory assessment paragraphs', async () => 
     expect(root.textContent).not.toContain('Metric cards describe assessed checks');
 });
 
+it('labels partial percentages as applying only to assessed games', async () => {
+    await mount({ health: { version: 2, assessment_complete: false, assessed_games: 38, eligible_games: 5798,
+        areas: [{ key: 'players', total: 10, present: 8, pass: 7, complete_pct: 80, confirmed_pct: 70 }] } });
+    expect(root.querySelector('[data-hygiene-assessment]').textContent).toContain('Percentages: assessed games only');
+    expect(root.querySelector('[data-hygiene-checked]').textContent).toContain('38 / 5,798');
+});
+
+it('shows saved assessment failure and partial entity progress without changing worker counts', async () => {
+    const { props } = await mount({ assessment: { status: 'failed', current_game_id: 2025020475,
+        checked_entities: 4, last_failure_at: '2026-12-18T13:37:26Z' } });
+    const status = root.querySelector('[data-hygiene-assessment]');
+    expect(status.textContent).toContain('Failed · progress saved');
+    expect(status.textContent).toContain('2025020475 · 4 entities checked');
+    expect(status.textContent).toContain('Last failure');
+    const workers = root.querySelector('[data-hygiene-workers]').textContent;
+    props.assessment = { ...props.assessment, status: 'queued' }; await nextTick();
+    expect(status.textContent).toContain('Checking');
+    expect(status.textContent).toContain('Last failure');
+    expect(root.querySelector('[data-hygiene-workers]').textContent).toBe(workers);
+});
+
 it('shows the number of active area workers in the summary', async () => {
     const { props } = await mount();
     props.goals.areas[0].workers = [{ task_id: 1 }, { task_id: 2 }]; await nextTick();

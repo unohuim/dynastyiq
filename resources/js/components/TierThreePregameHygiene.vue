@@ -3,7 +3,7 @@ import { computed, reactive, ref } from 'vue';
 import TierOneSourceAccordion from './TierOneSourceAccordion.vue';
 import { blockerFindings, errorFindings, findingTargets, recoveryProgress } from '../admin/pregame-findings';
 
-const props = defineProps({ health: { type: Object, default: () => ({}) }, goals: { type: Object, default: () => ({}) },
+const props = defineProps({ health: { type: Object, default: () => ({}) }, assessment: { type: Object, default: () => ({}) }, goals: { type: Object, default: () => ({}) },
     busy: { type: Boolean, default: false }, checkedAt: { type: String, default: null }, pilotId: { type: Number, default: null },
     confirmation: { type: Number, default: null }, activityAvailable: { type: Boolean, default: true },
     sourceActivity: { type: Object, default: () => ({ available: true, workers: [] }) }, sourceRepairs: { type: Array, default: () => [] } });
@@ -220,6 +220,12 @@ const repairAllowed = sample => props.pilotId === sample.source_model_id && !sam
             <button type="button" class="ml-auto text-sky-300 disabled:opacity-40" :disabled="busy" @click="emit('refresh')">Refresh assessment</button>
         </div>
         <div data-hygiene-summary class="px-1.5 sm:px-0">
+            <div data-hygiene-assessment class="grid h-10 grid-cols-[minmax(0,1fr),auto] grid-rows-3 gap-x-2 overflow-hidden text-[9px] text-slate-400" role="status">
+                <span class="truncate">{{ health.assessment_complete === false ? 'Percentages: assessed games only' : 'Assessment' }}</span>
+                <span class="text-sky-200">{{ assessment.status === 'failed' ? 'Failed · progress saved' : assessment.status === 'building' || assessment.status === 'queued' ? 'Checking' : health.assessment_complete === false ? 'Partial' : health.assessment_complete === true ? 'Saved' : 'Not assessed' }}</span>
+                <span v-if="assessment.current_game_id" class="col-span-2 truncate">Game {{ assessment.current_game_id }} · {{ number(assessment.checked_entities) }} entities checked</span>
+                <span v-if="assessment.last_failure_at" class="col-span-2 truncate text-amber-200">Last failure {{ new Date(assessment.last_failure_at).toLocaleString('en-CA') }}</span>
+            </div>
             <dl class="grid grid-cols-3 gap-x-2 text-[9px]">
                 <div class="flex items-baseline gap-1"><dt class="text-slate-400">Complete</dt><dd data-hygiene-summary-complete class="font-semibold text-white">{{ percent(health.complete_pct) }}</dd></div>
                 <div class="flex items-baseline gap-1"><dt class="text-slate-400">Confirmed</dt><dd data-hygiene-summary-confirmed class="font-semibold text-lime-300">{{ percent(health.confirmed_pct) }}</dd></div>

@@ -13,6 +13,16 @@ use Illuminate\Support\Facades\DB;
 /** Present one shared facts inventory over existing source-owned records without reparenting them. */
 class NhlSatPregameWorkspace
 {
+    /** Delivery-local context; durable parent checkpoints live in the existing health cache. */
+    private ?array $metricAssessment = null;
+
+    private ?NhlPregameDependencies $assessmentDependencies = null;
+
+    private int $metricPagesRemaining = 16;
+
+    private int $metricPageLimit = 16;
+
+    private float $assessmentStartedAt = 0;
     /** Shared small snapshots must be readable by both app and queue servers. */
     public function healthCache(): \Illuminate\Contracts\Cache\Repository
     {
@@ -47,7 +57,7 @@ class NhlSatPregameWorkspace
         if (! $force && ($saved['counts_checked_at'] ?? '') > now()->subMinute()->toIso8601String()) {
             return false;
         }
-        $cache->forever($key.':state', ['status' => 'queued', 'updated_at' => now()->toIso8601String()]);
+        $cache->forever($key.':state', [...$state, 'status' => 'queued', 'updated_at' => now()->toIso8601String()]);
         try {
             \App\Jobs\RefreshNhlSatPregameHealthJob::dispatch((int) $pilot->id, $key);
         } catch (\Throwable $error) {
@@ -84,118 +94,144 @@ class NhlSatPregameWorkspace
         $cache = $this->healthCache();
         $key = $this->healthKey($pilot);
 
-        return (bool) $cache->lock($key.':lock', 240)->get(function () use ($cache, $key, $pilot): bool {
-            $cache->forever($key.':state', ['status' => 'building', 'updated_at' => now()->toIso8601String()]);
-            $dependencies = app(NhlPregameDependencies::class);
-            $checkpoint = $cache->get($key.':checkpoint', []);
-            if (($checkpoint['observation_version'] ?? null) !== 1 || ($checkpoint['hygiene_version'] ?? null) !== NhlPregameHygiene::VERSION) {
-                $checkpoint = [
-                    'observation_version' => 1,
-                    'hygiene_version' => NhlPregameHygiene::VERSION,
-                    'ids' => [], 'offset' => 0, 'observed' => [], 'aggregate' => [],
-                    'epoch' => (int) $cache->get($key.':input-epoch', 0), 'turn' => 0,
-                ];
-            }
-            $current = $this->inventoryGames($pilot)->orderBy('game_date', data_get($pilot->run_config, 'pregame_hygiene.enabled') ? 'desc' : 'asc')
-                ->orderBy('nhl_game_id')->pluck('nhl_game_id')->map(fn ($id): int => (int) $id)->all();
-            if (array_diff($checkpoint['ids'], $current) !== []) {
-                $checkpoint['offset'] = 0;
-                $checkpoint['aggregate'] = [];
-            }
-            $prefix = array_slice($checkpoint['ids'], 0, $checkpoint['offset']);
-            $checkpoint['ids'] = [...$prefix, ...array_values(array_diff($current, $prefix))];
-            $checkpoint['observed'] = array_intersect_key($checkpoint['observed'], array_flip($current));
-            $dirty = array_intersect_key($cache->get($key.':dirty', []), array_flip($current));
-            $checkpoint['turn']++;
-            $priority = $dirty !== [] && ($checkpoint['turn'] % 2 === 0 || $checkpoint['offset'] >= count($current));
-            $completed = false;
-            for ($reused = 0; $reused < 25; $reused++) {
-                $id = $priority ? (int) array_key_first($dirty) : ($checkpoint['ids'][$checkpoint['offset']] ?? null);
-                if ($id === null) {
-                    break;
+        $this->assessmentDependencies = app(NhlPregameDependencies::class);
+        $this->metricPageLimit = max(1, min(32, (int) config('nhl-pregame.health_entity_page_size', 16)));
+        $this->metricPagesRemaining = $this->metricPageLimit;
+        $this->assessmentStartedAt = (float) now()->format('U.u');
+        try {
+            return (bool) $cache->lock($key.':lock', 240)->get(function () use ($cache, $key, $pilot): bool {
+                $cache->forever($key.':state', [...$cache->get($key.':state', []), 'status' => 'building', 'updated_at' => now()->toIso8601String()]);
+                $dependencies = $this->assessmentDependencies;
+                $checkpoint = $cache->get($key.':checkpoint', []);
+                if (($checkpoint['observation_version'] ?? null) !== 1 || ($checkpoint['hygiene_version'] ?? null) !== NhlPregameHygiene::VERSION) {
+                    $checkpoint = [
+                        'observation_version' => 1,
+                        'hygiene_version' => NhlPregameHygiene::VERSION,
+                        'ids' => [], 'offset' => 0, 'observed' => [], 'aggregate' => [],
+                        'epoch' => (int) $cache->get($key.':input-epoch', 0), 'turn' => 0,
+                    ];
                 }
-                $token = $this->healthObservationToken($pilot, $id);
-                $observationKey = $key.':observation-v1:'.$id;
-                $observation = $cache->get($observationKey);
-                $audited = ! is_array($observation) || ($observation['token'] ?? null) !== $token;
-                if ($audited) {
-                    $generation = $dependencies->generation();
-                    $epoch = (int) $cache->get($key.':input-epoch', 0);
-                    $page = $this->dataHealthPage($pilot, ['scope_game_ids' => [$id]]);
-                    $untrackedChange = $generation !== $dependencies->generation() && $epoch === (int) $cache->get($key.':input-epoch', 0);
-                    if ($untrackedChange || $token !== $this->healthObservationToken($pilot, $id)) {
-                        $cache->forever($key.':checkpoint', $checkpoint);
-                        return false;
-                    }
-                    $contribution = $page['contribution'];
-                    foreach ($contribution as &$section) {
-                        if (is_array($section)) {
-                            $budget = 12;
-                            $this->boundHealthSamples($section, $budget);
-                        }
-                    }
-                    unset($section);
-                    $observation = ['token' => $token, 'contribution' => $contribution];
-                    if (! $cache->put($observationKey, $observation, now()->addDays(14))) {
-                        throw new \RuntimeException('Unable to save the game health checkpoint.');
-                    }
-                }
-                $checkpoint['observed'][$id] = true;
-                if (isset($dirty[$id])) {
-                    $expected = $dirty[$id];
-                    $cache->lock($key.':dirty-lock', 30)->block(3, function () use ($cache, $key, $id, $expected): void {
-                        $pending = $cache->get($key.':dirty', []);
-                        if (($pending[$id] ?? null) === $expected) {
-                            unset($pending[$id]);
-                            $cache->put($key.':dirty', $pending, now()->addDays(14));
-                        }
-                    });
-                }
-                if (! $priority) {
-                    $this->mergeHealthContribution($checkpoint['aggregate'], $observation['contribution']);
-                    $checkpoint['offset']++;
-                }
-                if ($priority || $audited) {
-                    break;
-                }
-            }
-            $remainingDirty = array_intersect_key($cache->get($key.':dirty', []), array_flip($current));
-            if ($checkpoint['offset'] >= count($current) && $remainingDirty === []) {
-                $epoch = (int) $cache->get($key.':input-epoch', 0);
-                if ($checkpoint['epoch'] !== $epoch) {
-                    // Recombine cached observations; never throw away unrelated game checks.
-                    $checkpoint['epoch'] = $epoch;
+                $current = $this->inventoryGames($pilot)->orderBy('game_date', data_get($pilot->run_config, 'pregame_hygiene.enabled') ? 'desc' : 'asc')
+                    ->orderBy('nhl_game_id')->pluck('nhl_game_id')->map(fn ($id): int => (int) $id)->all();
+                $dirty = array_intersect_key($cache->get($key.':dirty', []), array_flip($current));
+                if (array_intersect(array_slice($checkpoint['ids'], 0, $checkpoint['offset']), array_keys($dirty)) !== []) {
+                    // Recombine current observations; unchanged per-game checks remain cached.
                     $checkpoint['offset'] = 0;
                     $checkpoint['aggregate'] = [];
-                } else {
-                    $completed = true;
                 }
-            }
-            if (! $completed) {
-                $partial = app(NhlPregameHygiene::class)->summarize($checkpoint['aggregate']['hygiene'] ?? []);
-                if ($checkpoint['epoch'] !== (int) $cache->get($key.':input-epoch', 0) || $remainingDirty !== []) {
-                    $partial = app(NhlPregameHygiene::class)->unconfirmedLegacy($partial);
+                $checkpoint['epoch'] = (int) $cache->get($key.':input-epoch', 0);
+                if (array_diff($checkpoint['ids'], $current) !== []) {
+                    $checkpoint['offset'] = 0;
+                    $checkpoint['aggregate'] = [];
                 }
-                $cache->forever($key.':checkpoint', $checkpoint);
-                $cache->forever($key.':hygiene', [...$partial, 'complete_pct' => null, 'confirmed_pct' => null, 'error_pct' => null,
-                    'assessed_games' => count($checkpoint['observed']), 'eligible_games' => count($current),
-                    'assessment_complete' => false, 'checked_at' => now()->toIso8601String()]);
-                return false;
-            }
-            $page = $this->dataHealthPage($pilot, [...$checkpoint['aggregate'], 'scope_game_ids' => $checkpoint['ids'],
-                'aggregate_only' => true, 'offset' => count($current)]);
-            $payload = $this->buildPayload($pilot, $this->coverage($pilot, $page['health']));
-            if ($checkpoint['epoch'] !== (int) $cache->get($key.':input-epoch', 0)) {
-                $cache->forever($key.':checkpoint', $checkpoint);
-                return false;
-            }
-            $cache->forever($key, $payload);
-            $cache->forget($key.':hygiene');
-            $cache->forget($key.':checkpoint');
-            $cache->forever($key.':state', ['status' => 'available', 'updated_at' => now()->toIso8601String()]);
+                $prefix = array_slice($checkpoint['ids'], 0, $checkpoint['offset']);
+                $checkpoint['ids'] = [...$prefix, ...array_values(array_diff($current, $prefix))];
+                $checkpoint['observed'] = array_intersect_key($checkpoint['observed'], array_flip($current));
+                $checkpoint['turn']++;
+                $priority = $dirty !== [] && ($checkpoint['turn'] % 2 === 0 || $checkpoint['offset'] >= count($current));
+                $completed = false;
+                for ($reused = 0; $reused < 25; $reused++) {
+                    $id = $priority ? (int) array_key_first($dirty) : ($checkpoint['ids'][$checkpoint['offset']] ?? null);
+                    if ($id === null) {
+                        break;
+                    }
+                    $token = $this->healthObservationToken($pilot, $id);
+                    $observationKey = $key.':observation-v1:'.$id;
+                    $observation = $cache->get($observationKey);
+                    $audited = ! is_array($observation) || ($observation['token'] ?? null) !== $token;
+                    if ($audited) {
+                        $generation = $dependencies->generation();
+                        $epoch = (int) $cache->get($key.':input-epoch', 0);
+                        $this->metricAssessment = ['key' => $observationKey.':metrics', 'token' => $token, 'state_key' => $key.':state'];
+                        $page = $this->dataHealthPage($pilot, ['scope_game_ids' => [$id]]);
+                        $untrackedChange = $generation !== $dependencies->generation() && $epoch === (int) $cache->get($key.':input-epoch', 0);
+                        if ($untrackedChange || $token !== $this->healthObservationToken($pilot, $id)) {
+                            $cache->forget($observationKey.':metrics');
+                            $cache->forever($key.':checkpoint', $checkpoint);
+                            return false;
+                        }
+                        if (! empty($page['game_pending'])) {
+                            $cache->forever($key.':checkpoint', $checkpoint);
+                            return false;
+                        }
+                        $contribution = $page['contribution'];
+                        foreach ($contribution as &$section) {
+                            if (is_array($section)) {
+                                $budget = 12;
+                                $this->boundHealthSamples($section, $budget);
+                            }
+                        }
+                        unset($section);
+                        $observation = ['token' => $token, 'contribution' => $contribution];
+                        if (! $cache->put($observationKey, $observation, now()->addDays(14))) {
+                            throw new \RuntimeException('Unable to save the game health checkpoint.');
+                        }
+                        $cache->forget($observationKey.':metrics');
+                    }
+                    $checkpoint['observed'][$id] = true;
+                    if (isset($dirty[$id])) {
+                        $expected = $dirty[$id];
+                        $cache->lock($key.':dirty-lock', 30)->block(3, function () use ($cache, $key, $id, $expected): void {
+                            $pending = $cache->get($key.':dirty', []);
+                            if (($pending[$id] ?? null) === $expected) {
+                                unset($pending[$id]);
+                                $cache->put($key.':dirty', $pending, now()->addDays(14));
+                            }
+                        });
+                    }
+                    if (! $priority) {
+                        $this->mergeHealthContribution($checkpoint['aggregate'], $observation['contribution']);
+                        $checkpoint['offset']++;
+                    }
+                    if ($priority || $audited) {
+                        break;
+                    }
+                }
+                $remainingDirty = array_intersect_key($cache->get($key.':dirty', []), array_flip($current));
+                if ($checkpoint['offset'] >= count($current) && $remainingDirty === []) {
+                    $epoch = (int) $cache->get($key.':input-epoch', 0);
+                    if ($checkpoint['epoch'] !== $epoch) {
+                        // Recombine cached observations; never throw away unrelated game checks.
+                        $checkpoint['epoch'] = $epoch;
+                        $checkpoint['offset'] = 0;
+                        $checkpoint['aggregate'] = [];
+                    } else {
+                        $completed = true;
+                    }
+                }
+                if (! $completed) {
+                    $partial = app(NhlPregameHygiene::class)->summarize($checkpoint['aggregate']['hygiene'] ?? []);
+                    $staleAggregate = array_intersect(array_slice($checkpoint['ids'], 0, $checkpoint['offset']), array_keys($remainingDirty)) !== [];
+                    if ($staleAggregate) {
+                        $checkpoint['epoch'] = (int) $cache->get($key.':input-epoch', 0);
+                        $checkpoint['offset'] = 0;
+                        $checkpoint['aggregate'] = [];
+                        $partial = app(NhlPregameHygiene::class)->summarize([]);
+                    }
+                    $cache->forever($key.':checkpoint', $checkpoint);
+                    $cache->forever($key.':hygiene', [...$partial, 'complete_pct' => null, 'confirmed_pct' => null, 'error_pct' => null,
+                        'assessed_games' => $checkpoint['offset'], 'eligible_games' => count($current),
+                        'assessment_complete' => false, 'checked_at' => now()->toIso8601String()]);
+                    return false;
+                }
+                $page = $this->dataHealthPage($pilot, [...$checkpoint['aggregate'], 'scope_game_ids' => $checkpoint['ids'],
+                    'aggregate_only' => true, 'offset' => count($current)]);
+                $payload = $this->buildPayload($pilot, $this->coverage($pilot, $page['health']));
+                if ($checkpoint['epoch'] !== (int) $cache->get($key.':input-epoch', 0)) {
+                    $cache->forever($key.':checkpoint', $checkpoint);
+                    return false;
+                }
+                $cache->forever($key, $payload);
+                $cache->forget($key.':hygiene');
+                $cache->forget($key.':checkpoint');
+                $cache->forever($key.':state', ['status' => 'available', 'updated_at' => now()->toIso8601String()]);
 
-            return true;
-        });
+                return true;
+            });
+        } finally {
+            $this->metricAssessment = null;
+            $this->assessmentDependencies = null;
+        }
     }
 
     /** Coalesce exact changed games; cache tokens fence both concurrent audit pages and cached observations. */
@@ -288,7 +324,9 @@ class NhlSatPregameWorkspace
         if (! self::isPilot($pilot) || $this->pilot()?->id !== $pilot->id) {
             return;
         }
-        $this->healthCache()->forever($this->healthKey($pilot).':state', ['status' => 'failed',
+        $this->healthCache()->forever($this->healthKey($pilot).':state', [
+            ...$this->healthCache()->get($this->healthKey($pilot).':state', []), 'status' => 'failed',
+            'last_failure_at' => now()->toIso8601String(),
             'updated_at' => now()->toIso8601String(), 'message' => 'The health summary refresh failed. Retry the health refresh.']);
     }
 
@@ -315,6 +353,8 @@ class NhlSatPregameWorkspace
                 'available' => true, 'team_snapshots' => null, 'player_snapshots' => null], $this->sources($pilot))];
         $payload['health_snapshot'] = ['available' => $saved !== null, 'status' => $state['status'] ?? ($saved === null ? 'pending' : 'available'),
             'checked_at' => $saved['counts_checked_at'] ?? null, 'message' => $state['message'] ?? null,
+            'last_failure_at' => $state['last_failure_at'] ?? null, 'current_game_id' => $state['current_game_id'] ?? null,
+            'checked_entities' => $state['checked_entities'] ?? null,
             'refresh_url' => route('admin.nhl-sat-models.workspace.health.refresh')];
         $partialHygiene = $cache->get($key.':hygiene');
         if (is_array($partialHygiene) && ($partialHygiene['checked_at'] ?? '') > ($saved['counts_checked_at'] ?? '')) {
@@ -852,8 +892,73 @@ class NhlSatPregameWorkspace
         return $preferred;
     }
 
-    /** Measure required stored rows with compact SQL masks, never hydrating an entire game's metric table. */
+    /** Resume independently committed parents within the configured entity and elapsed-time budgets. */
     private function metricCompleteness(
+        string $entity,
+        \Illuminate\Support\Collection $rows,
+        \Illuminate\Support\Collection $selected,
+        NhlModelRun $primary,
+        array $sources,
+        array $shapes,
+        ?object $game = null,
+        ?array &$hygiene = null,
+    ): array {
+        if ($this->metricAssessment === null || $game === null || $hygiene === null) {
+            return $this->metricCompletenessForRows($entity, $rows, $selected, $primary, $sources, $shapes, $game, $hygiene);
+        }
+        $cache = $this->healthCache();
+        $context = $this->metricAssessment;
+        $saved = $cache->get($context['key'], []);
+        if (($saved['token'] ?? null) !== $context['token']) {
+            $saved = ['token' => $context['token'], 'parents' => []];
+        }
+        $result = array_fill_keys(['missing_rows', 'unavailable_values', 'history_gaps', 'input_unknown',
+            'input_windows', 'value_gaps', 'reference_gaps', 'reference_unknown'], 0);
+        $result['issues'] = $result['layer_issues'] = [];
+        foreach ($selected as $parent) {
+            $identity = hash('sha256', serialize([$entity, $parent->id, $parent->model_run_id,
+                $parent->nhl_team_id, $parent->nhl_player_id ?? null, $parent->source_cutoff_at]));
+            if (! isset($saved['parents'][$identity])) {
+                if ($this->metricPagesRemaining <= 0
+                    || ($this->metricPagesRemaining < $this->metricPageLimit && (float) now()->format('U.u') - $this->assessmentStartedAt >= 15)) {
+                    return ['assessment_pending' => true];
+                }
+                $this->metricPagesRemaining--;
+                $parentHygiene = [];
+                $available = $rows->filter(fn ($row): bool => (int) $row->nhl_team_id === (int) $parent->nhl_team_id
+                    && ($entity === 'team' || (int) $row->nhl_player_id === (int) $parent->nhl_player_id));
+                $coverage = $this->metricCompletenessForRows($entity, $available, collect([$parent]),
+                    $primary, $sources, $shapes, $game, $parentHygiene);
+                $budget = 12;
+                $this->boundHealthSamples($parentHygiene, $budget);
+                $saved['parents'][$identity] = ['coverage' => $coverage, 'hygiene' => $parentHygiene];
+                if (! $cache->put($context['key'], $saved, now()->addDays(14))) {
+                    throw new \RuntimeException('Unable to save the player health checkpoint.');
+                }
+                $cache->forever($context['state_key'], [...$cache->get($context['state_key'], []),
+                    'current_game_id' => (int) $game->nhl_game_id, 'checked_entities' => count($saved['parents']),
+                    'updated_at' => now()->toIso8601String()]);
+            }
+            $part = $saved['parents'][$identity];
+            foreach ($result as $key => $value) {
+                if ($key === 'issues') {
+                    $result[$key] = [...$value, ...$part['coverage'][$key]];
+                } elseif ($key === 'layer_issues') {
+                    foreach ($part['coverage'][$key] as $reason => $details) {
+                        $result[$key][$reason] = [...($result[$key][$reason] ?? []), ...$details];
+                    }
+                } else {
+                    $result[$key] += $part['coverage'][$key];
+                }
+            }
+            $this->mergeHealthContribution($hygiene, $part['hygiene']);
+        }
+
+        return $result;
+    }
+
+    /** Measure required stored rows with compact SQL masks for one bounded parent population. */
+    private function metricCompletenessForRows(
         string $entity,
         \Illuminate\Support\Collection $rows,
         \Illuminate\Support\Collection $selected,
@@ -949,7 +1054,7 @@ class NhlSatPregameWorkspace
         $unavailable = 0;
         $historyGaps = $inputUnknown = $inputWindows = $valueGaps = $referenceGaps = $referenceUnknown = 0;
         $hygieneChecker = $game !== null && $hygiene !== null ? app(NhlPregameHygiene::class) : null;
-        $dependencies = $hygieneChecker !== null ? app(NhlPregameDependencies::class) : null;
+        $dependencies = $hygieneChecker !== null ? ($this->assessmentDependencies ?? app(NhlPregameDependencies::class)) : null;
         $manifests = [];
         foreach ($selected as $parent) {
             foreach ($shapes[$parent->model_run_id] as $window => $strengths) {
@@ -1294,6 +1399,9 @@ class NhlSatPregameWorkspace
                 $availableRows = $raw[$entity]->where('nhl_game_id', $id)
                     ->filter(fn ($row): bool => $this->cutoffKey($row) === $cutoff);
                 $coverage = $this->metricCompleteness($entity, $availableRows, $selectedRows, $pilot, $sources, $shapes[$entity], $game, $hygiene);
+                if (! empty($coverage['assessment_pending'])) {
+                    return ['complete' => false, 'game_pending' => true];
+                }
                 if ($coverage['missing_rows'] > 0) {
                     $gaps['metric_rows'] = array_merge($gaps['metric_rows'] ?? [], $coverage['layer_issues']['rows'] ?? []);
                     $calculationReasons['metric_rows'] = array_merge($calculationReasons['metric_rows'] ?? [], $coverage['layer_issues']['rows'] ?? []);

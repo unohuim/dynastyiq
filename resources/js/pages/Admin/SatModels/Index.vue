@@ -1095,7 +1095,7 @@ const findingDescription = computed(() => {
                                     <p class="mt-2 text-[9px] text-sky-100/50">Complete means required derived rows exist. Confirmed means checked against stored source evidence. Missing prerequisites remain unconfirmed.</p>
                                 </template>
                                 <template v-else-if="layer.key === 'hygiene'">
-                                    <TierThreePregameHygiene ref="hygieneView" :source-repairs="gameRepairs" :health="dataHealth.hygiene ?? {}" :goals="pregame.workstream_goals ?? {}" :busy="busy || !pilot"
+                                    <TierThreePregameHygiene ref="hygieneView" :source-repairs="gameRepairs" :health="dataHealth.hygiene ?? {}" :assessment="pregame.health_snapshot ?? {}" :goals="pregame.workstream_goals ?? {}" :busy="busy || !pilot"
                                         :activity-available="!activityUnavailable && lastActivity?.source_id === pilot?.id && managedGoals"
                                         :source-activity="pregame.layer_activity?.sources ?? { available: false, workers: [] }"
                                         :checked-at="pregame.health_snapshot?.checked_at" :pilot-id="pilot?.id" :confirmation="hygieneConfirmation"

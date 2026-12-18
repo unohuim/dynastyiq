@@ -1725,6 +1725,71 @@ it('detects a newly completed context through its per-game lifecycle fingerprint
     $key = $workspace->healthKey($this->pilot).':observation-v1:2022020001';
     $before = $workspace->healthCache()->get($key)['token'];
     DB::table('nhl_pregame_context_run_games')->where('run_id', $run->id)->update(['comparisons_completed_at' => now()->addSecond()]);
-    expect($workspace->advanceHealthRefresh($this->pilot))->toBeTrue();
+    ($this->publishHealth)();
     expect($workspace->healthCache()->get($key)['token'])->not->toBe($before);
+});
+
+it('checkpoints individual entities before a game assessment has finished', function (): void {
+    config(['nhl-pregame.health_entity_page_size' => 4]);
+    ($this->completeDataGame)();
+    $workspace = app(NhlSatPregameWorkspace::class);
+    $key = $workspace->healthKey($this->pilot);
+    expect($workspace->advanceHealthRefresh($this->pilot))->toBeFalse();
+    $parts = $workspace->healthCache()->get($key.':observation-v1:2022020001:metrics');
+    expect(count($parts['parents']))->toBe(4)
+        ->and($workspace->healthCache()->get($key.':observation-v1:2022020001'))->toBeNull()
+        ->and($workspace->healthCache()->get($key.':state')['checked_entities'])->toBe(4);
+    ($this->publishHealth)();
+    expect($workspace->healthCache()->get($key.':observation-v1:2022020001'))->not->toBeNull()
+        ->and($workspace->healthCache()->get($key.':observation-v1:2022020001:metrics'))->toBeNull();
+});
+
+it('retains saved entity checks and exposes the failure through the health read', function (): void {
+    config(['nhl-pregame.health_entity_page_size' => 4]);
+    ($this->completeDataGame)();
+    $workspace = app(NhlSatPregameWorkspace::class);
+    $key = $workspace->healthKey($this->pilot);
+    $workspace->advanceHealthRefresh($this->pilot);
+    $parts = $workspace->healthCache()->get($key.':observation-v1:2022020001:metrics');
+    $workspace->healthRefreshFailed($this->pilot);
+    expect($workspace->healthCache()->get($key.':observation-v1:2022020001:metrics'))->toBe($parts);
+    $this->actingAs($this->admin)->getJson('/admin/nhl-sat-models/pregame/health')->assertOk()
+        ->assertJsonPath('health_snapshot.status', 'failed')->assertJsonPath('health_snapshot.last_failure_at', now()->toIso8601String());
+    $workspace->queueHealthRefresh($this->pilot, true);
+    expect($workspace->healthCache()->get($key.':state')['last_failure_at'])->toBe(now()->toIso8601String());
+    ($this->publishHealth)();
+    expect($workspace->healthCache()->get($key.':state')['status'])->toBe('available');
+});
+
+it('rejects partial entity checks when that game changes before resuming', function (): void {
+    config(['nhl-pregame.health_entity_page_size' => 4]);
+    ($this->completeDataGame)();
+    $workspace = app(NhlSatPregameWorkspace::class);
+    $key = $workspace->healthKey($this->pilot).':observation-v1:2022020001:metrics';
+    $workspace->advanceHealthRefresh($this->pilot);
+    $before = $workspace->healthCache()->get($key)['token'];
+    $workspace->invalidateHealthGames([2022020001]);
+    $workspace->advanceHealthRefresh($this->pilot);
+    expect($workspace->healthCache()->get($key)['token'])->not->toBe($before)
+        ->and(count($workspace->healthCache()->get($key)['parents']))->toBe(4);
+});
+
+it('preserves confirmation for the assessed scope while an unrelated game is rechecked', function (): void {
+    foreach ([2022020001, 2022020002, 2022020003] as $id) {
+        ($this->repairGame)($id, '20222023', '2022-10-10', false);
+    }
+    $workspace = app(NhlSatPregameWorkspace::class);
+    $cache = $workspace->healthCache();
+    $key = $workspace->healthKey($this->pilot);
+    $cell = ['total' => 10, 'present' => 8, 'pass' => 7, 'fail' => 0, 'unknown' => 3, 'blocked' => 0];
+    $cache->forever($key.':checkpoint', ['observation_version' => 1, 'hygiene_version' => 2,
+        'ids' => [2022020001, 2022020002, 2022020003], 'offset' => 1, 'observed' => [2022020001 => true],
+        'aggregate' => ['hygiene' => ['areas' => ['players' => ['families' => ['attempts' => ['cells' => ['l10|EV' => $cell]]]]]]],
+        'epoch' => 0, 'turn' => 1]);
+    $workspace->invalidateHealthGames([2022020003]);
+    $workspace->advanceHealthRefresh($this->pilot);
+    $partial = $cache->get($key.':hygiene');
+    expect($partial['assessment_complete'])->toBeFalse()->and($partial['assessed_games'])->toBe(1)
+        ->and($partial['areas'][0]['confirmed_pct'])->toBe(70.0)
+        ->and($partial['areas'][0]['complete_pct'])->toBe(80.0);
 });

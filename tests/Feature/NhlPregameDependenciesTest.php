@@ -172,6 +172,35 @@ it('requests the exact historical game rather than the target prediction game', 
     expect(array_keys($monitor->fresh()->pending_games))->toBe([2025020001]);
 });
 
+it('batches and reuses repair status reads across history windows within one assessment delivery', function (): void {
+    NhlTierOneSourceMonitor::create(['source' => 'pbp', 'season_id' => '20252026', 'game_type' => 2, 'is_enabled' => true]);
+    $manifest = ($this->store)(windows: ['l5' => [2025020001], 'l10' => [2025020001]]);
+    $real = Cache::store('database');
+    $single = $batched = [];
+    $proxy = \Mockery::mock($real);
+    $proxy->shouldReceive('get')->andReturnUsing(function ($key, $default = null) use ($real, &$single) {
+        if (str_contains($key, '-repair:')) {
+            $single[] = $key;
+        }
+
+        return $real->get($key, $default);
+    });
+    $proxy->shouldReceive('many')->andReturnUsing(function ($keys) use ($real, &$batched): array {
+        foreach ($keys as $key) {
+            if (str_contains($key, '-repair:')) {
+                $batched[] = $key;
+            }
+        }
+
+        return $real->many($keys);
+    });
+    $this->partialMock(NhlTierOneHealth::class)->shouldReceive('cache')->andReturn($proxy);
+    $this->dependencies->proof($manifest, 'player', 'l5', 'EV', 'sat_per_60', $this->target);
+    $this->dependencies->proof($manifest, 'player', 'l10', 'EV', 'sog_per_60', $this->target);
+    expect($single)->toBe([])->and($batched)->not->toBeEmpty()
+        ->and(count($batched))->toBe(count(array_unique($batched)));
+});
+
 it('does not regenerate a pending token for repeated findings', function (): void {
     $monitor = NhlTierOneSourceMonitor::create(['source' => 'pbp', 'season_id' => '20252026', 'game_type' => 2, 'is_enabled' => true]);
     $manifest = ($this->store)(); ($this->proof)($manifest); $this->dependencies->flushRequests();
