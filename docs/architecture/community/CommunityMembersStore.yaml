@@ -1,6 +1,9 @@
 name: Community Members Store
 type: Frontend State Module
 location:
+  - resources/js/components/community-state.js
+  - resources/js/pages/Communities/CommunityWorkspace.vue
+  - resources/js/pages/Communities/CommunityWorkspace.test.js
   - resources/js/components/community-members-store.js
   - resources/js/components/__tests__/community-members-store.test.js
   - resources/views/communities/_desktop-memberships.blade.php
@@ -15,6 +18,9 @@ when_not_to_use:
   - Unrelated page modules.
 rules:
   - State must remain page-local.
+  - Shared factory functions provide existing member, tier and league behavior to the Vue index and legacy adapter without registering global Vue state.
+  - The Inertia workspace supplies scoped fetch, nextTick and app-shell toast callbacks; its local $store alias is compatibility context, never an Alpine or window store.
+  - Provider-managed membership restrictions remain enforced by the existing endpoints.
   - Backend endpoints remain the source of truth for persistence.
   - Store behavior should stay covered by JavaScript tests when modified.
 public_interface:

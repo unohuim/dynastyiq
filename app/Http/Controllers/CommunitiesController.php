@@ -8,14 +8,14 @@ use App\Http\Resources\MembershipResource;
 use App\Http\Resources\MembershipTierResource;
 use App\Models\Draft;
 use App\Models\Membership;
-use App\Models\MembershipTier;
 use App\Models\Organization;
 use App\Models\PlatformLeague;
 use App\Services\LeagueProviderBindingService;
 use Illuminate\Http\Request;
 use Illuminate\Support\Facades\Auth;
 use Illuminate\Support\Facades\Schema;
-use Illuminate\View\View;
+use Inertia\Inertia;
+use Inertia\Response;
 
 class CommunitiesController extends Controller
 {
@@ -23,7 +23,7 @@ class CommunitiesController extends Controller
      * Display a listing of the user's enabled communities,
      * plus Fantrax connection state and selectable Fantrax leagues.
      */
-    public function index(Request $request): View
+    public function index(Request $request): Response
     {
         $user = Auth::user();
         $bindingService = app(LeagueProviderBindingService::class);
@@ -91,9 +91,9 @@ class CommunitiesController extends Controller
                 ->latest()
             : Membership::query()->latest();
 
-        $initialMembers = MembershipResource::collection(
-            $initialMembersQuery->paginate(10)
-        )->response()->getData(true);
+        $initialMembers = $currentOrg
+            ? MembershipResource::collection($initialMembersQuery->paginate(10))->response()->getData(true)
+            : ['data' => [], 'meta' => ['current_page' => 1, 'last_page' => 1, 'per_page' => 10, 'total' => 0]];
 
         $membershipProviderCounts = [
             'discord' => 0,
@@ -118,23 +118,114 @@ class CommunitiesController extends Controller
             ];
         }
 
-        $initialTiers = MembershipTierResource::collection(
-            $currentOrg
-                ? $currentOrg->membershipTiers()->orderBy('name')->get()
-                : MembershipTier::query()->get()
-        )->resolve();
+        $initialTiers = $currentOrg ? MembershipTierResource::collection(
+            $currentOrg->membershipTiers()->orderBy('name')->get()
+        )->resolve() : [];
         $communityDraftingRows = $this->communityDraftingRows($currentOrg);
 
-        return view('communities.index', [
-            'communities'       => $communities,
-            'activeCommunity'   => $activeCommunity,
+        $role = $currentOrg ? $user->roles()->wherePivot('organization_id', $currentOrg->id)->orderByDesc('level')->first() : null;
+        $canEdit = $currentOrg && (($role && (int) $role->level >= 10) || $user->can('refresh-leagues'));
+
+        return Inertia::render('Communities/Index', [
+            'communities' => $communities->map(fn ($organization): array => [
+                'id' => $organization->id,
+                'name' => $organization->name,
+                'initials' => mb_strtoupper(mb_substr($organization->short_name ?: $organization->name, 0, 2)),
+                'url' => route('communities.index', ['active' => $organization->id], false),
+            ])->values(),
+            'activeCommunity' => $currentOrg ? [
+                'id' => $currentOrg->id,
+                'name' => $currentOrg->name,
+                'initials' => mb_strtoupper(mb_substr($currentOrg->short_name ?: $currentOrg->name, 0, 2)),
+                'role' => $role?->name ?? 'Member',
+                'commissionerEnabled' => $currentOrg->commissionerToolsEnabled(),
+            ] : null,
             'fantraxConnected'  => $fantraxConnected,
             'fantraxOptions'    => $fantraxOptions,
             'initialMembers'    => $initialMembers,
             'initialTiers'      => $initialTiers,
             'membershipProviderCounts' => $membershipProviderCounts,
             'communityDraftingRows' => $communityDraftingRows,
+            'canEdit' => (bool) $canEdit,
+            ...$this->workspaceData($currentOrg, (bool) $canEdit),
         ]);
+    }
+
+    /**
+     * Build public display fields and existing organization-scoped action URLs.
+     *
+     * @return array<string, mixed>
+     */
+    private function workspaceData(?Organization $organization, bool $canEdit): array
+    {
+        if ($organization === null) {
+            return ['leagues' => [], 'servers' => [], 'patreon' => null, 'endpoints' => []];
+        }
+
+        $id = $organization->id;
+        $account = $organization->providerAccounts->firstWhere('provider', 'patreon');
+        $servers = $organization->discordServers->map(function ($server) use ($id): array {
+            $icon = data_get($server->meta, 'icon');
+            $parameters = ['organization' => $id, 'discordServer' => $server->id];
+            $extension = $icon && str_starts_with($icon, 'a_') ? '.gif' : '.png';
+
+            return [
+                'id' => $server->id,
+                'name' => $server->discord_guild_name,
+                'guildId' => $server->discord_guild_id,
+                'avatar' => $icon
+                    ? 'https://cdn.discordapp.com/icons/'.$server->discord_guild_id.'/'.$icon.$extension.'?size=64'
+                    : null,
+                'statusUrl' => route('organizations.discord-servers.bot.status', $parameters, false),
+                'installUrl' => route('organizations.discord-servers.bot.install', $parameters, false),
+                'removeUrl' => route('organizations.discord-servers.destroy', $parameters, false),
+                'refreshUrl' => route('organizations.discord-servers.members.refresh', $parameters, false),
+            ];
+        })->values();
+        $leagues = $organization->leagues->map(function ($league) use ($id, $canEdit, $servers): array {
+            $parameters = ['c_id' => $id, 'l_id' => $league->id];
+            $platform = strtolower((string) $league->platform);
+            $url = static fn (string $name): string => route('community.leagues.'.$name, $parameters, false);
+
+            return [
+                'id' => $league->id,
+                'name' => $league->name,
+                'platform' => ucfirst($platform ?: 'League'),
+                'scope' => data_get($league->activePlatformScope(), 'scope_label'),
+                'server' => $servers->firstWhere('id', $league->pivot?->discord_server_id)['name'] ?? null,
+                'teamsUrl' => $url('teams'),
+                'draftSummaryUrl' => $url('draft-summary').'?structured=1',
+                'draftSettingsUrl' => $url('draft-settings'),
+                'leagueOptionsUrl' => $canEdit ? $url('options') : '',
+                'playersPayloadUrl' => $url('players-payload'),
+                'leagueStatsPayloadUrl' => $url('stats-payload'),
+                'draftTestingUrl' => $url('draft-testing'),
+                'draftTestingSimulateUrl' => $url('draft-testing.simulate'),
+                'transactionsUrl' => $platform === 'fantrax' ? $url('transactions.index') : '',
+                'transactionsBrowserRpcUrl' => $platform === 'fantrax' ? $url('transactions.browser-rpc') : '',
+                'teamLogoSyncUrl' => in_array($platform, ['fantrax', 'yahoo'], true) ? $url('team-logos.sync') : '',
+                'removeUrl' => route('organizations.leagues.destroy', ['organization' => $id, 'league' => $league->id], false),
+            ];
+        })->values();
+
+        return [
+            'servers' => $servers,
+            'leagues' => $leagues,
+            'patreon' => $account ? [
+                'name' => data_get($account->patreonIdentity(), 'display.name', $account->display_name ?: 'Patreon'),
+                'syncUrl' => route('patreon.sync', $id, false),
+                'disconnectUrl' => route('patreon.disconnect', $id, false),
+            ] : null,
+            'endpoints' => [
+                'members' => route('communities.members.index', $organization, false),
+                'tiers' => route('communities.tiers.index', $organization, false),
+                'settings' => route('organizations.settings.update', ['organization' => $id], false),
+                'createLeague' => route('organizations.leagues.store', $id, false),
+                'refreshMembers' => route('organizations.members.refresh', ['organization' => $id], false),
+                'discordConnect' => route('discord-server.redirect', ['organization' => $id], false),
+                'patreonConnect' => route('patreon.redirect', ['organization' => $id], false),
+            ],
+        ];
     }
 
     /**

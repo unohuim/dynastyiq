@@ -1,0 +1,212 @@
+<script setup>
+import { computed, inject, nextTick, onBeforeUnmount, onMounted, reactive, ref } from 'vue';
+import { router } from '@inertiajs/vue3';
+import { createCommunityHub, createCommunityMembersStore } from '../../components/community-state';
+import CommunityLeaguePanel from './CommunityLeaguePanel.vue';
+import WorkspaceDialog from './WorkspaceDialog.vue';
+
+const props = defineProps({
+    activeCommunity: { type: Object, required: true }, communities: { type: Array, default: () => [] },
+    initialMembers: { type: Object, required: true }, initialTiers: { type: Array, default: () => [] },
+    membershipProviderCounts: { type: Object, default: () => ({}) }, communityDraftingRows: { type: Array, default: () => [] },
+    leagues: { type: Array, default: () => [] }, servers: { type: Array, default: () => [] },
+    patreon: { type: Object, default: null }, endpoints: { type: Object, required: true }, canEdit: Boolean,
+    fantraxConnected: Boolean, fantraxOptions: { type: Array, default: () => [] },
+});
+const shellNotify = inject('notify', () => {});
+let disposed = false;
+const requests = new Set();
+const pending = reactive(new Set());
+const failure = ref('');
+const notify = (type, message) => { if (!disposed) shellNotify({ type, message }); };
+
+// All requests, callbacks and state belong to this mounted community only.
+async function localFetch(url, options = {}) {
+    if (disposed) throw new DOMException('Community closed', 'AbortError');
+    const controller = new AbortController();
+    requests.add(controller);
+    try {
+        const response = await fetch(url, { ...options, signal: controller.signal });
+        const body = response.status === 204 ? null : await response.text();
+        if (disposed) throw new DOMException('Community closed', 'AbortError');
+        return { ok: response.ok, status: response.status, json: async () => {
+            if (disposed) throw new DOMException('Community closed', 'AbortError');
+            return body ? JSON.parse(body) : {};
+        } };
+    } finally { requests.delete(controller); }
+}
+function bindMethods(state) {
+    Object.keys(state).forEach(key => { if (typeof state[key] === 'function') state[key] = state[key].bind(state); });
+    return state;
+}
+const members = bindMethods(reactive(createCommunityMembersStore({ fetch: localFetch, notify })));
+const hub = bindMethods(reactive(createCommunityHub({
+    organizationId: props.activeCommunity.id, organizationName: props.activeCommunity.name,
+    initialMembers: props.initialMembers, initialTiers: props.initialTiers,
+    endpoints: props.endpoints, fetch: localFetch, notify,
+})));
+hub.$store = { communityMembers: members };
+hub.$refs = {};
+hub.$nextTick = nextTick;
+hub.theme = 'dark';
+const tabs = ['home', 'members', 'leagues', 'connections', 'notifications'];
+const leagueTabs = ['home', 'draft', 'teams', 'transactions', 'setup'];
+const totalMembers = computed(() => Object.values(props.membershipProviderCounts).reduce((sum, value) => sum + Number(value), 0));
+const connectionOpen = ref(false);
+const createOpen = ref(false);
+const removal = ref(null);
+const serverStatus = reactive({});
+const newLeague = reactive({ name: '', discord_server_id: '', platform: '', platform_league_id: '', option: '', scope: '', provider_scope_mode: 'single' });
+const chosenFantrax = computed(() => props.fantraxOptions.find(row => String(row.platform_league_id) === newLeague.option));
+const scopes = computed(() => chosenFantrax.value?.scope_options ?? []);
+function selectFantrax() {
+    const option = chosenFantrax.value;
+    newLeague.name = option?.name ?? '';
+    newLeague.platform = option ? 'fantrax' : '';
+    newLeague.platform_league_id = option?.platform_league_id ?? '';
+    newLeague.provider_scope_mode = 'single';
+    newLeague.scope = scopes.value.length === 1 ? '0' : '';
+}
+async function action(key, url, method = 'POST', payload = {}, reload = false) {
+    if (!props.canEdit || pending.has(key)) return false;
+    pending.add(key); failure.value = '';
+    try {
+        const response = await localFetch(url, { method, credentials: 'same-origin', headers: {
+            Accept: 'application/json', 'Content-Type': 'application/json', 'X-Requested-With': 'XMLHttpRequest',
+            'X-CSRF-TOKEN': document.querySelector('meta[name="csrf-token"]')?.content ?? '',
+        }, body: JSON.stringify(payload) });
+        const data = await response.json();
+        if (!response.ok || data.ok === false) throw new Error(data.message || 'This action could not be saved.');
+        notify('success', data.message || 'Changes saved.');
+        if (reload) router.reload();
+        return true;
+    } catch (error) {
+        if (!disposed && error.name !== 'AbortError') { failure.value = error.message; notify('error', error.message); }
+        return false;
+    } finally { pending.delete(key); }
+}
+async function createLeague() {
+    const scope = scopes.value[Number(newLeague.scope)];
+    if (!newLeague.name.trim() || (newLeague.platform && !String(newLeague.platform_league_id).trim())) {
+        failure.value = 'Enter a league name and the linked platform league ID.'; return;
+    }
+    if (scopes.value.length > 1 && newLeague.provider_scope_mode === 'single' && newLeague.scope === '') {
+        failure.value = 'Choose a Fantrax scope.'; return;
+    }
+    const payload = { name: newLeague.name.trim(), provider_scope_mode: newLeague.provider_scope_mode,
+        ...(newLeague.discord_server_id ? { discord_server_id: newLeague.discord_server_id } : {}),
+        ...(newLeague.platform ? { platform: newLeague.platform, platform_league_id: newLeague.platform_league_id } : {}),
+        ...(scope && newLeague.provider_scope_mode === 'single' ? { provider_scope_type: scope.type, provider_scope_key: scope.key, provider_scope_label: scope.label } : {}) };
+    if (await action('create', props.endpoints.createLeague, 'POST', payload, true)) createOpen.value = false;
+}
+async function remove(includeMembers = false) {
+    const row = removal.value;
+    if (await action('remove', row.removeUrl, 'DELETE', row.kind === 'server' ? { remove_members: includeMembers } : {}, true)) removal.value = null;
+}
+async function checkBot(server) {
+    if (pending.has(`bot-${server.id}`)) return;
+    pending.add(`bot-${server.id}`);
+    try {
+        const response = await localFetch(server.statusUrl, { headers: { Accept: 'application/json' }, credentials: 'same-origin' });
+        const data = await response.json();
+        if (!response.ok || data.ok === false) throw new Error(data.message || 'Could not check the DIQ bot.');
+        serverStatus[server.id] = data.installed ? 'Installed' : 'Not installed';
+    } catch (error) { if (!disposed) serverStatus[server.id] = 'Check failed'; }
+    finally { pending.delete(`bot-${server.id}`); }
+}
+function botMessage(event) {
+    if (event.origin !== location.origin || event.data?.type !== 'diq:discord-bot-installed') return;
+    const server = props.servers.find(row => String(row.id) === String(event.data.discordServerId));
+    if (server) checkBot(server);
+}
+function showTab(tab) {
+    hub.selectCommunityTab(tab);
+    if (tab === 'connections' && props.canEdit) props.servers.forEach(checkBot);
+}
+function installBot(server) { window.open(server.installUrl, `diq-discord-bot-install-${server.id}`, 'popup,width=620,height=760'); }
+function fieldErrors(errors) { return Object.values(errors).flat().filter(Boolean).join(' '); }
+onMounted(() => {
+    hub.init();
+    window.addEventListener('message', botMessage);
+    window.addEventListener('resize', hub.updateRoundScrollAffordance);
+    if (hub.activeTab === 'connections' && props.canEdit) props.servers.forEach(checkBot);
+});
+onBeforeUnmount(() => {
+    disposed = true; requests.forEach(controller => controller.abort()); requests.clear();
+    members.destroy(); hub.destroy();
+    window.removeEventListener('message', botMessage); window.removeEventListener('resize', hub.updateRoundScrollAffordance);
+});
+</script>
+
+<template>
+    <div class="community-workspace mx-auto w-full max-w-7xl space-y-4 px-3 py-5 text-slate-200 sm:px-6">
+        <header class="flex flex-wrap items-center justify-between gap-3">
+            <div><p class="text-xs text-slate-400">Communities · {{ activeCommunity.role }}</p><h1 class="mt-1 text-2xl font-semibold">{{ members.organizationName }}</h1></div>
+            <div class="flex items-center gap-2">
+                <label class="sr-only" for="community-picker">Community</label>
+                <select id="community-picker" :value="activeCommunity.id" @change="router.visit(communities.find(row => String(row.id) === $event.target.value).url)"><option v-for="row in communities" :key="row.id" :value="row.id">{{ row.name }}</option></select>
+                <button v-if="canEdit" type="button" @click="members.openSettings()">Settings</button>
+            </div>
+        </header>
+        <nav aria-label="Community sections" class="flex gap-1 overflow-x-auto border-b border-white/10">
+            <button v-for="tab in tabs" :key="tab" type="button" :aria-current="!hub.selectedLeague && hub.activeTab === tab ? 'page' : undefined" class="shrink-0 capitalize" :class="!hub.selectedLeague && hub.activeTab === tab ? 'border-b-2 border-blue-400 text-blue-300' : 'text-slate-400'" @click="showTab(tab)">{{ tab }}</button>
+        </nav>
+        <p v-if="failure" role="alert" class="rounded-lg bg-rose-500/10 p-3 text-sm text-rose-300">{{ failure }}</p>
+
+        <template v-if="!hub.selectedLeague">
+            <section v-if="hub.activeTab === 'home'" aria-label="Community home" class="space-y-4">
+                <div class="grid grid-cols-2 gap-3 lg:grid-cols-4"><article class="surface"><p class="text-xs text-slate-400">Members</p><p class="mt-2 text-3xl font-semibold">{{ totalMembers }}</p><div class="mt-3 flex flex-wrap gap-3 text-xs"><span v-for="(count, provider) in membershipProviderCounts" :key="provider" class="capitalize">{{ provider }} {{ count }}</span></div></article><article class="surface"><p class="text-xs text-slate-400">Leagues</p><p class="mt-2 text-3xl font-semibold">{{ leagues.length }}</p><button type="button" class="mt-2" @click="showTab('leagues')">View leagues</button></article><article class="surface"><p class="text-xs text-slate-400">Connections</p><p class="mt-2 text-3xl font-semibold">{{ servers.length + Number(Boolean(patreon)) }}</p><button type="button" class="mt-2" @click="showTab('connections')">Manage connections</button></article><article class="surface"><p class="text-xs text-slate-400">Commissioner tools</p><p class="mt-2 text-lg">{{ activeCommunity.commissionerEnabled ? 'Enabled' : 'Disabled' }}</p></article></div>
+                <article class="surface"><h2 class="font-semibold">Drafting</h2><p v-if="!communityDraftingRows.length" class="mt-3 text-sm text-slate-400">No leagues attached yet.</p><div v-for="(row, index) in communityDraftingRows" :key="index" class="flex items-center justify-between gap-3 border-b border-white/10 py-3 text-sm"><div>{{ row.name }}<p class="text-xs text-slate-400">{{ row.context }}</p></div><span>{{ row.status }} {{ row.detail }}</span></div></article>
+            </section>
+
+            <section v-else-if="hub.activeTab === 'members'" aria-label="Community members" class="surface space-y-4">
+                <div class="flex flex-wrap items-center justify-between gap-2"><h2 class="font-semibold">Members & tiers</h2><div v-if="canEdit" class="flex flex-wrap gap-2"><button type="button" :disabled="pending.has('refresh-members')" @click="action('refresh-members', endpoints.refreshMembers).then(ok => { if (ok) members.fetchMembers(); })">Refresh members</button><button type="button" @click="members.openTierModal()">Add tier</button><button type="button" @click="members.openMemberModal()">Add member</button></div></div>
+                <div class="flex gap-2"><button type="button" :aria-pressed="members.activeCollectionTab === 'members'" @click="members.activeCollectionTab = 'members'">Members</button><button type="button" :aria-pressed="members.activeCollectionTab === 'tiers'" @click="members.activeCollectionTab = 'tiers'">Tiers</button></div>
+                <p v-if="fieldErrors(members.errors.member) || fieldErrors(members.errors.tier)" role="alert">{{ fieldErrors(members.errors.member) || fieldErrors(members.errors.tier) }}</p>
+                <div v-if="members.activeCollectionTab === 'members'" :aria-busy="members.loading.members">
+                    <p v-if="!members.members.length" class="py-5 text-sm text-slate-400">No members yet.</p>
+                    <div v-for="member in members.members" :key="member.id" class="flex items-center justify-between gap-3 border-b border-white/10 py-3 text-sm"><div class="flex min-w-0 items-center gap-3"><img v-if="member.avatar_url" :src="member.avatar_url" alt="" class="h-9 w-9 rounded-lg object-cover"><div><p>{{ member.display_name || member.name || 'Member' }}</p><p class="text-xs text-slate-400">{{ member.email }} · {{ member.tier?.name || 'No tier' }} · {{ member.provider || 'Manual' }} · {{ members.statusLabel(member.status) }}</p></div></div><div v-if="canEdit" class="flex gap-1"><button v-if="!member.provider_managed" type="button" @click="members.openMemberModal(member)">Edit</button><button v-if="!member.provider_managed" type="button" @click="members.deleteMember(member.id)">Remove</button></div></div>
+                    <div class="mt-3 flex items-center justify-between text-xs"><button type="button" :disabled="members.loading.members || members.memberMeta.current_page <= 1" @click="members.fetchMembers(members.memberMeta.current_page - 1)">Previous</button><span>Page {{ members.memberMeta.current_page }} / {{ members.memberMeta.last_page }} · {{ members.memberMeta.total }} members</span><button type="button" :disabled="members.loading.members || members.memberMeta.current_page >= members.memberMeta.last_page" @click="members.fetchMembers(members.memberMeta.current_page + 1)">Next</button></div>
+                </div>
+                <div v-else :aria-busy="members.loading.tiers"><p v-if="!members.tiers.length" class="text-sm text-slate-400">No tiers yet.</p><div v-for="tier in members.tiers" :key="tier.id" class="flex items-center justify-between gap-2 border-b border-white/10 py-3 text-sm"><div>{{ tier.name }}<p class="text-xs text-slate-400">{{ members.formatMoney(tier.amount_cents, tier.currency) }} · {{ tier.description }}</p></div><div v-if="canEdit" class="flex gap-1"><button type="button" @click="members.openTierModal(tier)">Edit</button><button type="button" @click="members.deleteTier(tier.id)">Remove</button></div></div></div>
+            </section>
+
+            <section v-else-if="hub.activeTab === 'leagues'" aria-label="Community leagues" class="surface">
+                <div class="flex items-center justify-between"><h2 class="font-semibold">Leagues</h2><button v-if="canEdit" type="button" @click="createOpen = true">Add league</button></div>
+                <p v-if="!leagues.length" class="mt-4 text-sm text-slate-400">No leagues connected yet.</p>
+                <div v-for="league in leagues" :key="league.id" class="flex flex-wrap items-center justify-between gap-2 border-b border-white/10 py-3 text-sm"><button type="button" class="text-left" @click="hub.openCommunityLeague(league, 'teams')">{{ league.name }}<span class="block text-xs text-slate-400">{{ league.platform }} · {{ league.scope || 'All teams' }} · {{ league.server || 'No Discord server' }}</span></button><div class="flex gap-1"><button type="button" @click="hub.openCommunityLeague(league, 'draft')">Draft</button><button v-if="canEdit" type="button" @click="hub.openCommunityLeague(league, 'setup')">Manage</button><button v-if="canEdit" type="button" @click="removal = { ...league, kind: 'league' }">Unlink</button></div></div>
+            </section>
+
+            <section v-else-if="hub.activeTab === 'connections'" aria-label="Community connections" class="surface space-y-3">
+                <div class="flex items-center justify-between"><h2 class="font-semibold">Connections</h2><button v-if="canEdit" type="button" @click="connectionOpen = true">Add connection</button></div>
+                <article v-for="server in servers" :key="server.id" class="rounded-lg border border-white/10 p-3"><div class="flex flex-wrap items-center justify-between gap-3"><div class="flex items-center gap-3"><img v-if="server.avatar" :src="server.avatar" alt="" class="h-9 w-9 rounded-lg"><div class="text-sm">{{ server.name }}<p class="text-xs text-slate-400">Discord · DIQ bot {{ serverStatus[server.id] || 'Not checked' }}</p></div></div><div v-if="canEdit" class="flex flex-wrap gap-1"><button type="button" :disabled="pending.has(`bot-${server.id}`)" @click="checkBot(server)">Check bot</button><button v-if="serverStatus[server.id] !== 'Installed'" type="button" @click="installBot(server)">Install bot</button><button type="button" :disabled="pending.has(`refresh-${server.id}`) || serverStatus[server.id] !== 'Installed'" @click="action(`refresh-${server.id}`, server.refreshUrl)">Refresh members</button><button type="button" @click="removal = { ...server, kind: 'server' }">Remove</button></div></div></article>
+                <p v-if="!servers.length" class="text-sm text-slate-400">No Discord servers connected.</p>
+                <article class="flex flex-wrap items-center justify-between gap-3 rounded-lg border border-white/10 p-3"><div class="text-sm">{{ patreon?.name || 'Patreon' }}<p class="text-xs text-slate-400">{{ patreon ? 'Members and tiers sync enabled' : 'Not connected' }}</p></div><div v-if="canEdit" class="flex gap-2"><a :href="endpoints.patreonConnect">{{ patreon ? 'Change account' : 'Connect Patreon' }}</a><button v-if="patreon" type="button" :disabled="pending.has('patreon-sync')" @click="action('patreon-sync', patreon.syncUrl)">Sync now</button><button v-if="patreon" type="button" @click="removal = { ...patreon, removeUrl: patreon.disconnectUrl, kind: 'patreon' }">Disconnect</button></div></article>
+                <article class="rounded-lg border border-white/10 p-3 text-sm">Fantrax <span class="text-xs text-slate-400">{{ fantraxConnected ? `${fantraxOptions.length} available league(s)` : 'Not connected' }}</span></article>
+            </section>
+            <section v-else-if="hub.activeTab === 'notifications'" aria-label="Notifications" data-testid="notifications-panel"></section>
+        </template>
+        <template v-else>
+            <div class="flex flex-wrap items-center justify-between gap-3"><button type="button" @click="showTab('leagues')">← All leagues</button><h2 class="font-semibold">{{ hub.selectedLeague.name }}</h2></div>
+            <nav aria-label="League sections" class="flex gap-1 overflow-x-auto"><template v-for="tab in leagueTabs" :key="tab"><button v-if="(tab !== 'setup' || canEdit) && (tab !== 'transactions' || hub.selectedLeague.transactionsUrl)" type="button" class="capitalize" :aria-pressed="hub.activeLeagueTab === tab" @click="hub.openCommunityLeagueTab(tab)">{{ tab }}</button></template></nav>
+            <CommunityLeaguePanel :hub="hub" :can-edit="canEdit" />
+        </template>
+
+        <WorkspaceDialog v-model="members.modals.settings" title="Community settings"><form class="space-y-4" @submit.prevent="members.saveSettings()"><label>Community name<input v-model="members.settingsForm.name" required></label><p role="alert">{{ fieldErrors(members.errors.settings) }}</p><button type="submit" :disabled="members.loading.savingSettings">Save settings</button></form></WorkspaceDialog>
+        <WorkspaceDialog v-model="members.modals.member" :title="members.memberForm.id ? 'Edit member' : 'Add member'"><form class="space-y-3" @submit.prevent="members.saveMember()"><label>Name<input v-model="members.memberForm.name" required></label><label>Email<input v-model="members.memberForm.email" type="email" required></label><label>Tier<select v-model="members.memberForm.membership_tier_id"><option :value="null">No tier</option><option v-for="tier in members.tiers" :key="tier.id" :value="tier.id">{{ tier.name }}</option></select></label><label>Status<select v-model="members.memberForm.status"><option>active</option><option>declined</option><option>former_member</option><option>deleted</option></select></label><p role="alert">{{ fieldErrors(members.errors.member) }}</p><button type="submit" :disabled="members.loading.savingMember">Save member</button></form></WorkspaceDialog>
+        <WorkspaceDialog v-model="members.modals.tier" :title="members.tierForm.id ? 'Edit tier' : 'Add tier'"><form class="space-y-3" @submit.prevent="members.saveTier()"><label>Name<input v-model="members.tierForm.name" required></label><label>Amount (cents)<input v-model="members.tierForm.amount_cents" type="number" min="0"></label><label>Currency<input v-model="members.tierForm.currency" maxlength="3" required></label><label>Description<textarea v-model="members.tierForm.description"></textarea></label><label class="flex gap-2"><input v-model="members.tierForm.is_active" type="checkbox">Active</label><p role="alert">{{ fieldErrors(members.errors.tier) }}</p><button type="submit" :disabled="members.loading.savingTier">Save tier</button></form></WorkspaceDialog>
+        <WorkspaceDialog :model-value="Boolean(members.modals.confirmMemberId || members.modals.confirmTierId)" title="Confirm removal" @update:model-value="members.modals.confirmMemberId = null; members.modals.confirmTierId = null"><p class="mb-4 text-sm">Remove this {{ members.modals.confirmMemberId ? 'member' : 'tier' }}?</p><button type="button" @click="members.modals.confirmMemberId ? members.confirmDeleteMember() : members.confirmDeleteTier()">Remove</button></WorkspaceDialog>
+        <WorkspaceDialog v-model="connectionOpen" title="Add connection"><div class="grid gap-3"><a :href="endpoints.discordConnect">Connect Discord server</a><a :href="endpoints.patreonConnect">{{ patreon ? 'Change Patreon account' : 'Connect Patreon' }}</a></div></WorkspaceDialog>
+        <WorkspaceDialog v-model="createOpen" title="Add league"><form class="space-y-3" @submit.prevent="createLeague"><label v-if="fantraxOptions.length">Connected Fantrax league<select v-model="newLeague.option" @change="selectFantrax"><option value="">Create manually</option><option v-for="row in fantraxOptions" :key="row.platform_league_id" :value="String(row.platform_league_id)">{{ row.name }}</option></select></label><label>Name<input v-model="newLeague.name" required></label><label>Discord server<select v-model="newLeague.discord_server_id"><option value="">None</option><option v-for="server in servers" :key="server.id" :value="server.id">{{ server.name }}</option></select></label><label>Platform<select v-model="newLeague.platform"><option value="">DIQ only</option><option value="fantrax">Fantrax</option></select></label><label v-if="newLeague.platform">Platform league ID<input v-model="newLeague.platform_league_id" required></label><template v-if="scopes.length > 1"><label>Add scopes<select v-model="newLeague.provider_scope_mode"><option value="single">One scope</option><option value="all">All scopes</option></select></label><label v-if="newLeague.provider_scope_mode === 'single'">Scope<select v-model="newLeague.scope" required><option value="">Choose scope</option><option v-for="(scope, index) in scopes" :key="`${scope.type}:${scope.key}`" :value="String(index)">{{ scope.label }}</option></select></label></template><p role="alert">{{ failure }}</p><button type="submit" :disabled="pending.has('create')">Create league</button></form></WorkspaceDialog>
+        <WorkspaceDialog :model-value="Boolean(removal)" title="Confirm disconnection" @update:model-value="removal = null"><p class="mb-4 text-sm">Disconnect {{ removal?.name }} from this community?</p><div class="flex flex-wrap gap-2"><button type="button" :disabled="pending.has('remove')" @click="remove(false)">{{ removal?.kind === 'server' ? 'Remove Discord only' : 'Disconnect' }}</button><button v-if="removal?.kind === 'server'" type="button" :disabled="pending.has('remove')" @click="remove(true)">Remove Discord + members</button></div></WorkspaceDialog>
+    </div>
+</template>
+
+<style scoped>
+.surface { @apply rounded-xl border border-white/10 bg-[#15171c] p-4; }
+button, a { @apply rounded-lg px-3 py-2 text-sm transition-colors hover:bg-white/5 focus-visible:outline focus-visible:outline-2 focus-visible:outline-blue-400 disabled:cursor-not-allowed disabled:opacity-40; }
+input:not([type='checkbox']), select, textarea { @apply block w-full rounded-lg border border-white/10 bg-slate-950 px-3 py-2 text-sm text-slate-200; }
+label { @apply block text-sm text-slate-300; }
+[aria-pressed='true'] { @apply bg-blue-500/15 text-blue-300; }
+@media (prefers-reduced-motion: reduce) { button, a { transition: none; } }
+</style>

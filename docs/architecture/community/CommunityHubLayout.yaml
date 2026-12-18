@@ -1,12 +1,17 @@
 name: Community Hub Layout
 type: UI Layout Pattern
 location:
+  - resources/js/pages/Communities/Index.vue
+  - resources/js/pages/Communities/CommunityWorkspace.vue
+  - resources/js/pages/Communities/CommunityLeaguePanel.vue
+  - resources/js/pages/Communities/CommunityDraftLive.vue
+  - resources/js/pages/Communities/WorkspaceDialog.vue
   - app/View/Components/CommunityHubLayout.php
   - resources/views/components/community-hub-layout.blade.php
   - resources/views/layouts/community-hub.blade.php
   - resources/js/components/CommunityHubLayout.js
   - resources/js/community-hub.js
-purpose: Provide the shared community hub shell, layout, and progressive enhancement behavior.
+purpose: Provide community navigation within the standard app shell, retaining the legacy hub only for unmigrated routes.
 when_to_use:
   - Community pages that share hub navigation.
   - Pages that require organization context in the community hub.
@@ -16,10 +21,19 @@ when_not_to_use:
   - Standalone admin pages.
   - Non-community public pages.
 rules:
-  - Community hub pages should use the shared layout instead of page-local shell duplication.
+  - /communities renders Communities/Index through Inertia and the existing AppLayout desktop and mobile navigation.
+  - The migrated index uses Vue components and structured draft JSON; it must not mount Alpine, Livewire, executable Blade scripts or server-rendered HTML panels.
+  - Community and league selection remain page-local; remount the workspace when the active organization changes.
+  - Preserve existing scoped routes, provider binding rules and authorization for every migrated action.
+  - Home remains the default tab. Notifications is a blank tab with no notification delivery behavior.
+  - The internal draft-summary structured=1 response includes normalized drafting data and null live_html; legacy consumers retain their existing HTML response.
+  - Legacy community league detail routes retain their shared Blade hub until separately migrated.
+  - Abort pending requests and remove timers, reconciliation listeners and OAuth message listeners when leaving the workspace.
   - Community layout behavior must remain scoped to community pages.
   - New or materially touched community UI must also comply with docs/UI_DESIGN.md.
 public_interface:
+  - communities.index -> Communities/Index
+  - community.leagues.draft-summary?structured=1
   - <x-community-hub-layout>
   - resources/js/community-hub.js
 example_usage: |

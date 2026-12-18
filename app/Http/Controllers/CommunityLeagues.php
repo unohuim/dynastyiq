@@ -393,7 +393,8 @@ class CommunityLeagues extends Controller
             return response()->json([
                 'ok' => true,
                 'summary' => $this->emptyDraftSummary('No Fantrax draft connected.'),
-                'live_html' => $this->communityDraftLiveHtml($drafting),
+                'live_html' => request()->boolean('structured') ? null : $this->communityDraftLiveHtml($drafting),
+                'drafting' => request()->boolean('structured') ? $drafting : null,
                 'active_round_index' => 0,
             ]);
         }
@@ -424,7 +425,8 @@ class CommunityLeagues extends Controller
                     [],
                     $this->draftTimerSettingsFromLeagueMeta($league)
                 ),
-                'live_html' => $this->communityDraftLiveHtml($drafting),
+                'live_html' => request()->boolean('structured') ? null : $this->communityDraftLiveHtml($drafting),
+                'drafting' => request()->boolean('structured') ? $drafting : null,
                 'active_round_index' => (int) ($drafting['active_round_index'] ?? 0),
             ]);
         }
@@ -473,7 +475,8 @@ class CommunityLeagues extends Controller
                 [],
                 $this->draftTimerSettingsFromLeagueMeta($league)
             ),
-            'live_html' => $this->communityDraftLiveHtml($drafting),
+            'live_html' => request()->boolean('structured') ? null : $this->communityDraftLiveHtml($drafting),
+            'drafting' => request()->boolean('structured') ? $drafting : null,
             'active_round_index' => (int) ($drafting['active_round_index'] ?? 0),
         ]);
     }

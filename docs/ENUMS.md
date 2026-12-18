@@ -2091,6 +2091,14 @@ Teams uses the same slice values for GF, GA, Hits, Blocks, SAT, HDSAT, Saves, SO
 
 ---
 
+## Community workspace tabs
+
+**Storage:** Page-local Vue state; optional `/communities?tab=` query. No database enum.
+
+Values: `home` (default), `members`, `leagues`, `connections`, `notifications`.
+Unknown values resolve to `home`. Notifications currently has a blank panel.
+League sections remain `home`, `draft`, `teams`, `transactions`, `setup`.
+
 ## Provider Accounts & Memberships
 
 ### Provider Account Provider

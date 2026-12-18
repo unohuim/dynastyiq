@@ -1,5 +1,12 @@
 # UI_DESIGN.md - Canonical UI Direction & Constraints
 
+The `/communities` index uses the standard Vue/Inertia AppLayout, including its
+existing desktop and mobile navigation. Community controls and league panels are
+Vue components, retaining existing scoped actions and permissions. Home is the
+default tab; Notifications follows Connections and is blank until separately
+implemented. Do not embed legacy Blade/Alpine panels or executable HTML responses
+inside the migrated workspace. Use the app shell's shared toast provider.
+
 Game and event findings offer one confirmed Repair action. The system checks
 prerequisites and chooses source refresh or derived-fact rebuilding; do not ask
 the operator to choose between Re-import and Rebuild. Keep progress in the shared
