@@ -21,6 +21,8 @@ export function notificationPayload(form) {
     return { ...Object.fromEntries(fields.map(key => [key, form[key]])),
         rolling_days: form.time_window === 'rolling_days' ? Number(form.rolling_days) : null,
         weekdays: form.frequency === 'weekly' ? [...form.weekdays].map(Number).sort((a, b) => a - b) : [],
+        discord_server_id: form.delivery_method === 'webhook' ? null : form.discord_server_id,
+        channel_id: form.delivery_method === 'webhook' ? null : form.channel_id,
         webhook_destination_id: form.delivery_method === 'webhook' ? form.webhook_destination_id : null };
 }
 

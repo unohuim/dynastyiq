@@ -81,7 +81,7 @@ class CommunityNotificationController extends Controller
     {
         $this->authorizeScope($request, $organization);
         $this->requireStorage();
-        $data = $request->validate($this->destinationRules($organization) + [
+        $data = $request->validate([
             'name' => ['required', 'string', 'max:120'],
             'receiving_url' => ['bail', 'required', 'string', 'max:2048', 'url:https', function (string $attribute, mixed $value, Closure $fail): void {
                 $parts = parse_url((string) $value);
@@ -90,7 +90,6 @@ class CommunityNotificationController extends Controller
                 }
             }],
         ]);
-        $data['channel_name'] = $this->channelName($organization, (int) $data['discord_server_id'], $data['channel_id']);
         $row = CommunityWebhookDestination::create($data + ['organization_id' => $organization->id]);
 
         return response()->json(['webhook' => $this->webhookPayload($row)], 201)
@@ -138,22 +137,22 @@ class CommunityNotificationController extends Controller
         $data['webhook_destination_id'] = $data['webhook_destination_id'] ?? null;
 
         if ($data['delivery_method'] === 'webhook') {
-            $destination = CommunityWebhookDestination::where('organization_id', $organization->id)->findOrFail($data['webhook_destination_id']);
-            if ((int) $destination->discord_server_id !== (int) $data['discord_server_id'] || $destination->channel_id !== $data['channel_id']) {
-                throw ValidationException::withMessages(['webhook_destination_id' => 'Choose the server and channel configured for this webhook.']);
-            }
+            $data['discord_server_id'] = null;
+            $data['channel_id'] = null;
+            $data['channel_name'] = null;
+        } else {
+            $data['channel_name'] = $this->channelName($organization, (int) $data['discord_server_id'], $data['channel_id']);
         }
-        $data['channel_name'] = $this->channelName($organization, (int) $data['discord_server_id'], $data['channel_id']);
 
         return $data;
     }
 
-    /** @return array<string,mixed> Server identity must be local to the authorized community. */
+    /** @return array<string,mixed> Only bot delivery needs a community-owned server and channel. */
     private function destinationRules(Organization $organization): array
     {
         return [
-            'discord_server_id' => ['required', 'integer', Rule::exists('discord_servers', 'id')->where('organization_id', $organization->id)],
-            'channel_id' => ['required', 'string', 'regex:/^\d{6,25}$/'],
+            'discord_server_id' => ['exclude_unless:delivery_method,bot', 'required', 'integer', Rule::exists('discord_servers', 'id')->where('organization_id', $organization->id)],
+            'channel_id' => ['exclude_unless:delivery_method,bot', 'required', 'string', 'regex:/^\d{6,25}$/'],
         ];
     }
 
@@ -232,7 +231,7 @@ class CommunityNotificationController extends Controller
     /** @return array<string,mixed> Receiving URLs remain write-only, including webhook tokens in their paths. */
     private function webhookPayload(CommunityWebhookDestination $row): array
     {
-        return $row->only(['id', 'name', 'discord_server_id', 'channel_id', 'channel_name']) + [
+        return $row->only(['id', 'name']) + [
             'receiving_host' => parse_url($row->receiving_url, PHP_URL_HOST),
         ];
     }

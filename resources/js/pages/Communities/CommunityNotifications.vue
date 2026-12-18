@@ -39,8 +39,6 @@ const visible = computed(() => rows.value.filter(row =>
     && [row.name, reportLabel(row), row.server_name, row.channel_name].join(' ').toLowerCase().includes(search.value.toLowerCase().trim())
 ).sort((a, b) => a.name.localeCompare(b.name) || a.id - b.id));
 const positions = computed(() => form.entity === 'player' ? report.value?.positions || ['all'] : ['all']);
-const selectedWebhook = computed(() => webhooks.value.find(row => String(row.id) === String(form.webhook_destination_id)));
-const lockedDestination = computed(() => form.delivery_method === 'webhook' && Boolean(selectedWebhook.value) && !createWebhook.value);
 const weekdays = [{ id: 1, label: 'Mon' }, { id: 2, label: 'Tue' }, { id: 3, label: 'Wed' }, { id: 4, label: 'Thu' }, { id: 5, label: 'Fri' }, { id: 6, label: 'Sat' }, { id: 0, label: 'Sun' }];
 const timezones = ['America/Toronto', 'America/New_York', 'America/Chicago', 'America/Denver', 'America/Los_Angeles', 'America/Vancouver', 'UTC'];
 
@@ -76,9 +74,10 @@ async function open(row = null, duplicate = false) {
     if (form.rolling_days === null) form.rolling_days = 7;
     if (!form.weekdays.length) form.weekdays = [0];
     errors.value = {}; failure.value = ''; channelsError.value = ''; channels.value = [];
+    channelsVersion++; channelsLoading.value = false;
     createWebhook.value = false; webhookForm.name = ''; webhookForm.receiving_url = '';
     editor.value = true;
-    if (form.discord_server_id) await loadChannels(false);
+    if (form.delivery_method === 'bot' && form.discord_server_id) await loadChannels(false);
 }
 async function loadChannels(reset = true) {
     const version = ++channelsVersion;
@@ -93,22 +92,23 @@ async function loadChannels(reset = true) {
     } catch (error) { if (!disposed && version === channelsVersion) channelsError.value = error.message; }
     finally { if (!disposed && version === channelsVersion) channelsLoading.value = false; }
 }
-async function chooseWebhook() {
-    if (form.webhook_destination_id === 'new') {
-        createWebhook.value = true; form.webhook_destination_id = ''; return;
-    }
-    createWebhook.value = false;
-    const destination = selectedWebhook.value;
-    if (!destination) return;
-    form.discord_server_id = destination.discord_server_id || '';
-    form.channel_id = destination.channel_id;
-    await loadChannels(false);
+function changeDeliveryMethod() {
+    channelsVersion++;
+    channelsLoading.value = false;
+    channelsError.value = '';
+    channels.value = [];
+    if (form.delivery_method === 'bot' && form.discord_server_id) loadChannels(false);
 }
+function chooseWebhook() {
+    createWebhook.value = form.webhook_destination_id === 'new';
+    if (createWebhook.value) form.webhook_destination_id = '';
+}
+
 async function saveWebhook() {
-    if (webhookSaving.value) return;
+    if (webhookSaving.value || saving.value || !canManage.value) return;
     webhookSaving.value = true; errors.value = {}; failure.value = '';
     try {
-        const data = await request(webhookStoreUrl, 'POST', { ...webhookForm, discord_server_id: form.discord_server_id, channel_id: form.channel_id });
+        const data = await request(webhookStoreUrl, 'POST', { ...webhookForm });
         webhooks.value.push(data.webhook); form.webhook_destination_id = data.webhook.id;
         createWebhook.value = false; webhookForm.receiving_url = '';
         notify({ type: 'success', message: 'Webhook destination saved.' });
@@ -148,15 +148,15 @@ onBeforeUnmount(() => { disposed = true; channelsVersion++; requests.forEach(con
             <div class="mt-4 flex flex-wrap gap-2"><input v-model="search" type="search" aria-label="Search notifications" placeholder="Search notifications…" class="min-w-0 flex-1"><select v-model="methodFilter" aria-label="Filter delivery method" class="!w-auto"><option value="all">All delivery methods</option><option value="bot">DIQ Bot</option><option value="webhook">Webhook</option></select></div>
             <p v-if="!visible.length" class="muted py-8 text-center text-sm">{{ rows.length ? 'No matching notifications.' : 'No notifications configured yet.' }}</p>
             <div v-else>
-                <div class="mt-4 hidden overflow-x-auto md:block"><table class="w-full text-left text-xs"><thead class="muted"><tr><th>Name / Report</th><th>Window / Filters</th><th>Schedule</th><th>Destination</th><th v-if="canManage"><span class="sr-only">Actions</span></th></tr></thead><tbody><tr v-for="row in visible" :key="row.id" :data-notification-id="row.id"><td><strong>{{ row.name }}</strong><p class="muted mt-1">{{ reportLabel(row) }}</p></td><td>{{ windowLabel(row, catalog) }} · {{ catalog.aggregations[row.aggregation] }}<p class="muted mt-1">{{ filterLabel(row) }}</p></td><td>{{ scheduleLabel(row) }}</td><td>{{ row.delivery_method === 'bot' ? 'DIQ Bot' : row.webhook_name || 'Webhook' }}<p class="muted mt-1">{{ row.server_name || 'Server unavailable' }} · #{{ row.channel_name }}</p></td><td v-if="canManage"><div class="flex gap-1"><button type="button" :aria-label="`Edit ${row.name}`" @click="open(row)">Edit</button><button type="button" :aria-label="`Duplicate ${row.name}`" @click="open(row, true)">Duplicate</button><button type="button" :aria-label="`Delete ${row.name}`" @click="failure = ''; removing = row">Delete</button></div></td></tr></tbody></table></div>
-                <div class="mt-4 divide-y md:hidden"><article v-for="row in visible" :key="row.id" class="py-3 text-xs"><div class="flex items-center justify-between gap-2"><h3 class="font-semibold">{{ row.name }}</h3><span class="muted">{{ row.delivery_method === 'bot' ? 'DIQ Bot' : 'Webhook' }}</span></div><p class="mt-1">{{ reportLabel(row) }} · {{ windowLabel(row, catalog) }}</p><p class="muted mt-1">{{ catalog.aggregations[row.aggregation] }} · {{ filterLabel(row) }}</p><p class="muted mt-1">{{ scheduleLabel(row) }}</p><p class="mt-1">{{ row.server_name || 'Server unavailable' }} · #{{ row.channel_name }}</p><div v-if="canManage" class="mt-2 flex gap-2"><button type="button" @click="open(row)">Edit</button><button type="button" @click="open(row, true)">Duplicate</button><button type="button" @click="failure = ''; removing = row">Delete</button></div></article></div>
+                <div class="mt-4 hidden overflow-x-auto md:block"><table class="w-full text-left text-xs"><thead class="muted"><tr><th>Name / Report</th><th>Window / Filters</th><th>Schedule</th><th>Destination</th><th v-if="canManage"><span class="sr-only">Actions</span></th></tr></thead><tbody><tr v-for="row in visible" :key="row.id" :data-notification-id="row.id"><td><strong>{{ row.name }}</strong><p class="muted mt-1">{{ reportLabel(row) }}</p></td><td>{{ windowLabel(row, catalog) }} · {{ catalog.aggregations[row.aggregation] }}<p class="muted mt-1">{{ filterLabel(row) }}</p></td><td>{{ scheduleLabel(row) }}</td><td>{{ row.delivery_method === 'bot' ? 'DIQ Bot' : row.webhook_name || 'Webhook' }}<p v-if="row.delivery_method === 'bot'" class="muted mt-1">{{ row.server_name || 'Server unavailable' }} · #{{ row.channel_name }}</p></td><td v-if="canManage"><div class="flex gap-1"><button type="button" :aria-label="`Edit ${row.name}`" @click="open(row)">Edit</button><button type="button" :aria-label="`Duplicate ${row.name}`" @click="open(row, true)">Duplicate</button><button type="button" :aria-label="`Delete ${row.name}`" @click="failure = ''; removing = row">Delete</button></div></td></tr></tbody></table></div>
+                <div class="mt-4 divide-y md:hidden"><article v-for="row in visible" :key="row.id" class="py-3 text-xs"><div class="flex items-center justify-between gap-2"><h3 class="font-semibold">{{ row.name }}</h3><span class="muted">{{ row.delivery_method === 'bot' ? 'DIQ Bot' : 'Webhook' }}</span></div><p class="mt-1">{{ reportLabel(row) }} · {{ windowLabel(row, catalog) }}</p><p class="muted mt-1">{{ catalog.aggregations[row.aggregation] }} · {{ filterLabel(row) }}</p><p class="muted mt-1">{{ scheduleLabel(row) }}</p><p v-if="row.delivery_method === 'bot'" class="mt-1">{{ row.server_name || 'Server unavailable' }} · #{{ row.channel_name }}</p><p v-else class="muted mt-1">{{ row.webhook_name || 'Webhook' }}</p><div v-if="canManage" class="mt-2 flex gap-2"><button type="button" @click="open(row)">Edit</button><button type="button" @click="open(row, true)">Duplicate</button><button type="button" @click="failure = ''; removing = row">Delete</button></div></article></div>
             </div>
         </template>
         <DialogRoot :open="editor" @update:open="closeEditor"><DialogPortal force-mount>
             <Transition enter-active-class="transition-opacity duration-200 motion-reduce:transition-none" leave-active-class="transition-opacity duration-150 motion-reduce:transition-none" enter-from-class="opacity-0" leave-to-class="opacity-0"><DialogOverlay v-if="editor" force-mount class="fixed inset-0 z-[70] bg-black/50" /></Transition>
             <Transition enter-active-class="transition-transform duration-500 ease-out motion-reduce:transition-none" leave-active-class="transition-transform duration-300 ease-in motion-reduce:transition-none" enter-from-class="translate-x-full" leave-to-class="translate-x-full">
                 <DialogContent v-if="editor" force-mount :data-theme="theme" class="notification-scope fixed inset-y-0 right-0 z-[71] flex w-full flex-col border-l shadow-2xl focus:outline-none sm:max-w-xl" @interact-outside="event => { if (saving || webhookSaving) event.preventDefault(); }" @escape-key-down="event => { if (saving || webhookSaving) event.preventDefault(); }">
-                    <header class="flex items-start justify-between gap-3 border-b px-4 py-4 sm:px-6"><div><DialogTitle class="text-lg font-semibold">{{ editing ? 'Edit notification' : 'Create notification' }}</DialogTitle><DialogDescription class="muted mt-1 text-xs">Choose a report, filters, delivery schedule and Discord destination.</DialogDescription></div><button type="button" aria-label="Close notification drawer" :disabled="saving || webhookSaving" @click="closeEditor(false)">✕</button></header>
+                    <header class="flex items-start justify-between gap-3 border-b px-4 py-4 sm:px-6"><div><DialogTitle class="text-lg font-semibold">{{ editing ? 'Edit notification' : 'Create notification' }}</DialogTitle><DialogDescription class="muted mt-1 text-xs">Choose a report, filters, delivery schedule and destination.</DialogDescription></div><button type="button" aria-label="Close notification drawer" :disabled="saving || webhookSaving" @click="closeEditor(false)">✕</button></header>
                     <form class="flex min-h-0 flex-1 flex-col" @submit.prevent="save">
                         <div class="min-h-0 flex-1 space-y-5 overflow-y-auto px-4 py-5 sm:px-6">
                             <div v-if="failure" role="alert" class="rounded-lg bg-red-50 p-3 text-sm text-red-700">{{ failure }}<ul v-if="Object.keys(errors).length" class="mt-2 list-inside list-disc"><li v-for="(messages, key) in errors" :key="key">{{ messages.join(' ') }}</li></ul></div>
@@ -168,17 +168,19 @@ onBeforeUnmount(() => { disposed = true; channelsVersion++; requests.forEach(con
                             <div class="grid gap-3 sm:grid-cols-2"><label>Entities<select v-model="form.entity" aria-label="Entities" @change="changeReport"><option v-for="key in report?.entities || []" :key="key" :value="key">{{ catalog.entities[key] }}</option></select></label><label v-if="form.entity === 'player'">Positions<select v-model="form.position" aria-label="Positions"><option v-for="key in positions" :key="key" :value="key">{{ catalog.positions[key] }}</option></select></label></div>
                             <label v-if="form.entity === 'player'">Player status<select v-model="form.rookie_status" aria-label="Player status" :disabled="report?.rookies"><option v-for="(label, value) in catalog.rookies" :key="value" :value="value">{{ label }}</option></select></label>
                             <fieldset class="space-y-3 border-t pt-4"><legend class="pr-2 text-sm font-semibold">Schedule</legend><div class="grid grid-cols-2 gap-3"><label>Frequency<select v-model="form.frequency" aria-label="Frequency"><option value="daily">Every day</option><option value="weekly">Weekly · selected days</option></select></label><label>Time of day<input v-model="form.delivery_time" aria-label="Delivery time" type="time" required></label></div><fieldset v-if="form.frequency === 'weekly'"><legend class="muted mb-2 text-xs">Days of the week</legend><div class="flex flex-wrap gap-2"><label v-for="day in weekdays" :key="day.id" class="!flex items-center gap-1 rounded border px-2 py-1 text-xs"><input v-model="form.weekdays" type="checkbox" :value="day.id" :aria-label="day.label">{{ day.label }}</label></div></fieldset><label>Timezone<input v-model="form.timezone" aria-label="Timezone" list="notification-timezones" required><datalist id="notification-timezones"><option v-for="zone in timezones" :key="zone" :value="zone" /></datalist></label><p class="muted text-xs">{{ scheduleLabel(form) }}</p></fieldset>
-                            <fieldset class="space-y-3 border-t pt-4"><legend class="pr-2 text-sm font-semibold">Delivery destination</legend><label>Delivery method<select v-model="form.delivery_method" aria-label="Delivery method"><option value="bot">DIQ Bot</option><option value="webhook">Webhook</option></select></label>
-                                <label v-if="form.delivery_method === 'webhook'">Webhook<select v-model="form.webhook_destination_id" aria-label="Webhook destination" @change="chooseWebhook"><option value="">Choose a saved webhook</option><option v-for="destination in webhooks" :key="destination.id" :value="destination.id">{{ destination.name }} · #{{ destination.channel_name }}</option><option value="new">+ Create new webhook</option></select></label>
-                                <label>Discord server<select v-model="form.discord_server_id" aria-label="Discord server" required :disabled="lockedDestination" @change="loadChannels()"><option value="">Choose a server</option><option v-for="server in servers" :key="server.id" :value="server.id">{{ server.name }}</option></select></label>
+                            <fieldset class="space-y-3 border-t pt-4"><legend class="pr-2 text-sm font-semibold">Delivery destination</legend><label>Delivery method<select v-model="form.delivery_method" aria-label="Delivery method" @change="changeDeliveryMethod"><option value="bot">DIQ Bot</option><option value="webhook">Webhook</option></select></label>
+                                <label v-if="form.delivery_method === 'webhook'">Webhook<select v-model="form.webhook_destination_id" aria-label="Webhook destination" @change="chooseWebhook"><option value="">Choose a saved webhook</option><option v-for="destination in webhooks" :key="destination.id" :value="destination.id">{{ destination.name }}</option><option value="new">+ Create new webhook</option></select></label>
+                                <template v-if="form.delivery_method === 'bot'">
+                                <label>Discord server<select v-model="form.discord_server_id" aria-label="Discord server" required @change="loadChannels()"><option value="">Choose a server</option><option v-for="server in servers" :key="server.id" :value="server.id">{{ server.name }}</option></select></label>
                                 <p v-if="!servers.length" class="muted text-xs">Connect a Discord server in Connections first.</p>
-                                <label>Discord channel<select v-model="form.channel_id" aria-label="Discord channel" required :disabled="channelsLoading || lockedDestination"><option value="">{{ channelsLoading ? 'Loading channels…' : 'Choose a channel' }}</option><option v-for="channel in channels" :key="channel.id" :value="channel.id">#{{ channel.name }}</option></select></label>
+                                <label>Discord channel<select v-model="form.channel_id" aria-label="Discord channel" required :disabled="channelsLoading"><option value="">{{ channelsLoading ? 'Loading channels…' : 'Choose a channel' }}</option><option v-for="channel in channels" :key="channel.id" :value="channel.id">#{{ channel.name }}</option></select></label>
                                 <p v-if="channelsError" role="alert" class="text-xs text-red-600">{{ channelsError }} <button type="button" @click="loadChannels(false)">Retry channels</button></p>
                                 <p v-else-if="form.discord_server_id && !channelsLoading && !channels.length" class="muted text-xs">No text channels are available for this server.</p>
-                                <div v-if="form.delivery_method === 'webhook' && createWebhook" class="subtle space-y-3 rounded-lg border p-3"><h3 class="text-sm font-semibold">New webhook destination</h3><label>Webhook name<input v-model.trim="webhookForm.name" aria-label="Webhook name" maxlength="120"></label><label>Receiving URL<input v-model.trim="webhookForm.receiving_url" aria-label="Webhook receiving URL" type="url" placeholder="https://…" autocomplete="off"></label><p class="muted text-xs">Saved for the selected server and channel. The receiving URL is kept private.</p><button type="button" class="primary" :disabled="webhookSaving || !form.channel_id || !webhookForm.name || !webhookForm.receiving_url" @click="saveWebhook">{{ webhookSaving ? 'Saving webhook…' : 'Save webhook' }}</button></div>
+                                </template>
+                                <div v-if="form.delivery_method === 'webhook' && createWebhook" class="subtle space-y-3 rounded-lg border p-3"><h3 class="text-sm font-semibold">New webhook destination</h3><label>Webhook name<input v-model.trim="webhookForm.name" aria-label="Webhook name" maxlength="120"></label><label>Receiving URL<input v-model.trim="webhookForm.receiving_url" aria-label="Webhook receiving URL" type="url" placeholder="https://…" autocomplete="off"></label><p class="muted text-xs">The receiving URL determines where the notification goes and is kept private.</p><button type="button" class="primary" :disabled="webhookSaving || saving || !webhookForm.name || !webhookForm.receiving_url" @click="saveWebhook">{{ webhookSaving ? 'Saving webhook…' : 'Save webhook' }}</button></div>
                             </fieldset>
                         </div>
-                        <footer class="flex shrink-0 justify-end gap-2 border-t px-4 py-4 sm:px-6"><button type="button" :disabled="saving || webhookSaving" @click="closeEditor(false)">Cancel</button><button type="submit" class="primary" :disabled="saving || webhookSaving || channelsLoading || (form.delivery_method === 'webhook' && (!form.webhook_destination_id || createWebhook))">{{ saving ? 'Saving…' : 'Save notification' }}</button></footer>
+                        <footer class="flex shrink-0 justify-end gap-2 border-t px-4 py-4 sm:px-6"><button type="button" :disabled="saving || webhookSaving" @click="closeEditor(false)">Cancel</button><button type="submit" class="primary" :disabled="saving || webhookSaving || (form.delivery_method === 'bot' && channelsLoading) || (form.delivery_method === 'webhook' && (!form.webhook_destination_id || createWebhook))">{{ saving ? 'Saving…' : 'Save notification' }}</button></footer>
                     </form>
                 </DialogContent>
             </Transition>

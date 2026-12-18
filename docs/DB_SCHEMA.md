@@ -5347,3 +5347,10 @@ nulls the server reference. Enum-like values are defined in `docs/ENUMS.md`.
 
 These tables store intent only. They contain no delivery claims, queued jobs,
 execution history or generated statistical results.
+
+Migration `2026_12_18_000002_make_community_webhook_channels_nullable.php` makes
+`channel_id` and `channel_name` nullable in both tables without changing existing
+rows. New webhook destinations need no Discord metadata; saving webhook report
+configurations clears server/channel fields. Bot configurations still require
+validated server/channel evidence. Rollback refuses to impose NOT NULL while
+channel-free rows exist, preserving saved configurations without invented values.

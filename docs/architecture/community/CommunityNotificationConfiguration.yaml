@@ -10,7 +10,7 @@ location:
 purpose: Persist community report intent, schedules and destinations independently from report generation and delivery.
 when_to_use:
   - Managing report configurations in the community Notifications tab.
-  - Selecting a community Discord server and channel for bot or webhook delivery intent.
+  - Selecting a community Discord server and channel for bot delivery intent, or a receiving URL for webhook delivery intent.
   - Creating a reusable community webhook destination inside the notification editor.
 when_not_to_use:
   - Generating statistics, scheduling jobs or sending messages.
@@ -18,7 +18,7 @@ when_not_to_use:
 rules:
   - Every record belongs to one organization. Reads require current community membership; mutations and channel reads require the same management rule as the community workspace.
   - Server and webhook identities must belong to the authorized community. Discord text-channel names come from scoped provider evidence, never browser-supplied labels.
-  - A webhook configuration must retain its saved destination's server and channel association. This association records manager intent and does not certify a remote URL's actual destination.
+  - Discord server and channel selection applies only to bot delivery. Webhook destinations require only a name and HTTPS receiving URL; webhook report configurations require an owned destination and save no Discord server/channel fields.
   - Receiving URLs are validated HTTPS, encrypted at rest and write-only. Responses expose safe destination metadata, never webhook tokens, provider credentials or signing secrets.
   - Saving configurations or destinations contacts no receiving URL, creates no remote webhook, sends no message and dispatches no work. Channel discovery performs only a bounded authenticated read of existing Discord text channels.
   - Report/filter compatibility is defined once in the catalog and validated server-side. Vocabulary remains canonical in ENUMS.md.

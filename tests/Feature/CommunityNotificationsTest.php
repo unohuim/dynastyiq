@@ -227,7 +227,7 @@ it('encrypts an inline webhook URL and omits its token from responses', function
     expect(DB::table('community_webhook_destinations')->where('id', $row->id)->value('receiving_url'))->not->toContain('private-token');
     $this->getJson($this->index)->assertDontSee('private-token')->assertJsonMissingPath('webhooks.0.receiving_url');
     Bus::assertNothingDispatched();
-    Http::assertSentCount(1);
+    Http::assertNothingSent();
 });
 it('rejects non https webhook URLs', function (): void {
     $this->actingAs($this->manager)->postJson($this->webhooks, ['name' => 'Bad', 'receiving_url' => 'http://example.test/hook', 'discord_server_id' => $this->server->id, 'channel_id' => '234567890123456789'])
@@ -237,10 +237,14 @@ it('rejects credentials or fragments in webhook URLs', function (): void {
     $this->actingAs($this->manager)->postJson($this->webhooks, ['name' => 'Bad', 'receiving_url' => 'https://user:secret@example.test/hook#fragment', 'discord_server_id' => $this->server->id, 'channel_id' => '234567890123456789'])
         ->assertUnprocessable()->assertJsonValidationErrors('receiving_url');
 });
-it('rejects cross-community servers for inline webhooks', function (): void {
+it('ignores Discord metadata when creating a URL only webhook', function (): void {
     [, , $server] = notificationCommunity();
-    $this->actingAs($this->manager)->postJson($this->webhooks, ['name' => 'Bad', 'receiving_url' => 'https://example.test/hook', 'discord_server_id' => $server->id, 'channel_id' => '234567890123456789'])
-        ->assertUnprocessable()->assertJsonValidationErrors('discord_server_id');
+    $response = $this->actingAs($this->manager)->postJson($this->webhooks, ['name' => 'URL only', 'receiving_url' => 'https://example.test/hook', 'discord_server_id' => $server->id, 'channel_id' => '234567890123456789'])
+        ->assertCreated();
+    $destination = CommunityWebhookDestination::findOrFail($response->json('webhook.id'));
+    expect($destination->discord_server_id)->toBeNull();
+    expect($destination->channel_id)->toBeNull();
+    Http::assertNothingSent();
 });
 it('saves owned webhook configurations and keeps reusable destinations on deletion', function (): void {
     $destination = CommunityWebhookDestination::create(['organization_id' => $this->community->id, 'name' => 'Reports', 'receiving_url' => 'https://example.test/hook', 'discord_server_id' => $this->server->id, 'channel_id' => '234567890123456789', 'channel_name' => 'reports']);
@@ -255,10 +259,12 @@ it('rejects another communitys webhook destination', function (): void {
     $this->actingAs($this->manager)->postJson($this->store, notificationInput($this->server, ['delivery_method' => 'webhook', 'webhook_destination_id' => $destination->id]))
         ->assertUnprocessable()->assertJsonValidationErrors('webhook_destination_id');
 });
-it('rejects a mismatch between webhook and selected channel', function (): void {
+it('clears legacy Discord fields when saving a webhook configuration', function (): void {
     $destination = CommunityWebhookDestination::create(['organization_id' => $this->community->id, 'name' => 'Reports', 'receiving_url' => 'https://example.test/hook', 'discord_server_id' => $this->server->id, 'channel_id' => '999999999999999999', 'channel_name' => 'other']);
     $this->actingAs($this->manager)->postJson($this->store, notificationInput($this->server, ['delivery_method' => 'webhook', 'webhook_destination_id' => $destination->id]))
-        ->assertUnprocessable()->assertJsonValidationErrors('webhook_destination_id');
+        ->assertCreated()->assertJsonPath('notification.discord_server_id', null)
+        ->assertJsonPath('notification.channel_id', null)->assertJsonPath('notification.channel_name', null);
+    Http::assertNothingSent();
 });
 it('removes stale webhook references when switching to bot delivery', function (): void {
     $this->actingAs($this->manager)->postJson($this->store, notificationInput($this->server, ['webhook_destination_id' => 999]))
@@ -275,4 +281,31 @@ it('returns every configured report family and time window without running repor
         ->assertJsonStructure(['catalog' => ['windows' => ['last_night', 'season', 'month', 'rolling_days', 'week', 'rolling_7_days', 'last_5_games', 'last_10_games', 'last_20_games']]]);
     Http::assertNothingSent();
     Bus::assertNothingDispatched();
+});
+it('creates inline webhooks with name and URL alone', function (): void {
+    config(['apiurls.discord-bot.key' => '']);
+    $this->actingAs($this->manager)->postJson($this->webhooks, [
+        'name' => 'Independent webhook', 'receiving_url' => 'https://example.test/hook',
+    ])->assertCreated()->assertJsonMissingPath('webhook.channel_id');
+    $destination = CommunityWebhookDestination::firstOrFail();
+    expect($destination->channel_id)->toBeNull();
+    expect($destination->channel_name)->toBeNull();
+    Http::assertNothingSent();
+    Bus::assertNothingDispatched();
+});
+it('saves webhook reports without a Discord connection or channel', function (): void {
+    $destination = CommunityWebhookDestination::create(['organization_id' => $this->community->id, 'name' => 'Reports', 'receiving_url' => 'https://example.test/hook']);
+    $input = notificationInput($this->server, ['delivery_method' => 'webhook', 'webhook_destination_id' => $destination->id]);
+    unset($input['discord_server_id'], $input['channel_id']);
+    $this->actingAs($this->manager)->postJson($this->store, $input)->assertCreated()
+        ->assertJsonPath('notification.channel_id', null)->assertJsonPath('notification.webhook_name', 'Reports');
+    Http::assertNothingSent();
+    Bus::assertNothingDispatched();
+});
+it('continues requiring server and channel for bot delivery', function (): void {
+    $input = notificationInput($this->server);
+    unset($input['discord_server_id'], $input['channel_id']);
+    $this->actingAs($this->manager)->postJson($this->store, $input)->assertUnprocessable()
+        ->assertJsonValidationErrors(['discord_server_id', 'channel_id']);
+    Http::assertNothingSent();
 });

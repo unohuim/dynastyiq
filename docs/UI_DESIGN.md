@@ -14,8 +14,11 @@ together. A framework migration must preserve this layout and theme behavior.
 Notifications uses a compact desktop inventory and mobile cards. Create/Edit
 opens an accessible right-side slide-over with a fixed header/footer and a
 scrolling form; transitions respect reduced motion. Report-compatible filters,
-local time, timezone, delivery method, Discord server and channel stay visible
-in summaries. Webhook creation is inline and uses the same named HTTPS receiving
+local time, timezone and delivery method stay visible in summaries. Discord
+server/channel controls and summaries apply only to DIQ Bot. Webhook mode hides
+those fields and selects a saved receiving URL destination. Webhook creation is
+inline, and Save Webhook enables when name and receiving URL are entered;
+only pending writes disable an otherwise populated form. It uses the same named HTTPS receiving
 URL pattern as /admin/webhooks, with community ownership. Show a concise notice
 that these are saved configurations and delivery is not enabled. Explicit saves
 reuse shell toasts, retain values on errors, and never replace the surrounding

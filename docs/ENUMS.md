@@ -2126,8 +2126,10 @@ These values select future report intent; no report generation or delivery is ac
 - `frequency`: `daily`, `weekly`; `weekdays` uses 0=Sunday through 6=Saturday,
   distinct and sorted. Daily rows store an empty array. `delivery_time` is HH:mm
   in the saved IANA `timezone`; default editor values are 05:00 America/Toronto.
-- `delivery_method`: `bot`, `webhook`. Both record a connected server and channel;
-  webhook rows additionally reference an owned `community_webhook_destinations` row.
+- `delivery_method`: `bot`, `webhook`. Bot delivery requires a connected server
+  and available text channel. Webhook delivery references an owned
+  `community_webhook_destinations` row and stores null Discord server/channel
+  fields. Webhook destinations require only a name and HTTPS receiving URL.
 
 No enabled flag, next-run admission, delivery attempt, or delivery status is implied
 by a configuration row. These community destinations are separate from global
