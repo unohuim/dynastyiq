@@ -60,6 +60,15 @@ beforeEach(function (): void {
     DB::table('nhl_games')->insert(['nhl_game_id' => 2026020001, 'season_id' => '20262027', 'game_type' => 2,
         'game_date' => '2026-10-22', 'game_state' => 'OFF', 'home_team_id' => 10, 'home_team_abbrev' => 'TOR',
         'away_team_id' => 8, 'away_team_abbrev' => 'MTL', 'home_team_score' => 4, 'away_team_score' => 2]);
+    $this->completeDashboardGame = function (int $id = 2026020001, string $state = 'OFF', string $season = '20262027'): void {
+        DB::table('nhl_games')->insertOrIgnore(['nhl_game_id' => $id, 'season_id' => $season, 'game_type' => 2,
+            'game_date' => '2026-10-22', 'game_state' => $state, 'home_team_id' => 10, 'away_team_id' => 8]);
+        DB::table('nhl_games')->where('nhl_game_id', $id)->update(['game_state' => $state]);
+        foreach ([[9000001, 10], [9000002, 8]] as [$playerId, $teamId]) {
+            DB::table('nhl_game_summaries')->insertOrIgnore(['nhl_game_id' => $id,
+                'nhl_player_id' => $playerId, 'nhl_team_id' => $teamId, 'toi' => 1200]);
+        }
+    };
     $this->finishLeaders = function (?RefreshNhlStatsDashboardJob $job = null): array {
         $job ??= new RefreshNhlStatsDashboardJob('20262027', 'leaders');
         $released = false;
@@ -497,25 +506,28 @@ it('queues public stats refreshes from the committed season-sync event', functio
     Queue::fake();
     NhlSeasonStatsSynced::dispatch('20262027', 2);
     Queue::assertPushed(\Illuminate\Events\CallQueuedListener::class, fn ($job): bool =>
-        $job->class === QueueNhlStatsDashboardRefresh::class && $job->queue === 'projections');
+        $job->class === QueueNhlStatsDashboardRefresh::class && $job->queue === 'leaderboard');
 });
 
 it('queues each public view for the affected season', function (): void {
+    ($this->completeDashboardGame)();
     (new QueueNhlStatsDashboardRefresh())->handle(new NhlSeasonStatsSynced('20262027', 2));
     Bus::assertDispatchedTimes(RefreshNhlStatsDashboardJob::class, 5);
     foreach (['leaders', 'skaters', 'goalies', 'teams'] as $view) {
         Bus::assertDispatched(RefreshNhlStatsDashboardJob::class, fn ($job): bool =>
-            $job->seasonId === '20262027' && $job->view === $view && $job->queue === 'projections' && $job->afterCommit);
+            $job->seasonId === '20262027' && $job->view === $view && $job->queue === 'leaderboard' && $job->afterCommit);
     }
 });
 
 it('refreshes following-season comparisons when previous-season summaries change', function (): void {
+    ($this->completeDashboardGame)(2025020001, 'OFF', '20252026');
     (new QueueNhlStatsDashboardRefresh())->handle(new NhlSeasonStatsSynced('20252026', 1));
     Bus::assertDispatchedTimes(RefreshNhlStatsDashboardJob::class, 9);
     Bus::assertDispatched(RefreshNhlStatsDashboardJob::class, fn ($job): bool => $job->seasonId === '20262027');
 });
 
 it('coalesces repeated queued refreshes for the same public season and view', function (): void {
+    ($this->completeDashboardGame)();
     (new QueueNhlStatsDashboardRefresh())->handle(new NhlSeasonStatsSynced('20262027', 2));
     (new QueueNhlStatsDashboardRefresh())->handle(new NhlSeasonStatsSynced('20262027', 2));
     Bus::assertDispatchedTimes(RefreshNhlStatsDashboardJob::class, 5);
@@ -526,8 +538,183 @@ it('scopes refresh ownership by season and view', function (): void {
     $otherView = new RefreshNhlStatsDashboardJob('20262027', 'goalies');
     $otherSeason = new RefreshNhlStatsDashboardJob('20252026', 'leaders');
     expect($one->uniqueId())->not->toBe($otherView->uniqueId())->not->toBe($otherSeason->uniqueId())
-        ->and($one)->toBeInstanceOf(\Illuminate\Contracts\Queue\ShouldBeUniqueUntilProcessing::class)
+        ->and($one)->toBeInstanceOf(\Illuminate\Contracts\Queue\ShouldBeUnique::class)
         ->and($one->middleware()[0])->toBeInstanceOf(\Illuminate\Queue\Middleware\WithoutOverlapping::class);
+});
+
+describe('completed-game dashboard refresh admission', function (): void {
+    it('ignores already serialized generic source-change deliveries', function (): void {
+        ($this->completeDashboardGame)();
+        (new QueueNhlStatsDashboardRefresh())->handle(new NhlStatsSourceUpdated('20262027'));
+        Bus::assertNotDispatched(RefreshNhlStatsDashboardJob::class);
+        expect(Cache::get('nhl:stats:completed-games:20262027'))->toBeNull();
+    });
+
+    it('does not admit automatic refreshes before player summaries exist', function (): void {
+        (new QueueNhlStatsDashboardRefresh())->handle(new NhlSeasonStatsSynced('20262027', 0));
+        Bus::assertNotDispatched(RefreshNhlStatsDashboardJob::class);
+    });
+
+    it('requires summaries for both participating teams', function (): void {
+        ($this->completeDashboardGame)();
+        DB::table('nhl_game_summaries')->where('nhl_game_id', 2026020001)->where('nhl_team_id', 8)->delete();
+        (new QueueNhlStatsDashboardRefresh())->handle(new NhlSeasonStatsSynced('20262027', 1));
+        Bus::assertNotDispatched(RefreshNhlStatsDashboardJob::class);
+    });
+
+    it('does not admit a game that has not finished', function (string $state): void {
+        ($this->completeDashboardGame)(2026020001, $state);
+        (new QueueNhlStatsDashboardRefresh())->handle(new NhlSeasonStatsSynced('20262027', 2));
+        Bus::assertNotDispatched(RefreshNhlStatsDashboardJob::class);
+    })->with(['FUT', 'PRE', 'LIVE', 'CRIT']);
+
+    it('admits completed game states with rolled-up summaries', function (string $state): void {
+        ($this->completeDashboardGame)(2026020001, $state);
+        (new QueueNhlStatsDashboardRefresh())->handle(new NhlSeasonStatsSynced('20262027', 2));
+        Bus::assertDispatchedTimes(RefreshNhlStatsDashboardJob::class, 5);
+        expect(Cache::get('nhl:stats:completed-games:20262027'))->toBe([2026020001]);
+    })->with(['FINAL', 'OFF']);
+
+    it('retains admission receipts after the former uniqueness expiry', function (): void {
+        ($this->completeDashboardGame)();
+        $listener = new QueueNhlStatsDashboardRefresh();
+        $listener->handle(new NhlSeasonStatsSynced('20262027', 2));
+        $this->travel(2)->days();
+        $listener->handle(new NhlSeasonStatsSynced('20262027', 2));
+        Bus::assertDispatchedTimes(RefreshNhlStatsDashboardJob::class, 5);
+    });
+
+    it('combines newly completed games from one rollup into one publication set', function (): void {
+        ($this->completeDashboardGame)();
+        ($this->completeDashboardGame)(2026020002);
+        (new QueueNhlStatsDashboardRefresh())->handle(new NhlSeasonStatsSynced('20262027', 4));
+        Bus::assertDispatchedTimes(RefreshNhlStatsDashboardJob::class, 5);
+        Bus::assertDispatched(RefreshNhlStatsDashboardJob::class, fn ($job): bool =>
+            $job->view === 'leaders' && $job->completedGameId === 2026020002);
+        expect(Cache::get('nhl:stats:completed-games:20262027'))->toBe([2026020001, 2026020002]);
+    });
+
+    it('admits a later game while preserving the earlier game receipt', function (): void {
+        ($this->completeDashboardGame)();
+        $listener = new QueueNhlStatsDashboardRefresh();
+        $listener->handle(new NhlSeasonStatsSynced('20262027', 2));
+        ($this->completeDashboardGame)(2026020002);
+        $listener->handle(new NhlSeasonStatsSynced('20262027', 4));
+        Bus::assertDispatchedTimes(RefreshNhlStatsDashboardJob::class, 10);
+        expect(Cache::get('nhl:stats:completed-games:20262027'))->toBe([2026020001, 2026020002]);
+    });
+
+    it('keeps admission receipts scoped to the source season', function (): void {
+        ($this->completeDashboardGame)();
+        (new QueueNhlStatsDashboardRefresh())->handle(new NhlSeasonStatsSynced('20262027', 2));
+        expect(Cache::get('nhl:stats:completed-games:20252026'))->toBeNull();
+    });
+
+    it('does not admit newer games outside a delayed rollup boundary', function (): void {
+        ($this->completeDashboardGame)();
+        ($this->completeDashboardGame)(2026020002);
+        (new QueueNhlStatsDashboardRefresh())->handle(new NhlSeasonStatsSynced('20262027', 2, null, [2026020001]));
+        expect(Cache::get('nhl:stats:completed-games:20262027'))->toBe([2026020001]);
+        Bus::assertDispatched(RefreshNhlStatsDashboardJob::class, fn ($job): bool =>
+            $job->view === 'leaders' && $job->completedGameId === 2026020001);
+    });
+
+    it('does not replace an explicitly empty completed-game boundary with current games', function (): void {
+        ($this->completeDashboardGame)();
+        (new QueueNhlStatsDashboardRefresh())->handle(new NhlSeasonStatsSynced('20262027', 0, null, []));
+        Bus::assertNotDispatched(RefreshNhlStatsDashboardJob::class);
+        expect(Cache::get('nhl:stats:completed-games:20262027'))->toBeNull();
+    });
+
+    it('preserves rollup boundaries through queued event serialization', function (): void {
+        $event = unserialize(serialize(new NhlSeasonStatsSynced('20262027', 2, 17, [2026020001])));
+        expect($event->seasonId)->toBe('20262027')->and($event->runId)->toBe(17)
+            ->and($event->completedGameIds)->toBe([2026020001]);
+    });
+
+    it('does not record a receipt when preparation dispatch fails', function (): void {
+        ($this->completeDashboardGame)();
+        $this->mock(NhlStatsDashboardPayload::class)->shouldReceive('refreshSeasonCatalogue')
+            ->once()->andThrow(new \RuntimeException('Unable to dispatch refresh'));
+        expect(fn () => (new QueueNhlStatsDashboardRefresh())->handle(new NhlSeasonStatsSynced('20262027', 2)))
+            ->toThrow(\RuntimeException::class, 'Unable to dispatch refresh');
+        expect(Cache::get('nhl:stats:completed-games:20262027'))->toBeNull();
+    });
+
+    it('retains duplicate protection until the complete publisher finishes', function (): void {
+        $job = new RefreshNhlStatsDashboardJob('20262027', 'leaders', completedGameId: 2026020001);
+        expect($job)->toBeInstanceOf(\Illuminate\Contracts\Queue\ShouldBeUnique::class)
+            ->and($job)->not->toBeInstanceOf(\Illuminate\Contracts\Queue\ShouldBeUniqueUntilProcessing::class)
+            ->and($job->uniqueFor)->toBe(0);
+    });
+
+    it('allows a later completed game its own queued publisher identity', function (): void {
+        $first = new RefreshNhlStatsDashboardJob('20262027', 'leaders', completedGameId: 2026020001);
+        $next = new RefreshNhlStatsDashboardJob('20262027', 'leaders', completedGameId: 2026020002);
+        $duplicate = new RefreshNhlStatsDashboardJob('20262027', 'leaders', completedGameId: 2026020001);
+        expect($first->uniqueId())->toBe($duplicate->uniqueId())->not->toBe($next->uniqueId())
+            ->and($first->middleware()[0]->key)->toBe($next->middleware()[0]->key);
+    });
+
+    it('preserves the game receipt and queue when publishers are serialized', function (): void {
+        $job = new RefreshNhlStatsDashboardJob('20262027', 'leaders', completedGameId: 2026020001);
+        $restored = unserialize(serialize($job));
+        expect($restored->completedGameId)->toBe(2026020001)->and($restored->queue)->toBe('leaderboard')
+            ->and($restored->uniqueId())->toBe($job->uniqueId());
+    });
+
+    it('leaves explicit refreshes available after a game has already been admitted', function (): void {
+        ($this->completeDashboardGame)();
+        $listener = new QueueNhlStatsDashboardRefresh();
+        $listener->handle(new NhlSeasonStatsSynced('20262027', 2));
+        $listener->queueSeason('20262027');
+        Bus::assertDispatchedTimes(RefreshNhlStatsDashboardJob::class, 10);
+    });
+
+    it('finishes automatic repeated-rollup bookkeeping without new publishers', function (): void {
+        ($this->completeDashboardGame)();
+        $listener = new QueueNhlStatsDashboardRefresh();
+        $listener->handle(new NhlSeasonStatsSynced('20262027', 2));
+        $run = NhlGameImportRun::create(['action' => 'season-sync', 'mode' => 'season', 'status' => 'running',
+            'start_date' => '2026-09-01', 'end_date' => '2027-08-31',
+            'payload' => ['season' => '20262027', 'import_parent_run_id' => 17,
+                'aggregation_completed_at' => now()->toIso8601String()]]);
+        $listener->handle(new NhlSeasonStatsSynced('20262027', 2, $run->id));
+        expect($run->fresh()->status)->toBe('completed')
+            ->and(data_get($run->fresh()->payload, 'stats_cache.reason'))->toBe('no_new_completed_games');
+        Bus::assertDispatchedTimes(RefreshNhlStatsDashboardJob::class, 5);
+        Bus::assertBatchCount(0);
+    });
+
+    it('keeps repeated automatic rollups waiting for independent goalie preparation', function (): void {
+        $run = NhlGameImportRun::create(['action' => 'season-sync', 'mode' => 'season', 'status' => 'running',
+            'start_date' => '2026-09-01', 'end_date' => '2027-08-31',
+            'payload' => ['on_ice_parent_run_id' => 17, 'aggregation_completed_at' => now()->toIso8601String(),
+                'goalie_refresh' => ['status' => 'building']]]);
+        (new QueueNhlStatsDashboardRefresh())->handle(new NhlSeasonStatsSynced('20262027', 0, $run->id));
+        expect($run->fresh()->status)->toBe('running')
+            ->and(data_get($run->fresh()->payload, 'stats_cache.status'))->toBe('ready')
+            ->and(data_get($run->fresh()->payload, 'goalie_refresh.status'))->toBe('building');
+    });
+
+    it('preserves failed automatic rollups instead of reporting them successful', function (): void {
+        $run = NhlGameImportRun::create(['action' => 'season-sync', 'mode' => 'season', 'status' => 'failed',
+            'start_date' => '2026-09-01', 'end_date' => '2027-08-31',
+            'last_error' => 'Goalie preparation failed', 'payload' => ['import_parent_run_id' => 17,
+                'stats_cache' => ['status' => 'failed'], 'goalie_refresh' => ['status' => 'failed']]]);
+        (new QueueNhlStatsDashboardRefresh())->handle(new NhlSeasonStatsSynced('20262027', 0, $run->id));
+        expect($run->fresh()->status)->toBe('failed')->and($run->fresh()->last_error)->toBe('Goalie preparation failed')
+            ->and(data_get($run->fresh()->payload, 'stats_cache.status'))->toBe('failed');
+    });
+
+    it('provides two dedicated leaderboard workers without reducing prediction capacity', function (): void {
+        expect(config('horizon.defaults.supervisor-leaderboard.queue'))->toBe(['leaderboard'])
+            ->and(config('horizon.defaults.supervisor-leaderboard.minProcesses'))->toBe(2)
+            ->and(config('horizon.defaults.supervisor-leaderboard.maxProcesses'))->toBe(2)
+            ->and(config('horizon.defaults.supervisor-projections.queue'))->toBe(['projections'])
+            ->and(config('horizon.defaults.supervisor-projections.maxProcesses'))->toBe(25)
+            ->and(config('horizon.environments.*'))->toHaveKey('supervisor-leaderboard');
+    });
 });
 
 it('publishes fresh public facts under the existing season and view key', function (): void {
@@ -698,12 +885,13 @@ it('repairs missing default-season metadata and reuses it on later requests', fu
 });
 
 it('includes highlights and public report jobs in source-triggered preparation', function (): void {
+    ($this->completeDashboardGame)();
     $perspective = ($this->publicReport)();
     (new QueueNhlStatsDashboardRefresh())->handle(new NhlSeasonStatsSynced('20262027', 2));
     Bus::assertDispatched(RefreshNhlStatsDashboardJob::class, fn ($job): bool => $job->view === 'highlights');
     foreach ([1, 2, 3] as $type) {
         Bus::assertDispatched(RefreshNhlStatsDashboardJob::class, fn ($job): bool => $job->view === 'table'
-            && $job->perspectiveId === $perspective->id && $job->gameType === $type && $job->queue === 'projections');
+            && $job->perspectiveId === $perspective->id && $job->gameType === $type && $job->queue === 'leaderboard');
     }
 });
 
@@ -758,16 +946,16 @@ it('tracks the preparation batch on its originating season sync', function (): v
         'start_date' => '2026-09-01', 'end_date' => '2027-08-31', 'payload' => ['season' => '20262027']]);
     (new QueueNhlStatsDashboardRefresh())->handle(new NhlSeasonStatsSynced('20262027', 2, $run->id));
     Bus::assertBatched(fn ($batch): bool => $batch->name === 'Public stats · 20262027'
-        && count($batch->jobs) >= 5 && $batch->options['queue'] === 'projections' && $batch->options['allowFailures'] === true);
+        && count($batch->jobs) >= 5 && $batch->options['queue'] === 'leaderboard' && $batch->options['allowFailures'] === true);
     Bus::assertBatched(fn ($batch): bool => collect($batch->jobs)->contains(fn ($job): bool =>
         $job instanceof RefreshNhlStatsDashboardJob && $job->view === 'leaders' && $job->originatingRunId === $run->id));
 });
 
-it('queues preparation when ratings or imported player histories change', function (): void {
+it('does not queue dashboard preparation when ratings or imported player histories change', function (): void {
     Queue::fake();
     NhlStatsSourceUpdated::dispatch('20262027');
-    Queue::assertPushed(\Illuminate\Events\CallQueuedListener::class, fn ($job): bool =>
-        $job->class === QueueNhlStatsDashboardRefresh::class && $job->queue === 'projections');
+    Queue::assertNotPushed(\Illuminate\Events\CallQueuedListener::class, fn ($job): bool =>
+        $job->class === QueueNhlStatsDashboardRefresh::class);
 });
 
 it('retains prepared report bundles after a failed replacement', function (): void {
@@ -899,7 +1087,7 @@ describe('resumable Leaders preparation', function (): void {
         $job = new RefreshNhlStatsDashboardJob('20262027', 'leaders', originatingRunId: 17);
         $restored = unserialize(serialize($job));
         expect($restored->leadersRefreshId)->toBe($job->leadersRefreshId)
-            ->and($restored->originatingRunId)->toBe(17)->and($restored->queue)->toBe('projections');
+            ->and($restored->originatingRunId)->toBe(17)->and($restored->queue)->toBe('leaderboard');
     });
 
     it('bounds game pages and resumes from the saved cursor with a fresh service instance', function (): void {
@@ -1148,7 +1336,7 @@ describe('resumable Leaders preparation', function (): void {
 
 it('queues a cache rebuild without importing season data', function (): void {
     $this->artisan('nhl:stats-cache', ['--season' => '20262027'])
-        ->expectsOutput('Public stats preparation queued on projections.')->assertExitCode(0);
+        ->expectsOutput('Public stats preparation queued on leaderboard.')->assertExitCode(0);
     Bus::assertDispatched(RefreshNhlStatsDashboardJob::class);
     Bus::assertNotDispatched(\App\Jobs\SeasonSumJob::class);
 });

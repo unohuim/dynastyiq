@@ -22,6 +22,10 @@ class SumNhlSeasonStats
      */
     public function sum(string $seasonId, ?int $runId = null): int
     {
+        // A delayed listener must not claim newer games that this rollup never read.
+        $completedGameIds = DB::table('nhl_games')->where('season_id', $seasonId)
+            ->whereIn('game_state', ['OFF', 'FINAL'])->orderBy('nhl_game_id')
+            ->pluck('nhl_game_id')->map(fn ($id): int => (int) $id)->all();
         $hasSplitHighDangerSatColumns = $this->hasSplitHighDangerSatColumns();
         $splitHighDangerSatSelects = $hasSplitHighDangerSatColumns ? '
                 SUM(COALESCE(gs.evhdsat, 0)) as evhdsat,
@@ -151,7 +155,7 @@ class SumNhlSeasonStats
             ->get();
 
         if ($rows->isEmpty()) {
-            NhlSeasonStatsSynced::dispatch($seasonId, 0, $runId);
+            NhlSeasonStatsSynced::dispatch($seasonId, 0, $runId, []);
             return 0;
         }
 
@@ -343,11 +347,11 @@ class SumNhlSeasonStats
         $colsCount = count($allCols);
         $chunkSize = max(1, intdiv($maxParams, $colsCount));
 
-        DB::transaction(function () use ($payload, $chunkSize, $uniqueBy, $update, $seasonId, $runId): void {
+        DB::transaction(function () use ($payload, $chunkSize, $uniqueBy, $update, $seasonId, $runId, $completedGameIds): void {
             $payload->chunk($chunkSize)->each(function ($chunk) use ($uniqueBy, $update): void {
                 DB::table('nhl_season_stats')->upsert($chunk->all(), $uniqueBy, $update);
             });
-            NhlSeasonStatsSynced::dispatch($seasonId, $payload->count(), $runId);
+            NhlSeasonStatsSynced::dispatch($seasonId, $payload->count(), $runId, $completedGameIds);
         }, 3);
 
         // DB::table('nhl_season_stats')->upsert(

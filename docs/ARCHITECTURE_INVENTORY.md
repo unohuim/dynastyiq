@@ -547,7 +547,7 @@ Canonical authority:
 
 **Purpose:**
 Provide the primary authenticated and public web application using Laravel, Jetstream/Fortify, Blade, Alpine, staged Inertia/Vue pages, Tailwind, Livewire, queues, and Vite.
-Horizon isolates twenty-five `projections` workers for model builds and evaluations, five `default` workers for ordinary work, five `fantrax` workers, and two time-sensitive `lineups` workers per instance (thirty-seven total). Model coordinators and child batches use `projections`; existing queued work drains on its original queue.
+Horizon isolates twenty-five `projections` workers for model builds and evaluations, five `default` workers for ordinary work, five `fantrax` workers, and two time-sensitive `lineups` workers per instance. Public stats preparation has two additional dedicated `leaderboard` workers. Model coordinators and child batches use `projections`; existing queued work retains its original routing.
 Dashboard authorization is owned by `app/Providers/HorizonServiceProvider.php` and restricted to the dedicated production host behind Nginx Basic Authentication. See `docs/architecture/application/LaravelApplicationShell.yaml` and `docs/operations/horizon-dashboard.md`.
 
 **When to Use:**
@@ -4580,9 +4580,11 @@ Opponent-team aggregates remain distinct from player sums.
 
 `NhlSeasonStatsSynced` is emitted after committed aggregation from every season
 sync entrypoint. Its queued listener prepares bounded public season/view cache
-refreshes on projections, including following-season comparisons where needed.
-Committed SAT scoring and imported player histories also trigger preparation
-without evicting ready values. Successful publication replaces a complete value
+refreshes on the dedicated leaderboard queue, including following-season comparisons where needed.
+Automatic preparation admits newly completed, summarized games once using retained
+shared-cache receipts; repeated rollups and individual SAT/player-history changes
+do not launch additional dashboard work. Explicit administrative and command refreshes
+remain available. Successful publication replaces a complete value
 and retains it until the next source refresh. Guest-visible season reports are
 included; private and custom-range payloads retain their separate pipeline.
 

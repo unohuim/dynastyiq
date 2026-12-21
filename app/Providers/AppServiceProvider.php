@@ -96,7 +96,6 @@ class AppServiceProvider extends ServiceProvider
         Event::listen(\App\Events\SatImported::class, \App\Listeners\QueuePredictionSeasonSatScoring::class);
         Event::listen(\App\Events\NhlSeasonStatsSynced::class, \App\Listeners\QueueNhlGoalieProjectionRefresh::class);
         Event::listen(\App\Events\NhlSeasonStatsSynced::class, \App\Listeners\QueueNhlStatsDashboardRefresh::class);
-        Event::listen(\App\Events\NhlStatsSourceUpdated::class, \App\Listeners\QueueNhlStatsDashboardRefresh::class);
         foreach ([\App\Events\NhlStatsSourceUpdated::class, \App\Events\NhlSeasonStatsSynced::class] as $sourceEvent) {
             Event::listen($sourceEvent, function ($event): void {
                 app(\App\Services\NhlPregameWorkstreams::class)->sourcesChanged($event->seasonId);

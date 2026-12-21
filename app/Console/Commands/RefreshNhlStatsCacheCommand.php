@@ -14,7 +14,7 @@ class RefreshNhlStatsCacheCommand extends Command
     protected $signature = 'nhl:stats-cache {--season= : Eight-digit season ID} {--all : Prepare every stored season}';
     protected $description = 'Queue retained public stats snapshots without importing or changing source statistics.';
 
-    /** Require an explicit season scope and leave calculations to projections workers. */
+    /** Require an explicit season scope and leave calculations to leaderboard workers. */
     public function handle(QueueNhlStatsDashboardRefresh $refresh): int
     {
         $season = $this->option('season');
@@ -35,7 +35,7 @@ class RefreshNhlStatsCacheCommand extends Command
                 $refresh->queueSeason((string) $seasonId);
             }
         }
-        $this->info('Public stats preparation queued on projections.');
+        $this->info('Public stats preparation queued on leaderboard.');
         return self::SUCCESS;
     }
 }

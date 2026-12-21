@@ -14,28 +14,78 @@ use App\Services\NhlStatsDashboardPayload;
 use Illuminate\Bus\Batch;
 use Illuminate\Contracts\Queue\ShouldQueueAfterCommit;
 use Illuminate\Support\Facades\Bus;
+use Illuminate\Support\Facades\Cache;
 use Illuminate\Support\Facades\DB;
 use Throwable;
 
-/** Prepare complete public season snapshots after committed source changes. */
+/** Prepare public snapshots once completed games have reached the season rollup. */
 class QueueNhlStatsDashboardRefresh implements ShouldQueueAfterCommit
 {
-    public string $queue = 'projections';
+    public string $queue = 'leaderboard';
     public int $tries = 3;
     public int $timeout = 30;
     public int $backoff = 30;
 
-    /** Queue source-season snapshots plus affected following-season comparisons. */
+    /** General source changes must not schedule season-wide dashboard calculations. */
+    public function shouldQueue(NhlSeasonStatsSynced|NhlStatsSourceUpdated $event): bool
+    {
+        return $event instanceof NhlSeasonStatsSynced;
+    }
+
+    /** Admit each completed game once; explicit administrative refreshes remain available. */
     public function handle(NhlSeasonStatsSynced|NhlStatsSourceUpdated $event): void
     {
-        $this->queueSeason($event->seasonId, $event->runId);
+        // Already serialized source-change listeners also stop here after deployment.
+        if (! $event instanceof NhlSeasonStatsSynced) {
+            return;
+        }
+
+        Cache::lock('nhl:stats:completed-games:'.$event->seasonId.':lock', 30)->block(5, function () use ($event): void {
+            $key = 'nhl:stats:completed-games:'.$event->seasonId;
+            $saved = Cache::get($key, []);
+            $completed = DB::table('nhl_games as games')->where('games.season_id', $event->seasonId)
+                ->whereIn('games.game_state', ['OFF', 'FINAL'])
+                ->when($saved !== [], fn ($query) => $query->whereNotIn('games.nhl_game_id', $saved))
+                ->when(($event->completedGameIds ?? null) !== null,
+                    fn ($query) => $query->whereIn('games.nhl_game_id', $event->completedGameIds))
+                ->whereExists(fn ($query) => $query->selectRaw('1')->from('nhl_game_summaries as summaries')
+                    ->whereColumn('summaries.nhl_game_id', 'games.nhl_game_id')
+                    ->whereRaw('summaries.nhl_team_id IN (games.home_team_id, games.away_team_id)')
+                    ->groupBy('summaries.nhl_game_id')->havingRaw('COUNT(DISTINCT summaries.nhl_team_id) = 2'))
+                ->orderBy('games.nhl_game_id')->pluck('games.nhl_game_id')->map(fn ($id): int => (int) $id)->all();
+            $new = array_values(array_diff($completed, $saved));
+            $run = $event->runId === null ? null : NhlGameImportRun::query()->find($event->runId);
+            $payload = $run?->payload ?? [];
+            $automatic = $run === null || isset($payload['import_parent_run_id']) || isset($payload['on_ice_parent_run_id']);
+
+            if ($new === [] && $automatic) {
+                if ($run !== null) {
+                    // The rollup still needs a terminal cache result, even when no game is new.
+                    $this->recordUnchanged($run->id);
+                }
+                return;
+            }
+
+            // One rollup can include several newly completed games: publish their combined update once.
+            $this->queueSeason($event->seasonId, $event->runId, $new === [] ? null : max($new));
+            if (! Cache::forever($key, array_values(array_unique([...$saved, ...$completed])))) {
+                throw new \RuntimeException('Unable to retain completed-game dashboard refresh receipts.');
+            }
+        });
     }
 
     /** Dispatch bounded publishers; admin syncs track the complete preparation batch. */
-    public function queueSeason(string $season, ?int $runId = null): void
+    public function queueSeason(string $season, ?int $runId = null, ?int $completedGameId = null): void
     {
         if (! preg_match('/^\d{8}$/', $season)) {
             throw new \InvalidArgumentException('Public stats preparation requires an eight-digit season.');
+        }
+        if ($runId !== null) {
+            $existing = NhlGameImportRun::query()->find($runId);
+            $batchId = data_get($existing?->payload, 'stats_cache.batch_id');
+            if ($batchId !== null && Bus::findBatch($batchId) !== null) {
+                return;
+            }
         }
         app(NhlStatsDashboardPayload::class)->refreshSeasonCatalogue();
         $seasons = [$season];
@@ -43,17 +93,18 @@ class QueueNhlStatsDashboardRefresh implements ShouldQueueAfterCommit
         if (DB::table('nhl_season_stats')->where('season_id', $following)->where('game_type', 2)->where('gp', '>', 0)->exists()) {
             $seasons[] = $following;
         }
-        $jobs = [new RefreshNhlStatsDashboardJob($season, 'highlights')];
+        $jobs = [new RefreshNhlStatsDashboardJob($season, 'highlights', completedGameId: $completedGameId)];
         $perspectives = Perspective::query()->where('visibility', 'public_guest')->get();
         foreach ($seasons as $seasonId) {
             foreach (['leaders', 'skaters', 'goalies', 'teams'] as $view) {
                 $jobs[] = new RefreshNhlStatsDashboardJob($seasonId, $view,
-                    originatingRunId: $view === 'leaders' ? $runId : null);
+                    originatingRunId: $view === 'leaders' ? $runId : null, completedGameId: $completedGameId);
             }
             foreach ($perspectives as $perspective) {
                 $gameTypes = str_starts_with((string) $perspective->slug, 'prospects') ? [2] : [1, 2, 3];
                 foreach ($gameTypes as $gameType) {
-                    $jobs[] = new RefreshNhlStatsDashboardJob($seasonId, 'table', (int) $perspective->id, $gameType);
+                    $jobs[] = new RefreshNhlStatsDashboardJob($seasonId, 'table', (int) $perspective->id, $gameType,
+                        completedGameId: $completedGameId);
                 }
             }
         }
@@ -63,13 +114,7 @@ class QueueNhlStatsDashboardRefresh implements ShouldQueueAfterCommit
             }
             return;
         }
-        $existing = NhlGameImportRun::query()->find($runId);
-        $batchId = data_get($existing?->payload, 'stats_cache.batch_id');
-        $existingBatch = $batchId ? Bus::findBatch($batchId) : null;
-        if ($existingBatch !== null && $existingBatch->totalJobs > 0) {
-            return;
-        }
-        Bus::batch($jobs)->name('Public stats · '.$season)->onQueue('projections')->allowFailures()
+        Bus::batch($jobs)->name('Public stats · '.$season)->onQueue('leaderboard')->allowFailures()
             ->before(static function (Batch $batch) use ($runId): void {
                 self::recordBatch($runId, $batch, 'building');
             })
@@ -79,6 +124,26 @@ class QueueNhlStatsDashboardRefresh implements ShouldQueueAfterCommit
             ->catch(static function (Batch $batch, Throwable $exception) use ($runId): void {
                 self::recordBatch($runId, $batch, 'failed', $exception->getMessage());
             })->dispatch();
+    }
+
+    /** A repeated automatic rollup has no cache work; preserve other preparation and failures. */
+    private function recordUnchanged(int $runId): void
+    {
+        DB::transaction(function () use ($runId): void {
+            $run = NhlGameImportRun::query()->lockForUpdate()->find($runId);
+            if ($run === null || $run->status === NhlGameImportRun::STATUS_FAILED
+                || data_get($run->payload, 'stats_cache.batch_id') !== null) {
+                return;
+            }
+            $payload = $run->payload ?? [];
+            $payload['stats_cache'] = ['status' => 'ready', 'reason' => 'no_new_completed_games'];
+            $status = \App\Services\NhlGoalieProjectionRefresh::runStatus($payload);
+            if ($status === NhlGameImportRun::STATUS_COMPLETED) {
+                $payload['completed_at'] = now()->toIso8601String();
+            }
+            $run->update(['payload' => $payload, 'status' => $status]);
+        }, 3);
+        broadcast(new NhlGameImportStatusUpdated('season-sync-progress', $runId));
     }
 
     /** Persist cache state without overwriting concurrent season-rollup progress. */

@@ -12,8 +12,16 @@ class NhlSeasonStatsSynced implements ShouldDispatchAfterCommit
 {
     use Dispatchable;
 
-    /** Carry the affected season and result count without serializing player rows. */
-    public function __construct(public string $seasonId, public int $rowsUpserted, public ?int $runId = null)
-    {
+    /**
+     * Carry the rollup's completed-game boundary without serializing player rows.
+     *
+     * @param array<int,int>|null $completedGameIds Null retains compatibility with older event producers.
+     */
+    public function __construct(
+        public string $seasonId,
+        public int $rowsUpserted,
+        public ?int $runId = null,
+        public ?array $completedGameIds = null,
+    ) {
     }
 }

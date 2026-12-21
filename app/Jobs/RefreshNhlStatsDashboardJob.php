@@ -9,7 +9,7 @@ use App\Services\NhlDashboardPayload;
 use App\Models\Perspective;
 use App\Support\Stats\StatsPayloadBuilder;
 use Illuminate\Bus\Batchable;
-use Illuminate\Contracts\Queue\ShouldBeUniqueUntilProcessing;
+use Illuminate\Contracts\Queue\ShouldBeUnique;
 use Illuminate\Contracts\Queue\ShouldQueue;
 use Illuminate\Foundation\Queue\Queueable;
 use Illuminate\Queue\Middleware\WithoutOverlapping;
@@ -19,17 +19,18 @@ use Illuminate\Support\Str;
 use Throwable;
 
 /** Replace one prepared public stats view without evicting the last successful result. */
-class RefreshNhlStatsDashboardJob implements ShouldQueue, ShouldBeUniqueUntilProcessing
+class RefreshNhlStatsDashboardJob implements ShouldQueue, ShouldBeUnique
 {
     use Queueable, Batchable;
 
     public int $tries = 0;
     public int $maxExceptions = 3;
     public int $timeout = 180;
-    public int $uniqueFor = 600;
+    public int $uniqueFor = 0;
     public int $backoff = 30;
     public ?string $leadersRefreshId = null;
     public ?int $originatingRunId = null;
+    public ?int $completedGameId = null;
 
     /** Scope refreshes by season and public view; private report data never enters this cache. */
     public function __construct(
@@ -38,19 +39,27 @@ class RefreshNhlStatsDashboardJob implements ShouldQueue, ShouldBeUniqueUntilPro
         public ?int $perspectiveId = null,
         public int $gameType = 2,
         ?int $originatingRunId = null,
+        ?int $completedGameId = null,
     ) {
         if (! preg_match('/^\d{8}$/', $seasonId) || ! in_array($view, ['leaders', 'skaters', 'goalies', 'teams', 'highlights', 'table'], true)
             || ($view === 'table' && $perspectiveId === null) || ! in_array($gameType, [1, 2, 3], true)) {
             throw new InvalidArgumentException('A stats refresh requires a season and supported public view.');
         }
-        $this->onQueue('projections');
+        $this->onQueue('leaderboard');
         $this->afterCommit = true;
         $this->originatingRunId = $originatingRunId;
+        $this->completedGameId = $completedGameId;
         $this->leadersRefreshId = $view === 'leaders' ? (string) Str::uuid() : null;
     }
 
-    /** Coalesce pending triggers while permitting a follow-up refresh during active work. */
+    /** Retain duplicate protection across every page; a later game's update has its own identity. */
     public function uniqueId(): string
+    {
+        return $this->publicationScope().($this->completedGameId === null ? '' : ':game:'.$this->completedGameId);
+    }
+
+    /** Different completed games still serialize publication of the same public view. */
+    private function publicationScope(): string
     {
         if ($this->view === 'highlights') {
             return 'nhl-stats-dashboard:highlights';
@@ -61,7 +70,7 @@ class RefreshNhlStatsDashboardJob implements ShouldQueue, ShouldBeUniqueUntilPro
     /** Serialize publishers so an older refresh cannot overwrite a newer completed refresh. */
     public function middleware(): array
     {
-        return [(new WithoutOverlapping($this->uniqueId()))->releaseAfter(10)->expireAfter($this->timeout + 60)];
+        return [(new WithoutOverlapping($this->publicationScope()))->releaseAfter(10)->expireAfter($this->timeout + 60)];
     }
 
     /** Calculate first, then publish the complete replacement under its existing cache key. */

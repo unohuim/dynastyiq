@@ -1,5 +1,10 @@
 # ENUMS - Canonical Enum Authority
 
+## Public statistics preparation
+
+- Queue `leaderboard` is reserved for public stats-dashboard refresh listeners, publishers and preparation batches. Model calculations, season aggregation and SAT goalie preparation retain `projections`.
+- An automatic season sync requiring no new public-cache work records `stats_cache.status=ready` and `stats_cache.reason=no_new_completed_games`. This does not override an independent goalie preparation failure or finish an existing cache batch.
+
 ## Tier 3 Pregame Hygiene
 
 - Focused prerequisite evidence adds `evidence_token` (prepared source/check/owner fingerprint) and nullable `pregame` calculation metadata. Its `status` is `ready`, `queued`, `running`, `failed`, `completed`, `paused` or `unavailable`; `can_recalculate`, `phase`, `run_id`, `completed_tasks`, `total_tasks`, `workers`, nullable reference `progress`, `last_activity_at` and `reason` describe only that game and its relevant date prerequisite. `running` workers require `working` tasks with live leases; claimed deliveries remain queued. `completed` requires saved snapshots and comparisons newer than the input mutation boundary. This is operational progress, not completeness or blocker certification.
