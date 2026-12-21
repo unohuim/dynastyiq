@@ -1029,6 +1029,16 @@ The discovery Process menu includes Rebuild On-Ice Stats alongside fact-processi
 - GSAx and G−xG display signed goal values to two decimals, with an em dash for unavailable scoring coverage. HDSAT remains a counting stat and follows the selected slice.
 - Skaters, Goalies, Prospects and Teams navigation must show visible loading feedback immediately. Preserved player-report transitions use the compact status/spinner while retaining their existing content; full category transitions and deferred initial loads retain existing skeletons. Page busy state is exposed accessibly and motion respects reduced-motion settings.
 
+### Commissioner template download
+
+Tools includes a Commish section with Constitution Template in desktop dropdowns,
+the mobile Tools sheet and member navigation. This is a direct editable Word
+download, not a builder or landing page. Use backend-owned href, group and download
+filename metadata. Download anchors retain native browser behavior and never
+enter Inertia loading/retry state; an unrelated pending tool-page visit must not
+block them. Legacy Tools navigation exposes the same download without adding
+executable Blade scripts. Preserve existing Schedule and Lines behavior.
+
 ### Mobile Tools bottom sheet
 
 On mobile, the bottom navigation's Tools button opens a graphite bottom sheet

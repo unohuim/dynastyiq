@@ -96,6 +96,11 @@ class HandleInertiaRequests extends Middleware
             'tools' => [
                 $link('Schedule', 'tools.schedule', 'tools.schedule'),
                 $link('Lines', 'tools.lines', 'tools.lines'),
+                [
+                    ...$link('Constitution Template', 'tools.commish.constitution-template', 'tools.commish.*'),
+                    'group' => 'Commish',
+                    'download' => 'DynastyIQ-Dynasty-League-Constitution.docx',
+                ],
             ],
             'scoreboard_url' => route('games.scoreboard'),
             'scoreboard_games_url' => route('games.index'),

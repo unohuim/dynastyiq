@@ -83,7 +83,7 @@
                         <svg aria-hidden="true" class="h-4 w-4" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path stroke-linecap="round" stroke-linejoin="round" d="m6 9 6 6 6-6" /></svg>
                     </button>
                 </x-slot>
-                <x-slot name="content"><x-dropdown-link href="{{ route('tools.schedule') }}">Schedule</x-dropdown-link></x-slot>
+                <x-slot name="content"><x-dropdown-link href="{{ route('tools.schedule') }}">Schedule</x-dropdown-link><div class="mt-1 border-t border-gray-200 px-4 pb-1 pt-2 text-xs font-semibold text-gray-500">Commish</div><x-dropdown-link href="{{ route('tools.commish.constitution-template') }}" download="DynastyIQ-Dynasty-League-Constitution.docx">Constitution Template</x-dropdown-link></x-slot>
             </x-dropdown>
 
             @auth
@@ -342,7 +342,7 @@
             <h2 id="tools-menu-title" class="text-lg font-semibold text-gray-900">Tools</h2>
             <button type="button" aria-label="Close tools" class="min-h-11 min-w-11 rounded-lg text-xl text-gray-500 hover:bg-gray-100" @click="toolsOpen = false">×</button>
         </header>
-        <nav aria-label="Tools navigation" class="p-3"><a href="{{ route('tools.schedule') }}" class="block rounded-lg px-3 py-3 text-sm text-gray-700 hover:bg-gray-100">Schedule</a></nav>
+        <nav aria-label="Tools navigation" class="p-3"><a href="{{ route('tools.schedule') }}" class="block rounded-lg px-3 py-3 text-sm text-gray-700 hover:bg-gray-100">Schedule</a><p class="px-3 pt-3 text-xs font-semibold text-gray-500">Commish</p><a href="{{ route('tools.commish.constitution-template') }}" download="DynastyIQ-Dynasty-League-Constitution.docx" class="block rounded-lg px-3 py-3 text-sm text-gray-700 hover:bg-gray-100">Constitution Template</a></nav>
     </x-ui.slide-over>
 
     @include('nav.partials._right-account-drawer')

@@ -7,6 +7,9 @@ location:
   - resources/markdown/discord-user-teams.md
   - resources/views/policy.blade.php
   - resources/views/terms.blade.php
+  - docs/commissioner/dynasty-league-constitution-template.md
+  - docs/commissioner/dynasty-league-constitution-template.docx
+  - app/Http/Controllers/ConstitutionTemplateController.php
 purpose: Keep static public or Discord-facing copy in repository-managed markdown files.
 when_to_use:
   - Terms content.
@@ -20,11 +23,15 @@ when_not_to_use:
 rules:
   - Static markdown content must remain repository-managed.
   - Static markdown must not become a database-backed CMS by accident.
+  - The commissioner constitution is a fixed repo-owned Word attachment with matching readable source. Its public Tools download requires no league, community or Discord connection; the existing application installation guard still applies. Request inputs cannot choose a file path or rewrite the attachment identity, and downloads never build content or dispatch jobs.
   - Public marketing pages under /learn/{slug} require the separate future marketing page pattern.
 public_interface:
   - resources/markdown/
   - resources/views/policy.blade.php
   - resources/views/terms.blade.php
+  - docs/commissioner/dynasty-league-constitution-template.md
+  - docs/commissioner/dynasty-league-constitution-template.docx
+  - app/Http/Controllers/ConstitutionTemplateController.php
 example_usage: |
   resources/markdown/terms.md
 

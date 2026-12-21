@@ -3,9 +3,12 @@
 - [Editable Word template](dynasty-league-constitution-template.docx)
 - [Readable source](dynasty-league-constitution-template.md)
 
-This is the document-review stage. It does not add a website route, navigation
-item, download endpoint or constitution builder. The proposed future entry is
-Tools → Commish → Constitution Template, after the document is approved.
+The editable template is available from Tools → Commish → Constitution Template
+on desktop and mobile, including the existing legacy navigation. The public
+`GET /tools/commish/constitution-template` route downloads the fixed Word file;
+no league, community or Discord connection is required. The existing application
+installation-readiness guard still applies. No builder or extra landing page is
+introduced.
 
 The commissioner guide explains the starting rules, editing workflow, mutually
 exclusive scoring/pickup options and supporting defaults. It should be removed
@@ -34,7 +37,7 @@ the standard library and by the dependency-free content regression checks.
 Before publication, review both scoring tables, both acquisition alternatives,
 the calendar and lottery ordering, and the supporting defaults in the guide.
 Open the Word file in Word or LibreOffice to review pagination and table layout.
-No browser/public download has been implemented at this stage.
+The browser download serves this same Word artifact with an attachment disposition; changing the Markdown source alone does not update the downloadable Word copy.
 
 ## Coverage matrix
 
@@ -68,12 +71,11 @@ Coverage below means authored assertions and inspected content, not passing test
 4. SATISFIED in the draft: agreed draft, playoff, fee, prize, trade and conduct choices.
 5. SATISFIED in the draft: salary retention and buyouts occupy separate three-slot limits.
 6. SATISFIED in the draft: guide distinguishes supporting defaults and the lottery adaptation.
-7. SATISFIED in scope: no website, API, authorization, integration or production-data changes.
+7. SATISFIED for document creation: no API, integration or production-data changes. The subsequent public website download is documented below.
 
 ## Endpoint and frontend checklists
 
-Endpoint × verb × authorization/scope: not applicable; no endpoint is introduced
-or modified, and the static files do not create a public download route.
+Document content has no authorization behavior. The subsequent GET/HEAD download and native navigation contracts are covered in the download section below.
 
 Frontend component contract: not applicable; no Vue, Inertia, Blade, Alpine or
 JavaScript behavior changes. The Word template is independently editable.
@@ -93,4 +95,50 @@ Human validation command:
 
 ```sh
 php artisan test tests/Unit/DynastyConstitutionTemplateTest.php
+```
+
+
+## Website download coverage
+
+Files: `app/Http/Controllers/ConstitutionTemplateController.php`,
+`app/Http/Middleware/HandleInertiaRequests.php`, `routes/web.php`,
+`resources/js/layouts/AppLayout.vue`, and `resources/views/nav/main.blade.php`.
+
+| Requirement | Authored coverage / inspection |
+| --- | --- |
+| Public GET, no connected league or Discord account | COVERED: `lets guests download the constitution without signing in`; `lets ordinary members download without a community league or Discord connection` |
+| Standard Word attachment and exact artifact | COVERED: MIME, attachment filename, fixed-path, package identity and content-length cases |
+| No arbitrary source-file disclosure | COVERED: file/path/filename/format query cases and trailing-segment rejection |
+| Read-only method contract | COVERED: HEAD metadata plus POST/PUT/DELETE rejection cases |
+| No report generation or queue/provider work | COVERED: no-background-work case |
+| Backend-owned menu destination and filename | COVERED: shared shell metadata case |
+| Desktop, mobile and member-drawer links | COVERED: Tools component cases for all three surfaces; legacy markup inspected |
+| Native browser download, not Inertia | COVERED: browser-default and pending-tool independence cases |
+
+Endpoint × verb × scope: GET is public for guests and ordinary members; HEAD is
+public; POST, PUT and DELETE are method-not-allowed for everyone. No tenant
+selection or tenant-owned record is accepted, so foreign-organization scope is
+not applicable. Installation readiness remains governed by the existing global
+middleware; the feature tests isolate that unchanged prerequisite.
+
+Frontend checklist: scoped metadata, Commish label, native download attribute,
+no Inertia request/default prevention for downloads, no loading state for file
+responses, retained Schedule/Lines loading and retry behavior, and no new global
+state or dependencies. No browser automation or builds were run.
+
+Per-file counts:
+- `tests/Feature/ConstitutionTemplateDownloadTest.php`: 22 cases.
+- `resources/js/layouts/tools-sheet.test.js`: 29 cases (existing coverage retained).
+- `tests/Unit/DynastyConstitutionTemplateTest.php`: 26 cases, unchanged by website integration.
+
+The download requires no migration. Checks actually run for website integration:
+source/diff review, literal test counts and `git diff --check`. Tests/builds remain
+unrun under AGENTS.md.
+
+Human validation commands:
+
+```sh
+php artisan test tests/Feature/ConstitutionTemplateDownloadTest.php tests/Unit/DynastyConstitutionTemplateTest.php
+npx vitest run resources/js/layouts/tools-sheet.test.js
+npm run build
 ```

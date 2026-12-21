@@ -4775,6 +4775,15 @@ default-engine run jobs as manual requests, with readiness, overlap and duplicat
 checks. Canonical policy: `architecture/application/ScheduledProcessManager.yaml`;
 revision ownership: `architecture/stats/NhlGamePredictionHistory.yaml`.
 
+### Commissioner constitution download
+
+`ConstitutionTemplateController` serves the fixed repo-owned editable Word template
+at `GET /tools/commish/constitution-template`. Shared Tools metadata groups it under
+Commish; Vue and legacy desktop/mobile navigation provide native download anchors.
+It requires no league/community/Discord connection and initiates no background work.
+The readable source and review notes live in `docs/commissioner/`; canonical rules
+are in `content/StaticMarkdownContent.yaml` and `ui/InertiaAppShell.yaml`.
+
 ### Mobile Tools navigation
 
 `resources/js/layouts/AppLayout.vue` retains the shared accessible dialog while
