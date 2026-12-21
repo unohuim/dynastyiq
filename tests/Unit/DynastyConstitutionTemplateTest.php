@@ -49,10 +49,22 @@ beforeEach(function (): void {
     };
 });
 
-it('ships a static editable Word document without macros or external document relationships', function (): void {
+it('ships a static editable Word document without macros or external document loading', function (): void {
     expect(substr($this->package, 0, 4))->toBe("PK\x03\x04");
     expect($this->package)->toContain('word/document.xml', 'word/styles.xml', 'word/footer1.xml');
-    expect($this->package)->not->toContain('vbaProject', 'TargetMode="External"', '<w:documentProtection');
+    expect($this->package)->not->toContain('vbaProject', '<w:documentProtection');
+    preg_match_all('~<Relationships\b.*?</Relationships>~s', $this->package, $relationships);
+    expect($relationships[0])->not->toBeEmpty();
+    foreach ($relationships[0] as $xml) {
+        $document = new \DOMDocument();
+        expect($document->loadXML($xml))->toBeTrue();
+        $xpath = new \DOMXPath($document);
+        $xpath->registerNamespace('r', 'http://schemas.openxmlformats.org/package/2006/relationships');
+        foreach ($xpath->query('//r:Relationship[@TargetMode="External"]') as $relationship) {
+            expect($relationship->getAttribute('Type'))->toBe('http://schemas.openxmlformats.org/officeDocument/2006/relationships/hyperlink');
+            expect($relationship->getAttribute('Target'))->toBe('https://dynastyiq.com');
+        }
+    }
 });
 
 it('keeps every source heading paragraph and table cell in the downloadable Word copy', function (): void {
@@ -235,4 +247,56 @@ it('requires eleven affirmative votes at sixteen teams and preserves the agreed 
     $conduct = ($this->section)('12. Manager conduct, vacancies and disputes');
     expect($conduct)->toContain('reserves the right to remove managers for abuse or deliberate tanking');
     expect($conduct)->not->toContain('three warnings', 'three strikes');
+});
+
+it('places the supplied branded title and league name before the commissioner guide', function (): void {
+    $cover = substr($this->wordText, 0, strpos($this->wordText, 'Commissioner’s guide — remove before publishing'));
+    expect($cover)->toContain('dynastyiq.com', 'DYNASTY HOCKEY LEAGUE', 'Constitution', '[League name]', 'LEAGUE DETAILS');
+    expect($cover)->not->toContain('An editable starting document');
+});
+
+it('retains all editable league details on the supplied cover', function (): void {
+    $cover = substr($this->wordText, 0, strpos($this->wordText, 'Commissioner’s guide — remove before publishing'));
+    foreach (['[Season]', '[Name and contact]', '[Platform and league link]', '[Channel or contact method]', '[Name or service]', '[Adoption date]'] as $field) {
+        expect($cover)->toContain($field);
+    }
+    expect($cover)->toContain('EFFECTIVE DATE', 'VERSION', '1.0');
+});
+
+it('embeds the cover logo inside the document instead of fetching a remote image', function (): void {
+    $this->xpath->registerNamespace('a', 'http://schemas.openxmlformats.org/drawingml/2006/main');
+    $this->xpath->registerNamespace('r', 'http://schemas.openxmlformats.org/officeDocument/2006/relationships');
+    expect($this->xpath->query('//w:drawing//a:blip[@r:embed="rIdCoverImage"]')->length)->toBe(1);
+    expect($this->xpath->query('//w:drawing//a:blip[@r:link]')->length)->toBe(0);
+    expect($this->package)->toContain('word/media/constitution-cover.png', 'image/png');
+});
+
+it('isolates the supplied cover layout from the unchanged body page margins', function (): void {
+    $cover = $this->xpath->query('//w:body/w:p/w:pPr/w:sectPr/w:pgMar')->item(0);
+    $body = $this->xpath->query('//w:body/w:sectPr/w:pgMar')->item(0);
+    $namespace = 'http://schemas.openxmlformats.org/wordprocessingml/2006/main';
+    expect($cover)->not->toBeNull();
+    expect($body)->not->toBeNull();
+    expect($cover->getAttributeNS($namespace, 'top'))->toBe('800');
+    expect($body->getAttributeNS($namespace, 'top'))->toBe('1080');
+    expect($this->xpath->query('//w:sectPr')->length)->toBe(2);
+});
+
+it('starts the guide on a new page after the supplied cover', function (): void {
+    $paragraphs = $this->xpath->query('//w:body/w:p');
+    $guide = null;
+    $guideIndex = null;
+    $coverEndIndex = null;
+    foreach ($paragraphs as $index => $paragraph) {
+        if ($this->xpath->query('w:pPr/w:sectPr', $paragraph)->length > 0) {
+            $coverEndIndex = $index;
+        }
+        if ($paragraph->textContent === 'Commissioner’s guide — remove before publishing') {
+            $guide = $paragraph;
+            $guideIndex = $index;
+        }
+    }
+    expect($guide)->not->toBeNull();
+    expect($guideIndex)->toBe($coverEndIndex + 1);
+    expect($this->xpath->query('w:pPr/w:pageBreakBefore', $guide)->length)->toBe(1);
 });

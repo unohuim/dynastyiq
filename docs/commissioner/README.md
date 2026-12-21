@@ -29,8 +29,9 @@ are identified in the guide for review rather than represented as interview answ
 ## Maintaining the source and Word document
 
 Keep both copies aligned when making edits. The Word file uses standard editable
-paragraphs, heading styles and tables, without macros, external document links,
-locked fields or document protection. Its Office Open XML parts are stored
+paragraphs, heading styles and tables, without macros, external document loading,
+locked fields or document protection. The supplied cover includes an embedded
+DynastyIQ logo and a fixed https://dynastyiq.com website hyperlink. Its Office Open XML parts are stored
 uncompressed inside the DOCX ZIP package, keeping the artifact inspectable with
 the standard library and by the dependency-free content regression checks.
 
@@ -45,7 +46,7 @@ Coverage below means authored assertions and inspected content, not passing test
 
 | Requirement | Coverage |
 | --- | --- |
-| Editable Word package without macros or external document relationships | COVERED: static-package case; native text-reader inspection |
+| Editable Word package without macros or external document loading | COVERED: static-package case; native text-reader inspection |
 | All source content represented in the Word copy | COVERED: source-to-Word paragraph/cell parity case |
 | Fourteen navigable rule sections | COVERED: heading-style/number sequence case |
 | Intro explains defaults and deletion of alternatives | COVERED: guide and mutual-alternative case |
@@ -82,7 +83,7 @@ JavaScript behavior changes. The Word template is independently editable.
 
 ## Test count and checks actually performed
 
-`tests/Unit/DynastyConstitutionTemplateTest.php` contains 26 literal `it(...)`
+`tests/Unit/DynastyConstitutionTemplateTest.php` contains 31 literal `it(...)`
 cases. It reads static files only, uses no database or network, and introduces
 no document-library dependency.
 
@@ -129,7 +130,7 @@ state or dependencies. No browser automation or builds were run.
 Per-file counts:
 - `tests/Feature/ConstitutionTemplateDownloadTest.php`: 22 cases.
 - `resources/js/layouts/tools-sheet.test.js`: 29 cases (existing coverage retained).
-- `tests/Unit/DynastyConstitutionTemplateTest.php`: 26 cases, unchanged by website integration.
+- `tests/Unit/DynastyConstitutionTemplateTest.php`: 31 cases; cover regression cases were added after website integration.
 
 The download requires no migration. Checks actually run for website integration:
 source/diff review, literal test counts and `git diff --check`. Tests/builds remain
@@ -142,3 +143,27 @@ php artisan test tests/Feature/ConstitutionTemplateDownloadTest.php tests/Unit/D
 npx vitest run resources/js/layouts/tools-sheet.test.js
 npm run build
 ```
+
+
+## Approved cover update
+
+The first page uses the supplied `League-Constitution.docx` cover: embedded logo,
+gold/navy typography, league name and editable league details. Only the cover's
+native Word content, image and fixed website hyperlink were imported; unrelated
+custom XML, document metadata and styles were not imported. The existing body
+styles and rule text are retained. A separate cover section preserves its page
+margins; the guide has an explicit new-page setting and the body retains its own
+margins and repeating header/footer.
+
+Additional coverage: five cases assert cover ordering/identity, editable fields,
+local logo embedding, separate section margins and the guide's page boundary.
+The package-safety case permits only the fixed DynastyIQ website hyperlink as an
+external relationship; it still rejects macros, document protection and any other
+external relationship target/type. Source/Word parity and all rule/financial
+checks remain in the same 31-case suite.
+
+Cover review checks actually performed: native Quick Look cover rendering,
+native Word-text extraction, source/diff review, package/XML inspection while
+merging, literal case counting and `git diff --check`. Full Word/LibreOffice
+pagination and the automated tests were not executed. No download route,
+filename, menu, controller, financial rule or database behavior changed.

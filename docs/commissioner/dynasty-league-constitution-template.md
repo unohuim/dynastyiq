@@ -1,15 +1,20 @@
-# Dynasty Hockey League Constitution
+dynastyiq.com
 
-An editable starting document from DynastyIQ
+DYNASTY HOCKEY LEAGUE
 
-League name: [League name]
-First season: [Season]
-Commissioner: [Name and contact]
-League platform: [Platform and league link]
-Official communication channel: [Channel or contact method]
-Treasurer or payment service: [Name or service]
-Effective date: [Adoption date]
-Document version: 1.0
+# Constitution
+
+[League name]
+
+| LEAGUE DETAILS | |
+| --- | --- |
+| First season | [Season] |
+| Commissioner | [Name and contact] |
+| League platform | [Platform and league link] |
+| Official communication | [Channel or contact method] |
+| Treasurer or payment service | [Name or service] |
+| EFFECTIVE DATE | [Adoption date] |
+| VERSION | 1.0 |
 
 ## Commissioner’s guide — remove before publishing
 
