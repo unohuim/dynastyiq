@@ -855,13 +855,20 @@ class NhlPregameContextOrchestrator
             ->when($pipeline === self::THREE_STAGE_PIPELINE, fn ($query) => $query->where('comparison_state', 'complete'))->exists();
     }
 
-    /** At-least-once day notifications never wait for unrelated historical dates to finish. */
+    /** Readiness notices coalesce at queue admission without blocking unrelated historical dates. */
     private function announceCompletedPredictionDay(int $runId): void
     {
         $date = now('America/Toronto')->toDateString();
         $run = NhlPregameContextRun::query()->find($runId);
         if ($run?->model_run_id !== null && $this->isContextDayComplete($runId, $date)) {
-            \App\Events\NhlPregameContextDayCompleted::dispatch($runId, (int) $run->model_run_id, $date);
+            $event = new \App\Events\NhlPregameContextDayCompleted($runId, (int) $run->model_run_id, $date);
+            try {
+                event($event);
+            } catch (\Throwable $error) {
+                // Queue publication failed; a later loader notice must be able to try again.
+                Cache::forget($event->predictionTriggerKey());
+                throw $error;
+            }
         }
     }
 

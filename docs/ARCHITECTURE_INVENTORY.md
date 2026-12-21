@@ -4773,8 +4773,11 @@ automation. A top-right gear in Game Predictions opens a Vue slide-over with a
 master toggle and mutually exclusive time/event trigger. Defaults are disabled,
 daily at 06:00 Eastern. Existing scheduled-process settings store configuration;
 no new table is required. Committed pregame-day notifications can admit the same
-default-engine run jobs as manual requests, with readiness, overlap and duplicate
-checks. Canonical policy: `architecture/application/ScheduledProcessManager.yaml`;
+default-engine run jobs as manual requests. Repeated model/build/date notices
+coalesce before queueing. Requests covered by existing queued/running game items
+finish without another run or retry; uncovered busy work retains one guarded
+listener. Readiness checks run outside the brief scheduling row-lock transaction.
+Canonical policy: `architecture/application/ScheduledProcessManager.yaml`;
 revision ownership: `architecture/stats/NhlGamePredictionHistory.yaml`.
 
 ### Commissioner constitution download

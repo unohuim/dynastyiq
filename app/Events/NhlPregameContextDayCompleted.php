@@ -16,4 +16,10 @@ final class NhlPregameContextDayCompleted implements ShouldDispatchAfterCommit
     public function __construct(public int $runId, public int $modelRunId, public string $gameDate)
     {
     }
+
+    /** Identify one queued prediction trigger across repeated loader readiness notices. */
+    public function predictionTriggerKey(): string
+    {
+        return 'nhl:prediction-context-trigger:'.$this->modelRunId.':'.$this->runId.':'.$this->gameDate;
+    }
 }

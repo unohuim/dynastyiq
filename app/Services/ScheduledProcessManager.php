@@ -154,58 +154,96 @@ class ScheduledProcessManager
         }
     }
 
-    /** React to a committed context day; false asks the listener to retry active overlaps. */
+    /** Check readiness outside the scheduling transaction; already covered requests finish. */
     public function predictCompletedContextDay(\App\Events\NhlPregameContextDayCompleted $event): bool
     {
-        return DB::transaction(function () use ($event): bool {
-            $process = ScheduledProcess::query()->where('key', self::NHL_PREDICTIONS)->lockForUpdate()->first();
-            $today = CarbonImmutable::now('America/Toronto')->toDateString();
-            if ($process === null || ! $process->enabled || ($process->settings['trigger_mode'] ?? 'time') !== 'event'
-                || $event->gameDate !== $today) {
-                return true;
-            }
+        $today = CarbonImmutable::now('America/Toronto')->toDateString();
+        if ($event->gameDate !== $today) {
+            return true;
+        }
+        $process = $this->predictionSettings();
+        if (! $process->enabled || ($process->settings['trigger_mode'] ?? 'time') !== 'event'
+            || $this->contextEventHandled($process, $event)) {
+            return true;
+        }
+        // A competing trigger yields immediately instead of occupying a database row lock.
+        $lock = Cache::lock('nhl:prediction-context-admission:'.$today, 120);
+        if (! $lock->get()) {
+            return false;
+        }
+        try {
             $model = app(NhlCustomGameForecast::class)->model();
             $sourceModelId = \App\Models\NhlPregameContextRun::query()->whereKey($event->runId)->value('model_run_id');
             if ((int) $model->id !== $event->modelRunId || (int) $sourceModelId !== $event->modelRunId) {
-                return true;
-            }
-            if (! app(NhlPregameContextOrchestrator::class)->isContextDayComplete($event->runId, $today)) {
-                return true;
-            }
-            $settings = $process->settings;
-            if (($settings['last_context_date'] ?? null) === $today
-                && (int) ($settings['last_context_run_id'] ?? 0) >= $event->runId) {
                 return true;
             }
             $games = $this->upcomingGames($today)->get(['nhl_game_id', 'home_team_id', 'away_team_id']);
             if ($games->isEmpty()) {
                 return true;
             }
-            foreach ($games as $game) {
-                $teams = DB::table('nhl_team_game_pregame_contexts')->where('nhl_game_id', $game->nhl_game_id)
-                    ->where('model_run_id', $model->id)->where('context_version', NhlPregameContextBuilder::VERSION)
-                    ->whereIn('nhl_team_id', [$game->home_team_id, $game->away_team_id])->distinct()->count('nhl_team_id');
-                $players = DB::table('nhl_player_game_pregame_contexts')->where('nhl_game_id', $game->nhl_game_id)
-                    ->where('model_run_id', $model->id)->where('context_version', NhlPregameContextBuilder::VERSION)
-                    ->whereIn('nhl_team_id', [$game->home_team_id, $game->away_team_id])->distinct()->count('nhl_team_id');
-                $sourceRunId = DB::table('nhl_team_game_pregame_contexts')->where('nhl_game_id', $game->nhl_game_id)
-                    ->where('model_run_id', $model->id)->where('context_version', NhlPregameContextBuilder::VERSION)->max('run_id');
-                if ($teams !== 2 || $players !== 2 || $sourceRunId === null
-                    || ! app(NhlPregameContextOrchestrator::class)->isContextDayComplete((int) $sourceRunId, $today)) {
-                    return true; // A later completed context day will recheck the full slate.
+            $gameIds = $games->pluck('nhl_game_id')->all();
+            $covered = $this->contextPredictionsCovered($gameIds);
+            if (! $covered) {
+                if (! app(NhlPregameContextOrchestrator::class)->isContextDayComplete($event->runId, $today)) {
+                    return true;
+                }
+                foreach ($games as $game) {
+                    $teams = DB::table('nhl_team_game_pregame_contexts')->where('nhl_game_id', $game->nhl_game_id)
+                        ->where('model_run_id', $model->id)->where('context_version', NhlPregameContextBuilder::VERSION)
+                        ->whereIn('nhl_team_id', [$game->home_team_id, $game->away_team_id])->distinct()->count('nhl_team_id');
+                    $players = DB::table('nhl_player_game_pregame_contexts')->where('nhl_game_id', $game->nhl_game_id)
+                        ->where('model_run_id', $model->id)->where('context_version', NhlPregameContextBuilder::VERSION)
+                        ->whereIn('nhl_team_id', [$game->home_team_id, $game->away_team_id])->distinct()->count('nhl_team_id');
+                    $sourceRunId = DB::table('nhl_team_game_pregame_contexts')->where('nhl_game_id', $game->nhl_game_id)
+                        ->where('model_run_id', $model->id)->where('context_version', NhlPregameContextBuilder::VERSION)->max('run_id');
+                    if ($teams !== 2 || $players !== 2 || $sourceRunId === null
+                        || ! app(NhlPregameContextOrchestrator::class)->isContextDayComplete((int) $sourceRunId, $today)) {
+                        return true; // A later completed context day will recheck the full slate.
+                    }
                 }
             }
-            $run = app(NhlGamePredictionHistory::class)->queueRun($today, $today, null,
-                ['trigger_mode' => 'event', 'context_run_id' => $event->runId]);
-            if ($run === null) {
-                return false;
-            }
-            $settings['last_context_date'] = $today;
-            $settings['last_context_run_id'] = $event->runId;
-            $process->update(['settings' => $settings, 'last_dispatched_at' => now(), 'last_error' => null]);
 
-            return true;
-        });
+            return DB::transaction(function () use ($event, $today, $gameIds, $covered): bool {
+                $process = ScheduledProcess::query()->where('key', self::NHL_PREDICTIONS)->lockForUpdate()->first();
+                if ($process === null || ! $process->enabled || ($process->settings['trigger_mode'] ?? 'time') !== 'event'
+                    || $this->contextEventHandled($process, $event)) {
+                    return true;
+                }
+                $run = $covered ? null : app(NhlGamePredictionHistory::class)->queueRun($today, $today, null,
+                    ['trigger_mode' => 'event', 'context_run_id' => $event->runId]);
+                if ($run === null && ! $covered && ! $this->contextPredictionsCovered($gameIds)) {
+                    return false; // Only an uncovered request with a genuine overlap remains pending.
+                }
+                $settings = $process->settings;
+                $settings['last_context_date'] = $today;
+                $settings['last_context_run_id'] = $event->runId;
+                $values = ['settings' => $settings, 'last_error' => null];
+                if ($run !== null) {
+                    $values['last_dispatched_at'] = now();
+                }
+                $process->update($values);
+
+                return true;
+            });
+        } finally {
+            $lock->release();
+        }
+    }
+
+    /** An admitted or already-covered build/date cannot request another automatic revision. */
+    private function contextEventHandled(ScheduledProcess $process, \App\Events\NhlPregameContextDayCompleted $event): bool
+    {
+        return ($process->settings['last_context_date'] ?? null) === $event->gameDate
+            && (int) ($process->settings['last_context_run_id'] ?? 0) >= $event->runId;
+    }
+
+    /** All games must have durable active work; a partial overlap must not consume the request.
+     * @param array<int,int> $gameIds
+     */
+    private function contextPredictionsCovered(array $gameIds): bool
+    {
+        return DB::table('nhl_game_prediction_run_games')->whereIn('nhl_game_id', $gameIds)
+            ->whereIn('status', ['queued', 'running'])->distinct()->count('nhl_game_id') === count($gameIds);
     }
 
     /** Scope automatic work to stored games that have not started. */

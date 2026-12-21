@@ -3474,7 +3474,9 @@ Persisted under `scheduled_processes.settings.trigger_mode` for the allowlisted
 Exactly one mode is selected. The existing `enabled` boolean governs both modes.
 The default configuration is disabled, `time`, 06:00 America/Toronto, every 24 hours.
 Internal `last_context_date` and `last_context_run_id` settings record the last
-admitted completion notification. These are dispatch evidence, not new lifecycle states.
+handled completion notification, either newly admitted or covered by durable
+queued/running game items. A covered notification does not change
+`last_dispatched_at`. These are internal automation evidence, not new lifecycle states.
 
 Independent weekly options in the same settings JSON are `weekly_enabled` (default
 false) and `weekly_start_time` (default `03:00`, Sunday in America/Toronto).

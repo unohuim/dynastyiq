@@ -8,6 +8,7 @@ use App\Events\NhlPregameContextDayCompleted;
 use App\Services\ScheduledProcessManager;
 use Illuminate\Contracts\Queue\ShouldQueue;
 use Illuminate\Queue\InteractsWithQueue;
+use Illuminate\Support\Facades\Cache;
 use Throwable;
 
 /** Admit event-driven forecasts separately from the context builder's committed work. */
@@ -21,13 +22,16 @@ final class QueueNhlGamePredictions implements ShouldQueue
     public int $timeout = 60;
     public int $backoff = 60;
 
-    /** Disabled or time-based settings do not add context-triggered queue work. */
+    /** Keep one pending delivery per build/date through retries and the end of its game day. */
     public function shouldQueue(NhlPregameContextDayCompleted $event): bool
     {
         $process = app(ScheduledProcessManager::class)->predictionSettings();
 
         return $process->enabled && ($process->settings['trigger_mode'] ?? 'time') === 'event'
-            && $event->gameDate === now('America/Toronto')->toDateString();
+            && $event->gameDate === now('America/Toronto')->toDateString()
+            && ! (($process->settings['last_context_date'] ?? null) === $event->gameDate
+                && (int) ($process->settings['last_context_run_id'] ?? 0) >= $event->runId)
+            && Cache::add($event->predictionTriggerKey(), true, now('America/Toronto')->endOfDay());
     }
 
     /** Deliveries expire once their game date has passed in Toronto. */
@@ -36,11 +40,19 @@ final class QueueNhlGamePredictions implements ShouldQueue
         return \Carbon\CarbonImmutable::now('America/Toronto')->endOfDay();
     }
 
-    /** Retry a busy slate without changing its model inputs or running in the builder. */
+    /** Covered requests finish; only a single genuinely uncovered busy request retries. */
     public function handle(NhlPregameContextDayCompleted $event): void
     {
-        if (! app(ScheduledProcessManager::class)->predictCompletedContextDay($event)) {
+        $manager = app(ScheduledProcessManager::class);
+        if (! $manager->predictCompletedContextDay($event)) {
             $this->release(60);
+            return;
+        }
+        $process = $manager->predictionSettings();
+        if (($process->settings['last_context_date'] ?? null) !== $event->gameDate
+            || (int) ($process->settings['last_context_run_id'] ?? 0) < $event->runId) {
+            // An early notice lacked full readiness; permit a later real readiness transition.
+            Cache::forget($event->predictionTriggerKey());
         }
     }
 

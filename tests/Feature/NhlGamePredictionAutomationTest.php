@@ -23,6 +23,7 @@ use Illuminate\Support\Facades\Cache;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\Event;
 use Illuminate\Support\Facades\Http;
+use Illuminate\Support\Facades\Queue;
 
 beforeEach(function (): void {
     $this->travelTo(CarbonImmutable::parse('2026-11-17 11:00:00 UTC'));
@@ -241,6 +242,162 @@ it('admits one event run for complete current-model context and deduplicates rep
     $this->assertDatabaseCount('nhl_game_prediction_runs', 1);
     expect($this->manager->predictionSettings()->settings['last_context_run_id'])->toBe($run->id);
     Bus::assertBatchCount(1);
+});
+
+it('coalesces repeated readiness notices before they enter the queue', function (): void {
+    ($this->settings)('event');
+    $run = ($this->context)();
+    Queue::fake();
+    event(($this->event)($run));
+    event(($this->event)($run));
+    Queue::assertPushed(\Illuminate\Events\CallQueuedListener::class, 1);
+    Queue::assertPushed(\Illuminate\Events\CallQueuedListener::class,
+        fn ($job): bool => $job->class === QueueNhlGamePredictions::class && $job->queue === 'projections');
+    expect(Cache::get(($this->event)($run)->predictionTriggerKey()))->toBeTrue();
+});
+
+it('keeps the pending trigger guard longer than one retry interval', function (): void {
+    ($this->settings)('event');
+    $run = ($this->context)();
+    $listener = new QueueNhlGamePredictions();
+    expect($listener->shouldQueue(($this->event)($run)))->toBeTrue();
+    $this->travel(2)->minutes();
+    expect($listener->shouldQueue(($this->event)($run)))->toBeFalse();
+});
+
+it('scopes readiness admission separately for later builds and other models', function (): void {
+    ($this->settings)('event');
+    $listener = new QueueNhlGamePredictions();
+    $first = new NhlPregameContextDayCompleted(11, $this->model->id, '2026-11-17');
+    $later = new NhlPregameContextDayCompleted(12, $this->model->id, '2026-11-17');
+    $other = new NhlPregameContextDayCompleted(11, $this->model->id + 1, '2026-11-17');
+    expect($listener->shouldQueue($first))->toBeTrue()->and($listener->shouldQueue($first))->toBeFalse()
+        ->and($listener->shouldQueue($later))->toBeTrue()->and($listener->shouldQueue($other))->toBeTrue();
+});
+
+it('does not reserve a trigger while automation is disabled', function (): void {
+    $run = ($this->context)();
+    ($this->settings)('event', false);
+    $listener = new QueueNhlGamePredictions();
+    expect($listener->shouldQueue(($this->event)($run)))->toBeFalse()
+        ->and(Cache::get(($this->event)($run)->predictionTriggerKey()))->toBeNull();
+    ($this->settings)('event');
+    expect($listener->shouldQueue(($this->event)($run)))->toBeTrue();
+});
+
+it('uses durable handled evidence even if the queue guard is absent', function (): void {
+    $run = ($this->context)();
+    $process = ($this->settings)('event');
+    $process->update(['settings' => ['trigger_mode' => 'event', 'last_context_date' => '2026-11-17',
+        'last_context_run_id' => $run->id]]);
+    expect((new QueueNhlGamePredictions())->shouldQueue(($this->event)($run)))->toBeFalse();
+});
+
+it('treats existing durable predictions as covering the readiness request', function (string $status): void {
+    ($this->settings)('event');
+    $run = ($this->context)();
+    app(NhlGamePredictionHistory::class)->queueRun('2026-11-17', '2026-11-17', $this->admin->id);
+    DB::table('nhl_game_prediction_run_games')->update(['status' => $status]);
+    expect($this->manager->predictCompletedContextDay(($this->event)($run)))->toBeTrue();
+    $this->assertDatabaseCount('nhl_game_prediction_runs', 1);
+    expect($this->manager->predictionSettings()->settings['last_context_run_id'])->toBe($run->id)
+        ->and($this->manager->predictionSettings()->last_dispatched_at)->toBeNull();
+})->with(['queued', 'running']);
+
+it('acknowledges covered requests without reading expensive readiness tables', function (): void {
+    ($this->settings)('event');
+    $run = ($this->context)();
+    app(NhlGamePredictionHistory::class)->queueRun('2026-11-17', '2026-11-17', $this->admin->id);
+    $this->mock(NhlPregameContextOrchestrator::class)->shouldNotReceive('isContextDayComplete');
+    expect($this->manager->predictCompletedContextDay(($this->event)($run)))->toBeTrue();
+    Bus::assertBatchCount(1);
+});
+
+it('finishes a covered listener without releasing it for another retry', function (): void {
+    ($this->settings)('event');
+    $run = ($this->context)();
+    app(NhlGamePredictionHistory::class)->queueRun('2026-11-17', '2026-11-17', $this->admin->id);
+    $listener = new QueueNhlGamePredictions();
+    $job = Mockery::mock(\Illuminate\Contracts\Queue\Job::class);
+    $job->shouldNotReceive('release');
+    $listener->setJob($job);
+    expect($listener->shouldQueue(($this->event)($run)))->toBeTrue();
+    $listener->handle(($this->event)($run));
+    expect($listener->shouldQueue(($this->event)($run)))->toBeFalse();
+    $this->assertDatabaseCount('nhl_game_prediction_runs', 1);
+});
+
+it('does not consider a partial active slate fully covered', function (): void {
+    ($this->settings)('event');
+    $run = ($this->context)();
+    app(NhlGamePredictionHistory::class)->queueRun('2026-11-17', '2026-11-17', $this->admin->id);
+    ($this->game)(2026020002);
+    $this->manager->predictCompletedContextDay(($this->event)($run));
+    expect($this->manager->predictionSettings()->settings)->not->toHaveKey('last_context_run_id');
+    $this->assertDatabaseCount('nhl_game_prediction_runs', 1);
+});
+
+it('does not use completed or failed attempts as active prediction coverage', function (string $status): void {
+    ($this->settings)('event');
+    $run = ($this->context)();
+    app(NhlGamePredictionHistory::class)->queueRun('2026-11-17', '2026-11-17', $this->admin->id);
+    DB::table('nhl_game_prediction_run_games')->update(['status' => $status]);
+    expect($this->manager->predictCompletedContextDay(($this->event)($run)))->toBeTrue();
+    $this->assertDatabaseCount('nhl_game_prediction_runs', 2);
+})->with(['completed', 'failed']);
+
+it('performs context readiness checks outside the scheduling transaction', function (): void {
+    ($this->settings)('event');
+    $run = ($this->context)();
+    $baseline = DB::transactionLevel();
+    $this->mock(NhlPregameContextOrchestrator::class)->shouldReceive('isContextDayComplete')->atLeast()->once()
+        ->andReturnUsing(function () use ($baseline): bool {
+            expect(DB::transactionLevel())->toBe($baseline);
+            return true;
+        });
+    expect($this->manager->predictCompletedContextDay(($this->event)($run)))->toBeTrue();
+    $this->assertDatabaseCount('nhl_game_prediction_runs', 1);
+});
+
+it('yields competing event admission without waiting on the scheduling row', function (): void {
+    ($this->settings)('event');
+    $run = ($this->context)();
+    $lock = Cache::lock('nhl:prediction-context-admission:2026-11-17', 120);
+    expect($lock->get())->toBeTrue();
+    try {
+        expect($this->manager->predictCompletedContextDay(($this->event)($run)))->toBeFalse();
+        $this->assertDatabaseCount('nhl_game_prediction_runs', 0);
+    } finally {
+        $lock->release();
+    }
+    expect($this->manager->predictCompletedContextDay(($this->event)($run)))->toBeTrue();
+});
+
+it('permits a later readiness notice after an early one lacked current snapshots', function (): void {
+    ($this->settings)('event');
+    $run = ($this->context)();
+    DB::table('nhl_player_game_pregame_contexts')->update(['context_version' => 'old']);
+    $listener = new QueueNhlGamePredictions();
+    expect($listener->shouldQueue(($this->event)($run)))->toBeTrue();
+    $listener->handle(($this->event)($run));
+    DB::table('nhl_player_game_pregame_contexts')->update(['context_version' => NhlPregameContextBuilder::VERSION]);
+    expect($listener->shouldQueue(($this->event)($run)))->toBeTrue();
+    $listener->handle(($this->event)($run));
+    $this->assertDatabaseCount('nhl_game_prediction_runs', 1);
+});
+
+it('releases readiness admission when queue publication throws', function (): void {
+    ($this->settings)('event');
+    $run = ($this->context)();
+    $event = ($this->event)($run);
+    Cache::put($event->predictionTriggerKey(), true, now()->addHour());
+    $events = Event::partialMock();
+    $events->shouldReceive('dispatch')->andReturnNull()->byDefault();
+    $events->shouldReceive('dispatch')->with(Mockery::type(NhlPregameContextDayCompleted::class))
+        ->once()->andThrow(new \RuntimeException('Queue unavailable'));
+    expect(fn () => app(NhlPregameContextOrchestrator::class)->load($run->id))
+        ->toThrow(\RuntimeException::class, 'Queue unavailable');
+    expect(Cache::get($event->predictionTriggerKey()))->toBeNull();
 });
 
 it('ignores context notifications for another model or another game date', function (): void {
