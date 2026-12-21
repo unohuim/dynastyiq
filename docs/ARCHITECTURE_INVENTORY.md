@@ -4539,7 +4539,14 @@ preparation lock. Existing response-cache/history paths archive private inputs
 and immutable revisions. Standalone replay can still save separate custom runs.
 No target results are used as requested-date forecast inputs.
 Unchanged context history is reused across lineup changes; only missing selected
-participants need added context. Active manual/API predictions exclude lineup and
+participants need added context. Completed per-game preparation is retained for
+the existing cache lifetime across roster variants with matching historical
+source identity. Target-only changes recalculate target inputs; only newly added
+players receive historical reads, preserving existing player snapshots and fitted,
+team and league state. Historical defensive references are reused or recovered in
+bounded prior-team pages. Genuine historical corrections still invalidate history;
+this does not remove initial historical preparation or change scoring equations.
+Active manual/API predictions exclude lineup and
 starter writes through shared game-row admission, under `NhlGamePredictionHistory.yaml`.
 Matching response-cache entries remain fresh for one minute and may be served
 stale with a queued refresh for up to three hours. Changed evidence and forced

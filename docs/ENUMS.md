@@ -3417,6 +3417,7 @@ identifies a completed empty missing-work selection. Updates keep the existing
 ## Operational prediction preparation
 
 - Internal prediction preparation `checkpoint_format`: `1` denotes partitioned, checksummed cache state with a commit-last progress manifest. An absent field denotes the legacy reader-object format, converted at its current cursor when the source fingerprint matches. Other format values fail explicitly. This storage format does not change the algorithm or `input_pipeline_version` and is not a public API field.
+- Internal game preparation additionally uses `refresh_lineups` and `refresh_targets` to re-resolve target inputs while retaining matching completed history, and `prepared` for retained historical state after input publication. Reader phases `player_history` and `player_references` page only added-player appearances and their historical defensive references. These phases may appear in existing preparation progress metadata; they do not change prediction/revision statuses. Historical fingerprints exclude target-only lineup, starter and context changes, while the complete ready-input fingerprint continues to include them.
 - `nhl-custom-prediction.input_pipeline_version`: `saved_pregame_checkpointed_v12`
   identifies data-first operational context selection, source-age-adjusted
   `days_away` and post-publication scoped context repair. It supersedes v11 and additionally identifies independent per-game,
@@ -3526,7 +3527,7 @@ as `official_full_appearance`. These labels do not enable a goalie scoring layer
 ### Operational prediction activity
 
 - `nhl_game_prediction_runs.trigger_source`: `admin`, `automation`, `api`, `lineup`, `injury`.
-- `nhl_game_prediction_run_games.phase`: `queued`, `preparing`, `evidence`, `lineups`, `context`, `collect`, `fit`, `history`, `targets`, `matchup`, `calculating`, `retrying`, `completed`, `unavailable`, `failed`.
+- `nhl_game_prediction_run_games.phase`: `queued`, `preparing`, `evidence`, `lineups`, `context`, `collect`, `fit`, `history`, `player_history`, `player_references`, `refresh_lineups`, `refresh_targets`, `targets`, `matchup`, `calculating`, `retrying`, `completed`, `unavailable`, `failed`.
 - Item lifecycle `status` remains `queued`, `running`, `completed`, `unavailable`, `failed`; phase describes the bounded operation, not a separate lifecycle.
 - `generation` starts at one and increases on abandoned-delivery recovery. `attempts` counts claimed deliveries including successful checkpoint continuations; `failures` counts retryable exceptions; `recoveries` counts abandoned-delivery replacements. Queue waits never increment `recoveries` or `generation`; recovery requires running work with a recorded expired worker claim and stale heartbeat. These are operational counters, not model-confidence metrics.
 

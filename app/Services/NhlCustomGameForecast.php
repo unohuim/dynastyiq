@@ -106,7 +106,7 @@ class NhlCustomGameForecast
             'prediction' => app(NhlCustomGamePredictionEngine::class)->predict($input)];
     }
 
-    /** Run one checkpoint; source changes discard pending derived state, never saved history. */
+    /** Retain historical preparation across target changes; only changed historical sources invalidate it. */
     public function advancePreparation(int $gameId, int $modelId, bool $storedBoxscore = false, array $rosterOverrides = []): bool
     {
         $this->nextPreparationDelay = 15;
@@ -146,11 +146,23 @@ class NhlCustomGameForecast
                 return false;
             }
             if ($work['phase'] === 'evidence') {
-                [, $work['fingerprint']] = $this->preparationIdentity($game, $model, $storedBoxscore, $rosterOverrides);
+                [, $work['fingerprint'], $work['identity']] = $this->preparationIdentity($game, $model, $storedBoxscore, $rosterOverrides);
                 $work['phase'] = 'lineups';
+                $historyKey = $this->historicalPreparationKey($gameId, (int) $model->id, $storedBoxscore);
+                $historyManifest = Cache::get($historyKey.':work');
+                if (is_array($historyManifest)
+                    && ($historyManifest['historical_fingerprint'] ?? null) === $work['identity']['history']) {
+                    $history = $this->readPreparationCheckpoint($historyKey);
+                    if (isset($history['reader'])) {
+                        $work['reader'] = $history['reader'];
+                        $work['phase'] = 'refresh_lineups';
+                    }
+                }
                 $this->nextPreparationDelay = 0;
-            } elseif ($work['phase'] === 'lineups') {
+            } elseif (in_array($work['phase'], ['lineups', 'refresh_lineups'], true)) {
+                $refresh = $work['phase'] === 'refresh_lineups';
                 $finished = in_array($game->game_state, ['OFF', 'FINAL'], true);
+                unset($work['errors'][$gameId]);
                 try {
                     $record = app(NhlCustomGamePredictionInputs::class)->anticipatedParticipants($game,
                         $storedBoxscore || $finished, $finished ? [] : $rosterOverrides);
@@ -161,13 +173,20 @@ class NhlCustomGameForecast
                 } catch (DomainException $error) {
                     $work['errors'][$gameId] = $error->getMessage();
                 }
-                $work['phase'] = 'context';
+                $work['phase'] = $refresh ? 'refresh_targets' : 'context';
                 $this->nextPreparationDelay = 0;
             } elseif ($work['phase'] === 'context') {
                 // Read usable committed data first. Owning runs are not prediction dependencies.
                 $reader = app(NhlCustomGamePredictionInputs::class);
                 $reader->beginQueuedForecast((int) $model->id, (string) $game->game_date, $work['lineups'], $gameId);
+                $reader->setHistoricalReferenceIdentity($work['identity']['history'] ?? $work['fingerprint']);
                 $work['reader'] = $reader;
+                $work['phase'] = 'inputs';
+                $this->nextPreparationDelay = 0;
+            } elseif ($work['phase'] === 'refresh_targets') {
+                if (! isset($work['errors'][$gameId])) {
+                    $work['reader']->refreshQueuedForecastTargets($work['lineups']);
+                }
                 $work['phase'] = 'inputs';
                 $this->nextPreparationDelay = 0;
             } else {
@@ -175,9 +194,21 @@ class NhlCustomGameForecast
                 $this->nextPreparationDelay = 0;
                 $work['checkpoint'] = ['phase' => $step['phase'], 'cursor' => $step['cursor']];
                 if ($step['complete']) {
-                    [, $currentFingerprint] = $this->preparationIdentity($game, $model, $storedBoxscore, $rosterOverrides);
+                    [, $currentFingerprint, $currentIdentity] = $this->preparationIdentity($game, $model, $storedBoxscore, $rosterOverrides);
                     if ($currentFingerprint !== $fingerprint) {
-                        $this->forgetPreparationCheckpoint($key);
+                        $previousIdentity = $work['identity'] ?? null;
+                        if (is_array($previousIdentity) && $previousIdentity['history'] === $currentIdentity['history']) {
+                            $work['identity_changes'] = array_keys(array_diff_assoc($currentIdentity, $previousIdentity));
+                            $work['fingerprint'] = $currentFingerprint;
+                            $work['identity'] = $currentIdentity;
+                            $work['phase'] = 'refresh_lineups';
+                            $work['reader']->retainPreparedHistory();
+                            $this->writePreparationCheckpoint($key, $work);
+                            $this->nextPreparationDelay = 0;
+                        } else {
+                            // Legacy work has no separated source proof; retain its conservative validation.
+                            $this->forgetPreparationCheckpoint($key);
+                        }
 
                         return false;
                     }
@@ -187,11 +218,20 @@ class NhlCustomGameForecast
                             throw new \RuntimeException('Unable to publish prepared game inputs.');
                         }
                     }
-                    $manifest = ['fingerprint' => $fingerprint, 'metadata' => $step['metadata'], 'errors' => $step['errors']];
+                    $manifest = ['fingerprint' => $fingerprint, 'metadata' => $step['metadata'], 'errors' => $step['errors'],
+                        'identity' => $currentIdentity];
+                    // Keep the completed reader independently of ready inputs for later roster revisions.
+                    $work['identity'] = $currentIdentity;
+                    $work['phase'] = 'prepared';
+                    $work['reader']->retainPreparedHistory();
+                    $this->writePreparationCheckpoint($key, $work);
+                    $history = $work;
+                    unset($history['_checkpoint_manifest'], $history['_checkpoint_legacy']);
+                    $this->writePreparationCheckpoint($this->historicalPreparationKey($gameId, (int) $model->id, $storedBoxscore),
+                        $history, retainPreviousParts: true);
                     if (! Cache::put($key, $manifest, $this->preparationLifetime())) {
                         throw new \RuntimeException('Unable to publish prepared prediction inputs.');
                     }
-                    $this->forgetPreparationCheckpoint($key);
                     Cache::forget($key.':queued');
                     Cache::forget($key.':error');
 
@@ -261,7 +301,7 @@ class NhlCustomGameForecast
     /** Commit new parts first and the small progress manifest last; failed writes retain prior progress.
      * @param array<string,mixed> $work
      */
-    private function writePreparationCheckpoint(string $key, array $work): void
+    private function writePreparationCheckpoint(string $key, array $work, bool $retainPreviousParts = false): void
     {
         $started = hrtime(true);
         $previous = $work['_checkpoint_manifest'] ?? null;
@@ -291,8 +331,12 @@ class NhlCustomGameForecast
         $phase = $reader['forecastWork']['phase'] ?? $work['phase'];
         $cursor = $phase === 'fit' ? ($reader['forecastWork']['defense']['fitCursor'] ?? 0) : ($reader['forecastWork']['cursor'] ?? 0);
         $target = $phase === 'targets' ? ($reader['forecastWork']['targets'][$cursor]->nhl_game_id ?? null) : null;
+        if (in_array($work['phase'], ['prepared', 'refresh_lineups', 'refresh_targets'], true)
+            || ($work['phase'] === 'inputs' && $phase === 'complete')) {
+            $target = $reader['forecastWork']['targets'][0]->nhl_game_id ?? $target;
+        }
         $parts = array_merge($groups['core'], ...array_values($groups['contexts']));
-        $diagnostics = ['phase' => $phase, 'cursor' => $cursor,
+        $diagnostics = ['phase' => $phase, 'cursor' => $cursor, 'target_identity_changes' => $work['identity_changes'] ?? [],
             'part_count' => count($parts), 'max_part_bytes' => max(array_column($parts, 'bytes')),
             'total_part_bytes' => array_sum(array_column($parts, 'bytes')),
             'peak_memory_bytes' => memory_get_peak_usage(true),
@@ -301,11 +345,14 @@ class NhlCustomGameForecast
         $stageProgress = $work['phase'] === 'season' && is_array($reader)
             ? $this->seasonCheckpointProgress($reader, $phase, $cursor) : [];
         $manifest = ['checkpoint_format' => self::CHECKPOINT_FORMAT, 'fingerprint' => $work['fingerprint'],
+            'historical_fingerprint' => $work['identity']['history'] ?? null,
             'phase' => $work['phase'], 'checkpoint' => ['phase' => $phase, 'cursor' => $cursor, 'total' => match ($phase) {
                 'collect' => count($reader['forecastWork']['training'] ?? []),
                 'fit' => isset($reader['forecastWork']['defense']['fitKeys']) ? count($reader['forecastWork']['defense']['fitKeys']) : null,
                 'history' => count($reader['forecastWork']['history'] ?? []),
                 'targets' => count($reader['forecastWork']['targets'] ?? []),
+                'player_history' => count($reader['forecastWork']['added_player_games'] ?? []),
+                'player_references' => count($reader['forecastWork']['added_reference_games'] ?? []),
                 default => null,
             }, ...$stageProgress],
             'target_game_id' => $target, 'groups' => $groups, 'diagnostics' => $diagnostics];
@@ -315,7 +362,7 @@ class NhlCustomGameForecast
         \Illuminate\Support\Facades\Log::info('Prediction preparation checkpoint saved', [
             'checkpoint_key' => $key, ...$diagnostics]);
         // No reader can hold this checkpoint lock concurrently; obsolete parts can now be removed.
-        if (is_array($previous)) {
+        if (is_array($previous) && ! $retainPreviousParts) {
             $retained = array_fill_keys(array_column($parts, 'key'), true);
             foreach (array_merge($previous['groups']['core'], ...array_values($previous['groups']['contexts'])) as $part) {
                 if (! isset($retained[$part['key']])) {
@@ -746,7 +793,19 @@ class NhlCustomGameForecast
             'roster_overrides' => $rosterOverrides, 'override_game' => $rosterOverrides === [] ? null : $game->nhl_game_id];
         $key = $this->preparationKey($game, $model, $storedBoxscore, $rosterOverrides);
 
-        return [$key, hash('sha256', json_encode($identity, JSON_THROW_ON_ERROR))];
+        $historicalResults = $results;
+        unset($historicalResults['future_context']);
+        $components = ['history' => hash('sha256', json_encode([
+            'model' => $identity['model'], 'definition' => $identity['definition'],
+            'conversion_profiles' => $identity['conversion_profiles'], 'results' => $historicalResults,
+        ], JSON_THROW_ON_ERROR))];
+        foreach (['date', 'calculation_date', 'schedule', 'availability', 'lineups', 'memberships', 'goalies',
+            'stored_boxscore', 'roster_overrides', 'override_game'] as $component) {
+            $components[$component] = hash('sha256', json_encode($identity[$component], JSON_THROW_ON_ERROR));
+        }
+        $components['context'] = hash('sha256', json_encode($results['future_context'], JSON_THROW_ON_ERROR));
+
+        return [$key, hash('sha256', json_encode($identity, JSON_THROW_ON_ERROR)), $components];
     }
 
     /** One game owns its cache, lock and checkpoint, including private roster variants. */
@@ -754,6 +813,12 @@ class NhlCustomGameForecast
     {
         return 'nhl:custom-inputs:game-v6:'.$model->id.':'.$game->nhl_game_id.':'.(int) $storedBoxscore.':'
             .hash('sha256', json_encode([$rosterOverrides, config('nhl-custom-prediction.input_pipeline_version')], JSON_THROW_ON_ERROR));
+    }
+
+    /** Reuse this game's completed history across verified roster variants without sharing request state. */
+    private function historicalPreparationKey(int $gameId, int $modelId, bool $storedBoxscore): string
+    {
+        return 'nhl:custom-input-history:v1:'.$modelId.':'.$gameId.':'.(int) $storedBoxscore;
     }
 
     /**

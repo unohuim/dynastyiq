@@ -392,6 +392,7 @@ class NhlCustomGamePredictionInputs
         $defense = new NhlCustomGameDefense();
         $defense->beginFit();
         $this->forecastWork = ['phase' => 'collect', 'cursor' => 0, 'defense' => $defense,
+            'historical_games' => $this->compactHistoryGames($history),
             'history' => $history, 'training' => array_values(array_filter($history,
                 fn (object $game): bool => in_array((string) $game->season_id, $this->metadata['train_seasons'], true))),
             'targets' => $targets->all(), 'lineups' => $lineups, 'contexts' => $contexts,
@@ -415,6 +416,284 @@ class NhlCustomGamePredictionInputs
         $this->metadata['latest_result_date'] = $history === [] ? null : max(array_column($history, 'game_date'));
     }
 
+    /** Bind reusable opponent references to actual model/history evidence, independently of a roster. */
+    public function setHistoricalReferenceIdentity(string $identity): void
+    {
+        $this->metadata['historical_reference_identity'] = $identity;
+    }
+
+    /** Retain only reusable history and target context, not calculated input objects or prior target errors. */
+    public function retainPreparedHistory(): void
+    {
+        if ($this->forecastWork === []) {
+            return;
+        }
+        $this->forecastWork['phase'] = 'targets';
+        $this->forecastWork['cursor'] = 0;
+        $this->forecastWork['inputs'] = $this->forecastWork['errors'] = [];
+    }
+
+    /** Replace target identities while retaining completed personal, team, league and fitted evidence.
+     * @param array<int,array<string,mixed>> $lineups
+     */
+    public function refreshQueuedForecastTargets(array $lineups): void
+    {
+        if (! in_array($this->forecastWork['phase'] ?? null, ['targets', 'complete'], true)) {
+            throw new DomainException('Historical preparation must finish before refreshing target inputs.');
+        }
+        $known = $this->forecastPlayerIds ?? [];
+        $added = [];
+        $selected = [];
+        $contextModes = [$this->metadata['context_mode']];
+        foreach ($this->forecastWork['targets'] as $index => $previous) {
+            $id = (int) $previous->nhl_game_id;
+            $record = $lineups[$id] ?? null;
+            if ($record === null || ($record['players'] ?? []) === []) {
+                throw new DomainException('No skater lineup is available for the updated target.');
+            }
+            $game = DB::table('nhl_games')->where('nhl_game_id', $id)->first();
+            if ($game === null) {
+                throw new DomainException('The prediction game no longer exists.');
+            }
+            $cutoff = CarbonImmutable::parse($previous->prediction_cutoff_at, 'UTC');
+            $game->prediction_cutoff_at = $previous->prediction_cutoff_at;
+            $old = $this->forecastWork['contexts'][$id];
+            $oldCutoffs = $this->forecastPlayerCutoffs;
+            $oldRaw = $this->forecastRawPlayers;
+            $this->loadFutureSnapshots((int) $this->metadata['model_id'], [$game], [$id => $record], $cutoff);
+            try {
+                $context = $this->storedPredictionContexts($game, $record, $cutoff);
+                $contextModes[] = 'exact_game';
+            } catch (DomainException) {
+                $context = $this->futurePredictionContexts($game, $record, $cutoff);
+                $contextModes[] = 'latest_available';
+            }
+            foreach ($old['teams'][$id] as $team => $saved) {
+                if (in_array((int) $team, [(int) $game->away_team_id, (int) $game->home_team_id], true)) {
+                    $context['teams'][$id][$team] = $saved;
+                }
+            }
+            foreach ($record['players'] as $playerId => $player) {
+                $selected[$playerId] = true;
+                if (isset($known[$playerId], $old['players'][$id][$playerId])) {
+                    $context['players'][$id][$playerId] = $old['players'][$id][$playerId];
+                    unset($this->forecastPlayerCutoffs[$playerId], $this->forecastRawPlayers[$playerId]);
+                    if (isset($oldCutoffs[$playerId])) {
+                        $this->forecastPlayerCutoffs[$playerId] = $oldCutoffs[$playerId];
+                    }
+                    if (isset($oldRaw[$playerId])) {
+                        $this->forecastRawPlayers[$playerId] = true;
+                    }
+                } elseif (! isset($known[$playerId])) {
+                    $added[(int) $playerId] = true;
+                }
+                $this->forecastPlayerIds[$playerId] = true;
+            }
+            // Keep prepared participants available if a later roster returns to an earlier selection.
+            $context['players'][$id] += $old['players'][$id];
+            $game->future_context_fallback = true;
+            $this->forecastWork['targets'][$index] = $game;
+            $this->forecastWork['contexts'][$id] = $context;
+        }
+        $this->forecastWork['lineups'] = $lineups;
+        $this->forecastWork['inputs'] = $this->forecastWork['errors'] = [];
+        $this->forecastWork['cursor'] = 0;
+        $this->forecastWork['added_player_ids'] = array_keys($added);
+        if (! isset($this->forecastWork['historical_games'])) {
+            $history = DB::table('nhl_games')->where('game_type', 2)->whereIn('game_state', ['OFF', 'FINAL'])
+                ->where('season_id', '>=', min($this->metadata['train_seasons']))
+                ->where('season_id', '<=', $this->metadata['prediction_season'])
+                ->where('game_date', '<', $this->forecastWork['targets'][0]->game_date)
+                ->where('start_time_utc', '<', $this->metadata['as_of'])
+                ->orderBy('start_time_utc')->orderBy('nhl_game_id')->get()->all();
+            $this->forecastWork['historical_games'] = $this->compactHistoryGames($history);
+        }
+        $this->forecastWork['added_player_games'] = $added === [] ? []
+            : $this->playerHistoryGames(array_keys($added), $this->forecastWork['historical_games'] ?? []);
+        $this->forecastWork['phase'] = $added === [] ? 'targets' : 'player_history';
+        $runs = [];
+        foreach ($this->forecastWork['targets'] as $target) {
+            $context = $this->forecastWork['contexts'][$target->nhl_game_id];
+            foreach ($context['teams'][$target->nhl_game_id] as $row) {
+                if ($row->run_id !== null) {
+                    $runs[(int) $row->run_id] = true;
+                }
+            }
+            foreach (array_keys($lineups[$target->nhl_game_id]['players']) as $playerId) {
+                $row = $context['players'][$target->nhl_game_id][$playerId];
+                if (($row->run_id ?? null) !== null) {
+                    $runs[(int) $row->run_id] = true;
+                }
+            }
+        }
+        $this->metadata['context_run_ids'] = array_keys($runs);
+        $this->metadata['context_run_id'] = count($runs) === 1 ? array_key_first($runs) : null;
+        $contextModes = array_unique($contextModes);
+        $this->metadata['context_mode'] = count($contextModes) === 1 ? reset($contextModes) : 'mixed';
+        $this->metadata['roster_refresh'] = ['reused_players' => count(array_intersect_key($known, $selected)),
+            'added_players' => array_keys($added)];
+    }
+
+    /** Retain only source identities and ordering needed for a later added-player read.
+     * @param array<int,object> $games
+     * @return array<int,object>
+     */
+    private function compactHistoryGames(array $games): array
+    {
+        return array_map(fn (object $game): object => (object) array_intersect_key((array) $game,
+            array_flip(['nhl_game_id', 'season_id', 'game_date', 'start_time_utc', 'home_team_id', 'away_team_id',
+                'home_pp_opportunities', 'away_pp_opportunities', 'home_pp_goals', 'away_pp_goals'])), $games);
+    }
+
+    /** Select only appearances by added players from the frozen historical population.
+     * @param array<int,int> $playerIds
+     * @param array<int,object> $games
+     * @return array<int,object>
+     */
+    protected function playerHistoryGames(array $playerIds, array $games): array
+    {
+        $ids = DB::table('nhl_game_summaries')->whereIn('nhl_game_id', array_column($games, 'nhl_game_id'))
+            ->whereIn('nhl_player_id', $playerIds)->where('toi', '>', 0)->distinct()->pluck('nhl_game_id')->all();
+        return array_values(array_filter($games, fn (object $game): bool => in_array($game->nhl_game_id, $ids)));
+    }
+
+    /** Read only added-player counts/exposure; retained players and global aggregates are untouched.
+     * @param array<int,object> $games
+     * @param array<int,int> $playerIds
+     * @return array<int,array<string,mixed>>
+     */
+    protected function playerRecords(array $games, array $playerIds): array
+    {
+        $ids = array_column($games, 'nhl_game_id');
+        $records = array_fill_keys($ids, ['source' => false, 'players' => []]);
+        foreach (DB::table('nhl_game_summaries as s')->join('players as p', 'p.nhl_id', '=', 's.nhl_player_id')
+            ->whereIn('s.nhl_game_id', $ids)->whereIn('s.nhl_player_id', $playerIds)->where('s.toi', '>', 0)
+            ->get(['s.nhl_game_id', 's.nhl_team_id', 's.nhl_player_id', 'p.full_name', 'p.position', 'p.pos_type']) as $row) {
+            $records[$row->nhl_game_id]['players'][$row->nhl_player_id] = ['id' => (int) $row->nhl_player_id,
+                'team' => (int) $row->nhl_team_id, 'name' => $row->full_name,
+                'role' => $row->position === 'D' || $row->pos_type === 'D' ? 'D' : 'F',
+                'seconds' => [], 'counts' => [], 'unclassified' => false];
+        }
+        foreach (DB::table('nhl_player_game_strength_summaries')->whereIn('nhl_game_id', $ids)
+            ->whereIn('nhl_player_id', $playerIds)->get(['nhl_game_id', 'nhl_player_id', 'strength', 'toi']) as $row) {
+            if (isset($records[$row->nhl_game_id]['players'][$row->nhl_player_id])) {
+                $records[$row->nhl_game_id]['players'][$row->nhl_player_id]['seconds'][$row->strength] = (float) $row->toi;
+            }
+        }
+        $source = DB::table('nhl_shot_attempts_facts as f')->whereIn('f.nhl_game_id', $ids)->where('f.is_shot_attempt', true)
+            ->whereIn('f.event_type', ['shot-on-goal', 'goal', 'missed-shot', 'blocked-shot'])
+            ->where(fn ($q) => $q->whereNull('f.period_type')->orWhere('f.period_type', '<>', 'SO'))
+            ->where(fn ($q) => $q->whereNull('f.is_empty_net')->orWhere('f.is_empty_net', false));
+        foreach ((clone $source)->distinct()->pluck('f.nhl_game_id') as $id) {
+            $records[$id]['source'] = true;
+        }
+        $classified = $source->whereIn('f.shooter_player_id', $playerIds)
+            ->select(['f.nhl_game_id', 'f.team_id', 'f.shooter_player_id', 'f.event_type'])
+            ->selectRaw("CASE WHEN UPPER(f.strength) IN ('EV','PP','PK') THEN UPPER(f.strength) ELSE UPPER(f.strength_bucket) END as lane")
+            ->selectRaw($this->bucketExpression.' as bucket_key');
+        $rows = DB::query()->fromSub($classified, 'attempts')
+            ->where(fn ($q) => $q->whereIn('bucket_key', $this->filter['keys'])->orWhereNull('lane')->orWhereNotIn('lane', ['EV', 'PP', 'PK']))
+            ->groupBy('nhl_game_id', 'team_id', 'shooter_player_id', 'lane', 'bucket_key')
+            ->select(['nhl_game_id', 'team_id', 'shooter_player_id', 'lane', 'bucket_key'])
+            ->selectRaw("COUNT(*) sat, SUM(CASE WHEN event_type IN ('shot-on-goal','goal') THEN 1 ELSE 0 END) sog, SUM(CASE WHEN event_type='goal' THEN 1 ELSE 0 END) goals")->get();
+        foreach ($rows as $row) {
+            if (! isset($records[$row->nhl_game_id]['players'][$row->shooter_player_id])) {
+                continue;
+            }
+            $player = &$records[$row->nhl_game_id]['players'][$row->shooter_player_id];
+            if (! in_array($row->lane, ['EV', 'PP', 'PK'], true) || (int) $row->team_id !== $player['team']) {
+                $player['unclassified'] = true;
+            } else {
+                $player['counts'][$row->lane][$row->bucket_key] = ['sat' => (int) $row->sat,
+                    'sog' => (int) $row->sog, 'goals' => (int) $row->goals];
+            }
+            unset($player);
+        }
+        return $records;
+    }
+
+    /** Keep immutable historical opponent references outside the selected roster's rolling retention. */
+    private function historicalAllowanceKey(int $gameId): string
+    {
+        $identity = $this->metadata['historical_reference_identity'] ?? hash('sha256', json_encode([
+            $this->metadata['model_id'], $this->metadata['train_seasons'], $this->metadata['as_of'] ?? null,
+        ], JSON_THROW_ON_ERROR));
+        return 'nhl:custom-history-allowance:v1:'.$identity.':'.$gameId;
+    }
+
+    /** Publish only already-calculated references; do not refit or change any allowance.
+     * @param array<int,int> $gameIds
+     */
+    private function saveHistoricalAllowances(array $gameIds): void
+    {
+        $entries = [];
+        foreach ($gameIds as $gameId) {
+            $entries[$this->historicalAllowanceKey((int) $gameId)] = ['values' => $this->pastAllowances[$gameId],
+                'sources' => $this->allowanceSources[$gameId] ?? []];
+        }
+        if (! Cache::putMany($entries, max(300, (int) config('nhl-custom-prediction.preparation_seconds', 21600)))) {
+            throw new \RuntimeException('Unable to retain historical defensive references.');
+        }
+    }
+
+    /** Restore added-player references, with bounded source-only recovery if an older cache expired. */
+    private function advanceAddedPlayerReferences(int $size, NhlCustomGameDefense $defense): void
+    {
+        $work = &$this->forecastWork;
+        $game = $work['added_reference_games'][$work['cursor']] ?? null;
+        if ($game === null) {
+            $work['phase'] = 'targets';
+            $work['cursor'] = 0;
+            unset($work['added_reference_games'], $work['reference_replay']);
+            return;
+        }
+        $cached = Cache::get($this->historicalAllowanceKey((int) $game->nhl_game_id));
+        if (is_array($cached) && isset($cached['values'], $cached['sources'])) {
+            $this->pastAllowances[$game->nhl_game_id] = $cached['values'];
+            $this->allowanceSources[$game->nhl_game_id] = $cached['sources'];
+            $work['cursor']++;
+            return;
+        }
+        if (! isset($work['reference_replay'])) {
+            $selected = [];
+            foreach ([$game->home_team_id, $game->away_team_id] as $team) {
+                $recent = 0;
+                foreach (array_reverse($work['historical_games']) as $past) {
+                    if ($past->start_time_utc >= $game->start_time_utc
+                        || ! in_array((int) $team, [(int) $past->home_team_id, (int) $past->away_team_id], true)) {
+                        continue;
+                    }
+                    if ($recent++ < 20 || (string) $past->season_id === (string) ((int) $game->season_id - 10001)) {
+                        $selected[$past->nhl_game_id] = true;
+                    }
+                }
+            }
+            $work['reference_replay'] = ['cursor' => 0, 'recent' => [], 'pk' => [],
+                'games' => array_values(array_filter($work['historical_games'], fn ($past): bool => isset($selected[$past->nhl_game_id])))];
+        }
+        $replay = &$work['reference_replay'];
+        $page = array_slice($replay['games'], $replay['cursor'], $size);
+        $reader = clone $this;
+        $reader->teamRecent = $replay['recent'];
+        $reader->pkDefenseSeasons = $replay['pk'];
+        if ($page !== []) {
+            $records = $reader->records($page);
+            foreach ($page as $past) {
+                $reader->advanceTeams($past, $records[$past->nhl_game_id], false);
+            }
+        }
+        $replay['cursor'] += count($page);
+        $replay['recent'] = $reader->teamRecent;
+        $replay['pk'] = $reader->pkDefenseSeasons;
+        if ($replay['cursor'] >= count($replay['games'])) {
+            $this->pastAllowances[$game->nhl_game_id] = $reader->allowances($game, $defense);
+            $this->allowanceSources[$game->nhl_game_id] = $reader->allowanceSources[$game->nhl_game_id] ?? [];
+            $this->saveHistoricalAllowances([(int) $game->nhl_game_id]);
+            unset($work['reference_replay']);
+            $work['cursor']++;
+        }
+    }
+
     /** Advance Train collection, fitting, history or one target without a season-sized job. */
     public function advanceQueuedForecast(): array
     {
@@ -424,7 +703,32 @@ class NhlCustomGamePredictionInputs
         $work = &$this->forecastWork;
         $defense = $work['defense'];
         $size = max(1, (int) config('nhl-custom-prediction.batch_games', 25));
-        if ($work['phase'] === 'collect') {
+        if ($work['phase'] === 'player_history') {
+            $page = array_slice($work['added_player_games'], $work['cursor'], $size);
+            if ($page !== []) {
+                $records = $this->playerRecords($page, $work['added_player_ids']);
+                foreach ($page as $game) {
+                    $this->advancePlayers($game, $records[$game->nhl_game_id],
+                        in_array((string) $game->season_id, $this->metadata['train_seasons'], true), false);
+                }
+            }
+            $work['cursor'] += count($page);
+            if ($work['cursor'] >= count($work['added_player_games'])) {
+                $ids = [];
+                foreach ($work['added_player_ids'] as $playerId) {
+                    foreach (array_slice($this->recent[$playerId] ?? [], -10) as $appearance) {
+                        $ids[$appearance['game_id']] = true;
+                    }
+                }
+                $work['added_reference_games'] = array_values(array_filter($work['historical_games'],
+                    fn (object $game): bool => isset($ids[$game->nhl_game_id])));
+                $work['phase'] = 'player_references';
+                $work['cursor'] = 0;
+                unset($work['added_player_games']);
+            }
+        } elseif ($work['phase'] === 'player_references') {
+            $this->advanceAddedPlayerReferences($size, $defense);
+        } elseif ($work['phase'] === 'collect') {
             $page = array_slice($work['training'], $work['cursor'], $size);
             $defense->collectFit($this->trainingDefenseRecords($page));
             $work['cursor'] += count($page);
@@ -446,6 +750,7 @@ class NhlCustomGamePredictionInputs
                     $this->pastAllowances[$game->nhl_game_id] = $this->allowances($game, $defense);
                     $this->advance($game, $records[$game->nhl_game_id], in_array((string) $game->season_id, $this->metadata['train_seasons'], true));
                 }
+                $this->saveHistoricalAllowances(array_column($page, 'nhl_game_id'));
                 $this->pruneForecastReferences();
             }
             $work['cursor'] += count($page);
@@ -1152,7 +1457,7 @@ class NhlCustomGamePredictionInputs
             'teams' => [], 'league_usage_seconds' => [], 'league_pk_probability' => $this->leaguePk((string) $game->season_id)];
         if ($prospective) {
             $dates = collect($contexts['teams'][$game->nhl_game_id] ?? [])
-                ->concat(collect($contexts['players'][$game->nhl_game_id] ?? [])
+                ->concat(collect(array_intersect_key($contexts['players'][$game->nhl_game_id] ?? [], $record['players']))
                     ->reject(fn ($row, $id): bool => isset($this->forecastRawPlayers[$id])))
                 ->filter(fn ($row): bool => $row->id !== null && ! empty($row->game_date))
                 ->map(fn ($row): string => min(
@@ -1616,6 +1921,13 @@ class NhlCustomGamePredictionInputs
     /** Advance all player and team histories only after the two-sided target input has been yielded. */
     private function advance(object $game, array $record, bool $isTrain): void
     {
+        $this->advancePlayers($game, $record, $isTrain);
+        $this->advanceTeams($game, $record, $isTrain);
+    }
+
+    /** Advance personal counts without rebuilding unchanged players or global references. */
+    private function advancePlayers(object $game, array $record, bool $isTrain, bool $includeGlobal = true): void
+    {
         foreach ($record['players'] as $id => $player) {
             $keepPersonal = ($this->forecastPlayerIds === null || isset($this->forecastPlayerIds[$id]))
                 && (! isset($this->forecastPlayerCutoffs[$id])
@@ -1625,7 +1937,7 @@ class NhlCustomGamePredictionInputs
             foreach (['EV', 'PP', 'PK'] as $lane) {
                 $current['valid'][$lane] = $record['source'] && $player['seconds'] !== [] && ! $player['unclassified']
                     && (($player['seconds'][$lane] ?? 0) > 0 || array_sum(array_column($player['counts'][$lane] ?? [], 'sat')) === 0);
-                if ($isTrain && $current['valid'][$lane]) {
+                if ($includeGlobal && $isTrain && $current['valid'][$lane]) {
                     $this->league[$lane] ??= ['games' => 0, 'seconds' => 0.0, 'buckets' => []];
                     $this->merge($this->league[$lane], $current, $lane);
                     if ($lane === 'EV') {
@@ -1657,6 +1969,11 @@ class NhlCustomGamePredictionInputs
                 }
             }
         }
+    }
+
+    /** Advance only source team timelines for ordinary replay or added-player reference recovery. */
+    private function advanceTeams(object $game, array $record, bool $isTrain): void
+    {
         foreach (['home' => $game->home_team_id, 'away' => $game->away_team_id] as $venue => $team) {
             $other = $venue === 'home' ? $game->away_team_id : $game->home_team_id;
             $own = $venue === 'home' ? $game->home_pp_opportunities : $game->away_pp_opportunities;

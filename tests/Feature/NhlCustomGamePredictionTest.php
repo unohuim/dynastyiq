@@ -50,6 +50,9 @@ beforeEach(function (): void {
         $builder = Mockery::mock(NhlPregameContextBuilder::class);
         $builder->shouldReceive('evaluationBucketFilter')->with($model->id, ['20232024', '20242025', '20252026'])
             ->andReturn(['keys' => ['B'], 'feature_config' => [], 'sat_model_id' => 4, 'minimum_confidence' => 0.5]);
+        $builder->shouldReceive('predictionScheduleEvidence')->andReturn([
+            'back_to_back' => false, 'games_including_target_last_7_days' => 2,
+        ])->byDefault();
         if ($saved) {
             $builder->shouldNotReceive('predictionTeamEvidence');
         } else {
@@ -101,9 +104,31 @@ beforeEach(function (): void {
         }
         $reader = new class($records) extends NhlCustomGamePredictionInputs
         {
+            /** Added-player source reads are observed without changing the production checkpoint contract. */
+            public array $addedPlayerReads = [];
+
             /** Supply prior fixtures only; a target read is deliberately an error. */
             public function __construct(private readonly array $fixtures)
             {
+            }
+
+            /** Restrict fixture appearances using the same added-player population as production. */
+            protected function playerHistoryGames(array $playerIds, array $games): array
+            {
+                return array_values(array_filter($games, fn ($game): bool =>
+                    array_intersect_key($this->fixtures[$game->nhl_game_id]['players'], array_flip($playerIds)) !== []));
+            }
+
+            /** Supply only requested new players; team/league fixture populations cannot be re-advanced. */
+            protected function playerRecords(array $games, array $playerIds): array
+            {
+                $this->addedPlayerReads[] = $playerIds;
+                $records = $this->records($games);
+                foreach ($records as &$record) {
+                    $record['players'] = array_intersect_key($record['players'], array_flip($playerIds));
+                }
+                unset($record);
+                return $records;
             }
 
             /** Exercise forecast history advancement without database-specific clock queries. */
@@ -2234,4 +2259,230 @@ it('keeps zero PK opportunity exposure at zero without requiring a usage denomin
     $result = $this->engine->predict($this->input);
     expect($result['teams']['away']['time']['PK'])->toBe(0.0)
         ->and($result['teams']['away']['strengths']['PK']['goals'])->toBe(0.0);
+});
+
+describe('operational roster preparation reuse', function (): void {
+    beforeEach(function (): void {
+        [$this->rosterReader, $this->rosterModel, $this->originalRoster] = ($this->forecastFixture)('FUT', true, true);
+        ($this->finishQueuedForecast)($this->rosterReader, $this->rosterModel, $this->originalRoster);
+        $this->retainedState = $this->rosterReader->checkpointState();
+        $this->addedRoster = $this->originalRoster;
+        $this->addedRoster[2026020002]['players'][999] = ['id' => 999, 'team' => 1, 'name' => 'Fixture 999', 'role' => 'F'];
+        $this->finishRosterRefresh = function (array $lineups): array {
+            $this->rosterReader->refreshQueuedForecastTargets($lineups);
+            for ($page = 0; $page < 100; $page++) {
+                $step = $this->rosterReader->advanceQueuedForecast();
+                if ($step['complete']) {
+                    expect($step['errors'])->toBe([]);
+                    return $step;
+                }
+            }
+            throw new RuntimeException('Added-player preparation failed to finish bounded fixture work.');
+        };
+        $this->seedPreparedWork = function (): array {
+            $forecast = new \App\Services\NhlCustomGameForecast();
+            [$key, $fingerprint, $identity] = (new ReflectionMethod($forecast, 'preparationIdentity'))->invoke($forecast,
+                DB::table('nhl_games')->where('nhl_game_id', 2026020002)->first(),
+                NhlModelRun::findOrFail($this->rosterModel), false, []);
+            app()->instance(NhlCustomGamePredictionInputs::class, $this->rosterReader);
+            ($this->checkpointWrite)($key, ['fingerprint' => $fingerprint, 'identity' => $identity,
+                'phase' => 'inputs', 'reader' => $this->rosterReader, 'lineups' => $this->originalRoster, 'errors' => []]);
+            return [$forecast, $key, $identity];
+        };
+    });
+
+    it('reads only newly selected players and retains unchanged personal histories', function (): void {
+        $step = ($this->finishRosterRefresh)($this->addedRoster);
+        $after = $this->rosterReader->checkpointState();
+        expect($this->rosterReader->addedPlayerReads)->toBe([[999]])
+            ->and($step['metadata']['roster_refresh'])->toBe(['reused_players' => 4, 'added_players' => [999]])
+            ->and($step['inputs'][2026020002]['teams']['away']['players'])->toHaveKey(999);
+        foreach ([100, 101, 200, 201] as $id) {
+            foreach (['train', 'recent', 'trainOpponents'] as $field) {
+                expect($after[$field][$id])->toEqual($this->retainedState[$field][$id]);
+            }
+        }
+    });
+
+    it('does not refit defense or double count team and league evidence for an addition', function (): void {
+        ($this->finishRosterRefresh)($this->addedRoster);
+        $after = $this->rosterReader->checkpointState();
+        foreach (['league', 'teamTrainBuckets', 'teamTrain', 'teamSeason', 'teamRecent', 'pkDefenseSeasons'] as $field) {
+            expect($after[$field])->toEqual($this->retainedState[$field]);
+        }
+        expect($after['forecastWork']['defense'])->toEqual($this->retainedState['forecastWork']['defense']);
+    });
+
+    it('preserves saved contexts and does not build pregame again for unchanged players', function (): void {
+        $rows = DB::table('nhl_player_game_pregame_contexts')->orderBy('id')->get()->toArray();
+        ($this->finishRosterRefresh)($this->addedRoster);
+        $after = $this->rosterReader->checkpointState();
+        foreach ([100, 101, 200, 201] as $id) {
+            expect($after['forecastWork']['contexts'][2026020002]['players'][2026020002][$id])
+                ->toEqual($this->retainedState['forecastWork']['contexts'][2026020002]['players'][2026020002][$id]);
+        }
+        expect(DB::table('nhl_player_game_pregame_contexts')->orderBy('id')->get()->toArray())->toEqual($rows);
+        Bus::assertNothingDispatched();
+    });
+
+    it('matches a fresh preparation for a roster with an added player', function (): void {
+        $fresh = clone $this->rosterReader;
+        $incremental = ($this->finishRosterRefresh)($this->addedRoster);
+        $reference = ($this->finishQueuedForecast)($fresh, $this->rosterModel, $this->addedRoster);
+        expect($reference['errors'])->toBe([])
+            ->and($this->engine->predict($incremental['inputs'][2026020002]))
+            ->toEqual($this->engine->predict($reference['inputs'][2026020002]));
+    });
+
+    it('matches a fresh preparation when an existing player is replaced', function (): void {
+        unset($this->addedRoster[2026020002]['players'][100]);
+        $fresh = clone $this->rosterReader;
+        $incremental = ($this->finishRosterRefresh)($this->addedRoster);
+        $reference = ($this->finishQueuedForecast)($fresh, $this->rosterModel, $this->addedRoster);
+        expect($reference['errors'])->toBe([])
+            ->and($incremental['inputs'][2026020002]['teams']['away']['players'])->not->toHaveKey(100)
+            ->and($this->engine->predict($incremental['inputs'][2026020002]))
+            ->toEqual($this->engine->predict($reference['inputs'][2026020002]));
+    });
+
+    it('retains prepared players when a lineup returns to an earlier roster', function (): void {
+        unset($this->addedRoster[2026020002]['players'][100]);
+        ($this->finishRosterRefresh)($this->addedRoster);
+        $reads = $this->rosterReader->addedPlayerReads;
+        $step = ($this->finishRosterRefresh)($this->originalRoster);
+        expect($this->rosterReader->addedPlayerReads)->toBe($reads)
+            ->and($step['metadata']['roster_refresh']['added_players'])->toBe([])
+            ->and($step['inputs'][2026020002]['teams']['away']['players'])->toHaveKey(100);
+    });
+
+    it('recalculates a goalie-only change without reading skater history', function (): void {
+        $lineups = $this->originalRoster;
+        $lineups[2026020002]['starters'] = [1 => 800, 2 => 900];
+        $step = ($this->finishRosterRefresh)($lineups);
+        expect($this->rosterReader->addedPlayerReads)->toBe([])
+            ->and($step['inputs'][2026020002]['teams']['away']['starting_goalie_id'])->toBe(800)
+            ->and($step['inputs'][2026020002]['teams']['home']['starting_goalie_id'])->toBe(900);
+    });
+
+    it('reuses history when only skater ordering changes', function (): void {
+        $lineups = $this->originalRoster;
+        $lineups[2026020002]['players'] = array_reverse($lineups[2026020002]['players'], true);
+        $step = ($this->finishRosterRefresh)($lineups);
+        expect($this->rosterReader->addedPlayerReads)->toBe([])
+            ->and($step['metadata']['roster_refresh']['added_players'])->toBe([]);
+    });
+
+    it('supports an added player without appearances using the established league fallback', function (): void {
+        unset($this->addedRoster[2026020002]['players'][999]);
+        $this->addedRoster[2026020002]['players'][998] = ['id' => 998, 'team' => 1, 'name' => 'New skater', 'role' => 'F'];
+        $step = ($this->finishRosterRefresh)($this->addedRoster);
+        expect($this->rosterReader->addedPlayerReads)->toBe([])
+            ->and($step['inputs'][2026020002]['teams']['away']['players'])->toHaveKey(998)
+            ->and($this->rosterReader->checkpointState()['league'])->toEqual($this->retainedState['league']);
+    });
+
+    it('resumes an added-player page without repeating completed history', function (): void {
+        config(['nhl-custom-prediction.batch_games' => 1]);
+        $this->rosterReader->refreshQueuedForecastTargets($this->addedRoster);
+        $this->rosterReader->advanceQueuedForecast();
+        $state = $this->rosterReader->checkpointState();
+        expect($state['forecastWork']['phase'])->toBe('player_history')
+            ->and($state['forecastWork']['cursor'])->toBe(1);
+        $resumed = clone $this->rosterReader;
+        $resumed->restoreCheckpointState($state);
+        for ($page = 0; $page < 100; $page++) {
+            $step = $resumed->advanceQueuedForecast();
+            if ($step['complete']) {
+                break;
+            }
+        }
+        expect($step['complete'])->toBeTrue()->and($step['errors'])->toBe([])
+            ->and($resumed->checkpointState()['train'][999]['EV']['games'])->toBe(3)
+            ->and($resumed->checkpointState()['league'])->toEqual($this->retainedState['league']);
+    });
+
+    it('recovers expired opponent references without changing retained player or fitted evidence', function (): void {
+        Cache::flush();
+        $fresh = clone $this->rosterReader;
+        $incremental = ($this->finishRosterRefresh)($this->addedRoster);
+        $reference = ($this->finishQueuedForecast)($fresh, $this->rosterModel, $this->addedRoster);
+        expect($reference['errors'])->toBe([])
+            ->and($this->engine->predict($incremental['inputs'][2026020002]))
+            ->toEqual($this->engine->predict($reference['inputs'][2026020002]))
+            ->and($this->rosterReader->checkpointState()['forecastWork']['defense'])
+            ->toEqual($this->retainedState['forecastWork']['defense']);
+    });
+
+    it('rejects target refresh before historical preparation has finished', function (): void {
+        $this->rosterReader->beginQueuedForecast($this->rosterModel, '2026-11-05', $this->originalRoster);
+        expect(fn () => $this->rosterReader->refreshQueuedForecastTargets($this->addedRoster))
+            ->toThrow(DomainException::class, 'Historical preparation must finish');
+    });
+
+    it('retains completed historical checkpoints after publishing ready inputs', function (): void {
+        [$forecast, $key, $identity] = ($this->seedPreparedWork)();
+        expect($forecast->advancePreparation(2026020002, $this->rosterModel))->toBeTrue()
+            ->and(Cache::get($key)['identity'])->toBe($identity)
+            ->and(Cache::get($key.':input:2026020002')['input'])->toHaveKey('teams')
+            ->and(Cache::get($key.':work')['phase'])->toBe('prepared');
+        $historyKey = (new ReflectionMethod($forecast, 'historicalPreparationKey'))
+            ->invoke($forecast, 2026020002, $this->rosterModel, false);
+        expect(Cache::get($historyKey.':work')['historical_fingerprint'])->toBe($identity['history'])
+            ->and(($this->checkpointRead)($historyKey)['reader']->checkpointState()['forecastWork']['contexts'])
+            ->toHaveKey(2026020002);
+    });
+
+    it('returns roster-only invalidation to target preparation without erasing fitted history', function (): void {
+        [$forecast, $key] = ($this->seedPreparedWork)();
+        DB::table('nhl_games')->where('nhl_game_id', 2026020002)->update(['game_state' => 'PRE']);
+        expect($forecast->advancePreparation(2026020002, $this->rosterModel))->toBeFalse();
+        $work = ($this->checkpointRead)($key);
+        $state = $work['reader']->checkpointState();
+        expect($work['phase'])->toBe('refresh_lineups')
+            ->and($work['identity_changes'])->toContain('schedule')
+            ->and($state['forecastWork']['defense'])->toEqual($this->retainedState['forecastWork']['defense'])
+            ->and($state['train'])->toEqual($this->retainedState['train']);
+    });
+
+    it('adopts retained history for another private roster variant of the same game', function (): void {
+        [$forecast] = ($this->seedPreparedWork)();
+        expect($forecast->advancePreparation(2026020002, $this->rosterModel))->toBeTrue();
+        $overrides = [1 => ['fixture' => 'changed roster']];
+        [$variant] = (new ReflectionMethod($forecast, 'preparationIdentity'))->invoke($forecast,
+            DB::table('nhl_games')->where('nhl_game_id', 2026020002)->first(),
+            NhlModelRun::findOrFail($this->rosterModel), false, $overrides);
+        expect($forecast->advancePreparation(2026020002, $this->rosterModel, false, $overrides))->toBeFalse()
+            ->and($forecast->advancePreparation(2026020002, $this->rosterModel, false, $overrides))->toBeFalse();
+        $work = ($this->checkpointRead)($variant);
+        expect($work['phase'])->toBe('refresh_lineups')
+            ->and($work['reader']->checkpointState()['train'])->toEqual($this->retainedState['train'])
+            ->and($work['reader']->checkpointState()['forecastWork']['defense'])
+            ->toEqual($this->retainedState['forecastWork']['defense']);
+        Bus::assertNothingDispatched();
+    });
+
+    it('rebuilds only the target input when ready inputs expire before retained history', function (): void {
+        [$forecast, $key] = ($this->seedPreparedWork)();
+        expect($forecast->advancePreparation(2026020002, $this->rosterModel))->toBeTrue();
+        $input = Cache::get($key.':input:2026020002')['input'];
+        Cache::forget($key);
+        Cache::forget($key.':input:2026020002');
+        expect($forecast->advancePreparation(2026020002, $this->rosterModel))->toBeTrue()
+            ->and(Cache::get($key.':input:2026020002')['input'])->toEqual($input)
+            ->and($this->rosterReader->addedPlayerReads)->toBe([]);
+    });
+
+    it('invalidates retained history for a genuine historical result correction', function (): void {
+        [$forecast, $key] = ($this->seedPreparedWork)();
+        DB::table('nhl_games')->where('nhl_game_id', 2025020001)->update(['home_team_score' => 1]);
+        expect($forecast->advancePreparation(2026020002, $this->rosterModel))->toBeFalse()
+            ->and(Cache::get($key.':work'))->toBeNull();
+    });
+
+    it('invalidates retained history when the fitted model configuration changes', function (): void {
+        [$forecast, $key] = ($this->seedPreparedWork)();
+        config(['nhl-custom-prediction.defense.prior_minutes' => 987]);
+        expect($forecast->advancePreparation(2026020002, $this->rosterModel))->toBeFalse()
+            ->and(Cache::get($key.':work'))->toBeNull();
+    });
 });
