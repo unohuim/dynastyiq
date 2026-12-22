@@ -1514,8 +1514,9 @@ describe('shared roster statistics and owned picks', function (): void {
         $this->sharePlatform->update(['scoring_settings' => ['type' => 'points']]);
         $this->getJson($this->publicStatsUrl)->assertOk()
             ->assertJsonPath('rosterStats.points_only', true)
-            ->assertJsonCount(1, 'rosterStats.groups.0.headings')
+            ->assertJsonCount(2, 'rosterStats.groups.0.headings')
             ->assertJsonPath('rosterStats.groups.0.headings.0.key', 'fantasy_pts')
+            ->assertJsonPath('rosterStats.groups.0.headings.1.key', 'cap_hit')
             ->assertJsonPath('rosterStats.groups.0.players.0.stats.fantasy_pts', fn ($value) => (float) $value === 37.5)
             ->assertJsonPath('rosterStats.groups.1.players.0.stats.fantasy_pts', fn ($value) => (float) $value === 16.0);
     });
@@ -1665,11 +1666,11 @@ describe('shared roster statistics and owned picks', function (): void {
     it('separates minor roster players after goalies without duplicating them in skaters', function (): void {
         ($this->minorStats)($this->shareSkater);
         $this->assertDatabaseHas('stats', ['player_id' => $this->shareSkater->id, 'season_id' => '20262027', 'pts' => 23]);
-        $this->getJson($this->publicStatsUrl)->assertOk()->assertJsonCount(3, 'rosterStats.groups')
+        $this->getJson($this->publicStatsUrl)->assertOk()->assertJsonCount(4, 'rosterStats.groups')
             ->assertJsonCount(0, 'rosterStats.groups.0.players')
-            ->assertJsonPath('rosterStats.groups.2.label', 'Minor League')
+            ->assertJsonPath('rosterStats.groups.2.label', 'Minor League · Skaters')
             ->assertJsonPath('rosterStats.groups.2.players.0.id', $this->shareSkater->id)
-            ->assertJsonPath('rosterStats.groups.2.players.0.stats', ['gp' => 20, 'g' => 8, 'a' => 15, 'pts' => 23, 'pim' => 12, 'sog' => 64]);
+            ->assertJsonPath('rosterStats.groups.2.players.0.stats', ['gp' => 20, 'g' => 8, 'a' => 15, 'pts' => 23, 'pim' => 12]);
         $this->get($this->publicRosterUrl)->assertOk()->assertSee('Junior Team')->assertSee('OHL');
     });
 
@@ -1679,7 +1680,7 @@ describe('shared roster statistics and owned picks', function (): void {
         $this->getJson($this->publicStatsUrl)->assertOk()
             ->assertJsonPath('rosterStats.groups.2.headings', [
                 ['key' => 'gp', 'label' => 'GP'], ['key' => 'g', 'label' => 'G'], ['key' => 'a', 'label' => 'A'],
-                ['key' => 'pts', 'label' => 'PTS'], ['key' => 'pim', 'label' => 'PIM'], ['key' => 'sog', 'label' => 'SOG'],
+                ['key' => 'pts', 'label' => 'PTS'], ['key' => 'pim', 'label' => 'PIM'],
             ])->assertJsonMissingPath('rosterStats.groups.2.players.0.stats.fantasy_pts');
     });
 
@@ -1697,7 +1698,7 @@ describe('shared roster statistics and owned picks', function (): void {
         $this->getJson($this->publicStatsUrl)->assertOk()
             ->assertJsonPath('rosterStats.groups.2.players.0.stats.g', 0)
             ->assertJsonPath('rosterStats.groups.2.players.0.stats.pim', null)
-            ->assertJsonPath('rosterStats.groups.2.players.0.stats.sog', null);
+            ->assertJsonMissingPath('rosterStats.groups.2.players.0.stats.sog');
     });
 
     it('keeps different current league and team totals distinct for a minor player', function (): void {
@@ -1719,7 +1720,8 @@ describe('shared roster statistics and owned picks', function (): void {
     it('places minor roster goalies in the minor section instead of the active goalie table', function (): void {
         ($this->minorStats)($this->shareGoalie);
         $this->getJson($this->publicStatsUrl)->assertOk()->assertJsonCount(0, 'rosterStats.groups.1.players')
-            ->assertJsonPath('rosterStats.groups.2.players.0.id', $this->shareGoalie->id);
+            ->assertJsonCount(0, 'rosterStats.groups.2.players')
+            ->assertJsonPath('rosterStats.groups.3.players.0.id', $this->shareGoalie->id);
     });
 
     it('keeps minor stats available when league scoring is unconfigured', function (): void {
@@ -1765,6 +1767,95 @@ describe('shared roster statistics and owned picks', function (): void {
         $payload = $this->getJson($this->publicStatsUrl)->assertOk()->json();
         $normalOrder = collect($payload['teams'][0]['players'])->where('roster_group', 'minor')->pluck('id')->all();
         expect(array_column($payload['rosterStats']['groups'][2]['players'], 'id'))->toBe($normalOrder);
+    });
+
+    it('shows minor goalie columns with decimal rates preserved and no skater stats', function (): void {
+        ($this->minorStats)($this->shareGoalie, ['wins' => 5, 'losses' => 3, 'saves' => 500, 'gaa' => 2.37, 'sv_pct' => 0.924]);
+        $this->getJson($this->publicStatsUrl)->assertOk()
+            ->assertJsonPath('rosterStats.groups.3.key', 'minor_goalie')
+            ->assertJsonPath('rosterStats.groups.3.headings', [
+                ['key' => 'wins', 'label' => 'W'], ['key' => 'losses', 'label' => 'L'],
+                ['key' => 'saves', 'label' => 'SV'], ['key' => 'gp', 'label' => 'GP'],
+                ['key' => 'gaa', 'label' => 'GAA', 'decimals' => 2],
+                ['key' => 'sv_pct', 'label' => 'SV%', 'decimals' => 3],
+            ])->assertJsonPath('rosterStats.groups.3.players.0.stats', [
+                'wins' => 5, 'losses' => 3, 'saves' => 500, 'gp' => 20, 'gaa' => 2.37, 'sv_pct' => 0.924,
+            ])->assertJsonMissingPath('rosterStats.groups.3.players.0.stats.g')
+            ->assertJsonMissingPath('rosterStats.groups.3.players.0.stats.sog');
+        $this->get($this->publicRosterUrl)->assertOk()->assertSee('Minor League · Goalies')
+            ->assertSee('SV%')->assertSee('2.37')->assertSee('0.924');
+    });
+
+    it('keeps missing minor goalie rates unknown and recorded zero wins at zero', function (): void {
+        ($this->minorStats)($this->shareGoalie, ['wins' => 0, 'losses' => 0, 'saves' => null, 'gaa' => null, 'sv_pct' => null]);
+        $this->getJson($this->publicStatsUrl)->assertOk()
+            ->assertJsonPath('rosterStats.groups.3.players.0.stats.wins', 0)
+            ->assertJsonPath('rosterStats.groups.3.players.0.stats.gaa', null)
+            ->assertJsonPath('rosterStats.groups.3.players.0.stats.sv_pct', null)
+            ->assertJsonPath('rosterStats.groups.3.players.0.stats.saves', null);
+    });
+
+    it('does not use pro goalie totals for a minor goalie without current stats', function (): void {
+        ($this->minorStats)($this->shareGoalie, ['season_id' => '20252026']);
+        $this->getJson($this->publicStatsUrl)->assertOk()
+            ->assertJsonPath('rosterStats.groups.3.players.0.source', null)
+            ->assertJsonPath('rosterStats.groups.3.players.0.stats.wins', null);
+    });
+
+    it('uses current season NHL cap hits for both pro tables', function (): void {
+        foreach ([[$this->shareSkater, 8500000], [$this->shareGoalie, 5000000]] as [$player, $hit]) {
+            $contract = \App\Models\Contract::create(['player_id' => $player->id, 'contract_type' => 'Standard']);
+            $contract->seasons()->create(['season_key' => 20252026, 'label' => '2025-26', 'cap_hit' => 9000000]);
+            $contract->seasons()->create(['season_key' => 20262027, 'label' => '2026-27', 'cap_hit' => $hit]);
+        }
+        $this->getJson($this->publicStatsUrl)->assertOk()
+            ->assertJsonPath('rosterStats.groups.0.headings.2', ['key' => 'cap_hit', 'label' => 'Cap Hit'])
+            ->assertJsonPath('rosterStats.groups.0.players.0.stats.cap_hit', 8500000)
+            ->assertJsonPath('rosterStats.groups.1.players.0.stats.cap_hit', 5000000);
+        $this->get($this->publicRosterUrl)->assertOk()->assertSee('Cap Hit')->assertSee('$8.50M')->assertSee('$5.00M');
+    });
+
+    it('uses saved fantasy salary for custom cap leagues without changing scoring', function (): void {
+        $this->sharePlatform->update(['settings' => ['custom_cap' => true]]);
+        $contract = \App\Models\Contract::create(['player_id' => $this->shareSkater->id, 'contract_type' => 'Standard']);
+        $contract->seasons()->create(['season_key' => 20262027, 'cap_hit' => 8500000]);
+        $this->shareTeam->roster()->updateExistingPivot($this->shareSkater->id,
+            ['metadata' => json_encode(['fantrax_salary' => 1200], JSON_THROW_ON_ERROR)]);
+        $this->getJson($this->publicStatsUrl)->assertOk()
+            ->assertJsonPath('rosterStats.groups.0.players.0.stats.cap_hit', 1200000)
+            ->assertJsonPath('rosterStats.groups.0.players.0.stats.g', 7)
+            ->assertJsonPath('rosterStats.groups.1.players.0.stats.cap_hit', null);
+    });
+
+    it('does not substitute another contract season for a missing current cap hit', function (): void {
+        $contract = \App\Models\Contract::create(['player_id' => $this->shareSkater->id, 'contract_type' => 'Standard']);
+        $contract->seasons()->create(['season_key' => 20252026, 'cap_hit' => 8500000]);
+        $this->getJson($this->publicStatsUrl)->assertOk()
+            ->assertJsonPath('rosterStats.groups.0.players.0.stats.cap_hit', null)
+            ->assertJsonPath('rosterStats.groups.0.players.0.cap_hit_label', '—');
+    });
+
+    it('shows cap hit independently of missing season stats and league scoring', function (): void {
+        \App\Models\PlatformLeagueScoringCategory::where('platform_league_id', $this->sharePlatform->id)->delete();
+        $this->sharePlatform->update(['scoring_settings' => []]);
+        \App\Models\NhlSeasonStat::where('nhl_player_id', $this->shareSkater->nhl_id)->delete();
+        $contract = \App\Models\Contract::create(['player_id' => $this->shareSkater->id, 'contract_type' => 'Standard']);
+        $contract->seasons()->create(['season_key' => 20262027, 'cap_hit' => 8500000]);
+        $this->getJson($this->publicStatsUrl)->assertOk()
+            ->assertJsonPath('rosterStats.groups.0.headings.0.label', 'Cap Hit')
+            ->assertJsonPath('rosterStats.groups.0.players.0.stats.cap_hit', 8500000)
+            ->assertJsonPath('rosterStats.groups.0.players.0.source', null);
+    });
+
+    it('keeps cap hit out of both minor tables', function (): void {
+        ($this->minorStats)($this->shareSkater);
+        ($this->minorStats)($this->shareGoalie);
+        $payload = $this->getJson($this->publicStatsUrl)->assertOk()->json();
+        foreach ([2, 3] as $index) {
+            expect(array_column($payload['rosterStats']['groups'][$index]['headings'], 'key'))
+                ->not->toContain('cap_hit', 'sog')
+                ->and($payload['rosterStats']['groups'][$index]['players'][0]['stats'])->not->toHaveKey('cap_hit');
+        }
     });
 
     it('blocks both shared reads after link expiry revocation or disabling', function (string $state): void {

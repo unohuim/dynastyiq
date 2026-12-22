@@ -3,9 +3,12 @@
 ## Shared roster player groups
 
 The public roster page and `shared.rosters.players-payload` expose
-`rosterStats.groups[].key` values `skater`, `goalie`, and `minor`, in that order.
-The first two use configured league scoring; `minor` uses the basic current-season
-regular-season stat columns. `rosterStats.groups[].players[].source` is
+`rosterStats.groups[].key` values `skater`, `goalie`, `minor`, and `minor_goalie`,
+in that order. The first two use configured league scoring plus current-season
+Cap Hit; `minor` and `minor_goalie` use their respective basic current-season
+regular-season stat columns. Pro `players[].stats.cap_hit` values are nullable
+numeric dollars; `players[].cap_hit_label` is the existing compact money label.
+`rosterStats.groups[].players[].source` is
 `provider` for saved league-earned totals, `nhl_season` for NHL scouting totals,
 `stats` for a recorded minor-roster stat row, or null for absent history.
 These response labels do not change canonical roster membership values.

@@ -37,11 +37,11 @@
                                     </div>
                                 </th>
                                 @foreach ($group['headings'] as $heading)
-                                    <td class="whitespace-nowrap px-3 py-2 text-right tabular-nums text-slate-700">{{ $player['stats'][$heading['key']] ?? '—' }}</td>
+                                    <td class="whitespace-nowrap px-3 py-2 text-right tabular-nums text-slate-700">{{ $heading['key'] === 'cap_hit' ? $player['cap_hit_label'] : (isset($heading['decimals']) && is_numeric($player['stats'][$heading['key']] ?? null) ? number_format($player['stats'][$heading['key']], $heading['decimals']) : ($player['stats'][$heading['key']] ?? '—')) }}</td>
                                 @endforeach
                             </tr>
                         @empty
-                            <tr><td colspan="{{ count($group['headings']) + 1 }}" class="px-3 py-4 text-slate-500">{{ $group['key'] === 'minor' ? 'No minor-league players on this roster.' : 'No ' . strtolower($group['label']) . ' on this roster.' }}</td></tr>
+                            <tr><td colspan="{{ count($group['headings']) + 1 }}" class="px-3 py-4 text-slate-500">{{ str_starts_with($group['key'], 'minor') ? 'No ' . ($group['key'] === 'minor_goalie' ? 'minor-league goalies' : 'minor-league skaters') . ' on this roster.' : 'No ' . strtolower($group['label']) . ' on this roster.' }}</td></tr>
                         @endforelse
                     </tbody>
                 </table>

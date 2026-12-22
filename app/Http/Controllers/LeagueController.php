@@ -2554,6 +2554,7 @@ final class LeagueController extends Controller
                 ?? data_get($league->scoring_settings, 'raw_payload.scoringSystem.type'))) === 'points';
         $unsupportedScoring = collect($categories)->contains(static fn (mixed $category): bool =>
             is_array($category) && array_key_exists('is_supported', $category) && ! $category['is_supported']);
+        $customCap = (bool) data_get($league->settings, 'custom_cap', false);
         $groups = [];
         foreach (['skater' => 'Skaters', 'goalie' => 'Goalies'] as $key => $label) {
             $groupColumns = $settings['columnGroups'][$key] ?? [];
@@ -2578,8 +2579,9 @@ final class LeagueController extends Controller
                     }
                 }
             }
+            $headings[] = ['key' => 'cap_hit', 'label' => 'Cap Hit'];
             $rows = $players->filter(static fn (array $player): bool => (bool) $player['is_goalie'] === ($key === 'goalie'))
-                ->map(function (array $player) use ($stats, $groupColumns, $pointsOnly, $headings, $assembler, $unsupportedScoring): array {
+                ->map(function (array $player) use ($stats, $groupColumns, $pointsOnly, $headings, $assembler, $unsupportedScoring, $customCap, $season): array {
                     $values = $stats->get($player['id'], []);
                     $hasSeasonStats = $values !== [];
                     $provider = $player['stats'] ?? [];
@@ -2596,16 +2598,23 @@ final class LeagueController extends Controller
                     if ($pointsOnly && ($unsupportedScoring || ! ($values['fantasy_pts_complete'] ?? false))) {
                         $values['fantasy_pts'] = null;
                     }
+                    $contractSeason = collect($player['contract']['seasons'] ?? [])
+                        ->first(static fn (array $row): bool => (string) $row['season_key'] === $season);
+                    $capHit = $customCap ? ($player['fantasy_salary']['cap_hit'] ?? null) : ($contractSeason['cap_hit'] ?? null);
+                    $capHit = is_numeric($capHit) ? (int) $capHit : null;
+                    $values['cap_hit'] = $capHit;
                     return ['id' => (int) $player['id'], 'name' => $player['name'],
                         'position' => $player['position'], 'roster_slot' => $player['roster_slot'],
                         'roster_group' => $player['roster_group'],
                         'source' => $provider !== [] ? 'provider' : ($hasSeasonStats ? 'nhl_season' : null),
+                        'cap_hit_label' => $capHit === null ? '—' : ($capHit === 0 ? '$0.00M' : self::compactMoneyLabel($capHit)),
                         'stats' => collect($headings)->mapWithKeys(static fn (array $heading): array =>
                             [$heading['key'] => ($heading['is_supported'] ?? true) ? ($values[$heading['key']] ?? null) : null])->all()];
                 })->values()->all();
             $groups[] = ['key' => $key, 'label' => $label, 'headings' => $headings, 'players' => $rows];
         }
-        $groups[] = $this->sharedMinorRosterStats($minorPlayers, $season);
+        $groups[] = $this->sharedMinorRosterStats($minorPlayers->reject(static fn (array $player): bool => (bool) $player['is_goalie']), $season);
+        $groups[] = $this->sharedMinorRosterStats($minorPlayers->where('is_goalie', true), $season, true);
         return ['season' => $season, 'points_only' => $pointsOnly,
             'configured' => $settings !== null, 'groups' => $groups];
     }
@@ -2613,16 +2622,22 @@ final class LeagueController extends Controller
     /** Read current-season minor-roster totals without mixing leagues, teams or fantasy scoring.
      *
      * @param Collection<int,array<string,mixed>> $players Already in the canonical roster slot order.
+     * @param bool $goalie Select the minor-goalie columns rather than minor-skater columns.
      * @return array<string,mixed>
      */
-    private function sharedMinorRosterStats(Collection $players, string $season): array
+    private function sharedMinorRosterStats(Collection $players, string $season, bool $goalie = false): array
     {
-        $headings = collect(['gp' => 'GP', 'g' => 'G', 'a' => 'A', 'pts' => 'PTS', 'pim' => 'PIM', 'sog' => 'SOG'])
-            ->map(static fn (string $label, string $key): array => ['key' => $key, 'label' => $label])->values()->all();
+        $columns = $goalie
+            ? ['wins' => 'W', 'losses' => 'L', 'saves' => 'SV', 'gp' => 'GP', 'gaa' => 'GAA', 'sv_pct' => 'SV%']
+            : ['gp' => 'GP', 'g' => 'G', 'a' => 'A', 'pts' => 'PTS', 'pim' => 'PIM'];
+        $headings = collect($columns)->map(static fn (string $label, string $key): array => [
+            'key' => $key, 'label' => $label,
+            ...match ($key) { 'gaa' => ['decimals' => 2], 'sv_pct' => ['decimals' => 3], default => [] },
+        ])->values()->all();
         $sources = $players->isEmpty() ? collect() : Stat::query()->whereIn('player_id', $players->pluck('id'))
             ->where('season_id', $season)->regularSeason()
             ->orderBy('league_abbrev')->orderBy('team_name')->orderBy('id')
-            ->get(['id', 'player_id', 'league_abbrev', 'team_name', 'gp', 'g', 'a', 'pts', 'pim', 'sog'])
+            ->get(['id', 'player_id', 'league_abbrev', 'team_name', ...array_keys($columns)])
             ->groupBy('player_id');
         // Preserve the same roster slot/position/bench ordering as the normal Teams view.
         $rows = $players->flatMap(static function (array $player) use ($sources, $headings): array {
@@ -2636,11 +2651,13 @@ final class LeagueController extends Controller
                 'league' => $stat?->league_abbrev, 'team' => $stat?->team_name,
                 'source' => $stat === null ? null : 'stats',
                 'stats' => collect($headings)->mapWithKeys(static fn (array $heading): array => [
-                    $heading['key'] => $stat?->{$heading['key']} === null ? null : (int) $stat->{$heading['key']},
+                    $heading['key'] => $stat?->{$heading['key']} === null ? null
+                        : (isset($heading['decimals']) ? (float) $stat->{$heading['key']} : (int) $stat->{$heading['key']}),
                 ])->all(),
             ])->all();
         })->values()->all();
-        return ['key' => 'minor', 'label' => 'Minor League', 'headings' => $headings, 'players' => $rows];
+        return ['key' => $goalie ? 'minor_goalie' : 'minor',
+            'label' => $goalie ? 'Minor League · Goalies' : 'Minor League · Skaters', 'headings' => $headings, 'players' => $rows];
     }
 
     /** Return only unspent canonical picks currently owned by the shared team, across its saved drafts.

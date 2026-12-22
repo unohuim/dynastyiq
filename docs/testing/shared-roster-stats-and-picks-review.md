@@ -53,6 +53,14 @@ Coverage means regression cases authored, not tests executed or passing.
 | Minor team isolation | COVERED | does not include another teams minor players or their stats |
 | Utility, bench and configured slot order | COVERED | preserves league roster slot ordering including utility and bench players |
 | Normal minor position order | COVERED | preserves the normal minor roster position order rather than sorting by points |
+| Minor goalie columns and decimal rates | COVERED | shows minor goalie columns with decimal rates preserved and no skater stats |
+| Missing/zero minor goalie stats | COVERED | keeps missing minor goalie rates unknown and recorded zero wins at zero |
+| No pro substitution for missing minor goalie data | COVERED | does not use pro goalie totals for a minor goalie without current stats |
+| Both pro cap columns and correct contract year | COVERED | uses current season NHL cap hits for both pro tables |
+| Custom salary basis | COVERED | uses saved fantasy salary for custom cap leagues without changing scoring |
+| No other-season cap substitution | COVERED | does not substitute another contract season for a missing current cap hit |
+| Cap independent of stat/scoring readiness | COVERED | shows cap hit independently of missing season stats and league scoring |
+| No cap or SOG in minor tables | COVERED | keeps cap hit out of both minor tables |
 
 ## Requirements checklist
 
@@ -63,8 +71,9 @@ Coverage means regression cases authored, not tests executed or passing.
 5. SATISFIED in implementation: public roster and JSON reads retain token expiry/revocation/public checks. Owned Draft Picks appears above players; the public draft tab and board are omitted. Management and team-selection controls remain hidden.
 6. SATISFIED in implementation: the server-rendered public roster is already hydrated, preventing an immediate duplicate roster/stats fetch. Existing cap access remains available.
 7. SATISFIED in documentation: canonical sharing rules, UI guidance and the inventory describe the data and scope.
-8. SATISFIED in implementation: Minor League follows Goalies, contains only normalized minor-roster members, and reads GP/G/A/PTS/PIM/SOG from current-season regular-season `stats` rows, preserving league/team identity and missing values independently of fantasy scoring.
+8. SATISFIED in implementation: Minor League follows Goalies in separate skater and goalie tables containing only normalized minor-roster members. Skaters read GP/G/A/PTS/PIM; goalies read W/L/SV/GP/GAA/SV% from current-season regular-season `stats` rows, preserving league/team identity, decimal rates and missing values independently of fantasy scoring. Neither includes SOG or cap hit.
 9. SATISFIED in implementation: ordering derives from the existing Teams roster payload. No new player ranking or hardcoded public position order is introduced; configured utility/bench slots and existing minor position ordering are retained.
+10. SATISFIED in implementation: both pro tables include nullable current-season cap hit in numeric dollars and the existing compact label, using the league's established cap basis. Cap Hit does not contribute to fantasy scoring and remains available independently of missing player stats.
 
 ## Endpoint × verb authorization/scope matrix
 
@@ -88,7 +97,7 @@ No Vue/JavaScript component files change. The existing unmigrated public Blade s
 
 ## Per-file test count
 
-`tests/Feature/LeaguesAccessTest.php`: **95 `it(...)` declarations**. The initial shared-stats change added 21; this minor-roster/order follow-up adds 12 (the link-denial case expands into three cases). The additions freeze time, prevent stray HTTP, fake queues and exercise the actual scoring assembler and saved model reads.
+`tests/Feature/LeaguesAccessTest.php`: **103 `it(...)` declarations**. The initial shared-stats change added 21; minor-roster/order added 12; this goalie/cap follow-up adds eight and updates affected assertions (the link-denial case expands into three cases). The additions freeze time, prevent stray HTTP, fake queues and exercise the actual scoring assembler and saved model reads.
 
 ## Checks actually run
 
