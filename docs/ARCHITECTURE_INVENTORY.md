@@ -1286,6 +1286,7 @@ $dto = $leagueShowViewModel->toDto();
 - `resources/views/leagues/public-roster.blade.php`
 - `resources/views/leagues/_shared-roster-stats.blade.php`
 - `resources/views/leagues/_shared-roster-picks.blade.php`
+- `resources/views/leagues/_shared-roster-value.blade.php`
 
 **Purpose:**
 Allow league commissioners to create revocable public roster URLs for a single platform team without requiring the future roster viewer to have an account.
@@ -1300,6 +1301,9 @@ regular-season `stats` rows with basic totals and actual league/team context.
 Pro rows include current-season Cap Hit using the existing custom-salary/NHL
 contract basis. All roster sections retain the Teams view's existing position/slot
 ordering, including utility and bench players.
+The shared view uses a compact graphite header, wrapping pick chips, desktop
+tables and mobile stat grids with the same value formatter. Age and pro Cap Hit
+precede statistics; responsive markup retains source order and token scope.
 
 **When to Use:**
 Commissioner-facing workflows that need a temporary public roster view for one orphan team.

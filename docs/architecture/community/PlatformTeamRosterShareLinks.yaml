@@ -8,6 +8,7 @@ location:
   - resources/views/leagues/public-roster.blade.php
   - resources/views/leagues/_shared-roster-stats.blade.php
   - resources/views/leagues/_shared-roster-picks.blade.php
+  - resources/views/leagues/_shared-roster-value.blade.php
 purpose: Allow league commissioners to create revocable public roster URLs for a single platform team without requiring the future roster viewer to have an account.
 when_to_use:
   - Commissioner-facing workflows that need a shareable roster view for one orphan team.
@@ -28,6 +29,7 @@ rules:
   - Saved provider totals are labelled separately from NHL season scouting totals. Do not describe season scouting totals as fantasy points earned while rostered. A provider row cannot borrow missing category values from NHL history to fabricate complete earned fantasy points.
   - Minor-roster membership follows the existing normalized roster groups, not a player's prospect flag. Exclude those players from the active skater/goalie tables and show separate minor skater and goalie tables after pro goalies, using their current-season regular-season stats rows. Preserve recorded league/team rows, nullable values, measured zeros and decimal goalie rates; do not combine different leagues or substitute NHL, provider or earlier-season totals. Basic minor columns are independent of league fantasy scoring. Reuse the Teams roster's existing slot and position order, including utility and bench assignments, rather than sorting players by points or introducing a second position ranking.
   - Pro player stats include the league's existing cap basis independently of stat/scoring availability. Custom-cap leagues use saved fantasy salary; other leagues use only the current-season NHL contract row from the canonical contract payload. Missing cap data stays null rather than using a different season, projected contract or another cap basis. Cap Hit is display context, never a scoring category, and is absent from minor tables.
+  - Public player rows reuse the existing age accessor and canonical team labels alongside statistics. Unknown age stays null, independently of statistical availability. Cap Hit precedes pro scoring headings; age remains player identity metadata rather than a statistical input. Responsive presentations must use the same ordered source rows and shared value formatting without triggering additional reads or changing scoring, ownership or access rules.
   - Owned picks appear as a section above the player tables. The public view has no draft tab or hidden draft board. Authenticated league draft navigation and cap access remain unchanged.
   - Owned draft picks come only from unspent canonical picks in this platform league's unfinished drafts, using canonical current ownership and provider-team identity only when the canonical owner is unresolved. Exclude spent, skipped and completed-draft picks; never expose another team's draft board. Group known years and rounds without inventing absent years or original owners. Shared reads never fetch provider data or start a sync.
   - Raw public tokens must never be stored as plain text.

@@ -2579,7 +2579,7 @@ final class LeagueController extends Controller
                     }
                 }
             }
-            $headings[] = ['key' => 'cap_hit', 'label' => 'Cap Hit'];
+            array_unshift($headings, ['key' => 'cap_hit', 'label' => 'Cap Hit']);
             $rows = $players->filter(static fn (array $player): bool => (bool) $player['is_goalie'] === ($key === 'goalie'))
                 ->map(function (array $player) use ($stats, $groupColumns, $pointsOnly, $headings, $assembler, $unsupportedScoring, $customCap, $season): array {
                     $values = $stats->get($player['id'], []);
@@ -2604,6 +2604,7 @@ final class LeagueController extends Controller
                     $capHit = is_numeric($capHit) ? (int) $capHit : null;
                     $values['cap_hit'] = $capHit;
                     return ['id' => (int) $player['id'], 'name' => $player['name'],
+                        'age' => $player['age'], 'team' => $player['team_abbrev'] ?: null,
                         'position' => $player['position'], 'roster_slot' => $player['roster_slot'],
                         'roster_group' => $player['roster_group'],
                         'source' => $provider !== [] ? 'provider' : ($hasSeasonStats ? 'nhl_season' : null),
@@ -2647,6 +2648,7 @@ final class LeagueController extends Controller
             }
             return $appearances->map(static fn (?Stat $stat): array => [
                 'id' => (int) $player['id'], 'name' => $player['name'], 'position' => $player['position'],
+                'age' => $player['age'],
                 'roster_slot' => $player['roster_slot'], 'roster_group' => 'minor',
                 'league' => $stat?->league_abbrev, 'team' => $stat?->team_name,
                 'source' => $stat === null ? null : 'stats',

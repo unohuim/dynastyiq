@@ -8,6 +8,9 @@ in that order. The first two use configured league scoring plus current-season
 Cap Hit; `minor` and `minor_goalie` use their respective basic current-season
 regular-season stat columns. Pro `players[].stats.cap_hit` values are nullable
 numeric dollars; `players[].cap_hit_label` is the existing compact money label.
+Each group's `players[].age` is nullable integer years from the existing player
+accessor, separate from statistical values. Pro `headings` put `cap_hit` before
+the configured scoring categories; Age is a fixed identity column in the view.
 `rosterStats.groups[].players[].source` is
 `provider` for saved league-earned totals, `nhl_season` for NHL scouting totals,
 `stats` for a recorded minor-roster stat row, or null for absent history.

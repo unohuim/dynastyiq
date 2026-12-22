@@ -2103,6 +2103,7 @@
     }"
     x-cloak
   >
+    @if (! $isPublicLockedRoster)
     <div class="shrink-0 overflow-hidden bg-white">
       <div class="relative min-h-44 overflow-hidden bg-slate-950 text-white">
         <div class="absolute inset-0 bg-[linear-gradient(110deg,rgba(2,6,23,0.98),rgba(15,23,42,0.86)_46%,rgba(29,78,216,0.72)),radial-gradient(circle_at_78%_16%,rgba(96,165,250,0.62),transparent_25%)]" aria-hidden="true"></div>
@@ -2171,7 +2172,8 @@
       </div>
     </div>
 
-    <div class="mb-4 flex shrink-0 items-center gap-7 border-b border-slate-200 px-7">
+    @endif
+    <div class="{{ $isPublicLockedRoster ? 'mx-3 my-3 flex shrink-0 items-center gap-1 rounded-lg border border-[#254153] bg-[#071621] p-1 sm:mx-4' : 'mb-4 flex shrink-0 items-center gap-7 border-b border-slate-200 px-7' }}">
       @if (! $isPublicLockedRoster)
         <button type="button" class="border-b-2 border-transparent py-3 text-sm font-semibold text-slate-500 transition hover:text-slate-800">
           Overview
@@ -2187,8 +2189,8 @@
       @endif
       <button
         type="button"
-        class="border-b-2 py-3 text-sm font-semibold transition"
-        :class="activeLeagueTab === 'players' ? 'border-blue-600 text-blue-700' : 'border-transparent text-slate-500 hover:text-slate-800'"
+        class="{{ $isPublicLockedRoster ? 'rounded-md px-4 py-2 text-xs font-semibold transition-colors duration-150 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-cyan-300' : 'border-b-2 py-3 text-sm font-semibold transition' }}"
+        :class="activeLeagueTab === 'players' ? '{{ $isPublicLockedRoster ? 'bg-[#15374c] text-cyan-100 shadow-sm' : 'border-blue-600 text-blue-700' }}' : '{{ $isPublicLockedRoster ? 'text-slate-400 hover:text-white' : 'border-transparent text-slate-500 hover:text-slate-800' }}'"
         @click="openLeagueTab('players')"
       >
         Players
@@ -2205,8 +2207,8 @@
       @endif
       <button
         type="button"
-        class="border-b-2 py-3 text-sm font-semibold transition"
-        :class="activeLeagueTab === 'cap' ? 'border-blue-600 text-blue-700' : 'border-transparent text-slate-500 hover:text-slate-800'"
+        class="{{ $isPublicLockedRoster ? 'rounded-md px-4 py-2 text-xs font-semibold transition-colors duration-150 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-cyan-300' : 'border-b-2 py-3 text-sm font-semibold transition' }}"
+        :class="activeLeagueTab === 'cap' ? '{{ $isPublicLockedRoster ? 'bg-[#15374c] text-cyan-100 shadow-sm' : 'border-blue-600 text-blue-700' }}' : '{{ $isPublicLockedRoster ? 'text-slate-400 hover:text-white' : 'border-transparent text-slate-500 hover:text-slate-800' }}'"
         @click="openLeagueTab('cap')"
       >
         Cap
@@ -2222,7 +2224,7 @@
     </div>
 
     <div class="min-h-0 flex-1 overflow-hidden">
-    <div x-show="activeLeagueTab === 'players'" class="h-full overflow-y-auto px-6 pb-6">
+    <div x-show="activeLeagueTab === 'players'" class="{{ $isPublicLockedRoster ? 'min-w-0 px-2 pb-3 sm:px-4 sm:pb-4' : 'h-full overflow-y-auto px-6 pb-6' }}">
     @if ($isPublicLockedRoster)
       @include('leagues._shared-roster-stats')
     @else

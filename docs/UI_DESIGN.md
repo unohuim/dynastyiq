@@ -1,15 +1,24 @@
 # UI_DESIGN.md - Canonical UI Direction & Constraints
 
-The existing public shared-roster page keeps its locked-team read-only shell.
-Its default Players view shows compact, separate Skaters and Goalies tables with
-the league's configured category headings; points-only leagues show FPts.
-Both pro tables also show Cap Hit using the existing compact money presentation.
+The existing public shared-roster page keeps its locked-team read-only shell and
+uses the Leagues graphite/navy palette with cyan accents, subtle borders and thin
+divided rows. Show one compact team/league identity header; omit the duplicate
+legacy league hero on this public surface. Retain the existing avatar selection
+and Players/Cap navigation, with narrow focus-visible segmented controls. Scope
+these changes to the shared page; authenticated league shells remain unchanged.
+Its default Players view shows separate Skaters and Goalies tables with the
+league's configured category headings; points-only leagues show FPts. Desktop
+column order is Player, Age, Cap Hit, then categories. Minor tables use Player,
+Age, then their basic stats. Age comes from the existing player accessor and stays
+unavailable without a date of birth; it is identity context, not a scoring category.
+Both pro tables show Cap Hit using the existing compact money presentation.
 Use the saved fantasy salary for custom-cap leagues and the current-season NHL
 contract cap hit otherwise; missing values stay unavailable.
 Identify the season, regular-season totals, saved provider totals when present,
 and NHL scouting totals distinctly. Missing values remain em dashes, including
 players without current-season history. Owned Draft Picks is a section above
-Players, with no public Draft Picks tab; group by recorded year/draft and round,
+Players, with no public Draft Picks tab; use wrapping compact pick chips grouped
+by recorded year/draft and round,
 with original team only when recorded. Minor League follows Goalies with separate
 Skaters and Goalies tables. Minor skaters show GP, G, A, PTS and PIM; minor goalies
 show W, L, SV, GP, GAA and SV% in that order. Preserve decimal goalie rates, showing
@@ -18,8 +27,13 @@ These basic columns apply regardless of fantasy scoring format, alongside the
 recorded league/team. Minor-roster players appear only in their minor table; keep
 separate league/team stat rows rather than mixing their totals. Preserve the same
 slot, position, utility and bench ordering as the ordinary Teams roster within
-each section. Tables may scroll within their container
-on mobile without widening the page. Keep cap access and existing token access
+each section. At md and above, use compact tables with a sticky player column
+and horizontal overflow confined to the table. Below md, use divided player rows
+with name/slot and Age/Cap context before a labelled stat grid. Minor rows omit
+Cap Hit. Use three stat columns on narrow phones and four from 420px, wrapping
+long names, team labels and category labels without horizontal page scrolling.
+Desktop and mobile share the same source rows and value formatting, including
+unknown values, money and goalie decimals. Keep cap access and existing token access
 rules; expose neither other-team navigation nor editing or draft actions.
 
 The `/communities` index uses the standard Vue/Inertia AppLayout, including its

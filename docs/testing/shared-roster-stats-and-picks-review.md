@@ -7,6 +7,7 @@
 - `resources/views/leagues/_panel.blade.php`
 - `resources/views/leagues/_shared-roster-stats.blade.php`
 - `resources/views/leagues/_shared-roster-picks.blade.php`
+- `resources/views/leagues/_shared-roster-value.blade.php`
 - `tests/Feature/LeaguesAccessTest.php`
 - `docs/architecture/community/PlatformTeamRosterShareLinks.yaml`
 - `docs/ARCHITECTURE_INVENTORY.md`
@@ -61,6 +62,11 @@ Coverage means regression cases authored, not tests executed or passing.
 | No other-season cap substitution | COVERED | does not substitute another contract season for a missing current cap hit |
 | Cap independent of stat/scoring readiness | COVERED | shows cap hit independently of missing season stats and league scoring |
 | No cap or SOG in minor tables | COVERED | keeps cap hit out of both minor tables |
+| Pro identity and cap before categories | COVERED | places age and pro cap hit before category columns on desktop |
+| Minor age without cap or altered stats | COVERED | includes minor player ages without adding cap or changing minor stat columns |
+| Missing date of birth | COVERED | keeps age unknown when a player has no date of birth |
+| Shared mobile source/context/grid | COVERED | renders mobile player context before labelled stat grids |
+| Minor mobile context | COVERED | keeps the mobile minor layout free of cap while showing age and basic stats |
 
 ## Requirements checklist
 
@@ -74,6 +80,8 @@ Coverage means regression cases authored, not tests executed or passing.
 8. SATISFIED in implementation: Minor League follows Goalies in separate skater and goalie tables containing only normalized minor-roster members. Skaters read GP/G/A/PTS/PIM; goalies read W/L/SV/GP/GAA/SV% from current-season regular-season `stats` rows, preserving league/team identity, decimal rates and missing values independently of fantasy scoring. Neither includes SOG or cap hit.
 9. SATISFIED in implementation: ordering derives from the existing Teams roster payload. No new player ranking or hardcoded public position order is introduced; configured utility/bench slots and existing minor position ordering are retained.
 10. SATISFIED in implementation: both pro tables include nullable current-season cap hit in numeric dollars and the existing compact label, using the league's established cap basis. Cap Hit does not contribute to fantasy scoring and remains available independently of missing player stats.
+11. SATISFIED in implementation: age uses the existing player accessor in all four groups and stays null without a date of birth. Desktop identity columns precede scoring categories; pro Cap Hit is the first statistical heading. Existing numeric scoring values and roster order are unchanged.
+12. SATISFIED in implementation: public-only graphite styling replaces its duplicated hero, and mobile rows use identity/context before labelled stat grids. Pick chips wrap. Desktop and mobile reuse a value-only partial; no new interactive runtime, polling, global state or provider request is introduced.
 
 ## Endpoint × verb authorization/scope matrix
 
@@ -93,11 +101,11 @@ Public-token reads intentionally permit guests and do not require league members
 
 ## Frontend component checklist
 
-No Vue/JavaScript component files change. The existing unmigrated public Blade shell retains its navigation; new stat/pick content is server-rendered. HTTP assertions cover rendered headings, values, names, missing-data content, picks and exclusion of other-team content. Container overflow is constrained with Tailwind; browser/mobile visual checks were not run. No new global state or executable script blocks are introduced.
+No Vue/JavaScript component files change. The existing unmigrated public Blade shell retains its navigation with public-only styling; stat/pick content remains server-rendered. HTTP assertions cover desktop heading order, mobile identity-before-grid markup, names, missing-data content, picks and exclusion of other-team content. Existing scoring and scope cases remain. Desktop/mobile variants share rows and value formatting; CSS hides the inactive variant. Responsive grid widths, wrapping and table overflow are defined with Tailwind. Browser/mobile visual checks and interactive tab checks were not run. No new global state or executable script blocks are introduced.
 
 ## Per-file test count
 
-`tests/Feature/LeaguesAccessTest.php`: **103 `it(...)` declarations**. The initial shared-stats change added 21; minor-roster/order added 12; this goalie/cap follow-up adds eight and updates affected assertions (the link-denial case expands into three cases). The additions freeze time, prevent stray HTTP, fake queues and exercise the actual scoring assembler and saved model reads.
+`tests/Feature/LeaguesAccessTest.php`: **108 `it(...)` declarations**. The initial shared-stats change added 21; minor-roster/order added 12; goalie/cap added eight; this responsive-age/order follow-up adds five and updates affected assertions (the link-denial case expands into three cases). The additions freeze time, prevent stray HTTP, fake queues and exercise the actual scoring assembler and saved model reads.
 
 ## Checks actually run
 

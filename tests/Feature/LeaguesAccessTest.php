@@ -1493,8 +1493,9 @@ describe('shared roster statistics and owned picks', function (): void {
         $this->getJson($this->publicStatsUrl)->assertOk()
             ->assertJsonPath('rosterStats.season', '20262027')
             ->assertJsonPath('rosterStats.points_only', false)
-            ->assertJsonPath('rosterStats.groups.0.headings.0.label', 'G')
-            ->assertJsonPath('rosterStats.groups.0.headings.1.label', 'SOG')
+            ->assertJsonPath('rosterStats.groups.0.headings.0.label', 'Cap Hit')
+            ->assertJsonPath('rosterStats.groups.0.headings.1.label', 'G')
+            ->assertJsonPath('rosterStats.groups.0.headings.2.label', 'SOG')
             ->assertJsonPath('rosterStats.groups.0.players.0.stats.g', 7)
             ->assertJsonPath('rosterStats.groups.0.players.0.stats.sog', 33);
         $this->get($this->publicRosterUrl)->assertOk()->assertSee('Shared Scorer')
@@ -1503,7 +1504,7 @@ describe('shared roster statistics and owned picks', function (): void {
 
     it('keeps goalie scoring categories separate from skater categories', function (): void {
         $this->getJson($this->publicStatsUrl)->assertOk()
-            ->assertJsonPath('rosterStats.groups.1.headings.0.label', 'W')
+            ->assertJsonPath('rosterStats.groups.1.headings.1.label', 'W')
             ->assertJsonPath('rosterStats.groups.1.players.0.name', 'Shared Goalie')
             ->assertJsonPath('rosterStats.groups.1.players.0.stats.wins', 4)
             ->assertJsonMissingPath('rosterStats.groups.0.players.0.stats.wins')
@@ -1515,8 +1516,8 @@ describe('shared roster statistics and owned picks', function (): void {
         $this->getJson($this->publicStatsUrl)->assertOk()
             ->assertJsonPath('rosterStats.points_only', true)
             ->assertJsonCount(2, 'rosterStats.groups.0.headings')
-            ->assertJsonPath('rosterStats.groups.0.headings.0.key', 'fantasy_pts')
-            ->assertJsonPath('rosterStats.groups.0.headings.1.key', 'cap_hit')
+            ->assertJsonPath('rosterStats.groups.0.headings.0.key', 'cap_hit')
+            ->assertJsonPath('rosterStats.groups.0.headings.1.key', 'fantasy_pts')
             ->assertJsonPath('rosterStats.groups.0.players.0.stats.fantasy_pts', fn ($value) => (float) $value === 37.5)
             ->assertJsonPath('rosterStats.groups.1.players.0.stats.fantasy_pts', fn ($value) => (float) $value === 16.0);
     });
@@ -1553,7 +1554,7 @@ describe('shared roster statistics and owned picks', function (): void {
             'normalized_group' => 'HOCKEY_SKATING', 'provider_short_label' => 'Custom Stat',
             'is_supported' => false, 'sort_order' => 3]);
         $this->getJson($this->publicStatsUrl)->assertOk()
-            ->assertJsonPath('rosterStats.groups.0.headings.2.label', 'Custom Stat')
+            ->assertJsonPath('rosterStats.groups.0.headings.3.label', 'Custom Stat')
             ->assertJsonPath('rosterStats.groups.0.players.0.stats.HOCKEY_SKATING:unmapped', null);
         $this->get($this->publicRosterUrl)->assertOk()->assertSee('Custom Stat');
     });
@@ -1809,7 +1810,7 @@ describe('shared roster statistics and owned picks', function (): void {
             $contract->seasons()->create(['season_key' => 20262027, 'label' => '2026-27', 'cap_hit' => $hit]);
         }
         $this->getJson($this->publicStatsUrl)->assertOk()
-            ->assertJsonPath('rosterStats.groups.0.headings.2', ['key' => 'cap_hit', 'label' => 'Cap Hit'])
+            ->assertJsonPath('rosterStats.groups.0.headings.0', ['key' => 'cap_hit', 'label' => 'Cap Hit'])
             ->assertJsonPath('rosterStats.groups.0.players.0.stats.cap_hit', 8500000)
             ->assertJsonPath('rosterStats.groups.1.players.0.stats.cap_hit', 5000000);
         $this->get($this->publicRosterUrl)->assertOk()->assertSee('Cap Hit')->assertSee('$8.50M')->assertSee('$5.00M');
@@ -1856,6 +1857,52 @@ describe('shared roster statistics and owned picks', function (): void {
                 ->not->toContain('cap_hit', 'sog')
                 ->and($payload['rosterStats']['groups'][$index]['players'][0]['stats'])->not->toHaveKey('cap_hit');
         }
+    });
+
+    it('places age and pro cap hit before category columns on desktop', function (): void {
+        $this->getJson($this->publicStatsUrl)->assertOk()
+            ->assertJsonPath('rosterStats.groups.0.players.0.age', 26)
+            ->assertJsonPath('rosterStats.groups.1.players.0.age', 26)
+            ->assertJsonPath('rosterStats.groups.0.headings.0.key', 'cap_hit');
+        $this->get($this->publicRosterUrl)->assertOk()->assertSeeInOrder([
+            '>Player</th>', '>Age</th>', '>Cap Hit</th>', '>G</th>', '>SOG</th>',
+        ], false);
+    });
+
+    it('includes minor player ages without adding cap or changing minor stat columns', function (): void {
+        ($this->minorStats)($this->shareSkater);
+        ($this->minorStats)($this->shareGoalie);
+        $this->getJson($this->publicStatsUrl)->assertOk()
+            ->assertJsonPath('rosterStats.groups.2.players.0.age', 26)
+            ->assertJsonPath('rosterStats.groups.3.players.0.age', 26)
+            ->assertJsonPath('rosterStats.groups.2.headings.0.key', 'gp')
+            ->assertJsonPath('rosterStats.groups.3.headings.0.key', 'wins');
+    });
+
+    it('keeps age unknown when a player has no date of birth', function (): void {
+        $this->shareSkater->update(['dob' => null]);
+        $this->getJson($this->publicStatsUrl)->assertOk()->assertJsonPath('rosterStats.groups.0.players.0.age', null);
+        $this->get($this->publicRosterUrl)->assertOk()->assertSee('Age')->assertSee('—');
+    });
+
+    it('renders mobile player context before labelled stat grids', function (): void {
+        $html = $this->get($this->publicRosterUrl)->assertOk()
+            ->assertSee('data-shared-roster-shell', false)
+            ->assertSee('data-roster-desktop', false)
+            ->assertSee('data-roster-mobile', false)->getContent();
+        expect(preg_match('/<ul[^>]*data-roster-mobile>(.*?)<\/ul>/s', $html, $matches))->toBe(1);
+        $mobile = $matches[1];
+        expect(strpos($mobile, 'Shared Scorer'))->toBeLessThan(strpos($mobile, 'data-roster-player-context'))
+            ->and(strpos($mobile, '>Age</dt>'))->toBeLessThan(strpos($mobile, '>Cap Hit</dt>'))
+            ->and(strpos($mobile, '>Cap Hit</dt>'))->toBeLessThan(strpos($mobile, 'data-roster-stat-grid'))
+            ->and($mobile)->toContain('>G</dt>', '>SOG</dt>');
+    });
+
+    it('keeps the mobile minor layout free of cap while showing age and basic stats', function (): void {
+        ($this->minorStats)($this->shareSkater);
+        $html = $this->get($this->publicRosterUrl)->assertOk()->getContent();
+        expect(preg_match('/data-roster-group="minor".*?<ul[^>]*data-roster-mobile>(.*?)<\/ul>/s', $html, $matches))->toBe(1);
+        expect($matches[1])->toContain('>Age</dt>', '>GP</dt>', '>PIM</dt>')->not->toContain('>Cap Hit</dt>', '>SOG</dt>');
     });
 
     it('blocks both shared reads after link expiry revocation or disabling', function (string $state): void {

@@ -2,29 +2,24 @@
 <x-guest-layout>
     <meta name="robots" content="noindex,nofollow">
 
-    <div class="min-h-screen bg-slate-100">
-        <div class="mx-auto flex min-h-screen max-w-7xl flex-col px-4 py-6 sm:px-6 lg:px-8">
-            <div class="mb-4 flex items-center justify-between gap-4">
-                <div class="min-w-0">
-                    <div class="text-xs font-semibold uppercase tracking-wide text-slate-500">Shared Roster</div>
-                    <h1 class="mt-1 truncate text-2xl font-semibold text-slate-950">{{ $team->name }}</h1>
-                </div>
-                <div class="flex shrink-0 items-center gap-3 rounded-xl border border-slate-200 bg-white px-3 py-2 shadow-sm">
-                    <div class="flex h-10 w-10 items-center justify-center overflow-hidden rounded-full bg-slate-100 text-xs font-semibold text-slate-600 ring-1 ring-slate-200">
+    <div class="min-h-screen overflow-x-clip bg-[#06121c] text-slate-100" data-shared-roster-shell>
+        <div class="mx-auto flex min-h-screen w-full max-w-7xl min-w-0 flex-col px-2 py-4 sm:px-6 sm:py-6 lg:px-8">
+            <header class="mb-4 flex min-w-0 items-center gap-3 px-1 sm:gap-4">
+                    <div class="flex size-12 shrink-0 items-center justify-center overflow-hidden rounded-xl border border-cyan-300/20 bg-[#112b3c] text-xs font-semibold text-cyan-100 shadow-lg sm:size-16">
                         @if (! empty($team->logo_url))
                             <img src="{{ $team->logo_url }}" alt="" class="h-full w-full object-cover">
                         @else
                             {{ collect(explode(' ', $team->name ?? ''))->filter()->map(fn ($part) => mb_substr($part, 0, 1))->take(2)->implode('') ?: '?' }}
                         @endif
                     </div>
-                    <div class="min-w-0">
-                        <div class="truncate text-sm font-semibold text-slate-900">{{ $league->name }}</div>
-                        <div class="truncate text-xs text-slate-500">{{ ucfirst((string) $league->platform) }} roster view</div>
+                    <div class="min-w-0 flex-1">
+                        <div class="text-[9px] font-semibold uppercase tracking-[0.18em] text-cyan-300 sm:text-[10px]">Shared Roster</div>
+                        <h1 class="mt-0.5 break-words text-xl font-semibold tracking-tight text-white sm:text-3xl">{{ $team->name }}</h1>
+                        <div class="mt-1 truncate text-xs text-slate-400">{{ $league->name }} <span class="px-1 text-slate-600">·</span> {{ ucfirst((string) $league->platform) }}</div>
                     </div>
-                </div>
-            </div>
+            </header>
 
-            <div class="min-h-[calc(100vh-8rem)] overflow-hidden rounded-2xl border border-slate-200 bg-white shadow-sm">
+            <div class="min-w-0 overflow-hidden rounded-2xl border border-[#213b4c] bg-[#0a1b28] shadow-xl">
                 @include('leagues._panel', [
                     'league' => $league,
                     'teams' => $teams,
