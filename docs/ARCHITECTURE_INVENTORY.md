@@ -1294,6 +1294,10 @@ weighted fantasy points, with separate skater/goalie tables and explicit missing
 values. Owned, unspent canonical picks appear by saved draft/year and round;
 other teams' draft boards remain private. Scoring and provider-vs-NHL provenance
 follow `community/PlatformTeamRosterShareLinks.yaml`.
+Owned picks precede Players without a public draft tab. Minor-roster players
+follow Goalies using current-season regular-season `stats` rows with basic totals
+and actual league/team context. Both roster sections retain the Teams view's
+existing position/slot ordering, including utility and bench players.
 
 **When to Use:**
 Commissioner-facing workflows that need a temporary public roster view for one orphan team.

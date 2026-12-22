@@ -2535,6 +2535,8 @@ final class LeagueController extends Controller
         $categories = app(PlatformLeagueScoringCategoryService::class)->payloadRows($league);
         $players = collect($teams)->pluck('players')->flatten(1)
             ->reject(static fn (array $player): bool => (bool) ($player['league_roster_placeholder'] ?? false));
+        $minorPlayers = $players->where('roster_group', 'minor');
+        $players = $players->reject(static fn (array $player): bool => $player['roster_group'] === 'minor');
         $assembler = app(StatsPayloadAssembler::class);
         $columns = $settings['columns'] ?? [];
         $stats = collect();
@@ -2603,8 +2605,42 @@ final class LeagueController extends Controller
                 })->values()->all();
             $groups[] = ['key' => $key, 'label' => $label, 'headings' => $headings, 'players' => $rows];
         }
+        $groups[] = $this->sharedMinorRosterStats($minorPlayers, $season);
         return ['season' => $season, 'points_only' => $pointsOnly,
             'configured' => $settings !== null, 'groups' => $groups];
+    }
+
+    /** Read current-season minor-roster totals without mixing leagues, teams or fantasy scoring.
+     *
+     * @param Collection<int,array<string,mixed>> $players Already in the canonical roster slot order.
+     * @return array<string,mixed>
+     */
+    private function sharedMinorRosterStats(Collection $players, string $season): array
+    {
+        $headings = collect(['gp' => 'GP', 'g' => 'G', 'a' => 'A', 'pts' => 'PTS', 'pim' => 'PIM', 'sog' => 'SOG'])
+            ->map(static fn (string $label, string $key): array => ['key' => $key, 'label' => $label])->values()->all();
+        $sources = $players->isEmpty() ? collect() : Stat::query()->whereIn('player_id', $players->pluck('id'))
+            ->where('season_id', $season)->regularSeason()
+            ->orderBy('league_abbrev')->orderBy('team_name')->orderBy('id')
+            ->get(['id', 'player_id', 'league_abbrev', 'team_name', 'gp', 'g', 'a', 'pts', 'pim', 'sog'])
+            ->groupBy('player_id');
+        // Preserve the same roster slot/position/bench ordering as the normal Teams view.
+        $rows = $players->flatMap(static function (array $player) use ($sources, $headings): array {
+            $appearances = $sources->get($player['id'], collect());
+            if ($appearances->isEmpty()) {
+                $appearances = collect([null]);
+            }
+            return $appearances->map(static fn (?Stat $stat): array => [
+                'id' => (int) $player['id'], 'name' => $player['name'], 'position' => $player['position'],
+                'roster_slot' => $player['roster_slot'], 'roster_group' => 'minor',
+                'league' => $stat?->league_abbrev, 'team' => $stat?->team_name,
+                'source' => $stat === null ? null : 'stats',
+                'stats' => collect($headings)->mapWithKeys(static fn (array $heading): array => [
+                    $heading['key'] => $stat?->{$heading['key']} === null ? null : (int) $stat->{$heading['key']},
+                ])->all(),
+            ])->all();
+        })->values()->all();
+        return ['key' => 'minor', 'label' => 'Minor League', 'headings' => $headings, 'players' => $rows];
     }
 
     /** Return only unspent canonical picks currently owned by the shared team, across its saved drafts.

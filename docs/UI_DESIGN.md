@@ -5,9 +5,14 @@ Its default Players view shows compact, separate Skaters and Goalies tables with
 the league's configured category headings; points-only leagues show FPts.
 Identify the season, regular-season totals, saved provider totals when present,
 and NHL scouting totals distinctly. Missing values remain em dashes, including
-players without current-season history. Owned Draft Picks follows these tables
-and is also available under Draft Picks; group by recorded year/draft and round,
-with original team only when recorded. Tables may scroll within their container
+players without current-season history. Owned Draft Picks is a section above
+Players, with no public Draft Picks tab; group by recorded year/draft and round,
+with original team only when recorded. Minor League follows Goalies and shows
+GP, G, A, PTS, PIM and SOG regardless of fantasy scoring format, alongside the
+recorded league/team. Minor-roster players appear only in that section; keep
+separate league/team stat rows rather than mixing their totals. Preserve the same
+slot, position, utility and bench ordering as the ordinary Teams roster within
+each section. Tables may scroll within their container
 on mobile without widening the page. Keep cap access and existing token access
 rules; expose neither other-team navigation nor editing or draft actions.
 

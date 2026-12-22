@@ -11,6 +11,7 @@
 - `docs/architecture/community/PlatformTeamRosterShareLinks.yaml`
 - `docs/ARCHITECTURE_INVENTORY.md`
 - `docs/UI_DESIGN.md`
+- `docs/ENUMS.md`
 - `docs/testing/shared-roster-stats-and-picks-review.md`
 
 ## Minimum coverage matrix
@@ -40,6 +41,18 @@ Coverage means regression cases authored, not tests executed or passing.
 | Year/round order | COVERED | sorts owned picks by draft year then round |
 | Unknown tokens | COVERED | does not admit unknown public share tokens |
 | Expired/revoked/private links | COVERED | blocks both shared reads after link expiry revocation or disabling (three dataset cases) |
+| Picks above players, no public draft tab | COVERED | places owned picks above player sections without a public draft tab |
+| Minor membership and current basic totals | COVERED | separates minor roster players after goalies without duplicating them in skaters |
+| Minor points-league columns | COVERED | uses basic minor league stats even in points only leagues |
+| Season/game-type boundary and no NHL substitution | COVERED | does not substitute NHL totals when current minor stats are absent |
+| Minor nulls versus measured zeros | COVERED | keeps missing minor stat values null while preserving measured zeros |
+| Different league/team samples | COVERED | keeps different current league and team totals distinct for a minor player |
+| Roster rather than prospect classification | COVERED | uses minor roster membership rather than the player prospect flag |
+| Minor goalie placement | COVERED | places minor roster goalies in the minor section instead of the active goalie table |
+| Independent of scoring configuration | COVERED | keeps minor stats available when league scoring is unconfigured |
+| Minor team isolation | COVERED | does not include another teams minor players or their stats |
+| Utility, bench and configured slot order | COVERED | preserves league roster slot ordering including utility and bench players |
+| Normal minor position order | COVERED | preserves the normal minor roster position order rather than sorting by points |
 
 ## Requirements checklist
 
@@ -47,9 +60,11 @@ Coverage means regression cases authored, not tests executed or passing.
 2. SATISFIED in implementation: regular-season stats use the current fantasy season and selected roster only. Existing season/on-ice/expected-value assembly is reused; no prediction, import or provider request runs.
 3. SATISFIED in implementation: provider data is labelled and is not silently completed with unrelated NHL scouting totals. Unavailable values stay null/em dash.
 4. SATISFIED in implementation: unspent canonical picks are limited to the shared team and platform league, including supported unresolved-provider ownership. Original team/year are shown only when recorded.
-5. SATISFIED in implementation: public roster and JSON reads retain token expiry/revocation/public checks. The public Draft Picks view replaces the league-wide draft board; management and team-selection controls remain hidden.
+5. SATISFIED in implementation: public roster and JSON reads retain token expiry/revocation/public checks. Owned Draft Picks appears above players; the public draft tab and board are omitted. Management and team-selection controls remain hidden.
 6. SATISFIED in implementation: the server-rendered public roster is already hydrated, preventing an immediate duplicate roster/stats fetch. Existing cap access remains available.
 7. SATISFIED in documentation: canonical sharing rules, UI guidance and the inventory describe the data and scope.
+8. SATISFIED in implementation: Minor League follows Goalies, contains only normalized minor-roster members, and reads GP/G/A/PTS/PIM/SOG from current-season regular-season `stats` rows, preserving league/team identity and missing values independently of fantasy scoring.
+9. SATISFIED in implementation: ordering derives from the existing Teams roster payload. No new player ranking or hardcoded public position order is introduced; configured utility/bench slots and existing minor position ordering are retained.
 
 ## Endpoint × verb authorization/scope matrix
 
@@ -63,6 +78,7 @@ Public-token reads intentionally permit guests and do not require league members
 | Both public reads | GET | Expired/revoked/private token denied | blocks both shared reads after link expiry revocation or disabling |
 | Both public reads | GET | Another team's roster/board excluded | limits public stats and picks to the shared team |
 | Both public reads | GET | Another league's picks excluded | does not return picks from another league with a matching provider team id |
+| Both public reads | GET | Another team's minor players excluded | does not include another teams minor players or their stats |
 | Share-link create/update (unchanged authorization) | POST/PUT | Commissioner allowed | roster share copy becomes available only after the link is public; new shared-stat suite setup also performs these requests |
 | Share-link create (unchanged authorization) | POST | Non-commissioner denied | non commissioners cannot manage roster share links |
 
@@ -72,7 +88,7 @@ No Vue/JavaScript component files change. The existing unmigrated public Blade s
 
 ## Per-file test count
 
-`tests/Feature/LeaguesAccessTest.php`: **83 `it(...)` declarations**, including **21 added declarations** (the link-denial case expands into three cases). The additions freeze time, prevent stray HTTP, fake queues and exercise the actual scoring assembler and saved model reads.
+`tests/Feature/LeaguesAccessTest.php`: **95 `it(...)` declarations**. The initial shared-stats change added 21; this minor-roster/order follow-up adds 12 (the link-denial case expands into three cases). The additions freeze time, prevent stray HTTP, fake queues and exercise the actual scoring assembler and saved model reads.
 
 ## Checks actually run
 

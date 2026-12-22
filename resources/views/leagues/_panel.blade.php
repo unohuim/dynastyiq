@@ -2176,15 +2176,15 @@
         <button type="button" class="border-b-2 border-transparent py-3 text-sm font-semibold text-slate-500 transition hover:text-slate-800">
           Overview
         </button>
-      @endif
       <button
         type="button"
         class="border-b-2 py-3 text-sm font-semibold transition"
         :class="activeLeagueTab === 'draft' ? 'border-blue-600 text-blue-700' : 'border-transparent text-slate-500 hover:text-slate-800'"
         @click="openLeagueTab('draft')"
       >
-        {{ $isPublicLockedRoster ? 'Draft Picks' : 'Draft' }}
+        Draft
       </button>
+      @endif
       <button
         type="button"
         class="border-b-2 py-3 text-sm font-semibold transition"
@@ -2968,10 +2968,8 @@
       </div>
     </div>
 
+    @if (! $isPublicLockedRoster)
     <div x-show="activeLeagueTab === 'draft'" class="px-6 pb-6">
-      @if ($isPublicLockedRoster)
-        @include('leagues._shared-roster-picks')
-      @else
       @include('leagues._draft-panel', [
         'drafting' => $drafting ?? [],
         'league' => $league,
@@ -2983,8 +2981,8 @@
         'leagueStatsFallbackSlug' => $leagueStatsFallbackSlug,
         'leagueStatsFallbackName' => $leagueStatsFallbackName,
       ])
-      @endif
     </div>
+    @endif
     </div>
 
     <x-ui.slide-over show="capSettingsDrawerOpen" close-action="capSettingsDrawerOpen = false" title-id="cap-options-title" max-width="max-w-lg">

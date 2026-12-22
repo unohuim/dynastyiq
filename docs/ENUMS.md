@@ -1,5 +1,15 @@
 # ENUMS - Canonical Enum Authority
 
+## Shared roster player groups
+
+The public roster page and `shared.rosters.players-payload` expose
+`rosterStats.groups[].key` values `skater`, `goalie`, and `minor`, in that order.
+The first two use configured league scoring; `minor` uses the basic current-season
+regular-season stat columns. `rosterStats.groups[].players[].source` is
+`provider` for saved league-earned totals, `nhl_season` for NHL scouting totals,
+`stats` for a recorded minor-roster stat row, or null for absent history.
+These response labels do not change canonical roster membership values.
+
 ## Public statistics preparation
 
 - Queue `leaderboard` is reserved for public stats-dashboard refresh listeners, publishers and preparation batches. Model calculations, season aggregation and SAT goalie preparation retain `projections`.

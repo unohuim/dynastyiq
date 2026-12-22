@@ -1477,6 +1477,16 @@ describe('shared roster statistics and owned picks', function (): void {
             'provider_team_id' => $this->shareTeam->platform_team_id, 'round' => 1, 'pick_in_round' => 3,
             'status' => 'pending', 'source' => 'fantrax',
         ], $attributes));
+        $this->minorStats = function (Player $player, array $attributes = []): \App\Models\Stat {
+            $this->shareTeam->roster()->updateExistingPivot($player->id, [
+                'slot' => 'MIN', 'status' => 'na', 'eligibility' => json_encode([$player->position], JSON_THROW_ON_ERROR),
+            ]);
+            return \App\Models\Stat::create(array_replace([
+                'player_id' => $player->id, 'season_id' => '20262027', 'game_type_id' => 2,
+                'league_abbrev' => 'OHL', 'team_name' => 'Junior Team',
+                'gp' => 20, 'g' => 8, 'a' => 15, 'pts' => 23, 'pim' => 12, 'sog' => 64,
+            ], $attributes));
+        };
     });
 
     it('serves league category values to guests after commissioner link publication', function (): void {
@@ -1642,6 +1652,119 @@ describe('shared roster statistics and owned picks', function (): void {
     it('does not admit unknown public share tokens', function (): void {
         $this->get(route('shared.rosters.show', ['token' => 'unknown-roster-token']))->assertNotFound();
         $this->getJson(route('shared.rosters.players-payload', ['token' => 'unknown-roster-token']))->assertNotFound();
+    });
+
+    it('places owned picks above player sections without a public draft tab', function (): void {
+        ($this->sharedPick)();
+        $this->get($this->publicRosterUrl)->assertOk()
+            ->assertSeeInOrder(['Owned Draft Picks', 'Player stats', 'Skaters', 'Goalies', 'Minor League'])
+            ->assertDontSee("openLeagueTab('draft')", false)
+            ->assertDontSee("activeLeagueTab === 'draft'", false);
+    });
+
+    it('separates minor roster players after goalies without duplicating them in skaters', function (): void {
+        ($this->minorStats)($this->shareSkater);
+        $this->assertDatabaseHas('stats', ['player_id' => $this->shareSkater->id, 'season_id' => '20262027', 'pts' => 23]);
+        $this->getJson($this->publicStatsUrl)->assertOk()->assertJsonCount(3, 'rosterStats.groups')
+            ->assertJsonCount(0, 'rosterStats.groups.0.players')
+            ->assertJsonPath('rosterStats.groups.2.label', 'Minor League')
+            ->assertJsonPath('rosterStats.groups.2.players.0.id', $this->shareSkater->id)
+            ->assertJsonPath('rosterStats.groups.2.players.0.stats', ['gp' => 20, 'g' => 8, 'a' => 15, 'pts' => 23, 'pim' => 12, 'sog' => 64]);
+        $this->get($this->publicRosterUrl)->assertOk()->assertSee('Junior Team')->assertSee('OHL');
+    });
+
+    it('uses basic minor league stats even in points only leagues', function (): void {
+        $this->sharePlatform->update(['scoring_settings' => ['type' => 'points']]);
+        ($this->minorStats)($this->shareSkater);
+        $this->getJson($this->publicStatsUrl)->assertOk()
+            ->assertJsonPath('rosterStats.groups.2.headings', [
+                ['key' => 'gp', 'label' => 'GP'], ['key' => 'g', 'label' => 'G'], ['key' => 'a', 'label' => 'A'],
+                ['key' => 'pts', 'label' => 'PTS'], ['key' => 'pim', 'label' => 'PIM'], ['key' => 'sog', 'label' => 'SOG'],
+            ])->assertJsonMissingPath('rosterStats.groups.2.players.0.stats.fantasy_pts');
+    });
+
+    it('does not substitute NHL totals when current minor stats are absent', function (): void {
+        $old = ($this->minorStats)($this->shareSkater, ['season_id' => '20252026']);
+        $this->getJson($this->publicStatsUrl)->assertOk()
+            ->assertJsonPath('rosterStats.groups.2.players.0.stats.g', null)
+            ->assertJsonPath('rosterStats.groups.2.players.0.source', null);
+        $old->update(['season_id' => '20262027', 'game_type_id' => 3]);
+        $this->getJson($this->publicStatsUrl)->assertOk()->assertJsonPath('rosterStats.groups.2.players.0.stats.g', null);
+    });
+
+    it('keeps missing minor stat values null while preserving measured zeros', function (): void {
+        ($this->minorStats)($this->shareSkater, ['g' => 0, 'pim' => null, 'sog' => null]);
+        $this->getJson($this->publicStatsUrl)->assertOk()
+            ->assertJsonPath('rosterStats.groups.2.players.0.stats.g', 0)
+            ->assertJsonPath('rosterStats.groups.2.players.0.stats.pim', null)
+            ->assertJsonPath('rosterStats.groups.2.players.0.stats.sog', null);
+    });
+
+    it('keeps different current league and team totals distinct for a minor player', function (): void {
+        ($this->minorStats)($this->shareSkater);
+        ($this->minorStats)($this->shareSkater, ['league_abbrev' => 'AHL', 'team_name' => 'Pro Team', 'gp' => 3, 'pts' => 2]);
+        $this->getJson($this->publicStatsUrl)->assertOk()->assertJsonCount(2, 'rosterStats.groups.2.players')
+            ->assertJsonPath('rosterStats.groups.2.players.0.league', 'AHL')
+            ->assertJsonPath('rosterStats.groups.2.players.0.team', 'Pro Team')
+            ->assertJsonPath('rosterStats.groups.2.players.0.stats.pts', 2)
+            ->assertJsonPath('rosterStats.groups.2.players.1.stats.pts', 23);
+    });
+
+    it('uses minor roster membership rather than the player prospect flag', function (): void {
+        ($this->minorStats)($this->shareSkater, ['is_prospect' => false]);
+        $this->getJson($this->publicStatsUrl)->assertOk()
+            ->assertJsonPath('rosterStats.groups.2.players.0.stats.pts', 23);
+    });
+
+    it('places minor roster goalies in the minor section instead of the active goalie table', function (): void {
+        ($this->minorStats)($this->shareGoalie);
+        $this->getJson($this->publicStatsUrl)->assertOk()->assertJsonCount(0, 'rosterStats.groups.1.players')
+            ->assertJsonPath('rosterStats.groups.2.players.0.id', $this->shareGoalie->id);
+    });
+
+    it('keeps minor stats available when league scoring is unconfigured', function (): void {
+        \App\Models\PlatformLeagueScoringCategory::where('platform_league_id', $this->sharePlatform->id)->delete();
+        $this->sharePlatform->update(['scoring_settings' => []]);
+        ($this->minorStats)($this->shareSkater);
+        $this->getJson($this->publicStatsUrl)->assertOk()->assertJsonPath('rosterStats.configured', false)
+            ->assertJsonPath('rosterStats.groups.2.players.0.stats.pts', 23);
+    });
+
+    it('does not include another teams minor players or their stats', function (): void {
+        $other = PlatformTeam::create(['platform_league_id' => $this->sharePlatform->id,
+            'platform_team_id' => 'other-minor-team', 'name' => 'Other Minor Team']);
+        $player = ($this->sharedPlayer)(8800120, 'Other Prospect', false, $other);
+        $other->roster()->updateExistingPivot($player->id, ['slot' => 'MIN', 'status' => 'na']);
+        \App\Models\Stat::create(['player_id' => $player->id, 'season_id' => '20262027',
+            'game_type_id' => 2, 'league_abbrev' => 'OHL', 'team_name' => 'Other Club', 'pts' => 90]);
+        $this->getJson($this->publicStatsUrl)->assertOk()->assertJsonCount(0, 'rosterStats.groups.2.players');
+        $this->get($this->publicRosterUrl)->assertOk()->assertDontSee('Other Prospect')->assertDontSee('Other Club');
+    });
+
+    it('preserves league roster slot ordering including utility and bench players', function (): void {
+        $created = [];
+        foreach (['C', 'RW', 'LW', 'D', 'UTIL', 'BN'] as $index => $slot) {
+            \App\Models\PlatformLeagueRosterSlot::create(['platform_league_id' => $this->sharePlatform->id,
+                'slot' => $slot, 'count' => 1, 'sort_order' => $index]);
+            $player = ($this->sharedPlayer)(8800130 + $index, 'Roster '.(6 - $index));
+            $this->shareTeam->roster()->updateExistingPivot($player->id, ['slot' => $slot, 'status' => $slot === 'BN' ? 'bench' : 'active']);
+            $created[] = $player->id;
+        }
+        $payload = $this->getJson($this->publicStatsUrl)->assertOk()->json();
+        $normalOrder = collect($payload['teams'][0]['players'])->reject(fn ($row) => $row['is_goalie'] || ($row['league_roster_placeholder'] ?? false))
+            ->pluck('id')->all();
+        expect(array_column($payload['rosterStats']['groups'][0]['players'], 'id'))->toBe($normalOrder)
+            ->and(array_values(array_intersect($normalOrder, $created)))->toBe($created);
+    });
+
+    it('preserves the normal minor roster position order rather than sorting by points', function (): void {
+        ($this->minorStats)($this->shareSkater, ['pts' => 1]);
+        $other = ($this->sharedPlayer)(8800140, 'Alphabetically Earlier');
+        $other->update(['position' => 'D', 'pos_type' => 'D']);
+        ($this->minorStats)($other, ['pts' => 99]);
+        $payload = $this->getJson($this->publicStatsUrl)->assertOk()->json();
+        $normalOrder = collect($payload['teams'][0]['players'])->where('roster_group', 'minor')->pluck('id')->all();
+        expect(array_column($payload['rosterStats']['groups'][2]['players'], 'id'))->toBe($normalOrder);
     });
 
     it('blocks both shared reads after link expiry revocation or disabling', function (string $state): void {
