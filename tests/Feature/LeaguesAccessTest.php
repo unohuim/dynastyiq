@@ -1476,6 +1476,18 @@ describe('shared roster statistics and owned picks', function (): void {
             'provider_team_id' => $this->shareTeam->platform_team_id, 'round' => 1, 'pick_in_round' => 3,
             'status' => 'pending', 'source' => 'fantrax',
         ], $attributes));
+        $this->futurePicksPayload = [];
+        Http::fake([
+            '*getDraftResults*' => Http::response([]),
+            '*getDraftPicks*' => fn () => Http::response($this->futurePicksPayload),
+        ]);
+        $this->syncFuturePicks = function (array $payload): void {
+            $this->futurePicksPayload = $payload;
+            app(\App\Services\SyncFantraxDraftState::class)->syncIfAvailable(
+                $this->sharePlatform->id,
+                \Carbon\CarbonImmutable::parse('2026-12-22 12:00:00 UTC'),
+            );
+        };
         $this->minorStats = function (Player $player, array $attributes = []): \App\Models\Stat {
             $this->shareTeam->roster()->updateExistingPivot($player->id, [
                 'slot' => 'MIN', 'status' => 'na', 'eligibility' => json_encode([$player->position], JSON_THROW_ON_ERROR),
@@ -1499,6 +1511,95 @@ describe('shared roster statistics and owned picks', function (): void {
             ->assertJsonPath('rosterStats.groups.0.players.0.stats.sog', 33);
         $this->get($this->publicRosterUrl)->assertOk()->assertInertia(fn (Assert $page) => $page
             ->component('Leagues/SharedRoster')->where('rosterStats.groups.0.players.0.stats.sog', 33));
+    });
+
+    it('imports future pick ownership and serves it without requiring an unfinished draft', function (): void {
+        $this->shareDraft->update(['status' => 'complete', 'completed_at' => now()]);
+        $providerId = (string) $this->shareTeam->platform_team_id;
+        ($this->syncFuturePicks)(['futureDraftPicks' => [
+            ['currentOwnerTeamId' => $providerId, 'originalOwnerTeamId' => $providerId, 'round' => 7, 'year' => 2028],
+        ]]);
+        $saved = data_get($this->sharePlatform->fresh()->settings, 'future_draft_assets');
+        expect($saved['rows'][0]['round'])->toBe(7)
+            ->and($saved['checked_at'])->toBe('2026-12-22T12:00:00+00:00');
+        $this->getJson($this->publicStatsUrl)->assertOk()->assertJsonCount(1, 'ownedDraftPicks')
+            ->assertJsonPath('ownedDraftPicks.0.year', '2028')->assertJsonPath('ownedDraftPicks.0.round', 7)
+            ->assertJsonPath('ownedDraftPicks.0.pick', null)->assertJsonPath('ownedDraftPicks.0.overall_pick', null);
+        $this->get($this->publicRosterUrl)->assertOk()->assertInertia(fn (Assert $page) => $page
+            ->has('ownedDraftPicks', 1)->where('ownedDraftPicks.0.original_team', $this->shareTeam->name));
+        expect(\App\Models\DraftPick::query()->count())->toBe(0);
+    });
+
+    it('shows acquired future assets by current ownership with the original team label', function (): void {
+        $original = PlatformTeam::create(['platform_league_id' => $this->sharePlatform->id,
+            'platform_team_id' => 'pick-origin', 'name' => 'Original Owners']);
+        ($this->syncFuturePicks)(['futureDraftPicks' => [
+            ['currentOwnerTeamId' => (string) $this->shareTeam->platform_team_id, 'originalOwnerTeamId' => 'pick-origin', 'round' => 1, 'year' => 2027],
+            ['currentOwnerTeamId' => 'pick-origin', 'originalOwnerTeamId' => (string) $this->shareTeam->platform_team_id, 'round' => 2, 'year' => 2027],
+        ]]);
+        $this->getJson($this->publicStatsUrl)->assertOk()->assertJsonCount(1, 'ownedDraftPicks')
+            ->assertJsonPath('ownedDraftPicks.0.original_team', $original->name)->assertJsonPath('ownedDraftPicks.0.round', 1);
+    });
+
+    it('uses the latest future inventory to remove transferred assets and duplicate draft slots', function (): void {
+        ($this->sharedPick)();
+        $row = ['currentOwnerTeamId' => (string) $this->shareTeam->platform_team_id,
+            'originalOwnerTeamId' => 'original-owner', 'round' => 1, 'year' => 2027];
+        ($this->syncFuturePicks)(['futureDraftPicks' => [$row]]);
+        $this->getJson($this->publicStatsUrl)->assertOk()->assertJsonCount(1, 'ownedDraftPicks');
+        ($this->syncFuturePicks)(['futureDraftPicks' => [[...$row, 'currentOwnerTeamId' => 'new-owner']]]);
+        $this->getJson($this->publicStatsUrl)->assertOk()->assertJsonCount(0, 'ownedDraftPicks');
+    });
+
+    it('clears saved future assets only for an explicitly empty provider inventory', function (): void {
+        $row = ['currentOwnerTeamId' => (string) $this->shareTeam->platform_team_id,
+            'originalOwnerTeamId' => 'original-owner', 'round' => 1, 'year' => 2027];
+        ($this->syncFuturePicks)(['futureDraftPicks' => [$row]]);
+        ($this->syncFuturePicks)(['futureDraftPicks' => []]);
+        expect(data_get($this->sharePlatform->fresh()->settings, 'future_draft_assets.rows'))->toBe([]);
+        $this->getJson($this->publicStatsUrl)->assertOk()->assertJsonCount(0, 'ownedDraftPicks');
+    });
+
+    it('retains the last good future inventory on absent malformed or conflicting observations', function (array $payload): void {
+        $row = ['currentOwnerTeamId' => (string) $this->shareTeam->platform_team_id,
+            'originalOwnerTeamId' => 'original-owner', 'round' => 1, 'year' => 2027];
+        ($this->syncFuturePicks)(['futureDraftPicks' => [$row]]);
+        $before = data_get($this->sharePlatform->fresh()->settings, 'future_draft_assets');
+        ($this->syncFuturePicks)($payload);
+        expect(data_get($this->sharePlatform->fresh()->settings, 'future_draft_assets'))->toBe($before);
+        $this->getJson($this->publicStatsUrl)->assertOk()->assertJsonCount(1, 'ownedDraftPicks');
+    })->with([
+        'absent' => [[]],
+        'wrong shape' => [['futureDraftPicks' => 'unavailable']],
+        'invalid row' => [['futureDraftPicks' => [['year' => 2027, 'round' => 0]]]],
+        'conflicting owner' => [['futureDraftPicks' => [
+            ['currentOwnerTeamId' => 'one', 'originalOwnerTeamId' => 'original', 'round' => 1, 'year' => 2027],
+            ['currentOwnerTeamId' => 'two', 'originalOwnerTeamId' => 'original', 'round' => 1, 'year' => 2027],
+        ]]],
+    ]);
+
+    it('preserves unrelated settings while deduplicating repeated future asset observations', function (): void {
+        $this->sharePlatform->update(['settings' => ['custom_cap' => true, 'salary_cap' => 10000000]]);
+        $row = ['currentOwnerTeamId' => (string) $this->shareTeam->platform_team_id,
+            'originalOwnerTeamId' => 'unmapped-origin', 'round' => 1, 'year' => 2027];
+        app(\App\Services\SyncFantraxDraftState::class)->syncPayloads(
+            $this->sharePlatform,
+            [],
+            ['futureDraftPicks' => [$row, $row]],
+            \Carbon\CarbonImmutable::parse('2026-12-22 12:00:00 UTC'),
+        );
+        expect($this->sharePlatform->fresh()->settings['salary_cap'])->toBe(10000000);
+        $this->getJson($this->publicStatsUrl)->assertOk()->assertJsonCount(1, 'ownedDraftPicks')
+            ->assertJsonPath('ownedDraftPicks.0.original_team', null);
+    });
+
+    it('does not expose another leagues saved future inventory', function (): void {
+        PlatformLeague::create(['platform' => 'fantrax', 'platform_league_id' => 'foreign-assets',
+            'name' => 'Foreign League', 'settings' => ['future_draft_assets' => ['provider' => 'fantrax', 'rows' => [
+                ['year' => 2027, 'round' => 1, 'provider_current_owner_team_id' => (string) $this->shareTeam->platform_team_id,
+                    'provider_original_owner_team_id' => 'foreign-original'],
+            ]]]]);
+        $this->getJson($this->publicStatsUrl)->assertOk()->assertJsonCount(0, 'ownedDraftPicks');
     });
 
     it('keeps goalie scoring categories separate from skater categories', function (): void {

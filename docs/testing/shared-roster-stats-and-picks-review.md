@@ -3,6 +3,9 @@
 ## Files changed
 
 - `app/Http/Controllers/LeagueController.php`
+- `app/Services/SyncFantraxDraftState.php`
+- `resources/js/layouts/AppLayout.vue`
+- `resources/js/layouts/tools-sheet.test.js`
 - `resources/views/leagues/_panel.blade.php`
 - `resources/js/pages/Leagues/SharedRoster.vue`
 - `resources/js/pages/Leagues/SharedRosterCap.vue`
@@ -11,6 +14,8 @@
 - `tests/Feature/LeaguesAccessTest.php`
 - `docs/architecture/community/PlatformTeamRosterShareLinks.yaml`
 - `docs/architecture/ui/InertiaAppShell.yaml`
+- `docs/architecture/integrations/FantraxDraftStateSync.yaml`
+- `docs/integrations/fantrax-responses/get-draft-picks.md`
 - `docs/ARCHITECTURE_INVENTORY.md`
 - `docs/UI_DESIGN.md`
 - `docs/ENUMS.md`
@@ -70,6 +75,13 @@ Coverage means regression cases authored, not tests executed or passing.
 | Minor identity and basic data | COVERED | supplies minor identity and basic stats to the shared Vue page |
 | Safe public page props | COVERED | does not serialize private model settings or mutation endpoints on the shared Vue page |
 | Existing link access bookkeeping | COVERED | retains share access tracking after migrating the page to Inertia |
+| Future assets imported, saved and returned on both reads | COVERED | imports future pick ownership and serves it without requiring an unfinished draft |
+| Traded-in and traded-away future picks | COVERED | shows acquired future assets by current ownership with the original team label |
+| Inventory ownership changes and slot deduplication | COVERED | uses the latest future inventory to remove transferred assets and duplicate draft slots |
+| Explicit empty inventory | COVERED | clears saved future assets only for an explicitly empty provider inventory |
+| Absent/malformed/conflicting responses | COVERED | retains the last good future inventory on absent malformed or conflicting observations (four dataset cases) |
+| Setting preservation, exact duplicate observations, unknown origins | COVERED | preserves unrelated settings while deduplicating repeated future asset observations |
+| League isolation for future inventory | COVERED | does not expose another leagues saved future inventory |
 
 New frontend coverage in `SharedRoster.test.js`:
 
@@ -82,13 +94,15 @@ New frontend coverage in `SharedRoster.test.js`:
 | Hydrated Cap regression | Authored | selected team rendered immediately, no refetch, no foreign-team fallback, explicit empty state |
 | Existing read-only financial values | Authored | canonical totals, saved projections with labels, no mutation inputs or requests |
 | Keyboard navigation | Authored | arrow selection and focus movement |
+| Future asset presentation | Authored | renders future pick years rounds and origins without inventing slot numbers |
+| Full shell canvas and navigation | Authored in tools-sheet.test.js | keeps the full shared roster canvas graphite and restores other page backgrounds on navigation |
 
 ## Requirements checklist
 
 1. SATISFIED in implementation: category leagues show configured category headings and separate skater/goalie values; points leagues show FPts using the existing assembler and configured weights.
 2. SATISFIED in implementation: regular-season stats use the current fantasy season and selected roster only. Existing season/on-ice/expected-value assembly is reused; no prediction, import or provider request runs.
 3. SATISFIED in implementation: provider data is labelled and is not silently completed with unrelated NHL scouting totals. Unavailable values stay null/em dash.
-4. SATISFIED in implementation: unspent canonical picks are limited to the shared team and platform league, including supported unresolved-provider ownership. Original team/year are shown only when recorded.
+4. Implemented, awaiting checks: saved future inventory uses current Fantrax ownership and same-league original-owner names, independently of completed drafts. Future-covered years replace duplicate/stale canonical slots; other years retain the existing unfinished canonical-slot contract. Unknown pick numbers remain null. Existing sync maintains one normalized snapshot in league settings without roster, draft-event or notification side effects.
 5. SATISFIED in implementation: public roster and JSON reads retain token expiry/revocation/public checks. Owned Draft Picks appears above players; the public draft tab and board are omitted. Management and team-selection controls remain hidden.
 6. Implemented, awaiting checks: the public Inertia page receives its roster and selects its locked Cap team immediately, preventing a skipped fetch from leaving Cap blank. Existing cap math is reused, including saved projections and summary toggles.
 7. SATISFIED in documentation: canonical sharing rules, UI guidance and the inventory describe the data and scope.
@@ -97,6 +111,8 @@ New frontend coverage in `SharedRoster.test.js`:
 10. SATISFIED in implementation: both pro tables include nullable current-season cap hit in numeric dollars and the existing compact label, using the league's established cap basis. Cap Hit does not contribute to fantasy scoring and remains available independently of missing player stats.
 11. SATISFIED in implementation: age uses the existing player accessor in all four groups and stays null without a date of birth. Desktop identity columns precede scoring categories; pro Cap Hit is the first statistical heading. Existing numeric scoring values and roster order are unchanged.
 12. Implemented, awaiting checks: Vue/Inertia AppLayout supplies the standard header, scoreboard and mobile navigation. Public-only graphite styling, pick chips and mobile identity-before-grid layout remain. Desktop and mobile reuse shared source rows and value formatting; sorting is page-local, stable and reversible without provider requests or global state. Legacy Blade is not mounted by this public route.
+13. Implemented, awaiting checks: graphite applies to the full shared shell, including page gutters and mobile navigation clearance, while navigation back to other pages restores their existing backgrounds.
+14. Implemented, awaiting checks: future inventory persists even without draft results. Explicit empty lists clear it; missing, malformed or conflicting responses preserve the last good snapshot. Per-league locked settings merge retains unrelated configuration. Existing leagues populate this inventory on their next league/draft sync; no backfill, external call or production operation was executed here.
 
 ## Endpoint × verb authorization/scope matrix
 
@@ -111,6 +127,7 @@ Public-token reads intentionally permit guests and do not require league members
 | Both public reads | GET | Another team's roster/board excluded | limits public stats and picks to the shared team |
 | Both public reads | GET | Another league's picks excluded | does not return picks from another league with a matching provider team id |
 | Both public reads | GET | Another team's minor players excluded | does not include another teams minor players or their stats |
+| Both public reads | GET | Future assets follow current owner; other leagues excluded | shows acquired future assets by current ownership with the original team label; does not expose another leagues saved future inventory |
 | Share-link create/update (unchanged authorization) | POST/PUT | Commissioner allowed | roster share copy becomes available only after the link is public; new shared-stat suite setup also performs these requests |
 | Share-link create (unchanged authorization) | POST | Non-commissioner denied | non commissioners cannot manage roster share links |
 
@@ -120,21 +137,26 @@ Public-token reads intentionally permit guests and do not require league members
 - Player sections: canonical default order, per-section sorting on both viewports, missing numeric values last, stable ties and reset. Values remain source-bound; age/cap precede categories.
 - Cap: locked-team initialization independent of fetching, existing financial math, saved projections labelled, summary/limit toggles local, no mutations or other-team selection.
 - States: explicit absent scoring, empty groups/picks and absent contract data. Source labels and decimal formatting retained.
+- Shell canvas: whole-page graphite on SharedRoster only, ordinary scrolling, and original background restored on navigation. Future asset chips display year/round/origin and no fabricated pick numbers.
 - Lifecycle: local Vue state, no polling, provider calls, local-storage initialization or new global state; shell lifecycle remains existing behavior.
 - Existing public token/auth/scoring cases retained in Pest; mounted component behavior authored in Vitest. Browser/mobile visual checks and executable test suites were not run.
 
 ## Per-file test count
 
-`tests/Feature/LeaguesAccessTest.php`: **110 `it(...)` declarations**. This migration adds two cases and moves HTML assertions to Inertia props where appropriate; existing scoring and scope coverage remains. The additions freeze time, prevent stray HTTP, fake queues and exercise the actual scoring assembler and saved model reads.
+`tests/Feature/LeaguesAccessTest.php`: **117 `it(...)` declarations**. The latest follow-up adds seven cases for future inventory, including a four-case invalid-response dataset. Import action uses fake Fantrax responses, persists normalized settings and then reads via guest HTTP. Existing authorization/scoring coverage remains; time and queues are controlled and stray requests prevented.
 
-`resources/js/pages/Leagues/SharedRoster.test.js`: **33 `it(...)` declarations**. Tests mount the actual page and Cap component with real league-state financial calculations. AppLayout/Head are mocked to isolate the page from shell network activity. Time is frozen, accidental requests fail, and Vue mounts/timers/globals are cleaned up after each case. No sleeps, snapshots, provider access or database writes outside the isolated PHP fixtures.
+`resources/js/pages/Leagues/SharedRoster.test.js`: **34 `it(...)` declarations**. Tests mount the actual page and Cap component with real league-state financial calculations. AppLayout/Head are mocked to isolate the page from shell network activity. Time is frozen, accidental requests fail, and Vue mounts/timers/globals are cleaned up after each case. No sleeps, snapshots, provider access or database writes outside the isolated PHP fixtures.
+
+`resources/js/layouts/tools-sheet.test.js`: **30 `it(...)` declarations**. One additional case mounts the actual AppLayout for SharedRoster and navigates to Dashboard to assert route-scoped canvas state. Existing shell network mocks, frozen time and cleanup are reused.
 
 ## Checks actually run
 
 - `php -l app/Http/Controllers/LeagueController.php`: passed.
 - `php -l tests/Feature/LeaguesAccessTest.php`: passed.
+- `php -l app/Services/SyncFantraxDraftState.php`: static syntax check only.
 - `node --check resources/js/pages/Leagues/shared-roster.js`: static syntax check only.
 - `node --check resources/js/pages/Leagues/SharedRoster.test.js`: static syntax check only.
+- `node --check resources/js/layouts/tools-sheet.test.js`: static syntax check only.
 - `git diff --check`: passed.
 - Tests, CI, frontend builds and browser checks: not run, per repository execution policy.
 - Imports, migrations, provider calls and production operations: not run.
@@ -144,6 +166,10 @@ Human-run regression command:
 ```sh
 php artisan test tests/Feature/LeaguesAccessTest.php
 npx vitest run resources/js/pages/Leagues/SharedRoster.test.js
+npx vitest run resources/js/layouts/tools-sheet.test.js
 ```
 
-No migration is required. Pick availability is limited to saved canonical draft records; this change does not import additional future-pick inventories. NHL values describe current-season scouting totals, not retroactively earned fantasy production.
+No migration is required. Future asset availability requires the next normal
+league/draft sync to save Fantrax's future inventory; public reads do not trigger
+that work. NHL values describe current-season scouting totals, not retroactively
+earned fantasy production.

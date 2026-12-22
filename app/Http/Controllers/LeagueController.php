@@ -2632,13 +2632,30 @@ final class LeagueController extends Controller
             'label' => $goalie ? 'Minor League · Goalies' : 'Minor League · Skaters', 'headings' => $headings, 'players' => $rows];
     }
 
-    /** Return only unspent canonical picks currently owned by the shared team, across its saved drafts.
+    /** Return saved future assets and unspent draft slots currently owned by the shared team.
      *
      * @return array<int,array<string,mixed>>
      */
     private function sharedRosterDraftPicks(\App\Models\PlatformLeague $league, PlatformTeam $team): array
     {
-        return DraftPick::query()->with('draft')
+        $inventory = data_get($league->settings, 'future_draft_assets', []);
+        $futureRows = $league->platform === 'fantrax' && ($inventory['provider'] ?? null) === 'fantrax'
+            && is_array($inventory['rows'] ?? null) ? collect($inventory['rows']) : collect();
+        $futureYears = $futureRows->pluck('year')->map(static fn ($year): string => (string) $year)->all();
+        $teamNames = $league->teams()->pluck('name', 'platform_team_id');
+        $future = $futureRows
+            ->filter(static fn (array $row): bool => (string) ($row['provider_current_owner_team_id'] ?? '') === (string) $team->platform_team_id)
+            ->map(static fn (array $row): array => [
+                'id' => 'future:'.hash('sha256', $league->id.':'.$row['year'].':'.$row['round'].':'.$row['provider_original_owner_team_id']),
+                'draft_name' => 'Future Draft Picks',
+                'year' => (string) $row['year'],
+                'round' => $row['round'],
+                'pick' => null,
+                'overall_pick' => null,
+                'original_team' => $teamNames[$row['provider_original_owner_team_id']] ?? null,
+            ]);
+
+        $slots = DraftPick::query()->with('draft')
             ->whereHas('draft', fn ($query) => $query->where('platform_league_id', $league->id)
                 ->whereNull('completed_at')->whereNotIn('status', ['complete', 'cancelled']))
             ->where(function ($query) use ($team): void {
@@ -2656,7 +2673,10 @@ final class LeagueController extends Controller
                 'overall_pick' => $pick->overall_pick,
                 'original_team' => data_get($pick->raw_payload, 'original_team_name')
                     ?? data_get($pick->raw_payload, 'originalTeamName'),
-            ])->sortBy([['year', 'asc'], ['draft_name', 'asc'], ['round', 'asc'], ['pick', 'asc'], ['id', 'asc']])
+            ])->reject(static fn (array $pick): bool => in_array((string) $pick['year'], $futureYears, true));
+
+        return $future->concat($slots)
+            ->sortBy([['year', 'asc'], ['draft_name', 'asc'], ['round', 'asc'], ['pick', 'asc'], ['id', 'asc']])
             ->values()->all();
     }
 

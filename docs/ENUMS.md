@@ -16,6 +16,14 @@ the configured scoring categories; Age is a fixed identity column in the view.
 `stats` for a recorded minor-roster stat row, or null for absent history.
 These response labels do not change canonical roster membership values.
 
+Saved `platform_leagues.settings.future_draft_assets` uses `provider: fantrax`,
+`checked_at` (ISO-8601) and `rows` containing integer `year`/`round` and string
+`provider_current_owner_team_id`/`provider_original_owner_team_id`. This is the
+latest future asset inventory, independent of draft-event status. Public
+`ownedDraftPicks[].id` remains numeric for canonical draft slots and is an opaque
+`future:<hash>` string for future assets. Future rows have null `pick` and
+`overall_pick`; clients must not interpret the ID as a draft-event ID.
+
 Shared-page local sort directions are `asc` and `desc`. The default/reset key is
 `roster`; identity keys are `name` and `age`, followed by the group's supplied
 heading keys (including pro `cap_hit`). Cap reuses the existing `player`,

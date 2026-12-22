@@ -3,7 +3,9 @@
 The public shared-roster page uses Vue/Inertia AppLayout with its standard desktop
 header, scoreboard and mobile bottom navigation. It keeps locked-team read-only scope and
 uses the Leagues graphite/navy palette with cyan accents, subtle borders and thin
-divided rows. Show one compact team/league identity header; omit the duplicate
+divided rows. The whole shared-page shell canvas is graphite, including gutters
+and navigation clearance; never leave the default light background behind dark cards.
+Show one compact team/league identity header; omit the duplicate
 legacy league hero on this public surface. Retain the existing avatar selection
 and Players/Cap navigation, with narrow focus-visible segmented controls. Scope
 these changes to the shared page; authenticated league shells remain unchanged.
@@ -20,7 +22,9 @@ and NHL scouting totals distinctly. Missing values remain em dashes, including
 players without current-season history. Owned Draft Picks is a section above
 Players, with no public Draft Picks tab; use wrapping compact pick chips grouped
 by recorded year/draft and round,
-with original team only when recorded. Minor League follows Goalies with separate
+with original team only when recorded. Fantrax future inventory shows saved year,
+round and original team without made-up slot numbers, independently of a finished
+draft event. Minor League follows Goalies with separate
 Skaters and Goalies tables. Minor skaters show GP, G, A, PTS and PIM; minor goalies
 show W, L, SV, GP, GAA and SV% in that order. Preserve decimal goalie rates, showing
 two decimals for GAA and three for SV%. Neither minor table includes SOG or Cap Hit.

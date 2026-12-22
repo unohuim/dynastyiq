@@ -73,6 +73,8 @@ final class SyncFantraxDraftState
         $draftPickInfo = is_array($draftPickInfo) ? $draftPickInfo : [];
 
         if (! $this->hasDraftPayload($draftResults)) {
+            $this->persistFutureDraftAssets($league, $draftPickInfo, $now ? CarbonImmutable::instance($now) : CarbonImmutable::now());
+
             return ['state' => null, 'new_picks' => []];
         }
 
@@ -94,6 +96,8 @@ final class SyncFantraxDraftState
         $rows = $this->draftRows($draftResults);
 
         $newDraftPicks = DB::transaction(function () use ($league, $draftResults, $draftPickInfo, $rows, $now): array {
+            $this->persistFutureDraftAssets($league, $draftPickInfo, $now);
+
             return $this->mirrorNeutralDraft(
                 $league,
                 $draftResults,
@@ -108,6 +112,56 @@ final class SyncFantraxDraftState
         }
 
         return ['state' => null, 'new_picks' => $newDraftPicks];
+    }
+
+    /**
+     * Retain the latest complete future-asset observation separately from draft-event slots.
+     * Missing or malformed responses must not erase the last usable inventory.
+     *
+     * @param array<string,mixed> $payload
+     */
+    private function persistFutureDraftAssets(PlatformLeague $league, array $payload, CarbonImmutable $now): void
+    {
+        $items = $payload['futureDraftPicks'] ?? null;
+        if ($league->platform !== 'fantrax' || ! is_array($items) || ! array_is_list($items)) {
+            return;
+        }
+
+        $rows = [];
+        foreach ($items as $item) {
+            if (! is_array($item)) {
+                return;
+            }
+            $owner = $item['currentOwnerTeamId'] ?? null;
+            $original = $item['originalOwnerTeamId'] ?? null;
+            $year = filter_var($item['year'] ?? null, FILTER_VALIDATE_INT);
+            $round = filter_var($item['round'] ?? null, FILTER_VALIDATE_INT);
+            if (! is_string($owner) || trim($owner) === '' || ! is_string($original) || trim($original) === ''
+                || $year === false || $year < 1 || $round === false || $round < 1) {
+                return;
+            }
+            $key = $year.':'.$round.':'.trim($original);
+            if (isset($rows[$key]) && $rows[$key]['provider_current_owner_team_id'] !== trim($owner)) {
+                return;
+            }
+            $rows[$key] = [
+                'year' => $year,
+                'round' => $round,
+                'provider_current_owner_team_id' => trim($owner),
+                'provider_original_owner_team_id' => trim($original),
+            ];
+        }
+
+        DB::transaction(function () use ($league, $rows, $now): void {
+            $locked = PlatformLeague::query()->lockForUpdate()->findOrFail($league->id);
+            $settings = is_array($locked->settings) ? $locked->settings : [];
+            $settings['future_draft_assets'] = [
+                'provider' => 'fantrax',
+                'checked_at' => $now->toIso8601String(),
+                'rows' => array_values($rows),
+            ];
+            $locked->forceFill(['settings' => $settings])->save();
+        });
     }
 
     /**

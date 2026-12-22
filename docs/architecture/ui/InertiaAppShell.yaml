@@ -19,6 +19,7 @@ when_not_to_use:
   - Changing provider authentication or backend authorization policy.
 rules:
   - The public Leagues/SharedRoster page uses AppLayout for guests and members with ordinary document scrolling, the existing scoreboard and desktop/mobile navigation. Token validation and team scope remain server-owned; page props whitelist identity fields and do not expose raw private settings or mutation endpoints. Its content does not mount legacy Blade, Alpine or Livewire runtimes.
+  - Leagues/SharedRoster uses the graphite background across the entire shell canvas, including desktop gutters and mobile navigation clearance. This route-specific presentation must not change the default canvas on other pages or introduce viewport-constrained scrolling.
   - Leagues/Index uses the shared viewport-constrained flex shell, reserving scoreboard and safe-area-aware mobile navigation height. Its sidebar and content panels own scrolling; this exception and Schedule do not change ordinary page scrolling elsewhere.
   - The existing authenticated user channel forwards league.sync.status through a shell-owned injected ref to mounted league consumers. No additional connection or application-global state is created; disposal follows the shell lifecycle.
   - The Inertia root document contains metadata, asset loading and the mount only. It must not include interactive Blade navigation, Livewire components, Alpine state or executable inline bootstrap scripts.

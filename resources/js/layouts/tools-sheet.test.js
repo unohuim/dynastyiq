@@ -45,6 +45,19 @@ describe('Mobile Tools bottom sheet', () => {
         expect(panel().getAttribute('aria-modal')).toBe('true');
     });
 
+    it('keeps the full shared roster canvas graphite and restores other page backgrounds on navigation', async () => {
+        page.component = 'Leagues/SharedRoster';
+        await mount();
+        const root = document.querySelector('#shell').firstElementChild;
+        expect(root.classList.contains('bg-[#11171D]')).toBe(true);
+        expect(root.classList.contains('bg-gray-50')).toBe(false);
+        expect(root.classList.contains('h-dvh')).toBe(false);
+        page.component = 'Dashboard';
+        await settle();
+        expect(root.classList.contains('bg-gray-50')).toBe(true);
+        expect(root.classList.contains('bg-[#11171D]')).toBe(false);
+    });
+
     it('anchors the mobile sheet at the bottom at half the dynamic viewport height', async () => {
         await open();
         expect(panel().classList.contains('bottom-0')).toBe(true);

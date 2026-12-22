@@ -199,10 +199,17 @@ Current behavior:
   - `current_draft_picks`
   - `draft.currentDraftPicks`
 - `SyncFantraxDraftState` mirrors made-player rows from `getDraftResults`, not from this endpoint.
+- The existing draft/league refresh retains validated `futureDraftPicks` in
+  `platform_leagues.settings.future_draft_assets` as the latest normalized
+  observation, with provider identity and checked timestamp. This also occurs when
+  draft results are empty. Missing/malformed/conflicting lists preserve the prior
+  observation; an explicit empty list clears it. Shared roster reads select the
+  current owner's assets from that saved inventory without fetching Fantrax.
 
 Potential future behavior:
 
-- Persist `futureDraftPicks` into a dedicated future draft asset model/table.
+- Promote the latest saved future-asset observation into a dedicated asset
+  model/table if asset editing, relational querying or ownership history is needed.
 - Link `currentOwnerTeamId`, `originalOwnerTeamId`, and `teamId` to `platform_teams` by Fantrax league/team id.
 - Keep future asset import independent from roster and current draft-result import.
 

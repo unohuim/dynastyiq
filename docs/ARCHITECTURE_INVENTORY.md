@@ -1291,7 +1291,8 @@ $dto = $leagueShowViewModel->toDto();
 Allow league commissioners to create revocable public roster URLs for a single platform team without requiring the future roster viewer to have an account.
 Public roster reads show that team's current-season league category stats or
 weighted fantasy points, with separate skater/goalie tables and explicit missing
-values. Owned, unspent canonical picks appear by saved draft/year and round;
+values. Owned future assets from saved Fantrax inventory and remaining unspent
+canonical slots appear by saved draft/year and round;
 other teams' draft boards remain private. Scoring and provider-vs-NHL provenance
 follow `community/PlatformTeamRosterShareLinks.yaml`.
 Owned picks precede Players without a public draft tab. Minor-roster players
@@ -1308,6 +1309,11 @@ scoreboard. Cap initializes the locked team from the supplied data and reuses
 existing cap math without writes. Local column sorting is shared by desktop and
 mobile, independent per group, with a canonical roster-order reset. Legacy Blade
 templates remain available to legacy consumers but are not this route's renderer.
+The complete shared shell canvas is graphite. Existing draft sync saves the
+validated latest future asset inventory in league settings, even without draft
+results; reads use current ownership and original-team labels without provider
+calls. Future-covered years replace draft-event slots in this display. Existing
+leagues require their next league/draft refresh to populate the inventory.
 
 **When to Use:**
 Commissioner-facing workflows that need a temporary public roster view for one orphan team.
