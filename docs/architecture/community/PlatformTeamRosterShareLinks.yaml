@@ -5,10 +5,9 @@ location:
   - app/Http/Controllers/PlatformTeamRosterShareLinkController.php
   - app/Http/Controllers/LeagueController.php
   - resources/views/communities/leagues/show.blade.php
-  - resources/views/leagues/public-roster.blade.php
-  - resources/views/leagues/_shared-roster-stats.blade.php
-  - resources/views/leagues/_shared-roster-picks.blade.php
-  - resources/views/leagues/_shared-roster-value.blade.php
+  - resources/js/pages/Leagues/SharedRoster.vue
+  - resources/js/pages/Leagues/SharedRosterCap.vue
+  - resources/js/pages/Leagues/shared-roster.js
 purpose: Allow league commissioners to create revocable public roster URLs for a single platform team without requiring the future roster viewer to have an account.
 when_to_use:
   - Commissioner-facing workflows that need a shareable roster view for one orphan team.
@@ -25,6 +24,9 @@ rules:
   - Share links must expire automatically after 30 days unless a future approved workflow changes that lifecycle.
   - Public roster views must lock all roster, cap, and draft data to the shared platform team.
   - Public roster views must not expose team-selection controls or mutation controls.
+  - The public page renders through Vue/Inertia AppLayout with standard desktop navigation, scoreboard and mobile navigation. It uses ordinary document scrolling and safe explicit identity props, not raw league settings or team extras. Legacy Blade templates are not the public page render path; the JSON read contract and access tracking remain unchanged.
+  - Initialize the locked Cap team from supplied roster data before opening Cap. A hydrated roster must never depend on a skipped fetch to select its team. Reuse the existing league cap calculations in a read-only sheet, without local-storage initialization or mutation requests.
+  - Player columns sort locally and independently per group on desktop and mobile. Default and reset preserve canonical roster order; numeric missing values remain last in either direction, ties retain source order, and existing scoring values and source records never change. Sort indicators and keyboard tab controls expose their state accessibly.
   - Public page and players-payload reads include the shared roster's current-season regular-season statistics under its configured skater and goalie category groups. Points leagues display fantasy points using the existing scoring assembler and league weights. Reuse the normal season-stat semantics and retain explicit unavailable values for absent player history or scoring configuration.
   - Saved provider totals are labelled separately from NHL season scouting totals. Do not describe season scouting totals as fantasy points earned while rostered. A provider row cannot borrow missing category values from NHL history to fabricate complete earned fantasy points.
   - Minor-roster membership follows the existing normalized roster groups, not a player's prospect flag. Exclude those players from the active skater/goalie tables and show separate minor skater and goalie tables after pro goalies, using their current-season regular-season stats rows. Preserve recorded league/team rows, nullable values, measured zeros and decimal goalie rates; do not combine different leagues or substitute NHL, provider or earlier-season totals. Basic minor columns are independent of league fantasy scoring. Reuse the Teams roster's existing slot and position order, including utility and bench assignments, rather than sorting players by points or introducing a second position ranking.

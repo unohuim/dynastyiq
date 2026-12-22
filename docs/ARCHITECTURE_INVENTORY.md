@@ -1283,10 +1283,9 @@ $dto = $leagueShowViewModel->toDto();
 - `app/Http/Controllers/PlatformTeamRosterShareLinkController.php`
 - `app/Http/Controllers/LeagueController.php`
 - `resources/views/communities/leagues/show.blade.php`
-- `resources/views/leagues/public-roster.blade.php`
-- `resources/views/leagues/_shared-roster-stats.blade.php`
-- `resources/views/leagues/_shared-roster-picks.blade.php`
-- `resources/views/leagues/_shared-roster-value.blade.php`
+- `resources/js/pages/Leagues/SharedRoster.vue`
+- `resources/js/pages/Leagues/SharedRosterCap.vue`
+- `resources/js/pages/Leagues/shared-roster.js`
 
 **Purpose:**
 Allow league commissioners to create revocable public roster URLs for a single platform team without requiring the future roster viewer to have an account.
@@ -1304,6 +1303,11 @@ ordering, including utility and bench players.
 The shared view uses a compact graphite header, wrapping pick chips, desktop
 tables and mobile stat grids with the same value formatter. Age and pro Cap Hit
 precede statistics; responsive markup retains source order and token scope.
+The public route renders Vue/Inertia AppLayout with standard navigation and
+scoreboard. Cap initializes the locked team from the supplied data and reuses
+existing cap math without writes. Local column sorting is shared by desktop and
+mobile, independent per group, with a canonical roster-order reset. Legacy Blade
+templates remain available to legacy consumers but are not this route's renderer.
 
 **When to Use:**
 Commissioner-facing workflows that need a temporary public roster view for one orphan team.

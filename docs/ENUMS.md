@@ -16,6 +16,12 @@ the configured scoring categories; Age is a fixed identity column in the view.
 `stats` for a recorded minor-roster stat row, or null for absent history.
 These response labels do not change canonical roster membership values.
 
+Shared-page local sort directions are `asc` and `desc`. The default/reset key is
+`roster`; identity keys are `name` and `age`, followed by the group's supplied
+heading keys (including pro `cap_hit`). Cap reuses the existing `player`,
+`position` and `season:<season-key>` keys. These are page-local presentation state,
+not persisted roster ordering or API query values.
+
 ## Public statistics preparation
 
 - Queue `leaderboard` is reserved for public stats-dashboard refresh listeners, publishers and preparation batches. Model calculations, season aggregation and SAT goalie preparation retain `projections`.

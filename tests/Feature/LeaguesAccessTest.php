@@ -707,8 +707,7 @@ it('public roster share URLs require a public non expired link', function (): vo
 
     $this->get(route('shared.rosters.show', ['token' => $token]))
         ->assertOk()
-        ->assertSee('Team One')
-        ->assertSee('Shared Roster');
+        ->assertInertia(fn (Assert $page) => $page->component('Leagues/SharedRoster')->where('team.name', 'Team One'));
 
     $link->forceFill(['expires_at' => now()->subMinute()])->save();
 
@@ -1498,8 +1497,8 @@ describe('shared roster statistics and owned picks', function (): void {
             ->assertJsonPath('rosterStats.groups.0.headings.2.label', 'SOG')
             ->assertJsonPath('rosterStats.groups.0.players.0.stats.g', 7)
             ->assertJsonPath('rosterStats.groups.0.players.0.stats.sog', 33);
-        $this->get($this->publicRosterUrl)->assertOk()->assertSee('Shared Scorer')
-            ->assertSee('Player stats')->assertSee('SOG')->assertSee('33');
+        $this->get($this->publicRosterUrl)->assertOk()->assertInertia(fn (Assert $page) => $page
+            ->component('Leagues/SharedRoster')->where('rosterStats.groups.0.players.0.stats.sog', 33));
     });
 
     it('keeps goalie scoring categories separate from skater categories', function (): void {
@@ -1527,7 +1526,8 @@ describe('shared roster statistics and owned picks', function (): void {
         $this->getJson($this->publicStatsUrl)->assertOk()
             ->assertJsonPath('rosterStats.groups.0.players.0.stats.g', null)
             ->assertJsonPath('rosterStats.groups.0.players.0.source', null);
-        $this->get($this->publicRosterUrl)->assertOk()->assertSee('Shared Scorer')->assertSee('—');
+        $this->get($this->publicRosterUrl)->assertOk()->assertInertia(fn (Assert $page) => $page
+            ->where('rosterStats.groups.0.players.0.name', 'Shared Scorer')->where('rosterStats.groups.0.players.0.stats.g', null));
     });
 
     it('preserves genuine zero category totals', function (): void {
@@ -1545,7 +1545,7 @@ describe('shared roster statistics and owned picks', function (): void {
         $this->sharePlatform->update(['scoring_settings' => []]);
         $this->getJson($this->publicStatsUrl)->assertOk()->assertJsonPath('rosterStats.configured', false)
             ->assertJsonPath('rosterStats.groups.0.players.0.name', 'Shared Scorer');
-        $this->get($this->publicRosterUrl)->assertOk()->assertSee('League scoring categories are not configured');
+        $this->get($this->publicRosterUrl)->assertOk()->assertInertia(fn (Assert $page) => $page->where('rosterStats.configured', false));
     });
 
     it('retains an unmapped league category heading with unavailable values', function (): void {
@@ -1567,7 +1567,8 @@ describe('shared roster statistics and owned picks', function (): void {
         $this->getJson($this->publicStatsUrl)->assertOk()
             ->assertJsonPath('rosterStats.groups.0.players.0.stats.g', 2)
             ->assertJsonPath('rosterStats.groups.0.players.0.source', 'provider');
-        $this->get($this->publicRosterUrl)->assertOk()->assertSee('Provider totals');
+        $this->get($this->publicRosterUrl)->assertOk()->assertInertia(fn (Assert $page) => $page
+            ->where('rosterStats.groups.0.players.0.source', 'provider'));
     });
 
     it('calculates points from provider totals without borrowing missing categories from NHL totals', function (): void {
@@ -1596,8 +1597,9 @@ describe('shared roster statistics and owned picks', function (): void {
         ($this->sharedPick)(['raw_payload' => ['original_team_name' => 'Original Owners']]);
         $this->getJson($this->publicStatsUrl)->assertOk()->assertJsonPath('ownedDraftPicks.0.year', '2027')
             ->assertJsonPath('ownedDraftPicks.0.round', 1)->assertJsonPath('ownedDraftPicks.0.original_team', 'Original Owners');
-        $this->get($this->publicRosterUrl)->assertOk()->assertSee('Owned Draft Picks')
-            ->assertSee('2027')->assertSee('Round 1')->assertSee('Originally Original Owners');
+        $this->get($this->publicRosterUrl)->assertOk()->assertInertia(fn (Assert $page) => $page
+            ->where('ownedDraftPicks.0.year', '2027')->where('ownedDraftPicks.0.round', 1)
+            ->where('ownedDraftPicks.0.original_team', 'Original Owners'));
     });
 
     it('includes picks acquired from another team according to current canonical ownership', function (): void {
@@ -1637,7 +1639,7 @@ describe('shared roster statistics and owned picks', function (): void {
     });
 
     it('renders an explicit empty saved-picks state', function (): void {
-        $this->get($this->publicRosterUrl)->assertOk()->assertSee('No owned, unspent draft picks are saved for this team.');
+        $this->get($this->publicRosterUrl)->assertOk()->assertInertia(fn (Assert $page) => $page->has('ownedDraftPicks', 0));
     });
 
     it('sorts owned picks by draft year then round', function (): void {
@@ -1659,9 +1661,9 @@ describe('shared roster statistics and owned picks', function (): void {
     it('places owned picks above player sections without a public draft tab', function (): void {
         ($this->sharedPick)();
         $this->get($this->publicRosterUrl)->assertOk()
-            ->assertSeeInOrder(['Owned Draft Picks', 'Player stats', 'Skaters', 'Goalies', 'Minor League'])
-            ->assertDontSee("openLeagueTab('draft')", false)
-            ->assertDontSee("activeLeagueTab === 'draft'", false);
+            ->assertInertia(fn (Assert $page) => $page->component('Leagues/SharedRoster')->has('ownedDraftPicks', 1)
+                ->where('rosterStats.groups.0.label', 'Skaters')->where('rosterStats.groups.1.label', 'Goalies')
+                ->where('rosterStats.groups.2.label', 'Minor League · Skaters')->where('rosterStats.groups.3.label', 'Minor League · Goalies'));
     });
 
     it('separates minor roster players after goalies without duplicating them in skaters', function (): void {
@@ -1783,8 +1785,8 @@ describe('shared roster statistics and owned picks', function (): void {
                 'wins' => 5, 'losses' => 3, 'saves' => 500, 'gp' => 20, 'gaa' => 2.37, 'sv_pct' => 0.924,
             ])->assertJsonMissingPath('rosterStats.groups.3.players.0.stats.g')
             ->assertJsonMissingPath('rosterStats.groups.3.players.0.stats.sog');
-        $this->get($this->publicRosterUrl)->assertOk()->assertSee('Minor League · Goalies')
-            ->assertSee('SV%')->assertSee('2.37')->assertSee('0.924');
+        $this->get($this->publicRosterUrl)->assertOk()->assertInertia(fn (Assert $page) => $page
+            ->where('rosterStats.groups.3.players.0.stats.gaa', 2.37)->where('rosterStats.groups.3.players.0.stats.sv_pct', 0.924));
     });
 
     it('keeps missing minor goalie rates unknown and recorded zero wins at zero', function (): void {
@@ -1813,7 +1815,8 @@ describe('shared roster statistics and owned picks', function (): void {
             ->assertJsonPath('rosterStats.groups.0.headings.0', ['key' => 'cap_hit', 'label' => 'Cap Hit'])
             ->assertJsonPath('rosterStats.groups.0.players.0.stats.cap_hit', 8500000)
             ->assertJsonPath('rosterStats.groups.1.players.0.stats.cap_hit', 5000000);
-        $this->get($this->publicRosterUrl)->assertOk()->assertSee('Cap Hit')->assertSee('$8.50M')->assertSee('$5.00M');
+        $this->get($this->publicRosterUrl)->assertOk()->assertInertia(fn (Assert $page) => $page
+            ->where('rosterStats.groups.0.players.0.cap_hit_label', '$8.50M')->where('rosterStats.groups.1.players.0.cap_hit_label', '$5.00M'));
     });
 
     it('uses saved fantasy salary for custom cap leagues without changing scoring', function (): void {
@@ -1864,9 +1867,9 @@ describe('shared roster statistics and owned picks', function (): void {
             ->assertJsonPath('rosterStats.groups.0.players.0.age', 26)
             ->assertJsonPath('rosterStats.groups.1.players.0.age', 26)
             ->assertJsonPath('rosterStats.groups.0.headings.0.key', 'cap_hit');
-        $this->get($this->publicRosterUrl)->assertOk()->assertSeeInOrder([
-            '>Player</th>', '>Age</th>', '>Cap Hit</th>', '>G</th>', '>SOG</th>',
-        ], false);
+        $this->get($this->publicRosterUrl)->assertOk()->assertInertia(fn (Assert $page) => $page
+            ->component('Leagues/SharedRoster')->where('rosterStats.groups.0.players.0.age', 26)
+            ->where('rosterStats.groups.0.headings.0.key', 'cap_hit'));
     });
 
     it('includes minor player ages without adding cap or changing minor stat columns', function (): void {
@@ -1882,27 +1885,38 @@ describe('shared roster statistics and owned picks', function (): void {
     it('keeps age unknown when a player has no date of birth', function (): void {
         $this->shareSkater->update(['dob' => null]);
         $this->getJson($this->publicStatsUrl)->assertOk()->assertJsonPath('rosterStats.groups.0.players.0.age', null);
-        $this->get($this->publicRosterUrl)->assertOk()->assertSee('Age')->assertSee('—');
+        $this->get($this->publicRosterUrl)->assertOk()->assertInertia(fn (Assert $page) => $page
+            ->where('rosterStats.groups.0.players.0.age', null));
     });
 
-    it('renders mobile player context before labelled stat grids', function (): void {
-        $html = $this->get($this->publicRosterUrl)->assertOk()
-            ->assertSee('data-shared-roster-shell', false)
-            ->assertSee('data-roster-desktop', false)
-            ->assertSee('data-roster-mobile', false)->getContent();
-        expect(preg_match('/<ul[^>]*data-roster-mobile>(.*?)<\/ul>/s', $html, $matches))->toBe(1);
-        $mobile = $matches[1];
-        expect(strpos($mobile, 'Shared Scorer'))->toBeLessThan(strpos($mobile, 'data-roster-player-context'))
-            ->and(strpos($mobile, '>Age</dt>'))->toBeLessThan(strpos($mobile, '>Cap Hit</dt>'))
-            ->and(strpos($mobile, '>Cap Hit</dt>'))->toBeLessThan(strpos($mobile, 'data-roster-stat-grid'))
-            ->and($mobile)->toContain('>G</dt>', '>SOG</dt>');
+    it('renders the public roster through the standard Inertia app shell', function (): void {
+        $this->get($this->publicRosterUrl)->assertOk()->assertInertia(fn (Assert $page) => $page
+            ->component('Leagues/SharedRoster')->has('shell.primary')->has('shell.scoreboard_url')
+            ->where('publicLockedTeamId', (string) $this->shareTeam->platform_team_id)->where('auth.user', null));
     });
 
-    it('keeps the mobile minor layout free of cap while showing age and basic stats', function (): void {
+    it('supplies minor identity and basic stats to the shared Vue page', function (): void {
         ($this->minorStats)($this->shareSkater);
-        $html = $this->get($this->publicRosterUrl)->assertOk()->getContent();
-        expect(preg_match('/data-roster-group="minor".*?<ul[^>]*data-roster-mobile>(.*?)<\/ul>/s', $html, $matches))->toBe(1);
-        expect($matches[1])->toContain('>Age</dt>', '>GP</dt>', '>PIM</dt>')->not->toContain('>Cap Hit</dt>', '>SOG</dt>');
+        $this->get($this->publicRosterUrl)->assertOk()->assertInertia(fn (Assert $page) => $page
+            ->where('rosterStats.groups.2.players.0.age', 26)->where('rosterStats.groups.2.players.0.stats.pts', 23)
+            ->missing('rosterStats.groups.2.players.0.stats.cap_hit')->missing('rosterStats.groups.2.players.0.stats.sog'));
+    });
+
+    it('does not serialize private model settings or mutation endpoints on the shared Vue page', function (): void {
+        $teamId = (string) $this->shareTeam->platform_team_id;
+        $this->sharePlatform->update(['settings' => ['private_note' => 'do not serialize',
+            'cap_adjustments_by_team' => [$teamId => [], 'foreign-team' => [['player_name' => 'Private Player']]],
+        ]]);
+        $this->shareTeam->update(['extras' => ['private_note' => 'private team configuration']]);
+        $this->get($this->publicRosterUrl)->assertOk()->assertInertia(fn (Assert $page) => $page
+            ->component('Leagues/SharedRoster')->missing('league.settings')->missing('team.extras')
+            ->missing('capSettingsUpdateUrl')->missing('capProjectionsUpdateUrl')->has('teams', 1)
+            ->has('capAdjustmentsByTeam', 1)->missing('capAdjustmentsByTeam.foreign-team'));
+    });
+
+    it('retains share access tracking after migrating the page to Inertia', function (): void {
+        $this->get($this->publicRosterUrl)->assertOk();
+        $this->assertDatabaseHas('platform_team_roster_share_links', ['id' => $this->publicLink->id, 'access_count' => 1]);
     });
 
     it('blocks both shared reads after link expiry revocation or disabling', function (string $state): void {

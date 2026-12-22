@@ -3,13 +3,14 @@
 ## Files changed
 
 - `app/Http/Controllers/LeagueController.php`
-- `resources/views/leagues/public-roster.blade.php`
 - `resources/views/leagues/_panel.blade.php`
-- `resources/views/leagues/_shared-roster-stats.blade.php`
-- `resources/views/leagues/_shared-roster-picks.blade.php`
-- `resources/views/leagues/_shared-roster-value.blade.php`
+- `resources/js/pages/Leagues/SharedRoster.vue`
+- `resources/js/pages/Leagues/SharedRosterCap.vue`
+- `resources/js/pages/Leagues/shared-roster.js`
+- `resources/js/pages/Leagues/SharedRoster.test.js`
 - `tests/Feature/LeaguesAccessTest.php`
 - `docs/architecture/community/PlatformTeamRosterShareLinks.yaml`
+- `docs/architecture/ui/InertiaAppShell.yaml`
 - `docs/ARCHITECTURE_INVENTORY.md`
 - `docs/UI_DESIGN.md`
 - `docs/ENUMS.md`
@@ -65,8 +66,22 @@ Coverage means regression cases authored, not tests executed or passing.
 | Pro identity and cap before categories | COVERED | places age and pro cap hit before category columns on desktop |
 | Minor age without cap or altered stats | COVERED | includes minor player ages without adding cap or changing minor stat columns |
 | Missing date of birth | COVERED | keeps age unknown when a player has no date of birth |
-| Shared mobile source/context/grid | COVERED | renders mobile player context before labelled stat grids |
-| Minor mobile context | COVERED | keeps the mobile minor layout free of cap while showing age and basic stats |
+| Shared app shell and guest props | COVERED | renders the public roster through the standard Inertia app shell |
+| Minor identity and basic data | COVERED | supplies minor identity and basic stats to the shared Vue page |
+| Safe public page props | COVERED | does not serialize private model settings or mutation endpoints on the shared Vue page |
+| Existing link access bookkeeping | COVERED | retains share access tracking after migrating the page to Inertia |
+
+New frontend coverage in `SharedRoster.test.js`:
+
+| Contract | Coverage | Cases |
+| --- | --- | --- |
+| Standard layout, Players/Cap tabs, picks above tables | Authored | layout identity, default panel, navigation/order |
+| Column sorting on desktop and mobile | Authored | name, age, numeric categories/cap/rates, direction, aria-sort, selectors, group isolation, reset, retained tab state |
+| Numeric correctness | Authored | null last in both directions, zeros/negatives, stable ties, source immutability |
+| Responsive data equivalence | Authored | mobile context before grid, minor cap omission, matching goalie decimals |
+| Hydrated Cap regression | Authored | selected team rendered immediately, no refetch, no foreign-team fallback, explicit empty state |
+| Existing read-only financial values | Authored | canonical totals, saved projections with labels, no mutation inputs or requests |
+| Keyboard navigation | Authored | arrow selection and focus movement |
 
 ## Requirements checklist
 
@@ -75,13 +90,13 @@ Coverage means regression cases authored, not tests executed or passing.
 3. SATISFIED in implementation: provider data is labelled and is not silently completed with unrelated NHL scouting totals. Unavailable values stay null/em dash.
 4. SATISFIED in implementation: unspent canonical picks are limited to the shared team and platform league, including supported unresolved-provider ownership. Original team/year are shown only when recorded.
 5. SATISFIED in implementation: public roster and JSON reads retain token expiry/revocation/public checks. Owned Draft Picks appears above players; the public draft tab and board are omitted. Management and team-selection controls remain hidden.
-6. SATISFIED in implementation: the server-rendered public roster is already hydrated, preventing an immediate duplicate roster/stats fetch. Existing cap access remains available.
+6. Implemented, awaiting checks: the public Inertia page receives its roster and selects its locked Cap team immediately, preventing a skipped fetch from leaving Cap blank. Existing cap math is reused, including saved projections and summary toggles.
 7. SATISFIED in documentation: canonical sharing rules, UI guidance and the inventory describe the data and scope.
 8. SATISFIED in implementation: Minor League follows Goalies in separate skater and goalie tables containing only normalized minor-roster members. Skaters read GP/G/A/PTS/PIM; goalies read W/L/SV/GP/GAA/SV% from current-season regular-season `stats` rows, preserving league/team identity, decimal rates and missing values independently of fantasy scoring. Neither includes SOG or cap hit.
 9. SATISFIED in implementation: ordering derives from the existing Teams roster payload. No new player ranking or hardcoded public position order is introduced; configured utility/bench slots and existing minor position ordering are retained.
 10. SATISFIED in implementation: both pro tables include nullable current-season cap hit in numeric dollars and the existing compact label, using the league's established cap basis. Cap Hit does not contribute to fantasy scoring and remains available independently of missing player stats.
 11. SATISFIED in implementation: age uses the existing player accessor in all four groups and stays null without a date of birth. Desktop identity columns precede scoring categories; pro Cap Hit is the first statistical heading. Existing numeric scoring values and roster order are unchanged.
-12. SATISFIED in implementation: public-only graphite styling replaces its duplicated hero, and mobile rows use identity/context before labelled stat grids. Pick chips wrap. Desktop and mobile reuse a value-only partial; no new interactive runtime, polling, global state or provider request is introduced.
+12. Implemented, awaiting checks: Vue/Inertia AppLayout supplies the standard header, scoreboard and mobile navigation. Public-only graphite styling, pick chips and mobile identity-before-grid layout remain. Desktop and mobile reuse shared source rows and value formatting; sorting is page-local, stable and reversible without provider requests or global state. Legacy Blade is not mounted by this public route.
 
 ## Endpoint × verb authorization/scope matrix
 
@@ -101,16 +116,25 @@ Public-token reads intentionally permit guests and do not require league members
 
 ## Frontend component checklist
 
-No Vue/JavaScript component files change. The existing unmigrated public Blade shell retains its navigation with public-only styling; stat/pick content remains server-rendered. HTTP assertions cover desktop heading order, mobile identity-before-grid markup, names, missing-data content, picks and exclusion of other-team content. Existing scoring and scope cases remain. Desktop/mobile variants share rows and value formatting; CSS hides the inactive variant. Responsive grid widths, wrapping and table overflow are defined with Tailwind. Browser/mobile visual checks and interactive tab checks were not run. No new global state or executable script blocks are introduced.
+- Page: standard AppLayout, safe public identity props, one locked team, default Players and keyboard-operable Players/Cap tabs.
+- Player sections: canonical default order, per-section sorting on both viewports, missing numeric values last, stable ties and reset. Values remain source-bound; age/cap precede categories.
+- Cap: locked-team initialization independent of fetching, existing financial math, saved projections labelled, summary/limit toggles local, no mutations or other-team selection.
+- States: explicit absent scoring, empty groups/picks and absent contract data. Source labels and decimal formatting retained.
+- Lifecycle: local Vue state, no polling, provider calls, local-storage initialization or new global state; shell lifecycle remains existing behavior.
+- Existing public token/auth/scoring cases retained in Pest; mounted component behavior authored in Vitest. Browser/mobile visual checks and executable test suites were not run.
 
 ## Per-file test count
 
-`tests/Feature/LeaguesAccessTest.php`: **108 `it(...)` declarations**. The initial shared-stats change added 21; minor-roster/order added 12; goalie/cap added eight; this responsive-age/order follow-up adds five and updates affected assertions (the link-denial case expands into three cases). The additions freeze time, prevent stray HTTP, fake queues and exercise the actual scoring assembler and saved model reads.
+`tests/Feature/LeaguesAccessTest.php`: **110 `it(...)` declarations**. This migration adds two cases and moves HTML assertions to Inertia props where appropriate; existing scoring and scope coverage remains. The additions freeze time, prevent stray HTTP, fake queues and exercise the actual scoring assembler and saved model reads.
+
+`resources/js/pages/Leagues/SharedRoster.test.js`: **33 `it(...)` declarations**. Tests mount the actual page and Cap component with real league-state financial calculations. AppLayout/Head are mocked to isolate the page from shell network activity. Time is frozen, accidental requests fail, and Vue mounts/timers/globals are cleaned up after each case. No sleeps, snapshots, provider access or database writes outside the isolated PHP fixtures.
 
 ## Checks actually run
 
 - `php -l app/Http/Controllers/LeagueController.php`: passed.
 - `php -l tests/Feature/LeaguesAccessTest.php`: passed.
+- `node --check resources/js/pages/Leagues/shared-roster.js`: static syntax check only.
+- `node --check resources/js/pages/Leagues/SharedRoster.test.js`: static syntax check only.
 - `git diff --check`: passed.
 - Tests, CI, frontend builds and browser checks: not run, per repository execution policy.
 - Imports, migrations, provider calls and production operations: not run.
@@ -119,6 +143,7 @@ Human-run regression command:
 
 ```sh
 php artisan test tests/Feature/LeaguesAccessTest.php
+npx vitest run resources/js/pages/Leagues/SharedRoster.test.js
 ```
 
 No migration is required. Pick availability is limited to saved canonical draft records; this change does not import additional future-pick inventories. NHL values describe current-season scouting totals, not retroactively earned fantasy production.

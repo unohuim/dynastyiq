@@ -104,7 +104,7 @@
       freeAgentsPayloadLoaded: false,
       freeAgentsPayloadLoading: false,
       freeAgentsPayloadError: '',
-      capTeamId: '',
+      capTeamId: @js($publicLockedTeamId),
       capTeamLoading: false,
       capTeamError: '',
       settingsOpen: false,

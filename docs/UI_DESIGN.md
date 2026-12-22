@@ -1,6 +1,7 @@
 # UI_DESIGN.md - Canonical UI Direction & Constraints
 
-The existing public shared-roster page keeps its locked-team read-only shell and
+The public shared-roster page uses Vue/Inertia AppLayout with its standard desktop
+header, scoreboard and mobile bottom navigation. It keeps locked-team read-only scope and
 uses the Leagues graphite/navy palette with cyan accents, subtle borders and thin
 divided rows. Show one compact team/league identity header; omit the duplicate
 legacy league hero on this public surface. Retain the existing avatar selection
@@ -35,6 +36,14 @@ long names, team labels and category labels without horizontal page scrolling.
 Desktop and mobile share the same source rows and value formatting, including
 unknown values, money and goalie decimals. Keep cap access and existing token access
 rules; expose neither other-team navigation nor editing or draft actions.
+Initialize Cap with the supplied shared team so opening an already hydrated page
+shows its contracts immediately. Reuse existing cap calculations in a read-only
+sheet. Sortable player headings show direction and aria-sort; each section also
+offers a compact sort selector and direction control for mobile. Default to
+Roster order, with a reset option. Sorting is local, independent per section,
+stable on ties, and keeps unavailable numeric values last in either direction.
+Players/Cap tabs support keyboard arrows, Home and End. No extra roster request,
+provider call or editing control is required to open Cap or sort.
 
 The `/communities` index uses the standard Vue/Inertia AppLayout, including its
 existing desktop and mobile navigation. Community controls and league panels are

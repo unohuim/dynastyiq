@@ -273,7 +273,7 @@ final class LeagueController extends Controller
     /**
      * Render a public locked roster view from a revocable share token.
      */
-    public function sharedRoster(string $token): View
+    public function sharedRoster(string $token): \Inertia\Response
     {
         $shareLink = $this->activeRosterShareLink($token);
         $league = $shareLink->platformLeague()->with(['teams' => static fn ($q) => $q->orderBy('name')])->firstOrFail();
@@ -288,55 +288,29 @@ final class LeagueController extends Controller
             'can_edit' => false,
             'has_league_admin' => false,
         ];
-        $perspectives = app(LeagueStatsPerspectiveFactory::class)
-            ->perspectives(null, $league);
-
         $shareLink->forceFill([
             'last_accessed_at' => now(),
             'access_count' => (int) $shareLink->access_count + 1,
         ])->save();
 
-        return view('leagues.public-roster', [
-            'league' => $league,
-            'team' => $team,
+        return \Inertia\Inertia::render('Leagues/SharedRoster', [
+            'league' => $league->only(['id', 'name', 'platform']),
+            'team' => [...$team->only(['id', 'platform_team_id', 'name', 'logo_url']),
+                'avatar_url' => $teams[0]['owner_avatar_url'] ?? $team->logo_url],
             'teams' => $teams,
-            'drafting' => [],
             'rosterStats' => $rosterStats,
             'ownedDraftPicks' => $ownedDraftPicks,
-            'scoringCategories' => $this->scoringCategoriesPayload($league),
-            'scoringAlignmentCategories' => [],
-            'manualScoringMappings' => [],
-            'availableStatFields' => $this->availableStatFieldsPayload(),
-            'scoringMappingOptions' => [],
-            'searchPlayers' => [],
-            'scoringSettingsUpdateUrl' => '',
-            'capSettingsUpdateUrl' => '',
-            'capProjectionsUpdateUrl' => '',
-            'leagueStatsPayloadUrl' => route('shared.rosters.players-payload', ['token' => $token]),
-            'leagueStatsPerspectives' => collect($perspectives)
-                ->filter(static fn (array $perspective): bool => in_array((string) ($perspective['slug'] ?? ''), [
-                    'basic',
-                    'advanced',
-                    'prospects',
-                    'prospects-goalies',
-                ], true))
-                ->values()
-                ->all(),
-            'selectedLeagueStatsPerspective' => 'basic',
-            'playersPayloadUrl' => route('shared.rosters.players-payload', ['token' => $token]),
-            'playersFreeAgentsPayloadUrl' => '',
-            'teamLogoSyncUrl' => '',
-            'leagueShape' => $this->leagueShapePayload($league),
             'customCap' => (bool) data_get($leagueSettings, 'settings.custom_cap', false),
             'salaryCap' => data_get($leagueSettings, 'settings.salary_cap'),
             'capLimitsBySeason' => data_get($leagueSettings, 'settings.cap_limits_by_season', []),
-            'capAdjustmentsByTeam' => data_get($leagueSettings, 'settings.cap_adjustments_by_team', []),
+            'capAdjustmentsByTeam' => array_intersect_key(
+                (array) data_get($leagueSettings, 'settings.cap_adjustments_by_team', []),
+                [(string) $team->platform_team_id => true],
+            ),
             'maxActiveBuyouts' => data_get($leagueSettings, 'settings.max_active_buyouts'),
             'maxActiveRetentions' => data_get($leagueSettings, 'settings.max_active_retentions'),
             'buyoutExtraPayoutYear' => (bool) data_get($leagueSettings, 'settings.buyout_extra_payout_year', false),
             'retentionExtraPayoutYear' => (bool) data_get($leagueSettings, 'settings.retention_extra_payout_year', false),
-            'leagueSettingsSource' => $leagueSettings['source'],
-            'canEditLeagueSettings' => false,
             'fantraxContractCodes' => $this->fantraxContractCodesPayload(
                 $league,
                 data_get($leagueSettings, 'settings.fantrax_contract_code_definitions', []),
@@ -344,11 +318,7 @@ final class LeagueController extends Controller
             'fantraxContractCodeDefinitions' => $this->fantraxContractCodeDefinitionsFromSettings(
                 data_get($leagueSettings, 'settings.fantrax_contract_code_definitions', []),
             ),
-            'isScoringFullyMapped' => $this->isScoringFullyMapped($league),
-            'canShowLeagueStats' => false,
-            'canManageLeague' => false,
             'publicLockedTeamId' => (string) $team->platform_team_id,
-            'initialLeagueTab' => 'players',
         ]);
     }
 
