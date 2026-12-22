@@ -1422,3 +1422,235 @@ it('rejects another leagues draft even when the requester manages the route leag
     $this->actingAs($user)->withHeader('X-DIQ-Leagues-Workspace', '1')
         ->putJson(route('leagues.drafts.settings.update', [$league->id, $draft->id]), ['pick_clock_seconds' => 120])->assertNotFound();
 });
+
+describe('shared roster statistics and owned picks', function (): void {
+    beforeEach(function (): void {
+        Carbon::setTestNow('2026-12-22 12:00:00');
+        Http::preventStrayRequests();
+        Queue::fake();
+        [$this->shareManager, $this->shareCommunity, $this->shareLeague, $this->sharePlatform, $this->shareTeam]
+            = ($this->createRosterShareFixture)();
+        $this->sharePlatform->update(['scoring_settings' => ['type' => 'rotisserie']]);
+        foreach ([['g', 'G', 'HOCKEY_SKATING', 3], ['sog', 'SOG', 'HOCKEY_SKATING', 0.5],
+            ['wins', 'W', 'HOCKEY_GOALIE', 4]] as $order => [$key, $label, $group, $weight]) {
+            \App\Models\PlatformLeagueScoringCategory::create([
+                'platform_league_id' => $this->sharePlatform->id, 'platform' => 'fantrax',
+                'provider_identity_key' => $group.':'.$key, 'provider_short_label' => $label,
+                'provider_label' => $label, 'normalized_group' => $group,
+                'stat_key' => $key, 'is_supported' => true, 'value' => $weight, 'sort_order' => $order,
+            ]);
+        }
+        $this->sharedPlayer = function (int $nhlId, string $name, bool $goalie = false, ?PlatformTeam $team = null): Player {
+            $player = Player::create(['nhl_id' => $nhlId, 'full_name' => $name, 'first_name' => $name,
+                'last_name' => 'Fixture', 'position' => $goalie ? 'G' : 'C', 'pos_type' => $goalie ? 'G' : 'F',
+                'is_goalie' => $goalie, 'dob' => '2000-01-01']);
+            ($team ?? $this->shareTeam)->roster()->attach($player->id, [
+                'platform' => 'fantrax', 'platform_player_id' => 'provider-'.$nhlId,
+                'slot' => $goalie ? 'G' : 'C', 'status' => 'active', 'starts_at' => '2026-12-01 00:00:00',
+            ]);
+            return $player;
+        };
+        $this->shareSkater = ($this->sharedPlayer)(8800101, 'Shared Scorer');
+        $this->shareGoalie = ($this->sharedPlayer)(8800102, 'Shared Goalie', true);
+        foreach ([$this->shareSkater, $this->shareGoalie] as $player) {
+            \App\Models\NhlSeasonStat::create(['season_id' => '20262027', 'nhl_player_id' => $player->nhl_id,
+                'nhl_team_id' => 1, 'game_type' => 2, 'gp' => 10, 'g' => $player->is_goalie ? 0 : 7,
+                'sog' => $player->is_goalie ? 0 : 33, 'wins' => $player->is_goalie ? 4 : 0]);
+        }
+        $params = ['c_id' => $this->shareCommunity->id, 'l_id' => $this->shareLeague->id, 'team' => $this->shareTeam->id];
+        $created = $this->actingAs($this->shareManager)->postJson(
+            route('community.leagues.teams.roster-share-links.store', $params), ['label' => 'Recruiting roster']);
+        $created->assertCreated();
+        $this->publicLink = PlatformTeamRosterShareLink::findOrFail($created->json('id'));
+        $this->putJson(route('community.leagues.teams.roster-share-links.update', [
+            ...$params, 'shareLink' => $this->publicLink->id,
+        ]), ['is_public' => true])->assertOk();
+        $this->assertDatabaseHas('platform_team_roster_share_links', ['id' => $this->publicLink->id, 'is_public' => true]);
+        auth()->logout();
+        $this->publicRosterUrl = route('shared.rosters.show', ['token' => $this->publicLink->encrypted_token]);
+        $this->publicStatsUrl = route('shared.rosters.players-payload', ['token' => $this->publicLink->encrypted_token]);
+        $this->shareDraft = \App\Models\Draft::create(['platform_league_id' => $this->sharePlatform->id,
+            'source_type' => 'platform_mirror', 'platform' => 'fantrax', 'external_draft_id' => 'shared-future',
+            'name' => 'Entry Draft', 'status' => 'scheduled', 'starts_at' => '2027-07-01 12:00:00']);
+        $this->sharedPick = fn (array $attributes = []) => \App\Models\DraftPick::create(array_replace([
+            'draft_id' => $this->shareDraft->id, 'platform_team_id' => $this->shareTeam->id,
+            'provider_team_id' => $this->shareTeam->platform_team_id, 'round' => 1, 'pick_in_round' => 3,
+            'status' => 'pending', 'source' => 'fantrax',
+        ], $attributes));
+    });
+
+    it('serves league category values to guests after commissioner link publication', function (): void {
+        $this->getJson($this->publicStatsUrl)->assertOk()
+            ->assertJsonPath('rosterStats.season', '20262027')
+            ->assertJsonPath('rosterStats.points_only', false)
+            ->assertJsonPath('rosterStats.groups.0.headings.0.label', 'G')
+            ->assertJsonPath('rosterStats.groups.0.headings.1.label', 'SOG')
+            ->assertJsonPath('rosterStats.groups.0.players.0.stats.g', 7)
+            ->assertJsonPath('rosterStats.groups.0.players.0.stats.sog', 33);
+        $this->get($this->publicRosterUrl)->assertOk()->assertSee('Shared Scorer')
+            ->assertSee('Player stats')->assertSee('SOG')->assertSee('33');
+    });
+
+    it('keeps goalie scoring categories separate from skater categories', function (): void {
+        $this->getJson($this->publicStatsUrl)->assertOk()
+            ->assertJsonPath('rosterStats.groups.1.headings.0.label', 'W')
+            ->assertJsonPath('rosterStats.groups.1.players.0.name', 'Shared Goalie')
+            ->assertJsonPath('rosterStats.groups.1.players.0.stats.wins', 4)
+            ->assertJsonMissingPath('rosterStats.groups.0.players.0.stats.wins')
+            ->assertJsonMissingPath('rosterStats.groups.1.players.0.stats.g');
+    });
+
+    it('shows only weighted fantasy point columns for points leagues', function (): void {
+        $this->sharePlatform->update(['scoring_settings' => ['type' => 'points']]);
+        $this->getJson($this->publicStatsUrl)->assertOk()
+            ->assertJsonPath('rosterStats.points_only', true)
+            ->assertJsonCount(1, 'rosterStats.groups.0.headings')
+            ->assertJsonPath('rosterStats.groups.0.headings.0.key', 'fantasy_pts')
+            ->assertJsonPath('rosterStats.groups.0.players.0.stats.fantasy_pts', fn ($value) => (float) $value === 37.5)
+            ->assertJsonPath('rosterStats.groups.1.players.0.stats.fantasy_pts', fn ($value) => (float) $value === 16.0);
+    });
+
+    it('returns null rather than zero for a roster player without season stats', function (): void {
+        \App\Models\NhlSeasonStat::where('nhl_player_id', $this->shareSkater->nhl_id)->delete();
+        $this->getJson($this->publicStatsUrl)->assertOk()
+            ->assertJsonPath('rosterStats.groups.0.players.0.stats.g', null)
+            ->assertJsonPath('rosterStats.groups.0.players.0.source', null);
+        $this->get($this->publicRosterUrl)->assertOk()->assertSee('Shared Scorer')->assertSee('—');
+    });
+
+    it('preserves genuine zero category totals', function (): void {
+        \App\Models\NhlSeasonStat::where('nhl_player_id', $this->shareSkater->nhl_id)->update(['g' => 0]);
+        $this->getJson($this->publicStatsUrl)->assertOk()->assertJsonPath('rosterStats.groups.0.players.0.stats.g', 0);
+    });
+
+    it('does not substitute an older season when current season stats are absent', function (): void {
+        \App\Models\NhlSeasonStat::where('nhl_player_id', $this->shareSkater->nhl_id)->update(['season_id' => '20252026']);
+        $this->getJson($this->publicStatsUrl)->assertOk()->assertJsonPath('rosterStats.groups.0.players.0.stats.g', null);
+    });
+
+    it('retains the roster and marks unconfigured scoring unavailable', function (): void {
+        \App\Models\PlatformLeagueScoringCategory::where('platform_league_id', $this->sharePlatform->id)->delete();
+        $this->sharePlatform->update(['scoring_settings' => []]);
+        $this->getJson($this->publicStatsUrl)->assertOk()->assertJsonPath('rosterStats.configured', false)
+            ->assertJsonPath('rosterStats.groups.0.players.0.name', 'Shared Scorer');
+        $this->get($this->publicRosterUrl)->assertOk()->assertSee('League scoring categories are not configured');
+    });
+
+    it('retains an unmapped league category heading with unavailable values', function (): void {
+        \App\Models\PlatformLeagueScoringCategory::create(['platform_league_id' => $this->sharePlatform->id,
+            'platform' => 'fantrax', 'provider_identity_key' => 'HOCKEY_SKATING:unmapped',
+            'normalized_group' => 'HOCKEY_SKATING', 'provider_short_label' => 'Custom Stat',
+            'is_supported' => false, 'sort_order' => 3]);
+        $this->getJson($this->publicStatsUrl)->assertOk()
+            ->assertJsonPath('rosterStats.groups.0.headings.2.label', 'Custom Stat')
+            ->assertJsonPath('rosterStats.groups.0.players.0.stats.HOCKEY_SKATING:unmapped', null);
+        $this->get($this->publicRosterUrl)->assertOk()->assertSee('Custom Stat');
+    });
+
+    it('prefers explicitly labelled saved provider values over scouting season totals', function (): void {
+        \App\Models\PlatformLeaguePlayerStat::create(['platform_league_id' => $this->sharePlatform->id,
+            'platform_team_id' => $this->shareTeam->id, 'player_id' => $this->shareSkater->id,
+            'platform' => 'fantrax', 'provider_identity_key' => 'shared-provider-stat',
+            'season' => '20262027', 'scope' => 'season', 'stats' => ['g' => 2, 'sog' => 6], 'synced_at' => now()]);
+        $this->getJson($this->publicStatsUrl)->assertOk()
+            ->assertJsonPath('rosterStats.groups.0.players.0.stats.g', 2)
+            ->assertJsonPath('rosterStats.groups.0.players.0.source', 'provider');
+        $this->get($this->publicRosterUrl)->assertOk()->assertSee('Provider totals');
+    });
+
+    it('calculates points from provider totals without borrowing missing categories from NHL totals', function (): void {
+        $this->sharePlatform->update(['scoring_settings' => ['type' => 'points']]);
+        $provider = \App\Models\PlatformLeaguePlayerStat::create(['platform_league_id' => $this->sharePlatform->id,
+            'player_id' => $this->shareSkater->id, 'platform' => 'fantrax', 'provider_identity_key' => 'provider-points',
+            'season' => '20262027', 'scope' => 'season', 'stats' => ['g' => 2, 'sog' => 6], 'synced_at' => now()]);
+        $this->getJson($this->publicStatsUrl)->assertOk()
+            ->assertJsonPath('rosterStats.groups.0.players.0.stats.fantasy_pts', fn ($value) => (float) $value === 9.0);
+        $provider->update(['stats' => ['g' => 2]]);
+        $this->getJson($this->publicStatsUrl)->assertOk()
+            ->assertJsonPath('rosterStats.groups.0.players.0.stats.fantasy_pts', null);
+    });
+
+    it('limits public stats and picks to the shared team', function (): void {
+        $other = PlatformTeam::create(['platform_league_id' => $this->sharePlatform->id,
+            'platform_team_id' => 'other-shared-team', 'name' => 'Private Other Team']);
+        ($this->sharedPlayer)(8800103, 'Private Other Player', false, $other);
+        ($this->sharedPick)(['platform_team_id' => $other->id, 'provider_team_id' => $other->platform_team_id]);
+        $this->getJson($this->publicStatsUrl)->assertOk()->assertJsonCount(1, 'teams')
+            ->assertJsonCount(1, 'rosterStats.groups.0.players')->assertJsonCount(0, 'ownedDraftPicks');
+        $this->get($this->publicRosterUrl)->assertOk()->assertDontSee('Private Other Player')->assertDontSee('Private Other Team');
+    });
+
+    it('shows owned future picks with their draft year round and original team when recorded', function (): void {
+        ($this->sharedPick)(['raw_payload' => ['original_team_name' => 'Original Owners']]);
+        $this->getJson($this->publicStatsUrl)->assertOk()->assertJsonPath('ownedDraftPicks.0.year', '2027')
+            ->assertJsonPath('ownedDraftPicks.0.round', 1)->assertJsonPath('ownedDraftPicks.0.original_team', 'Original Owners');
+        $this->get($this->publicRosterUrl)->assertOk()->assertSee('Owned Draft Picks')
+            ->assertSee('2027')->assertSee('Round 1')->assertSee('Originally Original Owners');
+    });
+
+    it('includes picks acquired from another team according to current canonical ownership', function (): void {
+        ($this->sharedPick)(['provider_team_id' => 'former-owner', 'raw_payload' => ['originalTeamName' => 'Former Owners']]);
+        $this->getJson($this->publicStatsUrl)->assertOk()->assertJsonCount(1, 'ownedDraftPicks')
+            ->assertJsonPath('ownedDraftPicks.0.original_team', 'Former Owners');
+    });
+
+    it('does not return transferred away picks even when the provider id names the shared team', function (): void {
+        $other = PlatformTeam::create(['platform_league_id' => $this->sharePlatform->id,
+            'platform_team_id' => 'new-owner', 'name' => 'New Owner']);
+        ($this->sharedPick)(['platform_team_id' => $other->id]);
+        $this->getJson($this->publicStatsUrl)->assertOk()->assertJsonCount(0, 'ownedDraftPicks');
+    });
+
+    it('uses a provider team id only when a canonical pick owner has not been resolved', function (): void {
+        ($this->sharedPick)(['platform_team_id' => null]);
+        $this->getJson($this->publicStatsUrl)->assertOk()->assertJsonCount(1, 'ownedDraftPicks');
+    });
+
+    it('excludes spent picks and completed drafts from owned assets', function (): void {
+        ($this->sharedPick)(['player_id' => $this->shareSkater->id, 'status' => 'picked']);
+        ($this->sharedPick)(['provider_player_id' => 'unresolved-selected-player']);
+        ($this->sharedPick)(['picked_at' => now()]);
+        ($this->sharedPick)(['status' => 'skipped']);
+        ($this->sharedPick)();
+        $this->shareDraft->update(['status' => 'complete']);
+        $this->getJson($this->publicStatsUrl)->assertOk()->assertJsonCount(0, 'ownedDraftPicks');
+    });
+
+    it('does not return picks from another league with a matching provider team id', function (): void {
+        $other = PlatformLeague::create(['platform' => 'fantrax', 'platform_league_id' => 'other-pick-league', 'name' => 'Other League']);
+        $draft = \App\Models\Draft::create(['platform_league_id' => $other->id, 'name' => 'Private Draft', 'status' => 'scheduled']);
+        ($this->sharedPick)(['draft_id' => $draft->id, 'platform_team_id' => null]);
+        $this->getJson($this->publicStatsUrl)->assertOk()->assertJsonCount(0, 'ownedDraftPicks');
+        $this->get($this->publicRosterUrl)->assertOk()->assertDontSee('Private Draft');
+    });
+
+    it('renders an explicit empty saved-picks state', function (): void {
+        $this->get($this->publicRosterUrl)->assertOk()->assertSee('No owned, unspent draft picks are saved for this team.');
+    });
+
+    it('sorts owned picks by draft year then round', function (): void {
+        ($this->sharedPick)(['round' => 3]);
+        ($this->sharedPick)(['round' => 1]);
+        $later = \App\Models\Draft::create(['platform_league_id' => $this->sharePlatform->id,
+            'name' => 'Later Draft', 'status' => 'scheduled', 'starts_at' => '2028-07-01']);
+        ($this->sharedPick)(['draft_id' => $later->id, 'round' => 2]);
+        $this->getJson($this->publicStatsUrl)->assertOk()->assertJsonCount(3, 'ownedDraftPicks')
+            ->assertJsonPath('ownedDraftPicks.0.round', 1)->assertJsonPath('ownedDraftPicks.1.round', 3)
+            ->assertJsonPath('ownedDraftPicks.2.year', '2028');
+    });
+
+    it('does not admit unknown public share tokens', function (): void {
+        $this->get(route('shared.rosters.show', ['token' => 'unknown-roster-token']))->assertNotFound();
+        $this->getJson(route('shared.rosters.players-payload', ['token' => 'unknown-roster-token']))->assertNotFound();
+    });
+
+    it('blocks both shared reads after link expiry revocation or disabling', function (string $state): void {
+        $this->publicLink->update(match ($state) {
+            'expired' => ['expires_at' => now()->subMinute()],
+            'revoked' => ['revoked_at' => now()],
+            'private' => ['is_public' => false],
+        });
+        $this->get($this->publicRosterUrl)->assertNotFound();
+        $this->getJson($this->publicStatsUrl)->assertNotFound();
+    })->with(['expired', 'revoked', 'private']);
+});

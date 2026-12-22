@@ -97,7 +97,7 @@
       savingCapProjection: false,
       capSortKey: '',
       capSortDirection: 'desc',
-      playersPayloadLoaded: false,
+      playersPayloadLoaded: @js($isPublicLockedRoster),
       playersPayloadLoading: false,
       playersPayloadError: '',
       freeAgents: [],
@@ -2183,7 +2183,7 @@
         :class="activeLeagueTab === 'draft' ? 'border-blue-600 text-blue-700' : 'border-transparent text-slate-500 hover:text-slate-800'"
         @click="openLeagueTab('draft')"
       >
-        Draft
+        {{ $isPublicLockedRoster ? 'Draft Picks' : 'Draft' }}
       </button>
       <button
         type="button"
@@ -2223,6 +2223,9 @@
 
     <div class="min-h-0 flex-1 overflow-hidden">
     <div x-show="activeLeagueTab === 'players'" class="h-full overflow-y-auto px-6 pb-6">
+    @if ($isPublicLockedRoster)
+      @include('leagues._shared-roster-stats')
+    @else
     <div x-show="!canShowLeagueStats && playersPayloadLoading" class="rounded-xl border border-slate-200 bg-white p-4 shadow-sm">
       <div class="animate-pulse space-y-4">
         <div class="flex items-center justify-between gap-4">
@@ -2458,6 +2461,7 @@
       <div x-show="leagueStatsError" class="rounded-lg border border-red-100 bg-red-50 px-4 py-3 text-sm text-red-700" x-text="leagueStatsError"></div>
       <div x-ref="leagueStats" class="min-h-[24rem]"></div>
     </div>
+    @endif
     </div>
 
     <div x-show="activeLeagueTab === 'teams'" class="h-full overflow-y-auto px-6 pb-6">
@@ -2965,6 +2969,9 @@
     </div>
 
     <div x-show="activeLeagueTab === 'draft'" class="px-6 pb-6">
+      @if ($isPublicLockedRoster)
+        @include('leagues._shared-roster-picks')
+      @else
       @include('leagues._draft-panel', [
         'drafting' => $drafting ?? [],
         'league' => $league,
@@ -2976,6 +2983,7 @@
         'leagueStatsFallbackSlug' => $leagueStatsFallbackSlug,
         'leagueStatsFallbackName' => $leagueStatsFallbackName,
       ])
+      @endif
     </div>
     </div>
 

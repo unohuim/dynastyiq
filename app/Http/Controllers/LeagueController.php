@@ -13,6 +13,7 @@ use App\Models\DraftQueueItem;
 use App\Models\FantraxPlayer;
 use App\Models\FantasyScoringCategoryMapping;
 use App\Models\IntegrationSecret;
+use App\Models\NhlSeasonStat;
 use App\Models\CapContractProjection;
 use App\Models\PlatformTeam;
 use App\Models\PlatformTeamRosterShareLink;
@@ -20,6 +21,7 @@ use App\Models\Player;
 use App\Models\PlayerExternalIdentity;
 use App\Models\Stat;
 use App\Support\Stats\LeagueStatsPerspectiveFactory;
+use App\Support\Stats\StatsPayloadAssembler;
 use App\Support\FantraxViewerScope;
 use App\Services\ConnectFantraxUser;
 use App\Services\FantraxDraftingWindow;
@@ -278,6 +280,8 @@ final class LeagueController extends Controller
         $team = $shareLink->platformTeam()->firstOrFail();
         $scope = ['scope' => 'all', 'division' => null];
         $teams = $this->lockedTeamRows($league, $team, null, $scope);
+        $rosterStats = $this->sharedRosterStats($league, $teams);
+        $ownedDraftPicks = $this->sharedRosterDraftPicks($league, $team);
         $leagueSettings = [
             'settings' => is_array($league->settings) ? $league->settings : [],
             'source' => 'shared_roster',
@@ -296,7 +300,9 @@ final class LeagueController extends Controller
             'league' => $league,
             'team' => $team,
             'teams' => $teams,
-            'drafting' => $this->draftingPayload($league, null, $scope),
+            'drafting' => [],
+            'rosterStats' => $rosterStats,
+            'ownedDraftPicks' => $ownedDraftPicks,
             'scoringCategories' => $this->scoringCategoriesPayload($league),
             'scoringAlignmentCategories' => [],
             'manualScoringMappings' => [],
@@ -354,6 +360,7 @@ final class LeagueController extends Controller
         $shareLink = $this->activeRosterShareLink($token);
         $league = $shareLink->platformLeague()->firstOrFail();
         $team = $shareLink->platformTeam()->firstOrFail();
+        $teams = $this->lockedTeamRows($league, $team, null, ['scope' => 'all', 'division' => null]);
         $leagueSettings = [
             'settings' => is_array($league->settings) ? $league->settings : [],
             'source' => 'shared_roster',
@@ -362,7 +369,9 @@ final class LeagueController extends Controller
         ];
 
         return response()->json([
-            'teams' => $this->lockedTeamRows($league, $team, null, ['scope' => 'all', 'division' => null]),
+            'teams' => $teams,
+            'rosterStats' => $this->sharedRosterStats($league, $teams),
+            'ownedDraftPicks' => $this->sharedRosterDraftPicks($league, $team),
             'canShowLeagueStats' => false,
             'leagueStatsPayloadUrl' => route('shared.rosters.players-payload', ['token' => $token]),
             'leagueStatsPerspectives' => [],
@@ -2512,6 +2521,118 @@ final class LeagueController extends Controller
             ->filter(static fn (array $row): bool => (int) ($row['platform_team_record_id'] ?? 0) === (int) $team->id)
             ->values()
             ->all();
+    }
+
+    /** Build the shared team's current-season scouting stats using the existing league scoring rules.
+     *
+     * @param array<int,array<string,mixed>> $teams
+     * @return array<string,mixed>
+     */
+    private function sharedRosterStats(\App\Models\PlatformLeague $league, array $teams): array
+    {
+        $season = app(PlatformLeaguePlayerStatService::class)->currentFantasySeasonKey();
+        $settings = app(LeagueStatsPerspectiveFactory::class)->leagueScoringPerspectiveSettings($league);
+        $categories = app(PlatformLeagueScoringCategoryService::class)->payloadRows($league);
+        $players = collect($teams)->pluck('players')->flatten(1)
+            ->reject(static fn (array $player): bool => (bool) ($player['league_roster_placeholder'] ?? false));
+        $assembler = app(StatsPayloadAssembler::class);
+        $columns = $settings['columns'] ?? [];
+        $stats = collect();
+        if ($columns !== [] && $players->isNotEmpty()) {
+            $sources = NhlSeasonStat::query()->with('player.contracts.seasons')
+                ->where('season_id', $season)->where('game_type', 2)
+                ->whereHas('player', fn ($query) => $query->whereIn('id', $players->pluck('id')))->get();
+            $filters = ['season_id' => $season, 'game_type' => 2];
+            $stats = $assembler->assembleRowsFromCollection($sources, $columns, 'total', true, 'season', $filters);
+            $stats = $assembler->appendOnIceRows($stats, $columns, $filters);
+            $stats = $assembler->appendExpectedGoalRows($stats, $columns, $filters)->keyBy('player_id');
+        }
+        $pointsOnly = (bool) ($settings['fantasyScoring']['computed'] ?? false)
+            || strtolower((string) (data_get($league->scoring_settings, 'type')
+                ?? data_get($league->scoring_settings, 'raw_payload.scoringSystem.type'))) === 'points';
+        $unsupportedScoring = collect($categories)->contains(static fn (mixed $category): bool =>
+            is_array($category) && array_key_exists('is_supported', $category) && ! $category['is_supported']);
+        $groups = [];
+        foreach (['skater' => 'Skaters', 'goalie' => 'Goalies'] as $key => $label) {
+            $groupColumns = $settings['columnGroups'][$key] ?? [];
+            $headings = $pointsOnly
+                ? [['key' => 'fantasy_pts', 'label' => 'FPts']]
+                : array_values(array_filter($groupColumns, static fn (array $column): bool =>
+                    (bool) ($column['fantasy_scoring_category'] ?? false)));
+            if (! $pointsOnly) {
+                foreach ($categories as $category) {
+                    if (! is_array($category) || ($category['is_supported'] ?? false)) {
+                        continue;
+                    }
+                    $group = strtoupper((string) ($category['normalized_group'] ?? $category['group'] ?? $category['provider_group'] ?? ''));
+                    if (! in_array($group, $key === 'goalie' ? ['HOCKEY_GOALIE', 'GOALIE'] : ['HOCKEY_SKATING', 'SKATING'], true)) {
+                        continue;
+                    }
+                    $columnKey = ($category['stat_key'] ?? null) ?: ($category['auto_stat_key'] ?? null);
+                    $columnKey = $columnKey ?: ($category['id'] ?? null);
+                    if ($columnKey !== null && ! in_array($columnKey, array_column($headings, 'key'), true)) {
+                        $headings[] = ['key' => $columnKey, 'label' => $category['short'] ?? $category['label'] ?? $columnKey,
+                            'is_supported' => false];
+                    }
+                }
+            }
+            $rows = $players->filter(static fn (array $player): bool => (bool) $player['is_goalie'] === ($key === 'goalie'))
+                ->map(function (array $player) use ($stats, $groupColumns, $pointsOnly, $headings, $assembler, $unsupportedScoring): array {
+                    $values = $stats->get($player['id'], []);
+                    $hasSeasonStats = $values !== [];
+                    $provider = $player['stats'] ?? [];
+                    if ($provider !== []) {
+                        // Keep a row's reporting basis consistent; missing provider categories remain unknown.
+                        $values = $provider;
+                        if ($pointsOnly) {
+                            $scoring = array_values(array_filter($groupColumns, static fn (array $column): bool =>
+                                (bool) ($column['fantasy_scoring_category'] ?? false)));
+                            $values = $assembler->scoreFantasyStats([...$provider, 'pos' => $player['position'],
+                                'is_goalie' => $player['is_goalie']], $scoring);
+                        }
+                    }
+                    if ($pointsOnly && ($unsupportedScoring || ! ($values['fantasy_pts_complete'] ?? false))) {
+                        $values['fantasy_pts'] = null;
+                    }
+                    return ['id' => (int) $player['id'], 'name' => $player['name'],
+                        'position' => $player['position'], 'roster_slot' => $player['roster_slot'],
+                        'roster_group' => $player['roster_group'],
+                        'source' => $provider !== [] ? 'provider' : ($hasSeasonStats ? 'nhl_season' : null),
+                        'stats' => collect($headings)->mapWithKeys(static fn (array $heading): array =>
+                            [$heading['key'] => ($heading['is_supported'] ?? true) ? ($values[$heading['key']] ?? null) : null])->all()];
+                })->values()->all();
+            $groups[] = ['key' => $key, 'label' => $label, 'headings' => $headings, 'players' => $rows];
+        }
+        return ['season' => $season, 'points_only' => $pointsOnly,
+            'configured' => $settings !== null, 'groups' => $groups];
+    }
+
+    /** Return only unspent canonical picks currently owned by the shared team, across its saved drafts.
+     *
+     * @return array<int,array<string,mixed>>
+     */
+    private function sharedRosterDraftPicks(\App\Models\PlatformLeague $league, PlatformTeam $team): array
+    {
+        return DraftPick::query()->with('draft')
+            ->whereHas('draft', fn ($query) => $query->where('platform_league_id', $league->id)
+                ->whereNull('completed_at')->whereNotIn('status', ['complete', 'cancelled']))
+            ->where(function ($query) use ($team): void {
+                $query->where('platform_team_id', $team->id)
+                    ->orWhere(fn ($fallback) => $fallback->whereNull('platform_team_id')
+                        ->where('provider_team_id', $team->platform_team_id));
+            })
+            ->whereNull('player_id')->whereNull('picked_at')
+            ->where(fn ($query) => $query->whereNull('provider_player_id')->orWhere('provider_player_id', ''))
+            ->whereIn('status', ['pending', 'on_clock', 'expired'])
+            ->get()->map(static fn (DraftPick $pick): array => [
+                'id' => (int) $pick->id, 'draft_name' => $pick->draft->name,
+                'year' => $pick->draft->starts_at?->format('Y') ?? data_get($pick->draft->settings, 'year'),
+                'round' => $pick->round, 'pick' => $pick->pick_in_round ?? $pick->pick,
+                'overall_pick' => $pick->overall_pick,
+                'original_team' => data_get($pick->raw_payload, 'original_team_name')
+                    ?? data_get($pick->raw_payload, 'originalTeamName'),
+            ])->sortBy([['year', 'asc'], ['draft_name', 'asc'], ['round', 'asc'], ['pick', 'asc'], ['id', 'asc']])
+            ->values()->all();
     }
 
     /**

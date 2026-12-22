@@ -29,6 +29,8 @@
                     'league' => $league,
                     'teams' => $teams,
                     'drafting' => $drafting,
+                    'rosterStats' => $rosterStats,
+                    'ownedDraftPicks' => $ownedDraftPicks,
                     'scoringCategories' => $scoringCategories,
                     'scoringAlignmentCategories' => $scoringAlignmentCategories,
                     'manualScoringMappings' => $manualScoringMappings,

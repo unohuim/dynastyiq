@@ -1,5 +1,16 @@
 # UI_DESIGN.md - Canonical UI Direction & Constraints
 
+The existing public shared-roster page keeps its locked-team read-only shell.
+Its default Players view shows compact, separate Skaters and Goalies tables with
+the league's configured category headings; points-only leagues show FPts.
+Identify the season, regular-season totals, saved provider totals when present,
+and NHL scouting totals distinctly. Missing values remain em dashes, including
+players without current-season history. Owned Draft Picks follows these tables
+and is also available under Draft Picks; group by recorded year/draft and round,
+with original team only when recorded. Tables may scroll within their container
+on mobile without widening the page. Keep cap access and existing token access
+rules; expose neither other-team navigation nor editing or draft actions.
+
 The `/communities` index uses the standard Vue/Inertia AppLayout, including its
 existing desktop and mobile navigation. Community controls and league panels are
 Vue components, retaining existing scoped actions and permissions. Home is the

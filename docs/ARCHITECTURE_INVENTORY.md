@@ -1284,9 +1284,16 @@ $dto = $leagueShowViewModel->toDto();
 - `app/Http/Controllers/LeagueController.php`
 - `resources/views/communities/leagues/show.blade.php`
 - `resources/views/leagues/public-roster.blade.php`
+- `resources/views/leagues/_shared-roster-stats.blade.php`
+- `resources/views/leagues/_shared-roster-picks.blade.php`
 
 **Purpose:**
 Allow league commissioners to create revocable public roster URLs for a single platform team without requiring the future roster viewer to have an account.
+Public roster reads show that team's current-season league category stats or
+weighted fantasy points, with separate skater/goalie tables and explicit missing
+values. Owned, unspent canonical picks appear by saved draft/year and round;
+other teams' draft boards remain private. Scoring and provider-vs-NHL provenance
+follow `community/PlatformTeamRosterShareLinks.yaml`.
 
 **When to Use:**
 Commissioner-facing workflows that need a temporary public roster view for one orphan team.
