@@ -319,12 +319,17 @@ it('shows a failed provider refresh without hiding the saved roster', () => {
 });
 
 
-it('places Claim above Stats and Cap when an interest endpoint is supplied', () => {
+it('places Claim at the far right of the existing team header without a dedicated row', () => {
     mount(value => ({ ...value, claim: { requested: false, url: '/claim' } }));
     const button = host.querySelector('[data-roster-claim]');
     expect(button.textContent).toBe('Claim');
     expect(button.getAttribute('aria-pressed')).toBe('false');
-    expect(button.parentElement.classList.contains('justify-end')).toBe(true);
+    const header = host.querySelector('main > header');
+    expect(button.parentElement).toBe(header);
+    expect(header.lastElementChild).toBe(button);
+    expect(button.classList.contains('ml-auto')).toBe(true);
+    expect(button.classList.contains('shrink-0')).toBe(true);
+    expect(header.classList.contains('flex-wrap')).toBe(false);
     expect(host.innerHTML.indexOf('data-roster-claim')).toBeLessThan(host.innerHTML.indexOf('role="tablist"'));
 });
 it('restores Requested from saved applicant state', () => {

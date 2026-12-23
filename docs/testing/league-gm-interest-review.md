@@ -48,7 +48,7 @@ COVERED below means authored regression coverage, not executed or certified.
 
 ## Requirements checklist
 
-1. SATISFIED in code: Claim is right-aligned above Stats/Cap; Requested survives reads and can be withdrawn.
+1. SATISFIED in code: Claim is the far-right item in the existing team header above Stats/Cap, without a dedicated row; Requested survives reads and can be withdrawn.
 2. SATISFIED in code: Discord identity required; no server membership or Fantrax connection required to request interest.
 3. SATISFIED in code: original explicit Claim continues once through OAuth; provider scopes and existing account identity rules are unchanged.
 4. SATISFIED in code: one interest per internal league/team/user; request intent and commissioner tracking remain distinct.
@@ -119,3 +119,18 @@ Before using this feature, the human must run:
 ```bash
 php artisan migrate --force
 ```
+
+
+## Claim placement correction
+
+Approved layout-only correction: move the existing Claim button into the existing
+team identity header as its final, nonshrinking, right-aligned child. Remove the
+dedicated action row. Keep acknowledgement accessible without adding visible
+height; errors remain within the identity block. No request, authentication,
+withdrawal, commissioner, migration, loading or accordion behavior changes.
+
+Authored coverage: `places Claim at the far right of the existing team header
+without a dedicated row` asserts the real page's header parent, final-child
+placement, right alignment and absence of wrapping. Existing interaction cases
+remain unchanged. SharedRoster.test.js remains 75 it declarations. Static script
+syntax and whitespace checks only; tests, build and browser checks not run.

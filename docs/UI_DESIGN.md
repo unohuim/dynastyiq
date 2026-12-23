@@ -1476,13 +1476,17 @@ saving settings does not run predictions or enable weekly previews implicitly.
 
 ### Shared roster interest and commissioner prospects
 
-Show Claim right-aligned immediately above the shared roster Stats/Cap controls.
+Place Claim as the last item at the far right of the existing team identity
+header, above Stats/Cap, on mobile and desktop. Do not create a dedicated row or
+full-width container for the action. Keep the button from shrinking and let the
+existing identity text use the remaining width. Requested itself provides visible
+confirmation; additional acknowledgement is screen-reader-only.
 The accessible native button reads Requested when the current viewer has an
 active request, including after reloads or visiting a different link for the
 same team. Clicking Requested withdraws interest; Claim restores it. Explain
 withdrawal in the button title and expose pressed/busy state. Disable duplicate
 submissions while saving, show explicit failure without changing saved state,
-and acknowledge a saved request with brief visible text. Reuse the existing
+and acknowledge a saved request through the Requested label. Reuse the existing
 Discord sign-in; return to the shared roster with the original request recorded.
 Claim does not award or reserve ownership. Tab loading and Pro-only accordion
 reset behavior are unchanged.
