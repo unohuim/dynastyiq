@@ -1301,13 +1301,14 @@ regular-season `stats` rows with basic totals and actual league/team context.
 Pro rows include current-season Cap Hit using the existing custom-salary/NHL
 contract basis. All roster sections retain the Teams view's existing position/slot
 ordering, including utility and bench players.
-The shared view uses a compact graphite header, wrapping pick chips, desktop
-tables and mobile stat grids with the same value formatter. Age and pro Cap Hit
+The shared view uses a compact graphite header, wrapping pick chips and one
+responsive sortable table per section with the same value formatter. Age and pro Cap Hit
 precede statistics; responsive markup retains source order and token scope.
 The public route renders Vue/Inertia AppLayout with standard navigation and
 scoreboard. Cap initializes the locked team from the supplied data and reuses
 existing cap math without writes. Local column sorting is shared by desktop and
-mobile, independent per group, with a canonical roster-order reset. Legacy Blade
+mobile, independent per group, with plain active-heading arrows and a text
+roster-order reset. There are no sort dropdowns or separate direction buttons. Legacy Blade
 templates remain available to legacy consumers but are not this route's renderer.
 The complete shared shell canvas is graphite. Existing draft sync saves the
 validated latest future asset inventory in league settings, even without draft

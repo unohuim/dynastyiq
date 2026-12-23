@@ -88,9 +88,10 @@ New frontend coverage in `SharedRoster.test.js`:
 | Contract | Coverage | Cases |
 | --- | --- | --- |
 | Standard layout, Players/Cap tabs, picks above tables | Authored | layout identity, default panel, navigation/order |
-| Column sorting on desktop and mobile | Authored | name, age, numeric categories/cap/rates, direction, aria-sort, selectors, group isolation, reset, retained tab state |
+| Column sorting on desktop and mobile | Authored | name, age, numeric categories/cap/rates, heading direction toggle, aria-sort, group isolation, text reset, retained tab state |
 | Numeric correctness | Authored | null last in both directions, zeros/negatives, stable ties, source immutability |
-| Responsive data equivalence | Authored | mobile context before grid, minor cap omission, matching goalie decimals |
+| Responsive table | Authored | one visible sortable table for both viewports, keyboard-focusable scroll region, compact identity/age/cap/stat order, minor cap omission, goalie decimals |
+| Minimal sort controls | Authored | no dropdowns or standalone direction buttons, no inactive icons, one unstyled active heading arrow, arrow follows changed column |
 | Hydrated Cap regression | Authored | selected team rendered immediately, no refetch, no foreign-team fallback, explicit empty state |
 | Existing read-only financial values | Authored | canonical totals, saved projections with labels, no mutation inputs or requests |
 | Keyboard navigation | Authored | arrow selection and focus movement |
@@ -110,9 +111,10 @@ New frontend coverage in `SharedRoster.test.js`:
 9. SATISFIED in implementation: ordering derives from the existing Teams roster payload. No new player ranking or hardcoded public position order is introduced; configured utility/bench slots and existing minor position ordering are retained.
 10. SATISFIED in implementation: both pro tables include nullable current-season cap hit in numeric dollars and the existing compact label, using the league's established cap basis. Cap Hit does not contribute to fantasy scoring and remains available independently of missing player stats.
 11. SATISFIED in implementation: age uses the existing player accessor in all four groups and stays null without a date of birth. Desktop identity columns precede scoring categories; pro Cap Hit is the first statistical heading. Existing numeric scoring values and roster order are unchanged.
-12. Implemented, awaiting checks: Vue/Inertia AppLayout supplies the standard header, scoreboard and mobile navigation. Public-only graphite styling, pick chips and mobile identity-before-grid layout remain. Desktop and mobile reuse shared source rows and value formatting; sorting is page-local, stable and reversible without provider requests or global state. Legacy Blade is not mounted by this public route.
+12. Implemented, awaiting checks: Vue/Inertia AppLayout supplies the standard header, scoreboard and mobile navigation. Public-only graphite styling and pick chips remain. Mobile and desktop share one compact sortable table with sticky identity, age/cap before categories, and table-contained scrolling. Sorting is page-local, stable and reversible without provider requests or global state. Legacy Blade is not mounted by this public route.
 13. Implemented, awaiting checks: graphite applies to the full shared shell, including page gutters and mobile navigation clearance, while navigation back to other pages restores their existing backgrounds.
 14. Implemented, awaiting checks: future inventory persists even without draft results. Explicit empty lists clear it; missing, malformed or conflicting responses preserve the last good snapshot. Per-league locked settings merge retains unrelated configuration. Existing leagues populate this inventory on their next league/draft sync; no backfill, external call or production operation was executed here.
+15. Implemented, awaiting checks: sorting is controlled by column headings on both viewports; dropdowns and standalone direction buttons are removed. Only the active column displays a plain arrow. A text reset restores canonical roster order. The matching existing regression cases are updated without adding a second responsive renderer.
 
 ## Endpoint × verb authorization/scope matrix
 
@@ -135,6 +137,7 @@ Public-token reads intentionally permit guests and do not require league members
 
 - Page: standard AppLayout, safe public identity props, one locked team, default Players and keyboard-operable Players/Cap tabs.
 - Player sections: canonical default order, per-section sorting on both viewports, missing numeric values last, stable ties and reset. Values remain source-bound; age/cap precede categories.
+- Sort controls: one responsive table, keyboard-focusable scroll region, no dropdowns/direction buttons, active arrow rendered as unstyled text only; changing columns removes the prior arrow. Default order has no arrow and text reset is available only after sorting.
 - Cap: locked-team initialization independent of fetching, existing financial math, saved projections labelled, summary/limit toggles local, no mutations or other-team selection.
 - States: explicit absent scoring, empty groups/picks and absent contract data. Source labels and decimal formatting retained.
 - Shell canvas: whole-page graphite on SharedRoster only, ordinary scrolling, and original background restored on navigation. Future asset chips display year/round/origin and no fabricated pick numbers.
@@ -145,7 +148,7 @@ Public-token reads intentionally permit guests and do not require league members
 
 `tests/Feature/LeaguesAccessTest.php`: **117 `it(...)` declarations**. The latest follow-up adds seven cases for future inventory, including a four-case invalid-response dataset. Import action uses fake Fantrax responses, persists normalized settings and then reads via guest HTTP. Existing authorization/scoring coverage remains; time and queues are controlled and stray requests prevented.
 
-`resources/js/pages/Leagues/SharedRoster.test.js`: **34 `it(...)` declarations**. Tests mount the actual page and Cap component with real league-state financial calculations. AppLayout/Head are mocked to isolate the page from shell network activity. Time is frozen, accidental requests fail, and Vue mounts/timers/globals are cleaned up after each case. No sleeps, snapshots, provider access or database writes outside the isolated PHP fixtures.
+`resources/js/pages/Leagues/SharedRoster.test.js`: **34 `it(...)` declarations**. Existing dropdown/mobile-card cases now verify header-only sorting and the single responsive table, plain active arrow, text reset and retained values. Tests mount the actual page and Cap component with real league-state financial calculations. AppLayout/Head are mocked to isolate the page from shell network activity. Time is frozen, accidental requests fail, and Vue mounts/timers/globals are cleaned up after each case. No sleeps, snapshots, provider access or database writes outside the isolated PHP fixtures.
 
 `resources/js/layouts/tools-sheet.test.js`: **30 `it(...)` declarations**. One additional case mounts the actual AppLayout for SharedRoster and navigates to Dashboard to assert route-scoped canvas state. Existing shell network mocks, frozen time and cleanup are reused.
 

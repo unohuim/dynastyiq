@@ -32,19 +32,20 @@ These basic columns apply regardless of fantasy scoring format, alongside the
 recorded league/team. Minor-roster players appear only in their minor table; keep
 separate league/team stat rows rather than mixing their totals. Preserve the same
 slot, position, utility and bench ordering as the ordinary Teams roster within
-each section. At md and above, use compact tables with a sticky player column
-and horizontal overflow confined to the table. Below md, use divided player rows
-with name/slot and Age/Cap context before a labelled stat grid. Minor rows omit
-Cap Hit. Use three stat columns on narrow phones and four from 420px, wrapping
-long names, team labels and category labels without horizontal page scrolling.
+each section. Use one compact sortable table on mobile and desktop, with smaller
+type and cell spacing below md. Keep the player column sticky and wrap identity
+and team labels within it. Any horizontal overflow stays inside the table's
+keyboard-focusable scroll region, never the page. Age and pro Cap Hit precede
+categories on both viewports; minor tables omit Cap Hit.
 Desktop and mobile share the same source rows and value formatting, including
 unknown values, money and goalie decimals. Keep cap access and existing token access
 rules; expose neither other-team navigation nor editing or draft actions.
 Initialize Cap with the supplied shared team so opening an already hydrated page
 shows its contracts immediately. Reuse existing cap calculations in a read-only
-sheet. Sortable player headings show direction and aria-sort; each section also
-offers a compact sort selector and direction control for mobile. Default to
-Roster order, with a reset option. Sorting is local, independent per section,
+sheet. Column headings are the sort controls on both viewports. Show a plain ↑
+or ↓ only beside the active column heading, without a badge, background or
+unsorted-direction icon. Do not add sort dropdowns or separate direction buttons.
+Default to Roster order, with a small text reset action after sorting. Sorting is local, independent per section,
 stable on ties, and keeps unavailable numeric values last in either direction.
 Players/Cap tabs support keyboard arrows, Home and End. No extra roster request,
 provider call or editing control is required to open Cap or sort.

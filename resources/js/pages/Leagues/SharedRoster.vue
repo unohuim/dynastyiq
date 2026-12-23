@@ -40,14 +40,12 @@ const displayGroups = computed(() => (props.rosterStats?.groups ?? []).map(group
     const columns = [{ key: 'name', label: 'Player' }, { key: 'age', label: 'Age' }, ...group.headings];
     const sort = sorts[group.key] ?? { key: 'roster', direction: 'asc' };
     return { ...group, columns, sort, rows: sortRosterRows(group.players, sort.key, sort.direction),
-        hasCap: group.headings.some(column => column.key === 'cap_hit'),
-        statColumns: group.headings.filter(column => column.key !== 'cap_hit'),
         count: new Set(group.players.map(player => player.id)).size };
 }));
-function setSort(group, key, toggle = true) {
+function setSort(group, key) {
     if (key !== 'roster' && !group.columns.some(column => column.key === key)) return;
     const current = sorts[group.key];
-    const direction = toggle && current?.key === key
+    const direction = current?.key === key
         ? current.direction === 'asc' ? 'desc' : 'asc' : key === 'name' || key === 'roster' ? 'asc' : 'desc';
     sorts[group.key] = { key, direction };
 }
@@ -55,7 +53,7 @@ function ariaSort(group, key) {
     return group.sort.key !== key ? 'none' : group.sort.direction === 'asc' ? 'ascending' : 'descending';
 }
 function indicator(group, key) {
-    return group.sort.key !== key ? '↕' : group.sort.direction === 'asc' ? '↑' : '↓';
+    return group.sort.key !== key ? '' : group.sort.direction === 'asc' ? '↑' : '↓';
 }
 function context(player) {
     return [player.league, player.team, player.source === 'provider' ? 'Provider totals' : null].filter(Boolean).join(' · ');
@@ -88,9 +86,32 @@ watch(() => props.publicLockedTeamId, () => {
             </section>
             <div class="px-1"><div class="flex flex-wrap items-center justify-between gap-2"><h2 class="text-sm font-semibold">Player stats</h2><span class="text-[10px] tabular-nums text-cyan-200">{{ season.slice(0, 4) }}–{{ season.slice(6) }} · Regular season</span></div><p class="mt-1 text-[10px] text-slate-400">Scouting totals, not roster-earned points. Provider totals labelled. Minor stats retain their league/team. — means unavailable.</p><p v-if="!rosterStats.configured" class="mt-2 text-xs text-amber-200">League scoring categories are not configured or mapped yet.</p></div>
             <section v-for="group in displayGroups" :key="group.key" :aria-label="group.label" :data-roster-group="group.key" class="min-w-0 overflow-hidden rounded-xl border border-[#254052] bg-[#0b1e2b]">
-                <header class="flex flex-wrap items-center justify-between gap-2 border-b border-[#254052] bg-[#102a3b] px-3 py-2.5"><h3 class="text-xs font-semibold">{{ group.label }} <span class="ml-1 text-[10px] font-normal text-cyan-200">{{ group.count }}</span></h3><div class="flex items-center gap-1"><label class="sr-only" :for="`shared-sort-${group.key}`">{{ group.label }} sort column</label><select :id="`shared-sort-${group.key}`" :value="group.sort.key" class="max-w-36 rounded-md border-[#315064] bg-[#071b29] py-1 pl-2 pr-7 text-[10px] text-slate-200" @change="setSort(group, $event.target.value, false)"><option value="roster">Roster order</option><option v-for="column in group.columns" :key="column.key" :value="column.key">{{ column.label }}</option></select><button type="button" :disabled="group.sort.key === 'roster'" :aria-label="`Reverse ${group.label} sort direction`" class="rounded px-2 py-1 text-cyan-200 focus-visible:ring-2 focus-visible:ring-cyan-300 disabled:opacity-30" @click="setSort(group, group.sort.key)">{{ group.sort.direction === 'asc' ? '↑' : '↓' }}</button></div></header>
-                <div class="hidden max-w-full overflow-x-auto md:block" data-roster-desktop><table class="w-full text-xs"><thead class="border-b border-[#254052] bg-[#0d2332] text-[10px] text-slate-400"><tr><th v-for="column in group.columns" :key="column.key" scope="col" :aria-sort="ariaSort(group, column.key)" class="whitespace-nowrap px-3 py-2.5 text-right" :class="column.key === 'name' ? 'sticky left-0 z-10 bg-[#0d2332] text-left' : ''"><button type="button" :aria-label="`Sort ${group.label} by ${column.label}`" class="focus-visible:ring-2 focus-visible:ring-cyan-300" @click="setSort(group, column.key)">{{ column.label }} <span aria-hidden="true">{{ indicator(group, column.key) }}</span></button></th></tr></thead><tbody class="divide-y divide-[#1c3546]"><tr v-for="(player, index) in group.rows" :key="`${player.id}:${index}`" :data-player-id="player.id"><th scope="row" class="sticky left-0 z-10 min-w-48 bg-[#0b1e2b] px-3 py-2.5 text-left font-normal"><div class="font-medium">{{ player.roster_slot || player.position }} · {{ player.name }}</div><div class="mt-0.5 text-[10px] text-slate-400">{{ context(player) }}</div></th><td class="px-3 text-right tabular-nums text-slate-400">{{ player.age ?? '—' }}</td><td v-for="column in group.headings" :key="column.key" class="whitespace-nowrap px-3 text-right tabular-nums" :class="column.key === 'cap_hit' ? 'text-cyan-200' : 'text-slate-200'">{{ rosterValue(player, column) }}</td></tr><tr v-if="!group.rows.length"><td :colspan="group.columns.length" class="px-3 py-4 text-slate-400">No players in this section.</td></tr></tbody></table></div>
-                <ul class="divide-y divide-[#254052] md:hidden" data-roster-mobile><li v-for="(player, index) in group.rows" :key="`${player.id}:${index}`" :data-player-id="player.id" class="min-w-0 px-3 py-3"><div class="flex min-w-0 items-start justify-between gap-2"><div class="min-w-0 flex-1"><div class="flex items-start gap-2"><span class="shrink-0 rounded border border-cyan-300/15 px-1 py-0.5 text-[9px] text-cyan-200">{{ player.roster_slot || player.position }}</span><span class="break-words text-xs font-semibold leading-5">{{ player.name }}</span></div><p class="mt-1 break-words text-[10px] text-slate-400">{{ context(player) }}</p></div><dl class="flex shrink-0 gap-3 text-right text-[9px]" data-roster-player-context><div><dt class="text-slate-400">Age</dt><dd class="mt-0.5 text-xs tabular-nums">{{ player.age ?? '—' }}</dd></div><div v-if="group.hasCap"><dt class="text-slate-400">Cap Hit</dt><dd class="mt-0.5 text-xs tabular-nums text-cyan-200">{{ player.cap_hit_label ?? '—' }}</dd></div></dl></div><dl v-if="group.statColumns.length" class="mt-2 grid grid-cols-3 gap-x-3 gap-y-2 border-t border-[#1c3546] pt-2 min-[420px]:grid-cols-4" data-roster-stat-grid><div v-for="column in group.statColumns" :key="column.key" class="min-w-0"><dt class="break-words text-[9px] text-slate-400">{{ column.label }}</dt><dd class="mt-0.5 text-xs font-semibold tabular-nums">{{ rosterValue(player, column) }}</dd></div></dl></li><li v-if="!group.rows.length" class="px-3 py-4 text-xs text-slate-400">No players in this section.</li></ul>
+                <header class="flex items-center justify-between gap-2 border-b border-[#254052] bg-[#102a3b] px-3 py-2.5">
+                    <h3 class="text-xs font-semibold">{{ group.label }} <span class="ml-1 text-[10px] font-normal text-cyan-200">{{ group.count }}</span></h3>
+                    <button v-if="group.sort.key !== 'roster'" type="button" :aria-label="`Reset ${group.label} to roster order`" class="text-[10px] text-cyan-200 focus-visible:ring-2 focus-visible:ring-cyan-300" @click="setSort(group, 'roster')">Roster order</button>
+                </header>
+                <div class="max-w-full overflow-x-auto focus-visible:ring-2 focus-visible:ring-cyan-300" role="region" :aria-label="`${group.label} sortable roster`" tabindex="0" data-roster-table>
+                    <table class="w-full text-[10px] md:text-xs">
+                        <thead class="border-b border-[#254052] bg-[#0d2332] text-[9px] text-slate-400 md:text-[10px]">
+                            <tr>
+                                <th v-for="column in group.columns" :key="column.key" scope="col" :aria-sort="ariaSort(group, column.key)" class="whitespace-nowrap px-2 py-2 text-right md:px-3 md:py-2.5" :class="column.key === 'name' ? 'sticky left-0 z-10 bg-[#0d2332] !text-left' : ''">
+                                    <button type="button" :aria-label="`Sort ${group.label} by ${column.label}`" class="py-1 focus-visible:ring-2 focus-visible:ring-cyan-300" @click="setSort(group, column.key)">{{ column.label }} <span v-if="group.sort.key === column.key" aria-hidden="true">{{ indicator(group, column.key) }}</span></button>
+                                </th>
+                            </tr>
+                        </thead>
+                        <tbody class="divide-y divide-[#1c3546]">
+                            <tr v-for="(player, index) in group.rows" :key="`${player.id}:${index}`" :data-player-id="player.id">
+                                <th scope="row" class="sticky left-0 z-10 w-36 min-w-36 max-w-36 bg-[#0b1e2b] px-2 py-2 text-left font-normal md:w-auto md:min-w-48 md:max-w-none md:px-3 md:py-2.5">
+                                    <div class="break-words font-medium">{{ player.roster_slot || player.position }} · {{ player.name }}</div>
+                                    <div class="mt-0.5 break-words text-[9px] text-slate-400 md:text-[10px]">{{ context(player) }}</div>
+                                </th>
+                                <td class="px-2 text-right tabular-nums text-slate-400 md:px-3">{{ player.age ?? '—' }}</td>
+                                <td v-for="column in group.headings" :key="column.key" class="whitespace-nowrap px-2 text-right tabular-nums md:px-3" :class="column.key === 'cap_hit' ? 'text-cyan-200' : 'text-slate-200'">{{ rosterValue(player, column) }}</td>
+                            </tr>
+                            <tr v-if="!group.rows.length"><td :colspan="group.columns.length" class="px-3 py-4 text-slate-400">No players in this section.</td></tr>
+                        </tbody>
+                    </table>
+                </div>
             </section>
         </div>
         <div v-else id="shared-cap-panel" role="tabpanel" aria-labelledby="shared-cap-tab"><SharedRosterCap :state="capState"/></div>
