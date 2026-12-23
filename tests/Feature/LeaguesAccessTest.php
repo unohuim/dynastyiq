@@ -2099,4 +2099,125 @@ describe('shared roster statistics and owned picks', function (): void {
         expect($service->statsForLeagueByPlayerId($this->sharePlatform, playerIds: []))->toBe([]);
     });
 
+
+    it('creates encrypted short aliases and returns the compact URL from commissioner inventory', function (): void {
+        $link = $this->publicLink->fresh();
+        $shortcode = $link->encrypted_shortcode;
+        expect($shortcode)->toMatch('/^[A-Za-z0-9]{12}$/');
+        expect($link->shortcode_hash)->toBe(PlatformTeamRosterShareLink::hashToken($shortcode));
+        expect($link->getRawOriginal('encrypted_shortcode'))->not->toBe($shortcode);
+        $this->actingAs($this->shareManager)->getJson(route('community.leagues.teams.roster-share-links.index', [
+            'c_id' => $this->shareCommunity->id, 'l_id' => $this->shareLeague->id, 'team' => $this->shareTeam->id,
+        ]))->assertOk()->assertJsonPath('links.0.url', url('/public/r/'.$shortcode))
+            ->assertJsonMissingPath('links.0.encrypted_shortcode')->assertJsonMissingPath('links.0.shortcode_hash');
+        expect($link->fresh()->encrypted_shortcode)->toBe($shortcode);
+    });
+
+    it('serves the same saved roster and picks through short and existing long URLs', function (): void {
+        $link = $this->publicLink->fresh();
+        $this->get(route('public.rosters.show', ['shortcode' => $link->encrypted_shortcode]))->assertOk()
+            ->assertInertia(fn (Assert $page) => $page->component('Leagues/SharedRoster')
+                ->where('team.id', $this->shareTeam->id)->where('rosterStats.groups.0.players.0.id', $this->shareSkater->id));
+        $this->get($this->publicRosterUrl)->assertOk()->assertInertia(fn (Assert $page) => $page
+            ->where('team.id', $this->shareTeam->id)->where('rosterStats.groups.0.players.0.id', $this->shareSkater->id));
+        $short = $this->getJson(route('public.rosters.players-payload', ['shortcode' => $link->encrypted_shortcode]))
+            ->assertOk()->assertJsonPath('leagueStatsPayloadUrl', route('public.rosters.players-payload', ['shortcode' => $link->encrypted_shortcode]));
+        $long = $this->getJson($this->publicStatsUrl)->assertOk();
+        expect($short->json('teams'))->toBe($long->json('teams'));
+        expect($short->json('ownedDraftPicks'))->toBe($long->json('ownedDraftPicks'));
+        Http::assertNothingSent();
+        Queue::assertNotPushed(SyncFantraxLeagueJob::class);
+    });
+
+    it('keeps the same validity rules for both roster URL formats', function (string $state): void {
+        $shortcode = $this->publicLink->encrypted_shortcode;
+        $this->publicLink->update(match ($state) {
+            'expired' => ['expires_at' => now()->subMinute()],
+            'revoked' => ['revoked_at' => now()],
+            'private' => ['is_public' => false],
+        });
+        $this->get(route('public.rosters.show', ['shortcode' => $shortcode]))->assertNotFound();
+        $this->getJson(route('public.rosters.players-payload', ['shortcode' => $shortcode]))->assertNotFound();
+        $this->get($this->publicRosterUrl)->assertNotFound();
+        $this->getJson($this->publicStatsUrl)->assertNotFound();
+        Http::assertNothingSent();
+    })->with(['expired', 'revoked', 'private']);
+
+    it('does not resolve unknown malformed or differently cased shortcodes', function (): void {
+        $this->publicLink->update(['shortcode_hash' => PlatformTeamRosterShareLink::hashToken('AbCd12345678'),
+            'encrypted_shortcode' => 'AbCd12345678']);
+        foreach (['AbCd12345679', 'abcd12345678', 'short', 'TooLong12345678', 'invalid-code'] as $code) {
+            $this->get('/public/r/'.$code)->assertNotFound();
+            $this->getJson('/public/r/'.$code.'/players-payload')->assertNotFound();
+        }
+        Http::assertNothingSent();
+    });
+
+    it('retains legacy tokens when assigning aliases to existing links in the migration', function (): void {
+        $before = $this->publicLink->fresh()->getRawOriginal();
+        $migration = require database_path('migrations/2026_12_23_000001_add_shortcodes_to_platform_team_roster_share_links.php');
+        $migration->down();
+        \Illuminate\Support\Str::createRandomStringsUsing(static fn (int $length): string => str_repeat('Z', $length));
+        try {
+            $migration->up();
+        } finally {
+            \Illuminate\Support\Str::createRandomStringsNormally();
+        }
+        $link = $this->publicLink->fresh();
+        expect($link->encrypted_shortcode)->toBe('ZZZZZZZZZZZZ');
+        foreach (['token_hash', 'encrypted_token', 'is_public', 'expires_at', 'revoked_at', 'created_at', 'updated_at'] as $key) {
+            expect($link->getRawOriginal($key))->toBe($before[$key]);
+        }
+        $this->get($this->publicRosterUrl)->assertOk();
+        $this->get($link->publicUrl())->assertOk();
+    });
+
+    it('retries shortcode allocation when an existing alias is generated', function (): void {
+        $this->publicLink->update(['shortcode_hash' => PlatformTeamRosterShareLink::hashToken('AAAAAAAAAAAA'),
+            'encrypted_shortcode' => 'AAAAAAAAAAAA']);
+        $candidates = ['AAAAAAAAAAAA', 'BBBBBBBBBBBB'];
+        \Illuminate\Support\Str::createRandomStringsUsing(function (int $length) use (&$candidates): string {
+            expect($length)->toBe(12);
+            return array_shift($candidates);
+        });
+        try {
+            expect(PlatformTeamRosterShareLink::newShortcode())->toBe('BBBBBBBBBBBB');
+            expect($candidates)->toBe([]);
+        } finally {
+            \Illuminate\Support\Str::createRandomStringsNormally();
+        }
+    });
+
+    it('bounds repeated shortcode collisions instead of looping indefinitely', function (): void {
+        $this->publicLink->update(['shortcode_hash' => PlatformTeamRosterShareLink::hashToken('AAAAAAAAAAAA'),
+            'encrypted_shortcode' => 'AAAAAAAAAAAA']);
+        $attempts = 0;
+        \Illuminate\Support\Str::createRandomStringsUsing(function (int $length) use (&$attempts): string {
+            $attempts++;
+            return str_repeat('A', $length);
+        });
+        try {
+            expect(fn () => PlatformTeamRosterShareLink::newShortcode())->toThrow(RuntimeException::class);
+            expect($attempts)->toBe(8);
+        } finally {
+            \Illuminate\Support\Str::createRandomStringsNormally();
+        }
+    });
+
+    it('shares access counters across short and long aliases without creating a second share record', function (): void {
+        $count = PlatformTeamRosterShareLink::count();
+        $this->get($this->publicLink->publicUrl())->assertOk();
+        $this->get($this->publicRosterUrl)->assertOk();
+        expect($this->publicLink->fresh()->access_count)->toBe(2);
+        expect(PlatformTeamRosterShareLink::count())->toBe($count);
+    });
+
+    it('can still copy a legacy link without regenerating its token when no alias exists', function (): void {
+        $token = $this->publicLink->encrypted_token;
+        $this->publicLink->update(['shortcode_hash' => null, 'encrypted_shortcode' => null]);
+        expect($this->publicLink->publicUrl())->toBe(route('shared.rosters.show', ['token' => $token]));
+        $this->get($this->publicRosterUrl)->assertOk();
+        expect($this->publicLink->fresh()->encrypted_token)->toBe($token);
+    });
+
 });

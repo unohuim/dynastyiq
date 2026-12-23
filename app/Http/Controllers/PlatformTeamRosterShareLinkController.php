@@ -125,15 +125,13 @@ class PlatformTeamRosterShareLinkController extends Controller
      */
     private function linkPayload(PlatformTeamRosterShareLink $link): array
     {
-        $token = (string) $link->encrypted_token;
-
         return [
             'id' => (int) $link->id,
             'label' => (string) $link->label,
             'is_public' => (bool) $link->is_public,
             'expires_at' => $link->expires_at?->toIso8601String(),
             'revoked_at' => $link->revoked_at?->toIso8601String(),
-            'url' => route('shared.rosters.show', ['token' => $token]),
+            'url' => $link->publicUrl(),
             'copy_enabled' => $link->isAccessible(),
         ];
     }

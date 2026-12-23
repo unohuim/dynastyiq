@@ -5367,3 +5367,18 @@ Organizations cascade-delete their attempts. Status responses omit snapshots,
 destination URLs, generated report bodies and remote message identities.
 This is separate from partner prediction `webhook_deliveries`; saved community
 configuration and schedule mutations do not create attempts.
+
+## Public roster short aliases
+
+Migration `2026_12_23_000001_add_shortcodes_to_platform_team_roster_share_links.php`
+adds nullable `shortcode_hash` (64-character SHA-256 digest, unique index
+`uq_roster_share_shortcode_hash`) and nullable encrypted `encrypted_shortcode`
+text to `platform_team_roster_share_links`. Both identify an additional alias of
+the existing record, rather than another share link or permission grant.
+
+The migration backfills twelve-character random alphanumeric aliases in bounded
+chunks, retaining all original long-token hashes/ciphertext, ownership, validity,
+access counters and timestamps. New model creations assign aliases using the
+same existing application encryption mechanism. Raw shortcodes are never stored
+as plaintext. Rollback drops only the alias columns/index; long-token storage
+and share records remain intact. Migrations remain the schema authority.

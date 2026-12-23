@@ -56,6 +56,13 @@ Route::middleware(GlobalFreshInstallGuard::class)->group(function () {
         ->middleware('web')
         ->name('stats.payload');
 
+    Route::get('/public/r/{shortcode}', [LeagueController::class, 'publicRoster'])
+        ->where('shortcode', '[A-Za-z0-9]{12}')
+        ->name('public.rosters.show');
+    Route::get('/public/r/{shortcode}/players-payload', [LeagueController::class, 'publicRosterPlayersPayload'])
+        ->where('shortcode', '[A-Za-z0-9]{12}')
+        ->name('public.rosters.players-payload');
+
     Route::get('/shared/rosters/{token}', [LeagueController::class, 'sharedRoster'])
         ->name('shared.rosters.show');
     Route::get('/shared/rosters/{token}/players-payload', [LeagueController::class, 'sharedRosterPlayersPayload'])

@@ -160,7 +160,7 @@ Public-token reads intentionally permit guests and do not require league members
 
 ## Per-file test count
 
-`tests/Feature/LeaguesAccessTest.php`: **122 `it(...)` declarations**. The latest follow-up adds seven cases for future inventory, including a four-case invalid-response dataset. Import action uses fake Fantrax responses, persists normalized settings and then reads via guest HTTP. Existing authorization/scoring coverage remains; time and queues are controlled and stray requests prevented.
+`tests/Feature/LeaguesAccessTest.php`: **131 `it(...)` declarations**. The latest follow-up adds seven cases for future inventory, including a four-case invalid-response dataset. Import action uses fake Fantrax responses, persists normalized settings and then reads via guest HTTP. Existing authorization/scoring coverage remains; time and queues are controlled and stray requests prevented.
 
 `resources/js/pages/Leagues/SharedRoster.test.js`: **61 `it(...)` declarations**. The actual public page and real cap helpers are mounted. Regression cases cover identical Stats/Cap identity with plain-text Stats values and boxed Cap cells, group and player-order retention in both directions, cap-season sorting/reset, absence of the summary strip, readonly saved contracts/projections and expiry badges, independent/inert Pro/Minor/Picks accordions, no-fetch tab changes, scoped-team resets, preserved minor league/team rows and goalie decimal rates. Time is frozen, accidental requests fail, and Vue mounts/timers/globals are cleaned up after each case. No snapshots, sleeps or provider access are used.
 
@@ -260,7 +260,7 @@ account/league/draft refresh jobs are unchanged. Access bookkeeping is retained.
 
 ### Counts and checks
 
-- `LeaguesAccessTest.php`: 122 `it(...)` declarations.
+- `LeaguesAccessTest.php`: 131 `it(...)` declarations.
 - `SharedRoster.test.js`: 61 `it(...)` declarations.
 - PHP syntax, JavaScript syntax and whitespace checks passed.
 - Tests, builds, browser checks, migrations, deployments and production operations
@@ -270,3 +270,79 @@ The prior saved JSON read was measured read-only at 2.753 seconds and 98 queries
 before these selected-team and dictionary-loading changes. That is baseline
 evidence, not a performance claim for the new implementation. End-to-end timing
 requires verification after normal deployment.
+
+
+## Short public URL aliases
+
+### Files changed
+
+- `database/migrations/2026_12_23_000001_add_shortcodes_to_platform_team_roster_share_links.php`
+- `app/Models/PlatformTeamRosterShareLink.php`
+- `app/Http/Controllers/PlatformTeamRosterShareLinkController.php`
+- `app/Http/Controllers/LeagueController.php`
+- `routes/web.php`
+- `tests/Feature/LeaguesAccessTest.php`
+- Canonical sharing, UI, enum, schema and inventory docs; this review.
+
+### Minimum coverage matrix
+
+| Contract | Coverage | Mapped case |
+| --- | --- | --- |
+| New short alias, hashed/encrypted storage, Copy Link and stable inventory URL | COVERED | creates encrypted short aliases and returns the compact URL from commissioner inventory |
+| Both page/JSON paths retain saved team scope and no acquisition | COVERED | serves the same saved roster and picks through short and existing long URLs |
+| Private/revoked/expired applies to both aliases | COVERED | keeps the same validity rules for both roster URL formats (three-state dataset) |
+| Unknown, malformed and case-sensitive code rejection | COVERED | does not resolve unknown malformed or differently cased shortcodes |
+| Migration backfill preserves original token and metadata | COVERED | retains legacy tokens when assigning aliases to existing links in the migration |
+| Collision handling and bounded attempts | COVERED | retries shortcode allocation when an existing alias is generated; bounds repeated shortcode collisions instead of looping indefinitely |
+| Same record and access count | COVERED | shares access counters across short and long aliases without creating a second share record |
+| Legacy-only row URL fallback without rotation | COVERED | can still copy a legacy link without regenerating its token when no alias exists |
+
+### Requirements checklist
+
+1. SATISFIED in code: preferred public URLs are `/public/r/{shortcode}` with a random twelve-character case-sensitive alphanumeric alias.
+2. SATISFIED in code: original long-token page and JSON routes, values and access semantics remain intact.
+3. SATISFIED in code: both aliases use one record, team, expiry, private/public state, revocation and counters; no redirect or new permission grant is required.
+4. SATISFIED in code: Copy Link/inventory use the short alias when available. Reads do not allocate aliases or write new share records.
+5. SATISFIED in code: new aliases are encrypted with a unique hashed lookup. Generation is bounded; plaintext is not persisted.
+6. SATISFIED in authored migration/tests: existing records receive aliases without token rotation or validity changes; rollback retains old token storage. New migration is additive and was not run here.
+7. SATISFIED in scope: saved roster data, cap/scoring values, UI layout and automated updates are unchanged; no frontend files or provider calls are involved.
+
+### Endpoint × verb auth/scope matrix
+
+| Endpoint | Verb | Scope | Mapped coverage |
+| --- | --- | --- | --- |
+| public.rosters.show + public.rosters.players-payload | GET | Guest with active public shortcode allowed, existing single-team data only | serves the same saved roster and picks through short and existing long URLs |
+| Both short reads | GET | Private/revoked/expired denied | keeps the same validity rules for both roster URL formats |
+| Both short reads | GET | Unknown/malformed/wrong-case denied | does not resolve unknown malformed or differently cased shortcodes |
+| Legacy page/JSON routes | GET | Existing long tokens remain valid and subject to the same checks | serves the same saved roster and picks through short and existing long URLs; keeps the same validity rules for both roster URL formats |
+| Commissioner inventory | GET | Existing authorized manager may retrieve compact Copy Link URL | creates encrypted short aliases and returns the compact URL from commissioner inventory |
+| Existing management routes | POST/PUT/DELETE | Existing commissioner/team scope and denial checks unchanged | roster share copy becomes available only after the link is public; non commissioners cannot manage roster share links |
+
+### Frontend component checklist
+
+Not applicable to implementation: no Vue/Blade component changed. Existing link
+inventory consumes the same `url` and `copy_enabled` fields. Both public routes
+render `Leagues/SharedRoster`, retaining the standard graphite AppLayout.
+
+### Counts and checks
+
+`LeaguesAccessTest.php`: 131 `it(...)` declarations. New migration/collision tests
+use deterministic generated aliases with generators restored in finally blocks.
+Existing frozen time and HTTP/queue fakes remain in place.
+
+PHP syntax and whitespace checks passed. Tests, builds, migrations and production
+writes were not run. The explicit migration up/down calls are authored test
+cases only, not operations executed during this task.
+
+**Migration required:**
+
+```sh
+php artisan migrate --path=database/migrations/2026_12_23_000001_add_shortcodes_to_platform_team_roster_share_links.php
+```
+
+Run the migration before creating or copying short links. Legacy long URLs keep
+working with their original values and validity. Human-run regression command:
+
+```sh
+php artisan test tests/Feature/LeaguesAccessTest.php
+```

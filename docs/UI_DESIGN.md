@@ -73,7 +73,10 @@ financial calculations, authenticated cap preferences and management controls
 remain unchanged. Public saved projections are labelled and read-only.
 Owned Draft Picks stays above the players as an initially collapsed accordion,
 available in both modes. Pro Roster opens initially and Minor League starts closed.
-The route is `/shared/rosters/{token}`; this redesign does not change `/leagues`.
+Preferred share links use `/public/r/{shortcode}`; existing
+`/shared/rosters/{token}` links keep working. Both render the same saved roster
+through the same AppLayout. Commissioner Copy Link prefers the short alias
+without changing private/public controls, expiry, revocation or `/leagues`.
 Column headings are the sort controls on both viewports. Show a plain ↑
 or ↓ only beside the active column heading, without a badge, background or
 unsorted-direction icon. Do not add sort dropdowns or separate direction buttons.

@@ -1291,6 +1291,13 @@ financial calculations and token access are unchanged.
 
 ### Platform Team Roster Share Links
 
+Preferred public URLs use `/public/r/{shortcode}` and its `players-payload`
+subpath. Existing long-token routes remain valid aliases of the same share row.
+Random twelve-character aliases are encrypted with a unique hashed lookup;
+new model creations assign them, and the additive migration backfills older rows
+without changing original tokens or validity. Copy Link prefers the short URL.
+
+
 **Name:** Platform Team Roster Share Links
 **Type:** Public Token Sharing Contract
 **Location:**

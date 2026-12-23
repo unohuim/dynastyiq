@@ -17,11 +17,47 @@ class PlatformTeamRosterShareLink extends Model
 
     protected $casts = [
         'encrypted_token' => 'encrypted',
+        'encrypted_shortcode' => 'encrypted',
         'is_public' => 'boolean',
         'expires_at' => 'datetime',
         'last_accessed_at' => 'datetime',
         'revoked_at' => 'datetime',
     ];
+
+    /** Assign a separate short alias without replacing the existing bearer token. */
+    protected static function booted(): void
+    {
+        static::creating(function (self $link): void {
+            if (! $link->shortcode_hash || ! $link->encrypted_shortcode) {
+                $shortcode = self::newShortcode();
+                $link->shortcode_hash = self::hashToken($shortcode);
+                $link->encrypted_shortcode = $shortcode;
+            }
+        });
+    }
+
+    /** Generate a unique random alias for a new share link. */
+    public static function newShortcode(): string
+    {
+        for ($attempt = 0; $attempt < 8; $attempt++) {
+            $shortcode = Str::random(12);
+            if (! self::query()->where('shortcode_hash', self::hashToken($shortcode))->exists()) {
+                return $shortcode;
+            }
+        }
+
+        throw new \RuntimeException('Unable to allocate a unique roster shortcode. Please retry.');
+    }
+
+    /** Prefer the short public URL while retaining old rows' existing long URL. */
+    public function publicUrl(): string
+    {
+        $shortcode = (string) $this->encrypted_shortcode;
+
+        return $shortcode !== ''
+            ? route('public.rosters.show', ['shortcode' => $shortcode])
+            : route('shared.rosters.show', ['token' => (string) $this->encrypted_token]);
+    }
 
     /**
      * Create a high-entropy token suitable for bearer-style public roster URLs.

@@ -270,12 +270,24 @@ final class LeagueController extends Controller
         ]);
     }
 
+    /** Render the same saved roster through its public shortcode alias. */
+    public function publicRoster(string $shortcode): \Inertia\Response
+    {
+        return $this->sharedRoster($shortcode, true);
+    }
+
+    /** Return the existing saved-data payload through its shortcode alias. */
+    public function publicRosterPlayersPayload(string $shortcode): JsonResponse
+    {
+        return $this->sharedRosterPlayersPayload($shortcode, true);
+    }
+
     /**
      * Render a public locked roster view from a revocable share token.
      */
-    public function sharedRoster(string $token): \Inertia\Response
+    public function sharedRoster(string $token, bool $shortcode = false): \Inertia\Response
     {
-        $shareLink = $this->activeRosterShareLink($token);
+        $shareLink = $this->activeRosterShareLink($token, $shortcode);
         $league = $shareLink->platformLeague()->firstOrFail();
         $team = $shareLink->platformTeam()->firstOrFail();
         $scope = ['scope' => 'all', 'division' => null];
@@ -326,9 +338,9 @@ final class LeagueController extends Controller
     /**
      * Return public locked roster payload for a shared team.
      */
-    public function sharedRosterPlayersPayload(string $token): JsonResponse
+    public function sharedRosterPlayersPayload(string $token, bool $shortcode = false): JsonResponse
     {
-        $shareLink = $this->activeRosterShareLink($token);
+        $shareLink = $this->activeRosterShareLink($token, $shortcode);
         $league = $shareLink->platformLeague()->firstOrFail();
         $team = $shareLink->platformTeam()->firstOrFail();
         $teams = $this->lockedTeamRows($league, $team, null, ['scope' => 'all', 'division' => null]);
@@ -347,7 +359,9 @@ final class LeagueController extends Controller
             'rosterStats' => $this->sharedRosterStats($league, $teams),
             'ownedDraftPicks' => $this->sharedRosterDraftPicks($league, $team),
             'canShowLeagueStats' => false,
-            'leagueStatsPayloadUrl' => route('shared.rosters.players-payload', ['token' => $token]),
+            'leagueStatsPayloadUrl' => $shortcode
+                ? route('public.rosters.players-payload', ['shortcode' => $token])
+                : route('shared.rosters.players-payload', ['token' => $token]),
             'leagueStatsPerspectives' => [],
             'selectedLeagueStatsPerspective' => 'basic',
             'playersFreeAgentsPayloadUrl' => '',
@@ -2484,11 +2498,11 @@ final class LeagueController extends Controller
     /**
      * Resolve an active public roster share link from its bearer token.
      */
-    private function activeRosterShareLink(string $token): PlatformTeamRosterShareLink
+    private function activeRosterShareLink(string $token, bool $shortcode = false): PlatformTeamRosterShareLink
     {
         $shareLink = PlatformTeamRosterShareLink::query()
             ->with(['platformLeague', 'platformTeam'])
-            ->where('token_hash', PlatformTeamRosterShareLink::hashToken($token))
+            ->where($shortcode ? 'shortcode_hash' : 'token_hash', PlatformTeamRosterShareLink::hashToken($token))
             ->firstOrFail();
 
         abort_unless($shareLink->isAccessible(), 404);

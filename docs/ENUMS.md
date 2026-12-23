@@ -41,6 +41,20 @@ tab key is labelled Stats; the `cap` key is labelled Cap. Rendering cell types a
 `stat`, `contract`, `projection`, `expiry` and `missing`. These describe local
 presentation, not stored financial states or partner API values.
 
+## Public roster shortcodes
+
+Preferred roster URLs use `/public/r/{shortcode}` (`public.rosters.show`) and
+`/public/r/{shortcode}/players-payload` (`public.rosters.players-payload`).
+Shortcodes are case-sensitive, exactly twelve ASCII alphanumeric characters.
+Legacy `shared.rosters.show` and `shared.rosters.players-payload` routes retain
+`/shared/rosters/{token}` and its saved long token unchanged.
+
+Both aliases resolve to the same `platform_team_roster_share_links` row and
+existing validity state. `shortcode_hash` is the unique lookup digest;
+`encrypted_shortcode` is encrypted at rest and used for Copy Link. Alias
+assignment does not renew, publish or revoke the record. These are credentials
+and route shapes, not new permission or lifecycle values.
+
 ## Public statistics preparation
 
 - Queue `leaderboard` is reserved for public stats-dashboard refresh listeners, publishers and preparation batches. Model calculations, season aggregation and SAT goalie preparation retain `projections`.
