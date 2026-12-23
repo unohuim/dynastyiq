@@ -96,7 +96,7 @@ New frontend coverage in `SharedRoster.test.js`:
 | Hydrated Cap regression | Authored | selected team rendered immediately, no refetch, no foreign-team fallback, explicit empty state |
 | Existing read-only financial values | Authored | canonical totals, saved projections with labels, no mutation inputs or requests |
 | Keyboard navigation | Authored | arrow selection and focus movement |
-| Explicit Cap loading | Authored | accessible aligned skeletons, timed saved-value reveal with retained roster/disclosures, cancellation on Stats/team changes, repeated-click guard, reduced-motion classes and unmount cleanup |
+| Explicit Cap loading | Authored | accessible aligned skeletons on either tab, timed saved-value reveal, Pro reopening with other choices retained, fresh interval on rapid/active clicks, team reset, reduced-motion classes and unmount cleanup |
 | Future asset presentation | Authored | renders future pick years rounds and origins without inventing slot numbers |
 | Full shell canvas and navigation | Authored in tools-sheet.test.js | keeps the full shared roster canvas graphite and restores other page backgrounds on navigation |
 | Accordion defaults and group membership | Authored | starts with Pro Roster expanded and Minor League collapsed; keeps skaters and goalies within their matching pro or minor accordion |
@@ -127,7 +127,7 @@ New frontend coverage in `SharedRoster.test.js`:
 16. Implemented, awaiting checks: Pro Roster defaults open and Minor League closed, each containing its matching skater/goalie tables. Disclosure buttons support native keyboard activation and expose linked region state; closed regions are inert and v-show applies display:none after the animated close. Page-local state preserves independent choices and sorts across toggles/tab changes, and resets for a new shared team. No requests or membership changes occur on toggle.
 17. Implemented, awaiting checks: the public `/shared/rosters/{token}` Stats and Cap tabs share compact identity/status/position/age/custom-type columns. Stats retain plain-text values and their prior colours; Cap retains boxed values. Both show the same Pro/Minor skater/goalie groups, retaining local sorting and disclosure state across tabs. Only statistical versus season columns change. Existing indigo RFA/emerald UFA helpers and saved projection precedence remain; the cap summary/space/limit strip is removed from this public view. Authenticated `/leagues` changes from the preceding mistaken commit are reverted; no financial calculations or permissions change.
 18. Implemented, awaiting checks: Owned Draft Picks is initially collapsed, available above players on both tabs, independent of Pro/Minor disclosure state, and resets for a new shared team. Expanding it reads saved data without a fetch.
-19. Implemented, awaiting checks: explicit Stats-to-Cap navigation provides a 200 ms row-aligned skeleton and fade, aria-busy and a polite status. It preserves identities, dimensions and roster state, respects reduced motion and cancels timers on Stats/team changes or unmount. Regression timing uses fake timers and performs no requests.
+19. Implemented, awaiting checks: every Stats/Cap selection provides a 400 ms row-aligned skeleton, a visible polite status and aria-busy. Each selection reopens Pro Roster, preserving sorting and other accordions. It respects reduced motion and cancels timers on shared-team changes or unmount. Regression timing uses fake timers and performs no requests.
 
 ## Endpoint × verb authorization/scope matrix
 
@@ -155,14 +155,14 @@ Public-token reads intentionally permit guests and do not require league members
 - Cap: locked-team initialization independent of fetching, compact avatar/team/status/position/age/type layout, boxed contracts and labelled projections, indigo RFA/emerald UFA using existing expiry helpers. The public summary/space/limit strip is absent. No checkboxes, mutations or other-team selection. Missing values remain explicit. Existing financial math is reused.
 - States: explicit absent scoring, empty groups/picks and absent contract data. Source labels and decimal formatting retained.
 - Shell canvas: whole-page graphite on SharedRoster only, ordinary scrolling, and original background restored on navigation. Future asset chips display year/round/origin and no fabricated pick numbers.
-- Lifecycle: local Vue state, no polling, provider calls, local-storage initialization or new global state; shell lifecycle remains existing behavior. The explicit Cap-loading timer cancels on return to Stats, shared-team change and unmount; repeated active-tab clicks do not restart it.
+- Lifecycle: local Vue state, no polling, provider calls, local-storage initialization or new global state; shell lifecycle remains existing behavior. Every explicit Stats/Cap click restarts the local timer; shared-team change and unmount cancel it. Pro Roster reopens while sorting and other accordion choices persist.
 - Existing public token/auth/scoring cases retained in Pest; mounted component behavior authored in Vitest. Browser/mobile visual checks and executable test suites were not run.
 
 ## Per-file test count
 
 `tests/Feature/LeaguesAccessTest.php`: **131 `it(...)` declarations**. The latest follow-up adds seven cases for future inventory, including a four-case invalid-response dataset. Import action uses fake Fantrax responses, persists normalized settings and then reads via guest HTTP. Existing authorization/scoring coverage remains; time and queues are controlled and stray requests prevented.
 
-`resources/js/pages/Leagues/SharedRoster.test.js`: **61 `it(...)` declarations**. The actual public page and real cap helpers are mounted. Regression cases cover identical Stats/Cap identity with plain-text Stats values and boxed Cap cells, group and player-order retention in both directions, cap-season sorting/reset, absence of the summary strip, readonly saved contracts/projections and expiry badges, independent/inert Pro/Minor/Picks accordions, no-fetch tab changes, scoped-team resets, preserved minor league/team rows and goalie decimal rates. Time is frozen, accidental requests fail, and Vue mounts/timers/globals are cleaned up after each case. No snapshots, sleeps or provider access are used.
+`resources/js/pages/Leagues/SharedRoster.test.js`: **62 `it(...)` declarations**. The actual public page and real cap helpers are mounted. Regression cases cover identical Stats/Cap identity with plain-text Stats values and boxed Cap cells, group and player-order retention in both directions, cap-season sorting/reset, absence of the summary strip, readonly saved contracts/projections and expiry badges, independent/inert Pro/Minor/Picks accordions, no-fetch tab changes, scoped-team resets, preserved minor league/team rows and goalie decimal rates. Time is frozen, accidental requests fail, and Vue mounts/timers/globals are cleaned up after each case. No snapshots, sleeps or provider access are used.
 
 `resources/js/layouts/tools-sheet.test.js`: **30 `it(...)` declarations**. One additional case mounts the actual AppLayout for SharedRoster and navigates to Dashboard to assert route-scoped canvas state. Existing shell network mocks, frozen time and cleanup are reused.
 
@@ -261,7 +261,7 @@ account/league/draft refresh jobs are unchanged. Access bookkeeping is retained.
 ### Counts and checks
 
 - `LeaguesAccessTest.php`: 131 `it(...)` declarations.
-- `SharedRoster.test.js`: 61 `it(...)` declarations.
+- `SharedRoster.test.js`: 62 `it(...)` declarations.
 - PHP syntax, JavaScript syntax and whitespace checks passed.
 - Tests, builds, browser checks, migrations, deployments and production operations
   were not run. No migration is required.
@@ -346,3 +346,29 @@ working with their original values and validity. Human-run regression command:
 ```sh
 php artisan test tests/Feature/LeaguesAccessTest.php
 ```
+
+
+## Every-tab loading follow-up · December 23, 2026
+
+Approved scope: every Stats/Cap click (including the active tab) shows local
+loading feedback and reopens Pro Roster. No acquisition, requests or jobs added.
+
+| Requirement | Authored coverage |
+| --- | --- |
+| Both directions, fresh timer on rapid switching | starts a fresh Stats loading transition when returning immediately from Cap |
+| Active Cap click restarts feedback | restarts loading when the active Cap tab is clicked again |
+| Initial active Stats click, Pro reopening in either mode, sort and other disclosures retained | loads on the initially active Stats tab and reopens Pro without resetting other choices |
+| Accessible skeleton and visible preparation status | accessible row-aligned loading case plus active Stats case |
+| Reduced motion, shared-team reset, unmount cleanup | existing lifecycle cases updated to the 400 ms interval |
+
+Requirements checklist: both tabs and repeated clicks covered; initial saved
+rendering remains immediate; stats formatting and boxed cap values unchanged;
+no provider calls or jobs; no authorization or scope changes. Existing public
+short/long alias authorization and team-scope matrix above remains applicable.
+Frontend checklist: page-local state; native keyboard tabs retained; aria-busy and
+polite visible status; reserved status space avoids shifting content; reduced
+motion; superseded timer cancellation and unmount cleanup.
+
+Per-file count: SharedRoster.test.js now has 62 it declarations; backend suites
+are unchanged. Tests, builds and browser checks were not run under repository
+execution policy. Static JavaScript syntax and diff whitespace checks only.

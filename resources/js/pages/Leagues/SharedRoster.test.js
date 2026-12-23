@@ -127,7 +127,7 @@ it('fades from cap placeholders to saved values without changing roster state', 
     await nextTick();
     const before = ids();
     await tab('cap');
-    await vi.advanceTimersByTimeAsync(200);
+    await vi.advanceTimersByTimeAsync(400);
     await nextTick();
     expect(host.querySelector('#shared-cap-panel').getAttribute('aria-busy')).toBe('false');
     expect(host.querySelector('[data-cap-skeleton]')).toBeNull();
@@ -137,26 +137,55 @@ it('fades from cap placeholders to saved values without changing roster state', 
     expect(host.querySelector('#shared-roster-minors-toggle').getAttribute('aria-expanded')).toBe('true');
     expect(fetchMock).not.toHaveBeenCalled();
 });
-it('cancels the cap loading transition when returning immediately to Stats', async () => {
+it('starts a fresh Stats loading transition when returning immediately from Cap', async () => {
     mount();
     await tab('cap');
     await vi.advanceTimersByTimeAsync(50);
     await tab('players');
+    expect(host.querySelector('#shared-players-panel').getAttribute('aria-busy')).toBe('true');
+    expect(host.querySelector('[role="status"]').textContent).toBe('Preparing player stats…');
+    await vi.advanceTimersByTimeAsync(350);
+    expect(host.querySelector('[data-cap-skeleton]')).not.toBeNull();
+    await vi.advanceTimersByTimeAsync(50);
     expect(host.querySelector('#shared-players-panel').getAttribute('aria-busy')).toBe('false');
     expect(host.querySelector('[data-cap-skeleton]')).toBeNull();
-    await vi.advanceTimersByTimeAsync(200);
-    expect(host.querySelector('#shared-players-tab').getAttribute('aria-selected')).toBe('true');
     expect(host.querySelector('[data-cap-cell="stat"]').textContent).toBe('$2.00M');
+    expect(fetchMock).not.toHaveBeenCalled();
 });
-it('does not restart the loading interval when the active Cap tab is clicked again', async () => {
+it('restarts loading when the active Cap tab is clicked again', async () => {
     mount();
     await tab('cap');
-    await vi.advanceTimersByTimeAsync(100);
+    await vi.advanceTimersByTimeAsync(300);
     await tab('cap');
     await vi.advanceTimersByTimeAsync(100);
-    await nextTick();
+    expect(host.querySelector('#shared-cap-panel').getAttribute('aria-busy')).toBe('true');
+    expect(host.querySelector('[data-cap-skeleton]')).not.toBeNull();
+    await vi.advanceTimersByTimeAsync(300);
     expect(host.querySelector('[data-cap-skeleton]')).toBeNull();
     expect(host.querySelector('#shared-cap-panel').getAttribute('aria-busy')).toBe('false');
+});
+it('loads on the initially active Stats tab and reopens Pro without resetting other choices', async () => {
+    mount();
+    await click('Sort Skaters by G');
+    const before = ids();
+    for (const section of ['pro', 'minors', 'picks']) host.querySelector(`#shared-roster-${section}-toggle`).click();
+    await nextTick();
+    expect(host.querySelector('#shared-roster-pro-toggle').getAttribute('aria-expanded')).toBe('false');
+    await tab('players');
+    expect(host.querySelector('#shared-roster-pro-toggle').getAttribute('aria-expanded')).toBe('true');
+    expect(host.querySelector('#shared-roster-minors-toggle').getAttribute('aria-expanded')).toBe('true');
+    expect(host.querySelector('#shared-roster-picks-toggle').getAttribute('aria-expanded')).toBe('true');
+    expect(host.querySelector('[role="status"]').classList.contains('sr-only')).toBe(false);
+    expect(host.querySelector('[data-cap-skeleton]')).not.toBeNull();
+    expect(ids()).toEqual(before);
+    await vi.advanceTimersByTimeAsync(400);
+    expect(host.querySelector('#shared-players-panel').getAttribute('aria-busy')).toBe('false');
+    host.querySelector('#shared-roster-pro-toggle').click();
+    await nextTick();
+    await tab('cap');
+    expect(host.querySelector('#shared-roster-pro-toggle').getAttribute('aria-expanded')).toBe('true');
+    expect(ids()).toEqual(before);
+    expect(fetchMock).not.toHaveBeenCalled();
 });
 it('resets pending cap loading for another shared team and respects reduced motion', async () => {
     mount();
@@ -165,7 +194,7 @@ it('resets pending cap loading for another shared team and respects reduced moti
     expect(host.querySelector('[data-roster-cell-value]').classList.contains('motion-reduce:transition-none')).toBe(true);
     props.publicLockedTeamId = 'another-team';
     await nextTick();
-    await vi.advanceTimersByTimeAsync(200);
+    await vi.advanceTimersByTimeAsync(400);
     expect(host.querySelector('#shared-players-panel').getAttribute('aria-busy')).toBe('false');
     expect(host.querySelector('[data-cap-skeleton]')).toBeNull();
 });
@@ -174,7 +203,7 @@ it('cleans up the pending cap-loading timer when the public page unmounts', asyn
     await tab('cap');
     app.unmount(); app = null;
     expect(vi.getTimerCount()).toBe(0);
-    await vi.advanceTimersByTimeAsync(200);
+    await vi.advanceTimersByTimeAsync(400);
     expect(host.childElementCount).toBe(0);
 });
 it('supports keyboard tab selection and moves focus to Cap', async () => { mount(); host.querySelector('#shared-players-tab').dispatchEvent(new KeyboardEvent('keydown', { key: 'ArrowRight', bubbles: true })); await nextTick(); await nextTick(); expect(host.querySelector('#shared-cap-tab').getAttribute('aria-selected')).toBe('true'); expect(document.activeElement.id).toBe('shared-cap-tab'); });
