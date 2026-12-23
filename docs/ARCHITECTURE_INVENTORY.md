@@ -1274,16 +1274,15 @@ $dto = $leagueShowViewModel->toDto();
 
 ---
 
-### Unified League Roster Sheets
+### Shared Roster Sheets
 
 **Authority:** `docs/architecture/ui/LeagueRosterSheet.yaml`
 
-`LeagueRoster.vue` keeps one team/search/order/disclosure state across main Stats
-and Cap. `RosterSheet.vue` supplies compact identity columns and boxed values for
-both modes and public Cap; `RosterSections.vue` supplies independent Pro, Minor
-and Draft Picks disclosures. The main summary bar is omitted; existing cap
-management/projection endpoints remain in use. The scoped players payload adds
-saved `owned_draft_picks` to visible teams without provider requests or imports.
+The public `/shared/rosters/{token}` Stats and Cap tabs share `RosterSheet.vue`.
+They preserve source roster order and group/disclosure state, using the compact
+Cap-style identity and boxed cells. Pro opens; Minors and Owned Draft Picks start
+collapsed. The public cap-summary strip is omitted; authenticated `/leagues`,
+financial calculations and token access are unchanged.
 
 ### Platform Team Roster Share Links
 
@@ -1325,9 +1324,9 @@ Pro skater/goalie tables share a Pro Roster accordion, open by default. Minor
 tables share an initially collapsed Minor League accordion. Both operate locally
 and independently with accessible, reduced-motion-aware disclosure controls.
 The shared Cap sheet restores compact identity columns and boxed season values,
-with existing indigo RFA/green UFA expiry treatments. Cap space and arrow-expanded
-summary/limit rows sit above players, replacing the temporary checkboxes. Existing
-financial helpers and read-only scope remain authoritative.
+with existing indigo RFA/green UFA expiry treatments. Stats uses the same compact
+renderer and section/order state. The public cap-space/summary/limit strip is
+omitted; existing financial helpers and read-only scope remain authoritative.
 The complete shared shell canvas is graphite. Existing draft sync saves the
 validated latest future asset inventory in league settings, even without draft
 results; reads use current ownership and original-team labels without provider

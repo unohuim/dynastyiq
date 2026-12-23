@@ -7,9 +7,9 @@ divided rows. The whole shared-page shell canvas is graphite, including gutters
 and navigation clearance; never leave the default light background behind dark cards.
 Show one compact team/league identity header; omit the duplicate
 legacy league hero on this public surface. Retain the existing avatar selection
-and Players/Cap navigation, with narrow focus-visible segmented controls. Scope
+and Stats/Cap navigation, with narrow focus-visible segmented controls. Scope
 these changes to the shared page; authenticated league shells remain unchanged.
-Its default Players view groups tables into two independent accordions: Pro Roster
+Both Stats and Cap views group tables into two independent accordions: Pro Roster
 contains pro Skaters/Goalies and opens by default; Minor League contains minor
 Skaters/Goalies and starts collapsed. Use native header buttons with named panels,
 aria-expanded/aria-controls, a rotating plain caret and reduced-motion-aware
@@ -18,8 +18,8 @@ hidden after its close animation. Preserve sorts and disclosure choices when
 switching to Cap and back; reset to the defaults for a different shared team.
 Within those accordions, show separate Skaters and Goalies tables with the
 league's configured category headings; points-only leagues show FPts. Desktop
-column order is Player, Age, Cap Hit, then categories. Minor tables use Player,
-Age, then their basic stats. Age comes from the existing player accessor and stays
+identity columns include Player, status, Pos and Age (and Type for custom cap);
+pro Cap Hit precedes categories. Minor tables omit Cap Hit and keep their basic stats. Age comes from the existing player accessor and stays
 unavailable without a date of birth; it is identity context, not a scoring category.
 Both pro tables show Cap Hit using the existing compact money presentation.
 Use the saved fantasy salary for custom-cap leagues and the current-season NHL
@@ -27,7 +27,7 @@ contract cap hit otherwise; missing values stay unavailable.
 Identify the season, regular-season totals, saved provider totals when present,
 and NHL scouting totals distinctly. Missing values remain em dashes, including
 players without current-season history. Owned Draft Picks is a section above
-Players in an accordion collapsed by default, with no public Draft Picks tab; use wrapping compact pick chips grouped
+Players, with no public Draft Picks tab; use wrapping compact pick chips grouped
 by recorded year/draft and round,
 with original team only when recorded. Fantrax future inventory shows saved year,
 round and original team without made-up slot numbers, independently of a finished
@@ -51,40 +51,26 @@ Initialize Cap with the supplied shared team so opening an already hydrated page
 shows its contracts immediately. Reuse existing cap calculations in a read-only
 sheet. Preserve the earlier compact Cap design: avatar/initials and NHL team,
 free-agent status, position, age, optional custom contract type, and small boxed
-yearly cap amounts. Separate minors with an inline group row. Use the existing
-expiry helpers: RFA boxes use indigo-50/indigo-700/indigo-200; UFA boxes use
-emerald-50/emerald-700/emerald-200. Show the expiry box only in the first eligible
-post-contract season; preserve the existing separate expired-player status rule.
-Paid seasons and saved projections take precedence, and unknown status stays blank.
-Keep the sheet surround graphite and its header/identity column sticky within
-the scrollable sheet. Cap space remains visible above the player rows. Its arrow
-opens projected cap and buyout/retention summaries; the projected-cap arrow opens
-projections, cap ceiling and cap floor. Retain the existing nesting/defaults and
-financial calculations; summary visibility uses page-local arrow controls, never
-checkboxes. Summary rows fade under the existing table-row motion pattern and
-respect reduced motion. Saved projections remain labelled and read-only. Missing
-limits and cap space stay unavailable; negative cap space is red. This public
-presentation must not add editors, writes or change authenticated Cap preferences.
+yearly cap amounts. Stats and Cap use this same compact table, under identical Pro Roster and Minor
+League accordions with separate skater/goalie groups. Only the data columns change.
+Retain avatar/initials, team and source labels, status, position, age and optional
+custom contract type in both modes. Preserve the current per-group player order
+and disclosure choices across tabs. Use existing expiry helpers: RFA boxes use
+indigo-50/indigo-700/indigo-200; UFA boxes use emerald-50/emerald-700/emerald-200.
+Paid seasons and saved projections take priority; unknown status stays blank.
+Omit the entire Cap space/summary/limit strip in this public view. Existing
+financial calculations, authenticated cap preferences and management controls
+remain unchanged. Public saved projections are labelled and read-only.
+Owned Draft Picks stays above the players as an initially collapsed accordion,
+available in both modes. Pro Roster opens initially and Minor League starts closed.
+The route is `/shared/rosters/{token}`; this redesign does not change `/leagues`.
 Column headings are the sort controls on both viewports. Show a plain ↑
 or ↓ only beside the active column heading, without a badge, background or
 unsorted-direction icon. Do not add sort dropdowns or separate direction buttons.
 Default to Roster order, with a small text reset action after sorting. Sorting is local, independent per section,
 stable on ties, and keeps unavailable numeric values last in either direction.
-Players/Cap tabs support keyboard arrows, Home and End. No extra roster request,
+Stats/Cap tabs support keyboard arrows, Home and End. No extra roster request,
 provider call or editing control is required to open Cap or sort.
-
-The main `/leagues` Stats (existing `players` navigation key) and Cap views use
-the same compact Cap-sheet identity columns, small boxed values and row spacing
-through `RosterSheet.vue`. Only report-versus-season data columns change. Retain
-the selected team, All Players/Free Agents view, search, player order and accordion
-choices when switching Stats/Cap; a sort on a currently hidden data column keeps
-its ordering without showing a false arrow on another column. Pro Roster opens
-by default; Minor League and Draft Picks start collapsed. Main roster sheets omit
-the entire Cap space/summary/limit strip. Existing projection editors and separate
-cap-management functions remain available for a selected real team; public shares
-stay read-only. Statistical/report controls keep their established data sources
-and rates, and missing values stay unavailable. Draft Picks reads saved owned
-assets from the scoped roster payload; expanding it does not fetch the provider.
 
 The `/communities` index uses the standard Vue/Inertia AppLayout, including its
 existing desktop and mobile navigation. Community controls and league panels are

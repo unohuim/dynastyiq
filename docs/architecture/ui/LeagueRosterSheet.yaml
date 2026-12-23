@@ -1,32 +1,29 @@
-name: League Roster Sheet
+name: Shared Roster Sheet
 type: Vue Presentation Contract
 location:
+  - resources/js/pages/Leagues/SharedRoster.vue
   - resources/js/pages/Leagues/RosterSheet.vue
-  - resources/js/pages/Leagues/RosterSections.vue
-  - resources/js/pages/Leagues/LeagueRoster.vue
   - resources/js/pages/Leagues/SharedRosterCap.vue
-  - resources/js/pages/Leagues/LeagueWorkspace.vue
-purpose: Keep authenticated Stats and Cap roster views visually and behaviorally consistent while retaining the public cap presentation and existing data authority.
+  - resources/js/pages/Leagues/shared-roster.js
+purpose: Keep the public shared roster Stats and Cap tabs visually consistent without changing roster, scoring, contract or token-access authority.
 when_to_use:
-  - Rendering compact player identity and boxed statistical or contract values.
-  - Switching between statistical and cap information for the same league roster.
+  - Rendering the compact public roster at /shared/rosters/{token}.
+  - Switching statistical and contract columns for the same shared roster.
 when_not_to_use:
-  - Computing fantasy scoring, cap formulas or roster ownership.
-  - Replacing provider authentication, report assembly or mutation authorization.
+  - Redesigning the authenticated /leagues workspace.
+  - Computing fantasy scoring, cap formulas, roster ownership or provider imports.
 rules:
-  - The shared sheet owns compact avatar/initials, NHL team, free-agent status, position, age and optional custom-type columns, sticky identity/header cells, table-contained scrolling and boxed values. Stats and Cap change the data columns rather than the roster identity layout.
-  - LeagueRoster remains mounted while switching the existing players and cap navigation keys. Its team selection, search, sort/order and accordion choices belong to that workspace. Players is labelled Stats without renaming backend routes or stored tab keys. Changing modes alone must not reset ordering; a statistic sort may remain the ordering while its column is not visible in Cap, and conversely for season values in Stats. Reset restores canonical source order. Missing numeric values sort last and ties preserve source order.
-  - Pro Roster starts expanded; Minor League and Draft Picks start collapsed. Disclosures operate independently with native buttons, linked regions, inert closed contents and UI_MOTION.md transitions. Expanding a section performs no provider request or mutation.
-  - Statistical values and formatting come from the existing league players report. Match canonical player IDs, then canonical NHL IDs; do not match names, invent missing totals, substitute cap values for statistics or alter scoring/report/rate semantics. Membership and default order come from the existing scoped roster payload, including minor grouping. All Players and Free Agents selections remain available in both modes.
-  - Cap cells reuse the existing season, salary, projection and expiry helpers, including indigo RFA and emerald UFA treatments and their precedence. Main roster sheets omit the entire cap-space/summary bar. Public cap shares retain the existing summary arrows and remain read-only. Main projection inputs are explicit opt-in and use existing endpoints and team context; aggregate/free-agent sheets do not borrow an owned team's projections or expose its editors.
-  - Existing cap-management adjustment/limit forms remain outside the main roster sheet, using the selected real team and unchanged server authorization and financial calculations. Hiding the main sheet summary must not rewrite saved authenticated preferences or remove those functions.
-  - The authenticated players payload may add owned_draft_picks to each already-visible team, using the same saved future-inventory/canonical-slot ownership rules as public shares. Current ownership and division/league scope remain server-owned. Opening a roster or pick accordion does not fetch Fantrax or start an import.
+  - The public route uses one compact sheet renderer for Stats and Cap, including avatar/initials, team/source context, status, position, age, optional custom contract type and small boxed values. Only statistical versus season data columns change.
+  - Both tabs retain the same Pro Roster and Minor League sections and separate skater/goalie groups. Default and reset order come from the supplied rosterStats groups. Canonical player IDs join existing locked-team contract metadata without name matching or other-team substitution; separate minor league/team samples remain separate rows.
+  - Stats values and formatting come from existing rosterStats headings and rosterValue. Preserve league scoring, current-season cap basis, provider provenance, minor basic columns, goalie decimals, nulls and measured zeros.
+  - Cap values reuse existing season, saved projection and expiry helpers, including indigo RFA and emerald UFA timing and precedence. Neither tab displays a cap-space, summary or limit strip. No financial formulas, stored preferences or authenticated cap-management controls change.
+  - Pro Roster starts open; Minor League and Owned Draft Picks start collapsed. All remain available in both tabs. Native linked buttons, inert closed regions and reduced-motion-aware transitions preserve independent local disclosure choices across tab switches and reset on shared-team changes.
+  - Sorting is local and independent per player group. Tab changes retain the same ordering, even when the sorted column is hidden; only a matching visible heading has an arrow. Identity sorts use text for name/position and numbers for age. Numeric missing values stay last, ties preserve source order, and text reset restores canonical roster order.
+  - Shared roster reads remain locked to the token-authorized team. Opening tabs, accordions or sorting performs no fetch, mutation, import or local-storage initialization. Public tables never expose projection editors or team selection.
 public_interface:
-  - RosterSheet state, mode, players, statColumns, statValue and sort event
-  - RosterSections modelValue and named pro/minors/picks slots
-  - LeagueRoster workspace-owned roster selection and display state
-  - leagues.players.payload teams[].owned_draft_picks
+  - RosterSheet state, mode, players, statColumns, statValue, contextText, groupLabel and sort event
+  - SharedRoster page-local group sorts and pro/minors/picks disclosures
+  - Existing shared.rosters.show and shared.rosters.players-payload data contracts
 example_usage: |
-  Render LeagueRoster for both players and cap navigation keys.
-  Change only its mode prop when switching Stats and Cap.
-  SharedRosterCap uses the same sheet with explicit read-only summary display.
+  SharedRoster renders RosterSheet inside each existing skater/goalie group.
+  Changing the public Stats/Cap tab changes mode and columns while retaining group sorts and disclosure state.

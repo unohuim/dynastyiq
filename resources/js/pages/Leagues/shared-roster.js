@@ -1,8 +1,8 @@
 /** Sort presentation rows without modifying the canonical roster order or treating missing values as zero. */
 export function sortRosterRows(rows, key = 'roster', direction = 'asc') {
     if (key === 'roster') return [...rows];
-    const numeric = key !== 'name';
-    const value = row => key === 'name' || key === 'age' ? row[key] : row.stats?.[key];
+    const numeric = !['name', 'position'].includes(key);
+    const value = row => ['name', 'position', 'age'].includes(key) ? row[key] : row.stats?.[key];
     const missing = item => item == null || item === '' || (numeric && !Number.isFinite(Number(item)));
     return rows.map((row, index) => ({ row, index })).sort((a, b) => {
         const left = value(a.row), right = value(b.row);
