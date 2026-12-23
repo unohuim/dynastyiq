@@ -27,7 +27,41 @@ final class SyncFantraxLeague
     ) {
     }
 
-    public function sync(int $platformLeagueId): void
+    /**
+     * Refresh a public shared team only after all required provider reads succeed.
+     *
+     * Shared pages use the existing normalization and persistence paths, without
+     * polling drafts or producing pick-made notifications.
+     */
+    public function refreshSharedRoster(int $platformLeagueId, string $providerTeamId): void
+    {
+        $league = PlatformLeague::query()->findOrFail($platformLeagueId);
+        if ($league->platform !== 'fantrax') {
+            throw new \RuntimeException('This roster does not use Fantrax.');
+        }
+
+        $parameters = ['leagueId' => (string) $league->platform_league_id];
+        $info = $this->getAPIData('fantrax', 'league_info', $parameters);
+        $rosters = $this->getAPIData('fantrax', 'team_rosters', $parameters);
+        $picks = $this->getAPIData('fantrax', 'draft_picks', $parameters);
+        if (! is_array($info) || $info === [] || ! is_array($rosters)
+            || ! is_array($rosters['rosters'][$providerTeamId]['rosterItems'] ?? null)
+            || ! array_is_list($rosters['rosters'][$providerTeamId]['rosterItems']) || ! is_array($picks)) {
+            throw new \RuntimeException('Fantrax did not return this team’s complete roster.');
+        }
+
+        DB::transaction(function () use ($league, $info, $rosters, $picks): void {
+            $this->sync($league->id, ['league_info' => $info, 'team_rosters' => $rosters]);
+            $this->draftStateSync->persistRequiredFutureDraftAssets($league, $picks);
+        });
+    }
+
+    /**
+     * Sync a league using fresh API data or an internally acquired shared-page snapshot.
+     *
+     * @param array{league_info:array,team_rosters:array}|null $snapshot Internal validated reads, never request input.
+     */
+    public function sync(int $platformLeagueId, ?array $snapshot = null): void
     {
         //Log::info('Attempting to find platform league: ', ['leagueId'=>$platformLeagueId]);
 
@@ -40,30 +74,19 @@ final class SyncFantraxLeague
         //Log::info('Found platform league', ['league'=>$league]);
 
 
-        $leagueInfo = [];
-
-        try {
-            $respLeagueInfo = $this->getAPIData('fantrax', 'league_info', [
-                'leagueId' => (string) $league->platform_league_id,
-            ]);
-            $leagueInfo = is_array($respLeagueInfo) ? $respLeagueInfo : [];
-        } catch (RequestException) {
-            $leagueInfo = [];
-        }
+        // Required reads must succeed before updating any saved league settings.
+        $respLeagueInfo = $snapshot['league_info'] ?? $this->getAPIData('fantrax', 'league_info', [
+            'leagueId' => (string) $league->platform_league_id,
+        ]);
+        $respTeamRosters = $snapshot['team_rosters'] ?? $this->getAPIData('fantrax', 'team_rosters', [
+            'leagueId' => (string) $league->platform_league_id,
+        ]);
+        $leagueInfo = is_array($respLeagueInfo) ? $respLeagueInfo : [];
 
         $leaguePlayerEligibilityByFantraxId = self::leaguePlayerEligibilityByFantraxId($leagueInfo);
         $this->syncLeagueSettings($league, $leagueInfo);
         $leagueShape = $this->fantraxLeagueShape($leagueInfo);
         $leagueTeamsByProviderId = $this->fantraxTeamsByProviderId($leagueInfo);
-
-        //team rosters
-        try {
-            $respTeamRosters = $this->getAPIData('fantrax', 'team_rosters', [
-                'leagueId' => (string) $league->platform_league_id,
-            ]);
-        } catch (RequestException) {
-            return;
-        }
 
         $now = now();
         $teamRosters = is_array($respTeamRosters) ? ($respTeamRosters['rosters'] ?? []) : [];
@@ -79,7 +102,9 @@ final class SyncFantraxLeague
         ]);
 
         if (empty($teamRosters)) {
-            $this->refreshReadOnlyDraftMirror($league);
+            if ($snapshot === null) {
+                $this->refreshReadOnlyDraftMirror($league);
+            }
 
             return;
         }
@@ -446,7 +471,9 @@ final class SyncFantraxLeague
             }
         });
 
-        $this->refreshReadOnlyDraftMirror($league);
+        if ($snapshot === null) {
+            $this->refreshReadOnlyDraftMirror($league);
+        }
     }
 
     /**

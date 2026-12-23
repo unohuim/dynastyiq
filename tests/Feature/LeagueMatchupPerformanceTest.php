@@ -12,6 +12,7 @@ use Illuminate\Support\Facades\Http;
 use Illuminate\Support\Facades\Process;
 
 beforeEach(function (): void {
+    config()->set('apiurls.fantrax.key', 'fixture-api-key');
     CarbonImmutable::setTestNow('2026-12-08T16:00:00Z');
     Bus::fake(); Http::preventStrayRequests(); Process::fake();
     config(['apiurls.fantrax.base' => 'https://fantrax.test/fxea', 'apiurls.fantrax.browser_profile_path' => null]);

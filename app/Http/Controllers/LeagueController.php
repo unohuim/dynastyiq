@@ -319,7 +319,42 @@ final class LeagueController extends Controller
                 data_get($leagueSettings, 'settings.fantrax_contract_code_definitions', []),
             ),
             'publicLockedTeamId' => (string) $team->platform_team_id,
+            'refreshUrl' => $league->platform === 'fantrax'
+                ? route('shared.rosters.refresh', ['token' => $token]) : '',
         ]);
+    }
+
+    /**
+     * Refresh the token-bound roster and picks before returning a public payload.
+     */
+    public function refreshSharedRoster(string $token): JsonResponse
+    {
+        $shareLink = $this->activeRosterShareLink($token);
+        $league = $shareLink->platformLeague()->firstOrFail();
+        $team = $shareLink->platformTeam()->firstOrFail();
+        abort_unless($league->platform === 'fantrax', 422);
+        $job = new SyncFantraxLeagueJob($league->id);
+        $guard = $job->middleware()[0];
+        $lock = \Illuminate\Support\Facades\Cache::lock($guard->getLockKey($job), 660);
+        if (! $lock->get()) {
+            return response()->json(['message' => 'This league is already refreshing. Please retry shortly.'], 409)
+                ->header('Cache-Control', 'no-store');
+        }
+
+        try {
+            app(\App\Services\SyncFantraxLeague::class)->refreshSharedRoster($league->id, (string) $team->platform_team_id);
+
+            return $this->sharedRosterPlayersPayload($token)->header('Cache-Control', 'no-store');
+        } catch (\Symfony\Component\HttpKernel\Exception\HttpExceptionInterface $error) {
+            throw $error;
+        } catch (\Throwable $error) {
+            report($error);
+
+            return response()->json(['message' => 'Unable to refresh this roster and draft picks from Fantrax. Please retry.'], 502)
+                ->header('Cache-Control', 'no-store');
+        } finally {
+            $lock->release();
+        }
     }
 
     /**
@@ -339,6 +374,9 @@ final class LeagueController extends Controller
         ];
 
         return response()->json([
+            'league' => $league->only(['id', 'name', 'platform']),
+            'team' => [...$team->only(['id', 'platform_team_id', 'name', 'logo_url']),
+                'avatar_url' => $teams[0]['owner_avatar_url'] ?? $team->logo_url],
             'teams' => $teams,
             'rosterStats' => $this->sharedRosterStats($league, $teams),
             'ownedDraftPicks' => $this->sharedRosterDraftPicks($league, $team),
@@ -352,7 +390,10 @@ final class LeagueController extends Controller
             'customCap' => (bool) data_get($leagueSettings, 'settings.custom_cap', false),
             'salaryCap' => data_get($leagueSettings, 'settings.salary_cap'),
             'capLimitsBySeason' => data_get($leagueSettings, 'settings.cap_limits_by_season', []),
-            'capAdjustmentsByTeam' => data_get($leagueSettings, 'settings.cap_adjustments_by_team', []),
+            'capAdjustmentsByTeam' => array_intersect_key(
+                (array) data_get($leagueSettings, 'settings.cap_adjustments_by_team', []),
+                [(string) $team->platform_team_id => true],
+            ),
             'maxActiveBuyouts' => data_get($leagueSettings, 'settings.max_active_buyouts'),
             'maxActiveRetentions' => data_get($leagueSettings, 'settings.max_active_retentions'),
             'buyoutExtraPayoutYear' => (bool) data_get($leagueSettings, 'settings.buyout_extra_payout_year', false),

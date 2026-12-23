@@ -65,34 +65,60 @@ reserves the right to limit or withdraw access. Review the linked Terms of Servi
 (including section 8.12) and obtain approval for DynastyIQ's stated use; this is a
 provider requirement, not a claim that DIQ's use has been approved.
 
-### Current DIQ implementation gap and observed failure
+### DIQ runtime authentication
 
-At this review, `config/apiurls.php` still describes Fantrax as requiring no API
-key and uses `auth.in = none`. `HasAPITrait` therefore sends no `apiKey` for the
-current Fantrax consumers. Updating this reference does not change that code or
-provision credentials. Request wiring, credential storage and deployment require
-a separate implementation change.
+`config/apiurls.php` reads the application-wide developer key from
+`FANTRAX_API_KEY` and sets `auth.in=query`, `auth.name=apiKey` and the identifying
+`DynastyIQ/1.0` User-Agent. It is separate from each user's encrypted
+`IntegrationSecret`. Never place the developer key in source, browser props,
+public payloads or per-user credentials.
 
-Read-only checks on December 22, 2026 observed this response from both
-`getDraftPicks` and `getLeagues`, including a connection request using an existing
-saved User Secret ID:
+`HasAPITrait.getAPIData` routes Fantrax through a provider-scoped request path.
+Both that path and `getApiUrl` refuse a missing/blank configured key before a
+request. The configured key overrides caller-supplied query credentials.
+Matchup league-info and score requests use the same path with their existing
+20-second timeout; general Fantrax requests retain a 30-second timeout.
 
-```json
-{
-  "error": {
-    "onScreen": false,
-    "code": "WARNING",
-    "message": "This API requires an API key. Request one at https://www.fantrax.com/developer"
-  }
-}
-```
+Fantrax shared roster page entry also uses this path. Its token-bound refresh
+POST reads league details, current rosters and future picks before displaying any
+roster, saves them through existing normalization in one transaction, and returns
+only that team. It shares the league-sync execution lock; failures show Retry and
+never silently display saved rows. It does not poll draft results, emit draft
+notifications, or call Fantrax again when switching tabs or expanding sections.
 
-This is an API failure, not evidence of an invalid user secret, zero owned picks,
-an empty roster or no leagues. Inspect the JSON error as well as HTTP status;
-HTTP-client exception handling alone is insufficient. Do not replace previously
-saved source data with empty arrays or mark a refresh successful when the provider
-has returned an error. Successful key-authenticated requests, approval, permitted
-IPs, limits and any further error codes have not yet been verified in DIQ.
+This covers manual account connection and refresh, Discord connection through
+the shared connector, manual/scheduled/identity-triggered league refreshes,
+roster/scoring reads, community league/draft reads, draft polling and mirrors,
+player-import preparation and legacy player import, and the API logo-inspection
+command. Payload-backed draft jobs make no extra request, but reject saved
+provider error envelopes before persistence.
+
+Missing keys, denied key/IP access, request limits, transport/HTTP failures,
+non-JSON data and top-level `error`/`pageError` envelopes are explicit failures.
+HTTP 200 is not sufficient evidence of success. Failure messages never echo
+provider bodies or chain credential-bearing transport exceptions. Invalid
+league-list shapes have a separate connection error instead of being labelled
+an invalid user secret. Existing valid-empty league-list behavior is unchanged.
+
+League-info and roster requests finish before league-settings mutations. A
+rejected response must not clear saved rosters, scoring settings or future picks,
+or broadcast a successful queued league sync. Optional draft/player-stat
+refreshes retain their existing non-blocking semantics and preserve saved data
+on failure. Other providers keep their existing request behavior.
+
+The website `/fxpa/req` player-performance read and authenticated browser logo or
+transaction workflows are separate interfaces. Do not attach the developer key
+to them or assume it supplies a website login. The official API still does not
+have a documented individual fantasy-player stat endpoint.
+
+Configure the key on every application/worker host that calls Fantrax and have
+Fantrax approve each outbound server IP. After deploying configuration/code,
+refresh Laravel's cached configuration and gracefully reload long-running
+Horizon workers through the normal deployment process. Adding a value to an
+environment file alone does not update an already cached configuration or worker.
+No production configuration, provider request or worker restart was performed
+for this code change; successful authenticated access still requires an approved
+host and a real runtime check.
 
 Extra request data can be sent either as query string parameters or as JSON in the body of a POST request.
 Endpoint parameter lists below omit the shared `apiKey` requirement; a list saying

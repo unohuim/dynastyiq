@@ -1278,6 +1278,10 @@ $dto = $leagueShowViewModel->toDto();
 
 **Authority:** `docs/architecture/ui/LeagueRosterSheet.yaml`
 
+Fantrax shared-page entry waits for a token-bound fresh roster/picks POST before
+showing roster contents. It shares the league-sync execution lock and persists
+validated source data atomically; failures offer Retry without a stale fallback.
+
 The public `/shared/rosters/{token}` Stats and Cap tabs share `RosterSheet.vue`.
 They preserve source roster order and group/disclosure state, using the compact
 Cap-style identity and compact rows; Stats values stay plain text and Cap values stay boxed. Pro opens; Minors and Owned Draft Picks start
@@ -2943,6 +2947,15 @@ $leagues = app(FantasyLeagueAccess::class)->activeLeaguesForUser($user)->get();
 ---
 
 ### Fantrax User Connection
+
+Official Fantrax API consumers share configured `FANTRAX_API_KEY` query
+authentication and `DynastyIQ/1.0` identification through `HasAPITrait`, including
+manual/queued/scheduled league, draft, import and Matchup reads. Provider error
+envelopes fail before persistence; approved outbound IPs remain required. User
+Secret IDs remain independent encrypted credentials. Website RPC/browser access
+is separate. See `integrations/FantraxUserConnection.yaml`,
+`integrations/FantraxLeagueSync.yaml` and `docs/integrations/fantrax-api.md`.
+
 
 **Name:** Fantrax User Connection
 **Type:** External Platform Integration Pattern

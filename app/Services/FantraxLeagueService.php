@@ -148,9 +148,12 @@ class FantraxLeagueService
     /** Read only the configured Fantrax matchup endpoints with an identified application client. */
     private function matchupApi(PlatformLeague $league, string $endpoint, array $query): array
     {
-        $url = $this->getApiUrl('fantrax', $endpoint,
-            ['leagueId' => rawurlencode((string) $league->platform_league_id)], $query);
-        $data = Http::withUserAgent('DynastyIQ/1.0')->connectTimeout(5)->timeout(20)->acceptJson()->get($url)->throw()->json();
+        $data = $this->getFantraxApiData(
+            $endpoint,
+            ['leagueId' => rawurlencode((string) $league->platform_league_id)],
+            $query,
+            timeout: 20,
+        );
         if (! is_array($data)) {
             throw new \DomainException('Fantrax matchup response is not JSON.');
         }

@@ -58,7 +58,11 @@ class ConnectFantraxUser
             throw new RuntimeException('Unable to reach Fantrax. Try again.');
         }
 
-        $leagues = $response['leagues'] ?? [];
+        if (! is_array($response['leagues'] ?? null)) {
+            throw new RuntimeException('Fantrax did not return a valid league list.');
+        }
+
+        $leagues = $response['leagues'];
         if (count($leagues) === 0) {
             throw new RuntimeException('Invalid Fantrax Secret ID.');
         }

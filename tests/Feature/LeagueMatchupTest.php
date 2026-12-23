@@ -11,6 +11,7 @@ use Illuminate\Support\Facades\Bus;
 use Illuminate\Support\Facades\Http;
 
 beforeEach(function (): void {
+    config()->set('apiurls.fantrax.key', 'fixture-api-key');
     CarbonImmutable::setTestNow('2026-12-08T16:00:00Z');
     Bus::fake();
     Http::preventStrayRequests();
@@ -32,8 +33,8 @@ beforeEach(function (): void {
         'rosterPeriods' => [['number' => 99, 'startDate' => '2026-12-08T00:00:00.0-0500', 'endDate' => '2026-12-08T23:59:59.0-0500']],
         'matchups' => [['period' => 10, 'matchupList' => [['away' => ['id' => 'mine'], 'home' => ['id' => 'opponent']]]]],
     ];
-    $this->providerUrl = 'https://fantrax.test/fxea/general/getLeagueInfo?leagueId=fixture-league&excludePlayerInfo=true';
-    $this->scoreUrl = 'https://fantrax.test/fxea/general/getMatchupScores?leagueId=fixture-league&period=10';
+    $this->providerUrl = 'https://fantrax.test/fxea/general/getLeagueInfo?leagueId=fixture-league&excludePlayerInfo=true&apiKey=fixture-api-key';
+    $this->scoreUrl = 'https://fantrax.test/fxea/general/getMatchupScores?leagueId=fixture-league&period=10&apiKey=fixture-api-key';
     $this->scores = ['period' => 10, 'matchups' => [['away' => ['teamId' => 'mine', 'score' => 0, 'gamesPlayed' => 2],
         'home' => ['teamId' => 'opponent', 'score' => 12.5, 'gamesPlayed' => 3],
         'categories' => [['shortName' => 'G', 'name' => 'Goals', 'group' => 'Skaters',

@@ -43,6 +43,15 @@ beforeEach(() => {
 });
 afterEach(() => { app?.unmount(); host?.remove(); app = null; host = null; vi.unstubAllGlobals(); vi.useRealTimers(); });
 
+const freshPayload = () => {
+    const data = fixture();
+    data.teams = data.teams.filter(team => team.id === 'shared');
+    data.rosterStats.groups[0].players[0].name = 'Fresh Skater';
+    data.ownedDraftPicks = [{ id: 'fresh-pick', year: '2028', draft_name: 'Future Draft Picks', round: 2, original_team: 'Fresh Origin' }];
+    return data;
+};
+const settleRefresh = async () => { for (let index = 0; index < 6; index++) await nextTick(); };
+
 it('uses the standard application layout', () => { expect(SharedRoster.layout).toBe(AppLayout); });
 it('opens on Players and preserves canonical roster order', () => { mount(); expect(host.querySelector('#shared-players-tab').getAttribute('aria-selected')).toBe('true'); expect(ids()).toEqual([2, 1, 3]); });
 it('starts with Pro Roster expanded and Minor League collapsed', () => { mount(); expect(host.querySelector('#shared-roster-pro-toggle').getAttribute('aria-expanded')).toBe('true'); expect(host.querySelector('#shared-roster-minors-toggle').getAttribute('aria-expanded')).toBe('false'); expect(host.querySelector('#shared-roster-minors-panel').style.display).toBe('none'); });
@@ -185,3 +194,75 @@ it('uses original roster order as a stable tiebreaker', () => { const rows = [pl
 it('does not mutate source rows when sorting or resetting', () => { const rows = fixture().rosterStats.groups[0].players; const before = JSON.stringify(rows); sortRosterRows(rows, 'g', 'desc'); const reset = sortRosterRows(rows); expect(JSON.stringify(rows)).toBe(before); expect(reset).not.toBe(rows); expect(reset).toEqual(rows); });
 it('sorts rates by their numeric value', () => { const rows = [{ id: 1, stats: { sv_pct: 0.9 } }, { id: 2, stats: { sv_pct: 0.924 } }]; expect(sortRosterRows(rows, 'sv_pct', 'desc').map(row => row.id)).toEqual([2, 1]); });
 it('preserves currency labels missing values and measured zeros in presentation', () => { expect(rosterValue({ cap_hit_label: '$8.50M' }, { key: 'cap_hit' })).toBe('$8.50M'); expect(rosterValue({ stats: { g: 0 } }, { key: 'g' })).toBe('0'); expect(rosterValue({ stats: { g: null } }, { key: 'g' })).toBe('—'); });
+
+it('hides saved roster and picks while fetching fresh Fantrax data on entry', async () => {
+    fetchMock.mockReturnValue(new Promise(() => {}));
+    mount(value => ({ ...value, refreshUrl: '/shared/rosters/token/refresh' }));
+    expect(host.querySelector('[data-shared-roster-loading]').getAttribute('aria-busy')).toBe('true');
+    expect(host.textContent).toContain('Loading the latest roster and draft picks');
+    expect(host.textContent).not.toContain('Zulu Skater');
+    expect(host.textContent).not.toContain('Original Team');
+    expect(host.querySelector('[role="tablist"]')).toBeNull();
+    expect(fetchMock).toHaveBeenCalledWith('/shared/rosters/token/refresh', expect.objectContaining({ method: 'POST', credentials: 'same-origin' }));
+});
+it('renders the refreshed roster and picks only after both arrive successfully', async () => {
+    let resolve;
+    fetchMock.mockReturnValue(new Promise(done => { resolve = done; }));
+    mount(value => ({ ...value, refreshUrl: '/shared/rosters/token/refresh' }));
+    resolve({ ok: true, json: async () => freshPayload() });
+    await settleRefresh();
+    expect(host.querySelector('[data-shared-roster-loading]')).toBeNull();
+    expect(host.textContent).toContain('Fresh Skater');
+    expect(host.textContent).toContain('Fresh Origin');
+    expect(host.textContent).not.toContain('Zulu Skater');
+    expect(host.querySelector('#shared-roster-pro-toggle').getAttribute('aria-expanded')).toBe('true');
+    expect(host.querySelector('#shared-roster-picks-toggle').getAttribute('aria-expanded')).toBe('false');
+    expect(fetchMock).toHaveBeenCalledTimes(1);
+});
+it('shows an error and Retry instead of falling back to the saved roster', async () => {
+    fetchMock.mockResolvedValue({ ok: false, json: async () => ({ message: 'Unavailable' }) });
+    mount(value => ({ ...value, refreshUrl: '/shared/rosters/token/refresh' }));
+    await settleRefresh();
+    expect(host.querySelector('[role="alert"]').textContent).toContain('Unable to load the latest');
+    expect(host.textContent).not.toContain('Zulu Skater');
+    expect(host.querySelector('[data-shared-roster-loading] button').textContent).toBe('Retry');
+    expect(host.querySelector('[role="tablist"]')).toBeNull();
+});
+it('retries a failed fresh roster request and reveals the successful result', async () => {
+    fetchMock.mockRejectedValueOnce(new Error('Network unavailable'))
+        .mockResolvedValueOnce({ ok: true, json: async () => freshPayload() });
+    mount(value => ({ ...value, refreshUrl: '/shared/rosters/token/refresh' }));
+    await settleRefresh();
+    host.querySelector('[data-shared-roster-loading] button').click();
+    await settleRefresh();
+    expect(host.querySelector('[role="alert"]')).toBeNull();
+    expect(host.textContent).toContain('Fresh Skater');
+    expect(fetchMock).toHaveBeenCalledTimes(2);
+});
+it('rejects a refreshed response for another team before displaying any roster', async () => {
+    const data = freshPayload(); data.teams[0].id = 'foreign';
+    fetchMock.mockResolvedValue({ ok: true, json: async () => data });
+    mount(value => ({ ...value, refreshUrl: '/shared/rosters/token/refresh' }));
+    await settleRefresh();
+    expect(host.querySelector('[role="alert"]')).not.toBeNull();
+    expect(host.querySelector('[data-roster-sheet]')).toBeNull();
+    expect(host.textContent).not.toContain('Fresh Skater');
+    expect(host.textContent).not.toContain('Zulu Skater');
+});
+it('keeps the loading skeleton reduced-motion aware and aborts its request on navigation', async () => {
+    fetchMock.mockReturnValue(new Promise(() => {}));
+    mount(value => ({ ...value, refreshUrl: '/shared/rosters/token/refresh' }));
+    const skeleton = host.querySelector('[data-shared-roster-loading] [aria-hidden="true"] span');
+    expect(skeleton.classList.contains('motion-reduce:animate-none')).toBe(true);
+    const signal = fetchMock.mock.calls[0][1].signal;
+    app.unmount(); app = null;
+    expect(signal.aborted).toBe(true);
+});
+it('does not accept an incomplete refresh response as a ready roster', async () => {
+    const data = freshPayload(); delete data.ownedDraftPicks;
+    fetchMock.mockResolvedValue({ ok: true, json: async () => data });
+    mount(value => ({ ...value, refreshUrl: '/shared/rosters/token/refresh' }));
+    await settleRefresh();
+    expect(host.querySelector('[role="alert"]')).not.toBeNull();
+    expect(host.querySelector('[data-roster-sheet]')).toBeNull();
+});

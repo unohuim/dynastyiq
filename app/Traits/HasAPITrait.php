@@ -7,6 +7,8 @@ namespace App\Traits;
 use Illuminate\Support\Facades\Http;
 use Illuminate\Support\Str;
 use Illuminate\Http\Client\RequestException;
+use Illuminate\Http\Client\ConnectionException;
+use RuntimeException;
 
 /**
  * Trait HasAPITrait
@@ -90,6 +92,10 @@ public function getAPIDataWithToken(
         array $query = [],
         bool $decodeJson = true
     ): array|string {
+        if ($service === 'fantrax') {
+            return $this->getFantraxApiData($endpointKey, $replacements, $query, $decodeJson);
+        }
+
         // Build the base URL and path
         $config = config("apiurls.{$service}", []);
         $path   = rtrim($config['base'] ?? '', '/') . '/' . ltrim(
@@ -162,6 +168,10 @@ public function getAPIDataWithToken(
         array $replacements = [],
         array $query = []
     ): string {
+        if ($service === 'fantrax' && trim((string) config('apiurls.fantrax.key', '')) === '') {
+            throw new RuntimeException('Fantrax API key is not configured.');
+        }
+
         // Base and endpoint from config
         $config  = config("apiurls.{$service}", []);
         $base    = rtrim($config['base'] ?? '', '/');
@@ -189,4 +199,71 @@ public function getAPIDataWithToken(
 
         return $url;
     }
+
+    /**
+     * Read a configured Fantrax endpoint without exposing credentials in failures.
+     *
+     * Every manual and queued external API consumer uses this same request path.
+     * Website RPC/browser calls are a separate provider interface.
+     *
+     * @param array<string,mixed> $replacements Endpoint placeholders.
+     * @param array<string,mixed> $query Additional provider parameters.
+     * @return array|string Validated JSON data or the original validated body.
+     * @throws RuntimeException When configuration, transport or provider validation fails.
+     */
+    protected function getFantraxApiData(
+        string $endpointKey,
+        array $replacements = [],
+        array $query = [],
+        bool $decodeJson = true,
+        int $timeout = 30,
+    ): array|string {
+        $url = $this->getApiUrl('fantrax', $endpointKey, $replacements, $query);
+
+        try {
+            $response = Http::withUserAgent((string) config('apiurls.fantrax.user_agent', 'DynastyIQ/1.0'))
+                ->connectTimeout(5)
+                ->timeout($timeout)
+                ->acceptJson()
+                ->get($url);
+        } catch (ConnectionException) {
+            // Do not chain the original exception: it can contain the credentialed URL.
+            throw new RuntimeException('Unable to reach Fantrax. Try again.');
+        }
+
+        if (in_array($response->status(), [401, 403], true)) {
+            throw new RuntimeException('Fantrax API access was denied. Check the API key and approved server IP addresses.');
+        }
+
+        if ($response->status() === 429) {
+            throw new RuntimeException('Fantrax API request limit reached. Try again later.');
+        }
+
+        if (! $response->successful()) {
+            throw new RuntimeException('Fantrax API request failed. Try again.');
+        }
+
+        $data = $response->json();
+        if (! is_array($data)) {
+            throw new RuntimeException('Fantrax returned an invalid API response.');
+        }
+
+        $this->assertFantraxPayload($data);
+
+        return $decodeJson ? $data : $response->body();
+    }
+
+    /**
+     * Reject provider error envelopes before they can be mistaken for empty data.
+     *
+     * @param array<string|int,mixed> $data Provider payload, including saved job payloads.
+     * @throws RuntimeException When the provider reports an application-level error.
+     */
+    protected function assertFantraxPayload(array $data): void
+    {
+        if (! empty($data['error']) || ! empty($data['pageError'])) {
+            throw new RuntimeException('Fantrax rejected the API request. Check API access and request parameters.');
+        }
+    }
+
 }

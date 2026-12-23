@@ -41,6 +41,19 @@ tab key is labelled Stats; the `cap` key is labelled Cap. Rendering cell types a
 `stat`, `contract`, `projection`, `expiry` and `missing`. These describe local
 presentation, not stored financial states or partner API values.
 
+## Shared roster refresh
+
+`POST /shared/rosters/{token}/refresh` (`shared.rosters.refresh`) is a CSRF-protected,
+throttled active-token action. It returns the existing scoped players-payload
+shape with freshly saved roster/picks on 200, an error message on 409 (existing
+league sync lock is held) or 502 (required provider refresh failed), and 404 for
+unknown, expired, revoked or private tokens. No request body team/league selector
+changes the token scope. Responses are no-store. The page's `refreshUrl` prop is
+nonempty only for Fantrax shares. Page-local refresh state is loading, error with
+Retry, or ready; these are not persisted statuses. Existing GET payload reads
+remain saved-data reads. Cap adjustments are scoped to the shared team on both
+page and JSON responses.
+
 ## Public statistics preparation
 
 - Queue `leaderboard` is reserved for public stats-dashboard refresh listeners, publishers and preparation batches. Model calculations, season aggregation and SAT goalie preparation retain `projections`.

@@ -1,5 +1,13 @@
 # UI_DESIGN.md - Canonical UI Direction & Constraints
 
+Fantrax shared-roster entry is API-first: keep existing roster and pick content
+hidden until the token-bound fresh refresh succeeds. Show a compact graphite
+skeleton with muted cyan/slate placeholders and a clear loading status. On
+failure, replace the loading state with an inline error and Retry; do not silently
+show a saved roster. Preserve standard app navigation. Reduced motion disables
+placeholder animation. The refresh does not run again when switching Stats/Cap,
+sorting or expanding an accordion.
+
 The public shared-roster page uses Vue/Inertia AppLayout with its standard desktop
 header, scoreboard and mobile bottom navigation. It keeps locked-team read-only scope and
 uses the Leagues graphite/navy palette with cyan accents, subtle borders and thin

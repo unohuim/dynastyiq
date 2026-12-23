@@ -194,17 +194,20 @@ return [
     | Fantrax API Configuration
     |--------------------------------------------------------------------------
     |
-    | Fantrax does not require an API key for these public endpoints.
-    | We similarly mark auth.in = 'none'.
+    | Fantrax requires a developer API key on every external API request.
+    | The calling server's outbound IP must also be approved by Fantrax.
     |
     */
     'fantrax' => [
         'base'      => env('FANTRAX_BASE_URL', 'https://www.fantrax.com/fxea'),
+        'key'       => env('FANTRAX_API_KEY'),
+        'user_agent' => 'DynastyIQ/1.0',
         'browser_profile_path' => env('FANTRAX_BROWSER_PROFILE_PATH'),
         'browser_headless' => env('FANTRAX_BROWSER_HEADLESS', false),
         'node_path' => env('FANTRAX_NODE_PATH'),
         'auth'      => [
-            'in'   => 'none',
+            'in'   => 'query',
+            'name' => 'apiKey',
         ],
         'endpoints' => [
             'players'           => '/general/getPlayerIds?sport=NHL',

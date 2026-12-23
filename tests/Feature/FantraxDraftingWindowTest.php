@@ -44,6 +44,7 @@ use Illuminate\Support\Facades\Http;
 uses(RefreshDatabase::class);
 
 beforeEach(function (): void {
+    config()->set('apiurls.fantrax.key', 'fixture-api-key');
     $this->normalizer = new FantraxDraftingWindow();
     $this->communityLeagueSequence = 0;
 

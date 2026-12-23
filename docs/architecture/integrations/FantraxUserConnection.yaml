@@ -19,7 +19,8 @@ when_not_to_use:
   - Patreon sync.
   - Discord OAuth login.
 rules:
-  - Fantrax credentials belong in IntegrationSecret.
+  - User Fantrax Secret IDs belong in encrypted IntegrationSecret. The application developer API key is separate and comes from server configuration apiurls.fantrax.key via FANTRAX_API_KEY; it must not be persisted per user or exposed to clients.
+  - Manual UI and Discord connection flows use the same authenticated Fantrax request path. Missing keys, denied server-IP/key access, provider error envelopes and malformed league-list responses must not be misreported as an invalid user secret or replace a working saved connection.
   - User Fantrax connection writes must flow through the shared connection service so user-facing and bot entrypoints validate, persist, sync, and emit events consistently.
   - Fantrax user-facing readiness state must be exposed through FantasyIntegrationState, not inferred directly from a saved secret.
   - Fantrax user connection and refresh should persist league and team logo URLs from direct Fantrax API payloads when exposed, but must not require authenticated browser logo inspection.
