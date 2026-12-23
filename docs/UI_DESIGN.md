@@ -74,6 +74,12 @@ Default to Roster order, with a small text reset action after sorting. Sorting i
 stable on ties, and keeps unavailable numeric values last in either direction.
 Stats/Cap tabs support keyboard arrows, Home and End. No extra roster request,
 provider call or editing control is required to open Cap or sort.
+Explicit Stats → Cap navigation shows a brief 200 ms skeleton aligned with the
+existing value cells, keeping identities visible and every table dimension in
+place. Use muted slate/cyan placeholders, then a 200 ms opacity reveal. Announce
+preparation with a polite screen-reader status and aria-busy. Respect reduced
+motion, cancel on Stats/team change/unmount, and do not restart on repeated Cap
+clicks. This user-triggered transition never applies to background updates.
 
 The `/communities` index uses the standard Vue/Inertia AppLayout, including its
 existing desktop and mobile navigation. Community controls and league panels are

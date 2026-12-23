@@ -4,6 +4,7 @@ const props = defineProps({
     state: { type: Object, required: true }, mode: { type: String, default: 'cap' },
     players: { type: Array, default: null }, statColumns: { type: Array, default: () => [] },
     statValue: { type: Function, default: () => '—' },
+    loading: Boolean,
     groupLabel: { type: String, default: '' }, contextText: { type: Function, default: () => '' },
     controlledSort: Boolean, orderKey: { type: String, default: '' }, orderDirection: { type: String, default: 'asc' },
     groupMinors: { type: Boolean, default: true },
@@ -49,7 +50,7 @@ function capCell(player, key) {
 
 <template>
     <section class="min-w-0 overflow-hidden rounded-xl border border-[#254052] bg-[#0b1e2b]" :aria-label="mode === 'cap' ? 'Shared team salary cap' : 'Player statistics sheet'" :data-shared-cap="mode === 'cap' ? '' : undefined" data-roster-sheet>
-        <div class="max-h-[calc(100dvh-14rem)] max-w-full overflow-auto focus-visible:ring-2 focus-visible:ring-cyan-300" role="region" :aria-label="mode === 'cap' ? 'Year-by-year salary cap sheet' : 'Player statistics table'" tabindex="0" data-roster-table>
+        <div class="max-h-[calc(100dvh-14rem)] max-w-full overflow-auto focus-visible:ring-2 focus-visible:ring-cyan-300" role="region" :aria-busy="loading" :aria-label="mode === 'cap' ? 'Year-by-year salary cap sheet' : 'Player statistics table'" tabindex="0" data-roster-table>
             <table class="w-full min-w-max text-xs text-slate-200">
                 <thead class="sticky top-0 z-20 bg-[#0d2332]">
                     <tr class="border-y border-[#254052] text-[10px] uppercase text-slate-400">
@@ -76,10 +77,13 @@ function capCell(player, key) {
                             <td class="px-1.5 py-1 pl-4 font-medium text-slate-300">{{ state.capPositionLabel(row.player) }}</td>
                             <td class="px-1 py-1 text-right font-medium text-slate-300">{{ row.player.age ?? '—' }}</td>
                             <td v-if="state.customCap" class="py-1 pl-3 pr-1"><span v-if="state.contractTypeCode(row.player)" :title="state.contractTypeTitle(row.player)" class="inline-flex h-5 min-w-5 items-center justify-center rounded bg-slate-100 px-1 text-[10px] font-semibold text-slate-600 ring-1 ring-slate-200">{{ state.contractTypeCode(row.player) }}</span></td>
-                            <td v-for="(column, index) in columns" :key="column.key" class="px-1 py-1 text-right" :class="index === 0 ? 'pl-5' : ''">
-                                <span v-if="row.cells[column.key].type === 'stat'" data-cap-cell="stat" class="whitespace-nowrap text-[10px] tabular-nums md:text-xs" :class="column.key === 'cap_hit' ? 'text-cyan-200' : 'text-slate-200'">{{ row.cells[column.key].label }}</span>
-                                <span v-else-if="row.cells[column.key].type !== 'missing'" class="inline-flex h-5 min-w-14 items-center justify-center whitespace-nowrap rounded px-1.5 text-[10px] font-semibold ring-1" :class="row.cells[column.key].className ?? 'bg-slate-50 text-slate-700 ring-slate-200'" :data-cap-cell="row.cells[column.key].type">{{ row.cells[column.key].label }}</span>
-                                <span v-else class="text-slate-500">—</span>
+                            <td v-for="(column, index) in columns" :key="column.key" class="relative px-1 py-1 text-right" :class="index === 0 ? 'pl-5' : ''">
+                                <span v-if="loading" aria-hidden="true" data-cap-skeleton class="pointer-events-none absolute right-1 top-1/2 h-3 w-12 -translate-y-1/2 animate-pulse rounded-sm bg-slate-600/50 ring-1 ring-cyan-300/10 motion-reduce:animate-none"></span>
+                                <span class="transition-opacity duration-200 ease-out motion-reduce:transition-none" :class="loading ? 'opacity-0' : 'opacity-100'" :aria-hidden="loading || undefined" data-roster-cell-value>
+                                    <span v-if="row.cells[column.key].type === 'stat'" data-cap-cell="stat" class="whitespace-nowrap text-[10px] tabular-nums md:text-xs" :class="column.key === 'cap_hit' ? 'text-cyan-200' : 'text-slate-200'">{{ row.cells[column.key].label }}</span>
+                                    <span v-else-if="row.cells[column.key].type !== 'missing'" class="inline-flex h-5 min-w-14 items-center justify-center whitespace-nowrap rounded px-1.5 text-[10px] font-semibold ring-1" :class="row.cells[column.key].className ?? 'bg-slate-50 text-slate-700 ring-slate-200'" :data-cap-cell="row.cells[column.key].type">{{ row.cells[column.key].label }}</span>
+                                    <span v-else class="text-slate-500">—</span>
+                                </span>
                             </td>
                         </tr>
                     </template>
