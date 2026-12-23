@@ -35,6 +35,7 @@ const mount = (transform = value => value) => {
 const group = key => host.querySelector(`[data-roster-group="${key}"]`);
 const ids = (key = 'skater') => [...group(key).querySelectorAll('[data-roster-table] [data-player-id]')].map(row => Number(row.dataset.playerId));
 const click = async label => { host.querySelector(`[aria-label="${label}"]`).click(); await nextTick(); };
+const overlay = () => document.body.querySelector('[data-app-loading-overlay]');
 const tab = async key => { host.querySelector(`#shared-${key}-tab`).click(); await nextTick(); };
 
 beforeEach(() => {
@@ -108,19 +109,21 @@ it('uses the former indigo RFA and green UFA boxes only in the first expiry colu
 it('restores the free agent status box beside an already expired player', async () => { mount(value => { value.teams[0].players[2].contract = { expiry_status: 'RFA', last_season_key: 20252026, seasons: [] }; return value; }); await tab('cap'); const row = host.querySelector('[data-cap-player-id="3"]'); const status = row.querySelector('td span'); expect(status.textContent).toBe('RFA'); expect(status.classList.contains('text-indigo-700')).toBe(true); });
 it('keeps unknown expiry unknown instead of inventing a free agent box', async () => { mount(); await tab('cap'); expect(host.querySelector('[data-cap-cell="expiry"]')).toBeNull(); });
 it('restores custom contract type columns while retaining the saved salary basis', async () => { mount(value => { value.customCap = true; Object.assign(value.teams[0].players[0], { fantasy_salary: { cap_hit: 1000000, label: '$1.00M' }, fantasy_contract_code: { code: 'A2', label: 'Two years', years_remaining: 2 } }); return value; }); await tab('cap'); const row = host.querySelector('[data-cap-player-id="2"]'); expect(row.textContent).toContain('A2'); expect(row.querySelector('[data-cap-cell="contract"]').textContent).toBe('$1.00M'); expect(host.querySelector('thead').textContent).toContain('Type'); expect(host.querySelector('[id^="shared-cap-summary-"]')).toBeNull(); });
-it('shows an accessible row-aligned loading state when switching Stats to Cap', async () => {
+it('shows the app-wide loading overlay when switching Stats to Cap', async () => {
     mount();
     expect(host.querySelector('[data-cap-skeleton]')).toBeNull();
     await tab('cap');
     expect(host.querySelector('#shared-cap-panel').getAttribute('aria-busy')).toBe('true');
-    expect(host.querySelector('[role="status"]').textContent).toBe('Preparing cap sheet…');
-    expect(group('skater').querySelectorAll('[data-cap-skeleton]').length).toBeGreaterThan(0);
-    expect(group('skater').querySelector('[data-cap-skeleton]').getAttribute('aria-hidden')).toBe('true');
-    expect(group('skater').querySelector('[data-roster-cell-value]').classList.contains('opacity-0')).toBe(true);
+    expect(overlay().getAttribute('role')).toBe('status');
+    expect(overlay().textContent.trim()).toBe('Loading cap sheet…');
+    expect(overlay().parentElement).toBe(document.body);
+    expect(host.contains(overlay())).toBe(false);
+    expect(host.querySelector('[data-cap-skeleton]')).toBeNull();
+    expect(group('skater').querySelector('[data-roster-cell-value]').classList.contains('opacity-100')).toBe(true);
     expect(group('skater').querySelector('[data-player-id="2"] th').textContent).toContain('Zulu Skater');
     expect(fetchMock).not.toHaveBeenCalled();
 });
-it('fades from cap placeholders to saved values without changing roster state', async () => {
+it('removes the overlay after the tab transition without changing roster state', async () => {
     mount();
     await click('Sort Skaters by G');
     host.querySelector('#shared-roster-minors-toggle').click();
@@ -143,10 +146,11 @@ it('starts a fresh Stats loading transition when returning immediately from Cap'
     await vi.advanceTimersByTimeAsync(50);
     await tab('players');
     expect(host.querySelector('#shared-players-panel').getAttribute('aria-busy')).toBe('true');
-    expect(host.querySelector('[role="status"]').textContent).toBe('Preparing player stats…');
+    expect(overlay().textContent.trim()).toBe('Loading player stats…');
     await vi.advanceTimersByTimeAsync(350);
-    expect(host.querySelector('[data-cap-skeleton]')).not.toBeNull();
+    expect(overlay()).not.toBeNull();
     await vi.advanceTimersByTimeAsync(50);
+    expect(overlay()).toBeNull();
     expect(host.querySelector('#shared-players-panel').getAttribute('aria-busy')).toBe('false');
     expect(host.querySelector('[data-cap-skeleton]')).toBeNull();
     expect(host.querySelector('[data-cap-cell="stat"]').textContent).toBe('$2.00M');
@@ -159,9 +163,9 @@ it('restarts loading when the active Cap tab is clicked again', async () => {
     await tab('cap');
     await vi.advanceTimersByTimeAsync(100);
     expect(host.querySelector('#shared-cap-panel').getAttribute('aria-busy')).toBe('true');
-    expect(host.querySelector('[data-cap-skeleton]')).not.toBeNull();
+    expect(overlay()).not.toBeNull();
     await vi.advanceTimersByTimeAsync(300);
-    expect(host.querySelector('[data-cap-skeleton]')).toBeNull();
+    expect(overlay()).toBeNull();
     expect(host.querySelector('#shared-cap-panel').getAttribute('aria-busy')).toBe('false');
 });
 it('loads on the initially active Stats tab and reopens Pro without resetting other choices', async () => {
@@ -175,10 +179,11 @@ it('loads on the initially active Stats tab and reopens Pro without resetting ot
     expect(host.querySelector('#shared-roster-pro-toggle').getAttribute('aria-expanded')).toBe('true');
     expect(host.querySelector('#shared-roster-minors-toggle').getAttribute('aria-expanded')).toBe('true');
     expect(host.querySelector('#shared-roster-picks-toggle').getAttribute('aria-expanded')).toBe('true');
-    expect(host.querySelector('[role="status"]').classList.contains('sr-only')).toBe(false);
-    expect(host.querySelector('[data-cap-skeleton]')).not.toBeNull();
+    expect(overlay().classList.contains('sr-only')).toBe(false);
+    expect(overlay()).not.toBeNull();
     expect(ids()).toEqual(before);
     await vi.advanceTimersByTimeAsync(400);
+    expect(overlay()).toBeNull();
     expect(host.querySelector('#shared-players-panel').getAttribute('aria-busy')).toBe('false');
     host.querySelector('#shared-roster-pro-toggle').click();
     await nextTick();
@@ -190,11 +195,12 @@ it('loads on the initially active Stats tab and reopens Pro without resetting ot
 it('resets pending cap loading for another shared team and respects reduced motion', async () => {
     mount();
     await tab('cap');
-    expect(host.querySelector('[data-cap-skeleton]').classList.contains('motion-reduce:animate-none')).toBe(true);
+    expect(overlay().querySelector('[data-loading-spinner]').classList.contains('motion-reduce:animate-none')).toBe(true);
     expect(host.querySelector('[data-roster-cell-value]').classList.contains('motion-reduce:transition-none')).toBe(true);
     props.publicLockedTeamId = 'another-team';
     await nextTick();
     await vi.advanceTimersByTimeAsync(400);
+    expect(overlay()).toBeNull();
     expect(host.querySelector('#shared-players-panel').getAttribute('aria-busy')).toBe('false');
     expect(host.querySelector('[data-cap-skeleton]')).toBeNull();
 });
@@ -205,6 +211,7 @@ it('cleans up the pending cap-loading timer when the public page unmounts', asyn
     expect(vi.getTimerCount()).toBe(0);
     await vi.advanceTimersByTimeAsync(400);
     expect(host.childElementCount).toBe(0);
+    expect(overlay()).toBeNull();
 });
 it('supports keyboard tab selection and moves focus to Cap', async () => { mount(); host.querySelector('#shared-players-tab').dispatchEvent(new KeyboardEvent('keydown', { key: 'ArrowRight', bubbles: true })); await nextTick(); await nextTick(); expect(host.querySelector('#shared-cap-tab').getAttribute('aria-selected')).toBe('true'); expect(document.activeElement.id).toBe('shared-cap-tab'); });
 it('keeps a missing locked team explicit rather than showing an available foreign team', async () => { mount(value => ({ ...value, publicLockedTeamId: 'missing' })); await tab('cap'); expect(host.textContent).toContain('No roster cap data'); expect(host.textContent).not.toContain('Private Player'); });
@@ -230,4 +237,32 @@ it('does not invoke a legacy refresh URL supplied with saved page data', () => {
     expect(host.textContent).toContain('Zulu Skater');
     expect(host.querySelector('[data-shared-roster-loading]')).toBeNull();
     expect(fetchMock).not.toHaveBeenCalled();
+});
+
+
+it('covers the entire viewport above app navigation without moving roster content', async () => {
+    mount();
+    const roster = group('skater');
+    await tab('players');
+    for (const token of ['fixed', 'inset-0', 'z-[200]', 'bg-slate-950/70', 'backdrop-blur-sm']) {
+        expect(overlay().classList.contains(token)).toBe(true);
+    }
+    expect(overlay().getAttribute('aria-live')).toBe('polite');
+    expect(overlay().getAttribute('aria-atomic')).toBe('true');
+    expect(overlay().querySelector('[data-loading-spinner]').getAttribute('aria-hidden')).toBe('true');
+    expect(group('skater')).toBe(roster);
+    expect(host.querySelector('header [role="status"]')).toBeNull();
+    expect(host.querySelector('[data-cap-skeleton]')).toBeNull();
+    expect(fetchMock).not.toHaveBeenCalled();
+});
+it('keeps the app-wide overlay absent on initial saved rendering and after expiry', async () => {
+    mount();
+    expect(overlay()).toBeNull();
+    await tab('cap');
+    expect(overlay()).not.toBeNull();
+    await vi.advanceTimersByTimeAsync(400);
+    expect(overlay()).toBeNull();
+    await tab('players');
+    expect(overlay().textContent.trim()).toBe('Loading player stats…');
+    expect(document.body.querySelectorAll('[data-app-loading-overlay]')).toHaveLength(1);
 });

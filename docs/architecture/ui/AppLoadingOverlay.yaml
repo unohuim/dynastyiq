@@ -1,0 +1,19 @@
+name: App Loading Overlay
+type: Vue Presentation Component
+location:
+  - resources/js/components/AppLoadingOverlay.vue
+purpose: Provide reusable app-wide loading feedback for an explicit user action without acquiring data or owning application state.
+when_to_use:
+  - A user-triggered action requires a dimmed full-viewport loading animation.
+when_not_to_use:
+  - Passive initialization, polling or background refreshes with existing content.
+rules:
+  - The caller owns active state, label, work and lifecycle. The overlay never fetches, dispatches jobs, creates timers or changes global application state.
+  - Render outside page containers through a body teleport so the backdrop covers app navigation and content without replacing or moving them.
+  - Expose a polite atomic status and a decorative spinner that respects reduced motion. See UI_DESIGN.md and UI_MOTION.md for presentation authority.
+  - Inactive and unmounted instances leave no overlay behind. Do not introduce independent scroll locks or global event handlers.
+public_interface:
+  - AppLoadingOverlay active boolean, default false
+  - AppLoadingOverlay label string, default Loading…
+example_usage: |
+  <AppLoadingOverlay :active="tabLoading" label="Loading player stats…" />

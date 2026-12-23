@@ -372,3 +372,41 @@ motion; superseded timer cancellation and unmount cleanup.
 Per-file count: SharedRoster.test.js now has 62 it declarations; backend suites
 are unchanged. Tests, builds and browser checks were not run under repository
 execution policy. Static JavaScript syntax and diff whitespace checks only.
+
+
+## App-wide loading overlay · December 23, 2026
+
+This approved follow-up replaces the previous header spinner and value-cell
+skeletons with reusable AppLoadingOverlay. The prior skeleton expectations above
+are historical; the following matrix describes the current implementation.
+
+Files: resources/js/components/AppLoadingOverlay.vue;
+resources/js/pages/Leagues/SharedRoster.vue and SharedRoster.test.js;
+docs/architecture/ui/AppLoadingOverlay.yaml and LeagueRosterSheet.yaml;
+docs/UI_DESIGN.md; docs/ARCHITECTURE_INVENTORY.md; this review.
+
+| Requirement | Authored coverage (not executed) |
+| --- | --- |
+| Full-app teleport, accessible label, no cell skeleton | shows the app-wide loading overlay when switching Stats to Cap |
+| Viewport backdrop and navigation stacking, mounted roster, no header spinner | covers the entire viewport above app navigation without moving roster content |
+| Immediate saved rendering, expiry and subsequent Stats selection | keeps the app-wide overlay absent on initial saved rendering and after expiry |
+| Rapid switches and active-tab clicks restart timer | starts a fresh Stats loading transition when returning immediately from Cap; restarts loading when the active Cap tab is clicked again |
+| Pro reopening, other disclosures and sort retained | loads on the initially active Stats tab and reopens Pro without resetting other choices |
+| Shared-team reset, reduced motion and unmount removal | resets pending cap loading for another shared team and respects reduced motion; cleans up the pending cap-loading timer when the public page unmounts |
+
+1. SATISFIED in authored code: controlled reusable component with no requests,
+   jobs, timers or global state of its own.
+2. SATISFIED in authored code: entire-app dimming and centered animation on every
+   roster tab click; underlying content remains mounted.
+3. SATISFIED in authored code: old header spinner and cell skeletons removed from
+   this page; sort, disclosure and saved-only behavior retained.
+
+Endpoint/auth/scope matrix: no endpoint, permission or data-scope changes; existing
+public alias and token-bound-team cases above remain applicable.
+Frontend checklist: body teleport, polite atomic status, decorative spinner,
+reduced motion, active/inactive transitions, timer replacement, shared-team reset,
+unmount cleanup, no network requests and no global state are covered by the
+page suite using the real reusable component and controlled fake timers.
+Per-file count: SharedRoster.test.js has 64 it declarations. No new test file or
+backend test modifications. Tests, builds and browser checks not run per execution
+policy; only static JavaScript syntax and diff whitespace checks performed.

@@ -5056,3 +5056,12 @@ from model-owned context. Canonical rules are
 `architecture/admin/NhlPregameWorkerActivity.yaml` and
 `architecture/admin/NhlSatWorkspace.yaml`. No worker provisioning or business-job
 admission is added.
+
+
+### App Loading Overlay
+
+Canonical authority: `docs/architecture/ui/AppLoadingOverlay.yaml`.
+`AppLoadingOverlay.vue` accepts controlled active/label props and teleports a
+full-screen dimmed backdrop, reduced-motion-aware spinner and polite status to
+body. It owns no global state, requests or timers. Public roster Stats/Cap clicks
+use it while keeping the underlying roster and existing sort choices mounted.

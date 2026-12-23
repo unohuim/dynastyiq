@@ -3,6 +3,7 @@ import { computed, nextTick, onBeforeUnmount, reactive, ref, watch } from 'vue';
 import { Head } from '@inertiajs/vue3';
 import AppLayout from '../../layouts/AppLayout.vue';
 import RosterSheet from './RosterSheet.vue';
+import AppLoadingOverlay from '../../components/AppLoadingOverlay.vue';
 import { createLeagueState } from './league-state';
 import { rosterValue, sortRosterRows } from './shared-roster';
 
@@ -98,11 +99,12 @@ watch(() => props.publicLockedTeamId, () => {
 </script>
 
 <template>
+    <AppLoadingOverlay :active="tabLoading" :label="activeTab === 'cap' ? 'Loading cap sheet…' : 'Loading player stats…'" />
     <Head :title="`${team.name} · Shared Roster`"><meta name="robots" content="noindex,nofollow"/></Head>
     <main class="mx-auto min-h-screen w-full max-w-7xl min-w-0 space-y-4 overflow-x-clip px-2 py-4 pb-24 text-slate-100 sm:px-6 md:pb-8 lg:px-8" data-shared-roster-shell>
         <header class="flex min-w-0 items-center gap-3 px-1 sm:gap-4">
             <div class="flex size-12 shrink-0 items-center justify-center overflow-hidden rounded-xl border border-cyan-300/20 bg-[#112b3c] text-xs font-semibold text-cyan-100 sm:size-16"><img v-if="team.avatar_url || team.logo_url" :src="team.avatar_url || team.logo_url" alt="" class="size-full object-cover"/><span v-else>{{ initials }}</span></div>
-            <div class="min-w-0 flex-1"><p class="text-[9px] font-semibold uppercase tracking-[0.18em] text-cyan-300">Shared Roster</p><h1 class="mt-0.5 break-words text-xl font-semibold text-white sm:text-3xl">{{ team.name }}</h1><p class="mt-1 truncate text-xs text-slate-400">{{ league.name }} · {{ league.platform }}</p><p role="status" aria-live="polite" class="flex h-4 items-center gap-1.5 text-[10px] text-cyan-200"><svg v-if="tabLoading" aria-hidden="true" viewBox="0 0 24 24" fill="none" class="size-3 animate-spin motion-reduce:animate-none"><circle cx="12" cy="12" r="9" stroke="currentColor" stroke-width="2" opacity="0.25"/><path d="M12 3a9 9 0 0 1 9 9" stroke="currentColor" stroke-width="2" stroke-linecap="round"/></svg>{{ tabLoading ? (activeTab === 'cap' ? 'Preparing cap sheet…' : 'Preparing player stats…') : '' }}</p></div>
+            <div class="min-w-0 flex-1"><p class="text-[9px] font-semibold uppercase tracking-[0.18em] text-cyan-300">Shared Roster</p><h1 class="mt-0.5 break-words text-xl font-semibold text-white sm:text-3xl">{{ team.name }}</h1><p class="mt-1 truncate text-xs text-slate-400">{{ league.name }} · {{ league.platform }}</p></div>
         </header>
         <div role="tablist" aria-label="Shared roster sections" class="flex gap-1 rounded-lg border border-[#254153] bg-[#071621] p-1">
             <button v-for="tab in ['players', 'cap']" :id="`shared-${tab}-tab`" :key="tab" type="button" role="tab" :aria-selected="activeTab === tab" :tabindex="activeTab === tab ? 0 : -1" :aria-controls="`shared-${tab}-panel`" class="rounded-md px-4 py-2 text-xs font-semibold capitalize transition-colors duration-150 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-cyan-300" :class="activeTab === tab ? 'bg-[#15374c] text-cyan-100' : 'text-slate-400 hover:text-white'" @click="selectTab(tab)" @keydown.right.prevent="moveTab" @keydown.left.prevent="moveTab" @keydown.home.prevent="moveTab" @keydown.end.prevent="moveTab">{{ tab === 'players' ? 'Stats' : 'Cap' }}</button>
@@ -130,7 +132,7 @@ watch(() => props.publicLockedTeamId, () => {
                                     <h3 class="text-xs font-semibold">{{ group.label }} <span class="ml-1 text-[10px] font-normal text-cyan-200">{{ group.count }}</span></h3>
                                     <button v-if="group.sort.key !== 'roster'" type="button" :aria-label="`Reset ${group.label} to roster order`" class="text-[10px] text-cyan-200 focus-visible:ring-2 focus-visible:ring-cyan-300" @click="setSort(group, 'roster')">Roster order</button>
                                 </header>
-                                <RosterSheet :loading="tabLoading" :state="capState" :mode="activeTab === 'players' ? 'stats' : 'cap'" :players="group.rows" :stat-columns="group.headings" :stat-value="(player, key) => rosterValue(player, group.headings.find(column => column.key === key) ?? { key })" :context-text="context" :group-label="group.label" controlled-sort :order-key="group.sort.key === 'name' ? 'player' : group.sort.key" :order-direction="group.sort.direction" :group-minors="false" @sort="key => setSort(group, key)"/>
+                                <RosterSheet :state="capState" :mode="activeTab === 'players' ? 'stats' : 'cap'" :players="group.rows" :stat-columns="group.headings" :stat-value="(player, key) => rosterValue(player, group.headings.find(column => column.key === key) ?? { key })" :context-text="context" :group-label="group.label" controlled-sort :order-key="group.sort.key === 'name' ? 'player' : group.sort.key" :order-direction="group.sort.direction" :group-minors="false" @sort="key => setSort(group, key)"/>
                             </section>
                         </div>
                     </div>
