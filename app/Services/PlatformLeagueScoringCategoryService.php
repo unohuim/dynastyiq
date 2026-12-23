@@ -249,6 +249,7 @@ class PlatformLeagueScoringCategoryService
         }
 
         return PlatformLeagueScoringCategory::query()
+            ->with('dictionaryMapping')
             ->where('platform_league_id', $league->id)
             ->orderBy('sort_order')
             ->orderBy('provider_label')

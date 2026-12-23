@@ -1,12 +1,11 @@
 # UI_DESIGN.md - Canonical UI Direction & Constraints
 
-Fantrax shared-roster entry is API-first: keep existing roster and pick content
-hidden until the token-bound fresh refresh succeeds. Show a compact graphite
-skeleton with muted cyan/slate placeholders and a clear loading status. On
-failure, replace the loading state with an inline error and Retry; do not silently
-show a saved roster. Preserve standard app navigation. Reduced motion disables
-placeholder animation. The refresh does not run again when switching Stats/Cap,
-sorting or expanding an accordion.
+The shared-roster page renders the selected team's saved roster and draft picks
+immediately. Visits do not call Fantrax, dispatch refresh jobs, or block behind
+source freshness. Updates belong to the existing automated queue workers. Keep
+all roster/stat/contract-code reads bounded to the shared team and preserve the
+existing table, tab, sort and accordion presentation. Source age or missing data
+must not introduce a visit-triggered sync or a full-page loading gate.
 
 The public shared-roster page uses Vue/Inertia AppLayout with its standard desktop
 header, scoreboard and mobile bottom navigation. It keeps locked-team read-only scope and

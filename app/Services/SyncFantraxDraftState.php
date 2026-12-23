@@ -118,35 +118,22 @@ final class SyncFantraxDraftState
     }
 
     /**
-     * Persist a required fresh future-pick observation or fail the enclosing refresh.
-     *
-     * @param array<string,mixed> $payload Fresh authenticated getDraftPicks data.
-     */
-    public function persistRequiredFutureDraftAssets(PlatformLeague $league, array $payload): void
-    {
-        $this->assertFantraxPayload($payload);
-        if (! $this->persistFutureDraftAssets($league, $payload, CarbonImmutable::now())) {
-            throw new \RuntimeException('Fantrax did not return a complete future draft-pick inventory.');
-        }
-    }
-
-    /**
      * Retain the latest complete future-asset observation separately from draft-event slots.
      * Missing or malformed responses must not erase the last usable inventory.
      *
      * @param array<string,mixed> $payload
      */
-    private function persistFutureDraftAssets(PlatformLeague $league, array $payload, CarbonImmutable $now): bool
+    private function persistFutureDraftAssets(PlatformLeague $league, array $payload, CarbonImmutable $now): void
     {
         $items = $payload['futureDraftPicks'] ?? null;
         if ($league->platform !== 'fantrax' || ! is_array($items) || ! array_is_list($items)) {
-            return false;
+            return;
         }
 
         $rows = [];
         foreach ($items as $item) {
             if (! is_array($item)) {
-                return false;
+                return;
             }
             $owner = $item['currentOwnerTeamId'] ?? null;
             $original = $item['originalOwnerTeamId'] ?? null;
@@ -154,11 +141,11 @@ final class SyncFantraxDraftState
             $round = filter_var($item['round'] ?? null, FILTER_VALIDATE_INT);
             if (! is_string($owner) || trim($owner) === '' || ! is_string($original) || trim($original) === ''
                 || $year === false || $year < 1 || $round === false || $round < 1) {
-                return false;
+                return;
             }
             $key = $year.':'.$round.':'.trim($original);
             if (isset($rows[$key]) && $rows[$key]['provider_current_owner_team_id'] !== trim($owner)) {
-                return false;
+                return;
             }
             $rows[$key] = [
                 'year' => $year,
@@ -178,8 +165,6 @@ final class SyncFantraxDraftState
             ];
             $locked->forceFill(['settings' => $settings])->save();
         });
-
-        return true;
     }
 
     /**

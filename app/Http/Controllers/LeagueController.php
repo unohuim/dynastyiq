@@ -276,7 +276,7 @@ final class LeagueController extends Controller
     public function sharedRoster(string $token): \Inertia\Response
     {
         $shareLink = $this->activeRosterShareLink($token);
-        $league = $shareLink->platformLeague()->with(['teams' => static fn ($q) => $q->orderBy('name')])->firstOrFail();
+        $league = $shareLink->platformLeague()->firstOrFail();
         $team = $shareLink->platformTeam()->firstOrFail();
         $scope = ['scope' => 'all', 'division' => null];
         $teams = $this->lockedTeamRows($league, $team, null, $scope);
@@ -314,47 +314,13 @@ final class LeagueController extends Controller
             'fantraxContractCodes' => $this->fantraxContractCodesPayload(
                 $league,
                 data_get($leagueSettings, 'settings.fantrax_contract_code_definitions', []),
+                $team->id,
             ),
             'fantraxContractCodeDefinitions' => $this->fantraxContractCodeDefinitionsFromSettings(
                 data_get($leagueSettings, 'settings.fantrax_contract_code_definitions', []),
             ),
             'publicLockedTeamId' => (string) $team->platform_team_id,
-            'refreshUrl' => $league->platform === 'fantrax'
-                ? route('shared.rosters.refresh', ['token' => $token]) : '',
         ]);
-    }
-
-    /**
-     * Refresh the token-bound roster and picks before returning a public payload.
-     */
-    public function refreshSharedRoster(string $token): JsonResponse
-    {
-        $shareLink = $this->activeRosterShareLink($token);
-        $league = $shareLink->platformLeague()->firstOrFail();
-        $team = $shareLink->platformTeam()->firstOrFail();
-        abort_unless($league->platform === 'fantrax', 422);
-        $job = new SyncFantraxLeagueJob($league->id);
-        $guard = $job->middleware()[0];
-        $lock = \Illuminate\Support\Facades\Cache::lock($guard->getLockKey($job), 660);
-        if (! $lock->get()) {
-            return response()->json(['message' => 'This league is already refreshing. Please retry shortly.'], 409)
-                ->header('Cache-Control', 'no-store');
-        }
-
-        try {
-            app(\App\Services\SyncFantraxLeague::class)->refreshSharedRoster($league->id, (string) $team->platform_team_id);
-
-            return $this->sharedRosterPlayersPayload($token)->header('Cache-Control', 'no-store');
-        } catch (\Symfony\Component\HttpKernel\Exception\HttpExceptionInterface $error) {
-            throw $error;
-        } catch (\Throwable $error) {
-            report($error);
-
-            return response()->json(['message' => 'Unable to refresh this roster and draft picks from Fantrax. Please retry.'], 502)
-                ->header('Cache-Control', 'no-store');
-        } finally {
-            $lock->release();
-        }
     }
 
     /**
@@ -403,6 +369,7 @@ final class LeagueController extends Controller
             'fantraxContractCodes' => $this->fantraxContractCodesPayload(
                 $league,
                 data_get($leagueSettings, 'settings.fantrax_contract_code_definitions', []),
+                $team->id,
             ),
             'fantraxContractCodeDefinitions' => $this->fantraxContractCodeDefinitionsFromSettings(
                 data_get($leagueSettings, 'settings.fantrax_contract_code_definitions', []),
@@ -2105,7 +2072,8 @@ final class LeagueController extends Controller
      *
      * @return array<int,array{prefix:string,count:int,examples:string,codes:array<int,array{code:string,count:int,years_remaining:int|null}>,definition:array<string,mixed>|null}>
      */
-    private function fantraxContractCodesPayload($league, mixed $definitions = null): array
+    /** Read saved observed contract codes, optionally restricted to one shared team. */
+    private function fantraxContractCodesPayload($league, mixed $definitions = null, ?int $onlyTeamId = null): array
     {
         if (! $league || (string) ($league->platform ?? '') !== 'fantrax') {
             return [];
@@ -2117,6 +2085,7 @@ final class LeagueController extends Controller
         $codes = DB::table('platform_roster_memberships as prm')
             ->join('platform_teams as pt', 'pt.id', '=', 'prm.platform_team_id')
             ->where('pt.platform_league_id', (int) $league->id)
+            ->when($onlyTeamId !== null, static fn ($query) => $query->where('prm.platform_team_id', $onlyTeamId))
             ->whereNull('prm.ends_at')
             ->pluck('prm.metadata')
             ->map(static function (mixed $metadata): ?string {
@@ -2198,6 +2167,8 @@ final class LeagueController extends Controller
 
     /**
      * Build the team, avatar, ownership, and roster payload for a league.
+     *
+     * @param int|null $onlyTeamId Optional token-bound team scope applied before roster hydration.
      */
     private function teamsMetaPayload($league, ?array $scope = null): array
     {
@@ -2267,7 +2238,7 @@ final class LeagueController extends Controller
     /**
      * Build the team, avatar, ownership, and roster payload for a league.
      */
-    private function teamsPayload($league, bool $includeFreeAgents = true, $user = null, ?array $scope = null): array
+    private function teamsPayload($league, bool $includeFreeAgents = true, $user = null, ?array $scope = null, ?int $onlyTeamId = null): array
     {
         $authId = auth()->id();
         $rosterSlots = $league->rosterSlots()
@@ -2278,6 +2249,7 @@ final class LeagueController extends Controller
             ->all();
 
         $teams = $league->teams()
+            ->when($onlyTeamId !== null, static fn ($query) => $query->whereKey($onlyTeamId))
             ->select('id', 'platform_team_id', 'name', 'extras')
             ->with([
                 'roster' => static function ($q): void {
@@ -2325,7 +2297,10 @@ final class LeagueController extends Controller
         $fantraxContractDefinitions = $this->fantraxContractCodeDefinitionsFromSettings(
             data_get($leagueSettings, 'settings.fantrax_contract_code_definitions', []),
         );
-        $providerStatsByPlayerId = app(PlatformLeaguePlayerStatService::class)->statsForLeagueByPlayerId($league);
+        $providerStatsByPlayerId = app(PlatformLeaguePlayerStatService::class)->statsForLeagueByPlayerId(
+            $league,
+            playerIds: $onlyTeamId === null ? null : $teams->pluck('roster')->flatten()->pluck('id')->unique()->all(),
+        );
 
         $teamRows = $teams
             ->map(static function ($t) use ($authId, $slotOrder, $rosterSlots, $fantraxEligibility, $fantraxContractDefinitions, $providerStatsByPlayerId, $league, $user): array {
@@ -2528,10 +2503,7 @@ final class LeagueController extends Controller
      */
     private function lockedTeamRows($league, PlatformTeam $team, mixed $user = null, ?array $scope = null): array
     {
-        return collect($this->teamsPayload($league, false, $user, $scope))
-            ->filter(static fn (array $row): bool => (int) ($row['platform_team_record_id'] ?? 0) === (int) $team->id)
-            ->values()
-            ->all();
+        return $this->teamsPayload($league, false, $user, $scope, $team->id);
     }
 
     /** Build the shared team's current-season scouting stats using the existing league scoring rules.

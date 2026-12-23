@@ -160,9 +160,9 @@ Public-token reads intentionally permit guests and do not require league members
 
 ## Per-file test count
 
-`tests/Feature/LeaguesAccessTest.php`: **126 `it(...)` declarations**. The latest follow-up adds seven cases for future inventory, including a four-case invalid-response dataset. Import action uses fake Fantrax responses, persists normalized settings and then reads via guest HTTP. Existing authorization/scoring coverage remains; time and queues are controlled and stray requests prevented.
+`tests/Feature/LeaguesAccessTest.php`: **122 `it(...)` declarations**. The latest follow-up adds seven cases for future inventory, including a four-case invalid-response dataset. Import action uses fake Fantrax responses, persists normalized settings and then reads via guest HTTP. Existing authorization/scoring coverage remains; time and queues are controlled and stray requests prevented.
 
-`resources/js/pages/Leagues/SharedRoster.test.js`: **66 `it(...)` declarations**. The actual public page and real cap helpers are mounted. Regression cases cover identical Stats/Cap identity with plain-text Stats values and boxed Cap cells, group and player-order retention in both directions, cap-season sorting/reset, absence of the summary strip, readonly saved contracts/projections and expiry badges, independent/inert Pro/Minor/Picks accordions, no-fetch tab changes, scoped-team resets, preserved minor league/team rows and goalie decimal rates. Time is frozen, accidental requests fail, and Vue mounts/timers/globals are cleaned up after each case. No snapshots, sleeps or provider access are used.
+`resources/js/pages/Leagues/SharedRoster.test.js`: **61 `it(...)` declarations**. The actual public page and real cap helpers are mounted. Regression cases cover identical Stats/Cap identity with plain-text Stats values and boxed Cap cells, group and player-order retention in both directions, cap-season sorting/reset, absence of the summary strip, readonly saved contracts/projections and expiry badges, independent/inert Pro/Minor/Picks accordions, no-fetch tab changes, scoped-team resets, preserved minor league/team rows and goalie decimal rates. Time is frozen, accidental requests fail, and Vue mounts/timers/globals are cleaned up after each case. No snapshots, sleeps or provider access are used.
 
 `resources/js/layouts/tools-sheet.test.js`: **30 `it(...)` declarations**. One additional case mounts the actual AppLayout for SharedRoster and navigates to Dashboard to assert route-scoped canvas state. Existing shell network mocks, frozen time and cleanup are reused.
 
@@ -193,82 +193,80 @@ that work. NHL values describe current-season scouting totals, not retroactively
 earned fantasy production.
 
 
-## API-first shared entry follow-up
+## Saved-data-only entry and bounded read follow-up
 
-Files additionally changed: `routes/web.php`, `LeagueController.php`,
-`SyncFantraxLeague.php`, `SyncFantraxDraftState.php`, `SharedRoster.vue`, the two
-existing regression suites, and their canonical integration/UI documentation.
-The Fantrax API-key change is included in the same delivery; its caller inventory
-and tests are recorded in `fantrax-api-key-review.md`.
+The visit-triggered Fantrax refresh, its POST route, loading gate and strict
+shared-refresh service helpers were removed. The page and saved JSON route now
+read the token-bound team's existing data. No visit, source-age condition,
+missing field, tab action or accordion action calls Fantrax or dispatches work.
+Existing automated queue updates, configured API authentication and ordinary
+account/league/draft refresh jobs are unchanged. Access bookkeeping is retained.
 
-The previously documented no-request behavior still applies to hydrated tab,
-sort and accordion actions. It no longer describes initial Fantrax page entry:
-that entry now requires a token-bound POST refresh before any roster/picks are
-rendered. The initial Inertia props remain compatible, but saved rows are hidden
-behind the fresh-load gate. Non-Fantrax pages retain their existing saved reads.
+### Files changed
+
+- `app/Http/Controllers/LeagueController.php`
+- `app/Services/PlatformLeaguePlayerStatService.php`
+- `app/Services/PlatformLeagueScoringCategoryService.php`
+- `app/Services/SyncFantraxLeague.php`
+- `app/Services/SyncFantraxDraftState.php`
+- `routes/web.php`
+- `resources/js/pages/Leagues/SharedRoster.vue`
+- `resources/js/pages/Leagues/SharedRoster.test.js`
+- `tests/Feature/LeaguesAccessTest.php`
+- Canonical sharing, UI, Fantrax integration, enum and inventory documentation.
 
 ### Minimum coverage matrix
 
-| Contract | Coverage | Case |
+| Contract | Coverage | Mapped regression |
 | --- | --- | --- |
-| Page supplies refresh action without executing provider work in GET | COVERED | offers a fresh Fantrax refresh URL on the shared page without running an import in the initial GET |
-| Guest POST → API → DB → saved GET, token scope | COVERED | refreshes a guest shared roster and future picks then reads the saved team-scoped result |
-| Unknown/private/revoked/expired token rejection | COVERED | does not refresh provider data for invalid or inaccessible shared tokens (four-case dataset) |
-| Required API failure has no successful cached response | COVERED | does not expose a saved roster as success when a shared provider refresh fails |
-| Atomic roster/pick validation | COVERED | rolls back the shared refresh if future-pick data is absent or malformed |
-| Exact provider team identity | COVERED | requires Fantrax to return the token-bound team before saving a public refresh |
-| Existing league-sync concurrency protection | COVERED | respects the existing league-sync execution lock during a public refresh |
-| Shared JSON adjustment isolation | COVERED | scopes cap adjustment JSON to the shared team as well as its page |
-| Error releases lock; valid empty inventory | COVERED | releases the shared refresh lock after failure and accepts an explicit fresh empty pick list on retry |
-| Skeleton instead of old rows; POST transport | COVERED | hides saved roster and picks while fetching fresh Fantrax data on entry |
-| Fresh response gate and default disclosures | COVERED | renders the refreshed roster and picks only after both arrive successfully |
-| Failure without stale fallback | COVERED | shows an error and Retry instead of falling back to the saved roster |
-| Retry success | COVERED | retries a failed fresh roster request and reveals the successful result |
-| Foreign/incomplete response rejection | COVERED | rejects a refreshed response for another team before displaying any roster; does not accept an incomplete refresh response as a ready roster |
-| Reduced motion and navigation cancellation | COVERED | keeps the loading skeleton reduced-motion aware and aborts its request on navigation |
+| Saved data rendered immediately; no request/loading gate | COVERED | renders saved roster and picks immediately without a request or loading gate |
+| Legacy refresh URL cannot reactivate refresh | COVERED | does not invoke a legacy refresh URL supplied with saved page data |
+| Public GET page/JSON have no provider/queue work | COVERED | renders saved roster and picks without a refresh URL or provider and queue work |
+| Restrict roster query before eager loading | COVERED | restricts the roster query to the shared team before loading any players |
+| Bounded provider-stat reads, unchanged unbounded default, empty scope | COVERED | can bound provider-stat reads to supplied canonical player IDs |
+| Scoring dictionary eager loading | COVERED | loads scoring dictionary mappings once for a category collection |
+| JSON cap adjustment isolation | COVERED | scopes cap adjustment JSON to the shared team as well as its page |
+| Existing source identity and presentation | COVERED | Existing public season/category/points/minor/cap/sorting/disclosure cases retained |
+| Existing token authorization | COVERED | does not admit unknown public share tokens; blocks both shared reads after link expiry revocation or disabling; limits public stats and picks to the shared team |
 
 ### Requirements checklist
 
-1. SATISFIED in code: no saved roster/pick rows are visible before Fantrax refresh success.
-2. SATISFIED in code: three required API reads precede transactional reuse of existing roster/asset persistence; current draft polling and pick notifications are omitted.
-3. SATISFIED in code: POST validates the active public token, ignores client league/team selectors and returns only the shared team. CSRF and throttling remain server-owned.
-4. SATISFIED in code: existing league-sync lock prevents competing public/background snapshots; failures release it and offer Retry.
-5. SATISFIED in code: error, malformed or mismatched source data cannot become a successful old-roster response; invalid future picks roll back roster/settings changes.
-6. SATISFIED in code: identity, cap/financial rules, scoring, minor data, tab order, sort state and accordion defaults remain existing behavior after hydration.
-7. SATISFIED in authored tests: frozen clocks and mocked provider/network paths preserve determinism. No new frontend test suite was created.
+1. SATISFIED in code: saved roster/picks render immediately; initial loading and Retry gates are removed.
+2. SATISFIED in code: no public refresh endpoint, Fantrax call or dispatched job remains on this path.
+3. SATISFIED in code: roster SQL filters the token-bound team before eager loading; provider season stats and observed contract codes use the selected team/player scope. No team is chosen from request input.
+4. SATISFIED in code: eligibility still uses the existing cross-membership resolver for those selected players. Normal authenticated league-wide callers retain their default query scope.
+5. SATISFIED in code: dictionary relations are eager-loaded rather than queried once per scoring category. Scoring fields, formulas and values remain unchanged.
+6. SATISFIED in code: existing automated queues, API key handling, roster ownership, cap math and token validity are preserved.
+7. SATISFIED in authored tests: frozen time and HTTP/queue fakes cover saved-only entry; no new test suite or dependency was added.
 
 ### Endpoint × verb authorization/scope matrix
 
-| Route | Verb | Scope | Mapped coverage |
+| Route | Verb | Scope | Coverage |
 | --- | --- | --- | --- |
-| shared.rosters.refresh | POST | Guest with active public token allowed | refreshes a guest shared roster and future picks then reads the saved team-scoped result |
-| shared.rosters.refresh | POST | Unknown, private, revoked, expired denied before API | does not refresh provider data for invalid or inaccessible shared tokens |
-| shared.rosters.refresh | POST | Client team override ignored; no foreign roster/picks | refreshes a guest shared roster and future picks then reads the saved team-scoped result |
-| shared.rosters.refresh | POST | Existing league sync owns lock → 409 | respects the existing league-sync execution lock during a public refresh |
-| shared.rosters.players-payload | GET | Fresh saved result and adjustments remain one-team scoped | refreshes a guest shared roster and future picks then reads the saved team-scoped result; scopes cap adjustment JSON to the shared team as well as its page |
-
-CSRF rejection and rate-limit behavior use existing Laravel web/throttle
-middleware; dedicated middleware execution tests were not added. Public token
-permission intentionally does not depend on authenticated membership.
+| shared.rosters.show | GET | Active public token, guest permitted | Existing commissioner publish → saved HTTP read cases; renders saved roster and picks without a refresh URL or provider and queue work |
+| shared.rosters.players-payload | GET | Same active public token and single-team scope | limits public stats and picks to the shared team; restricts the roster query to the shared team before loading any players |
+| Both reads | GET | Unknown, private, revoked, expired denied | does not admit unknown public share tokens; blocks both shared reads after link expiry revocation or disabling |
+| Saved JSON | GET | Other teams' cap adjustments excluded | scopes cap adjustment JSON to the shared team as well as its page |
 
 ### Frontend component checklist
 
-- Mount: loading is true on the first render whenever refreshUrl is present;
-  saved rows and tabs stay outside the rendered tree until success.
-- Request: same-origin POST, JSON headers, existing CSRF meta token and abort
-  signal; no caller-controlled league/team IDs.
-- Success: exactly one matching team plus roster groups and pick list is required;
-  refreshed props hydrate both existing tables without a second provider call.
-- Failure: inline alert/Retry, no stale roster fallback, no raw backend error.
-- Lifecycle: abort on navigation or scope change, discard aborted results, and
-  preserve existing Cap-loading/disclosure behavior after the fresh load.
-- Motion: compact graphite skeleton, polite status/aria-busy and reduced-motion
-  placeholders. Browser layout, animation and focus behavior remain unexecuted.
+- Initial render uses supplied saved rows and picks, including missing-data states.
+- The page has no fetch, refresh URL binding, mount refresh, source-age check,
+  freshness retry, or queue-dispatch control.
+- Existing Cap cell loading transition remains an explicit local tab animation;
+  it never fetches or saves provider data.
+- Stats text, Cap badges, shared layout, grouping, ordering, default disclosures,
+  source labels, keyboard navigation and reduced motion remain existing behavior.
 
-### Checks and counts
+### Counts and checks
 
-- `LeaguesAccessTest.php`: 126 `it(...)` declarations.
-- `SharedRoster.test.js`: 66 `it(...)` declarations.
-- PHP syntax checks, JavaScript syntax checks and whitespace checks passed.
-- Executable tests, builds, browser checks, migrations and production writes were
-  not run. No migration is required.
+- `LeaguesAccessTest.php`: 122 `it(...)` declarations.
+- `SharedRoster.test.js`: 61 `it(...)` declarations.
+- PHP syntax, JavaScript syntax and whitespace checks passed.
+- Tests, builds, browser checks, migrations, deployments and production operations
+  were not run. No migration is required.
+
+The prior saved JSON read was measured read-only at 2.753 seconds and 98 queries,
+before these selected-team and dictionary-loading changes. That is baseline
+evidence, not a performance claim for the new implementation. End-to-end timing
+requires verification after normal deployment.

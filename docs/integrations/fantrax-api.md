@@ -79,12 +79,10 @@ request. The configured key overrides caller-supplied query credentials.
 Matchup league-info and score requests use the same path with their existing
 20-second timeout; general Fantrax requests retain a 30-second timeout.
 
-Fantrax shared roster page entry also uses this path. Its token-bound refresh
-POST reads league details, current rosters and future picks before displaying any
-roster, saves them through existing normalization in one transaction, and returns
-only that team. It shares the league-sync execution lock; failures show Retry and
-never silently display saved rows. It does not poll draft results, emit draft
-notifications, or call Fantrax again when switching tabs or expanding sections.
+Public shared-roster visits do not call this API or dispatch updates. They read
+the selected team's saved roster and future assets immediately. Existing
+scheduled/queued league and draft updates maintain those saved sources; source
+age does not cause the public page to perform acquisition.
 
 This covers manual account connection and refresh, Discord connection through
 the shared connector, manual/scheduled/identity-triggered league refreshes,

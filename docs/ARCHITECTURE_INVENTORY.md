@@ -1278,9 +1278,10 @@ $dto = $leagueShowViewModel->toDto();
 
 **Authority:** `docs/architecture/ui/LeagueRosterSheet.yaml`
 
-Fantrax shared-page entry waits for a token-bound fresh roster/picks POST before
-showing roster contents. It shares the league-sync execution lock and persists
-validated source data atomically; failures offer Retry without a stale fallback.
+Shared-page entry renders saved roster and pick data without a provider call,
+freshness gate or dispatched job. Token-bound team scope is applied before roster,
+provider-stat and contract-code queries; scoring dictionary relations are loaded
+in batches. Existing automated league/draft workers own updates.
 
 The public `/shared/rosters/{token}` Stats and Cap tabs share `RosterSheet.vue`.
 They preserve source roster order and group/disclosure state, using the compact

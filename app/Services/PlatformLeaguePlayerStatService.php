@@ -111,9 +111,10 @@ final class PlatformLeaguePlayerStatService
     /**
      * Return normalized provider stats keyed by canonical player id.
      *
+     * @param array<int,int>|null $playerIds Optional bounded roster identity scope; null retains league-wide behavior.
      * @return array<int,array<string,mixed>>
      */
-    public function statsForLeagueByPlayerId(PlatformLeague $league, ?string $season = null): array
+    public function statsForLeagueByPlayerId(PlatformLeague $league, ?string $season = null, ?array $playerIds = null): array
     {
         if (! $this->tableExists()) {
             return [];
@@ -127,6 +128,7 @@ final class PlatformLeaguePlayerStatService
             ->where('scope', 'season')
             ->where('season', $season)
             ->whereNotNull('player_id')
+            ->when($playerIds !== null, static fn ($query) => $query->whereIn('player_id', $playerIds))
             ->get(['player_id', 'stats', 'synced_at'])
             ->sortByDesc('synced_at')
             ->groupBy(static fn (PlatformLeaguePlayerStat $row): int => (int) $row->player_id)

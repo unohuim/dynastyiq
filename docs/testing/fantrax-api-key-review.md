@@ -110,7 +110,7 @@ Existing user interfaces receive their existing success/error contracts.
 - `tests/Feature/FantraxDraftingWindowTest.php`: 81 `it(...)` declarations.
 - `tests/Feature/LeagueMatchupTest.php`: 37 `it(...)` declarations.
 - `tests/Feature/LeagueMatchupPerformanceTest.php`: 105 `it(...)` declarations.
-- `tests/Feature/LeaguesAccessTest.php`: 126 `it(...)` declarations.
+- `tests/Feature/LeaguesAccessTest.php`: 122 `it(...)` declarations.
 
 All modified suites exceed the twenty-case threshold. New PHP cases use Pest,
 strict types and isolated Laravel fixtures. Mocking uses only dummy credentials.
@@ -136,7 +136,7 @@ needs an approved outbound IP. This review does not verify production readiness
 or successful authenticated access.
 
 
-The same delivery also adds API-first public shared-page refresh. Its dedicated
-scope, atomic-persistence and loading-state coverage is recorded in
-`shared-roster-stats-and-picks-review.md`; the shared API key path applies to its
-three required reads as well.
+Public shared-page reads use saved data only. They do not call Fantrax or
+schedule refreshes; the provider-key changes continue to serve the existing
+manual account/league tools and automated queue updates. See
+`shared-roster-stats-and-picks-review.md` for bounded saved-data read coverage.

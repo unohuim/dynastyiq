@@ -58,9 +58,6 @@ Route::middleware(GlobalFreshInstallGuard::class)->group(function () {
 
     Route::get('/shared/rosters/{token}', [LeagueController::class, 'sharedRoster'])
         ->name('shared.rosters.show');
-    Route::post('/shared/rosters/{token}/refresh', [LeagueController::class, 'refreshSharedRoster'])
-        ->middleware('throttle:30,1')
-        ->name('shared.rosters.refresh');
     Route::get('/shared/rosters/{token}/players-payload', [LeagueController::class, 'sharedRosterPlayersPayload'])
         ->name('shared.rosters.players-payload');
 
