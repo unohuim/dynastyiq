@@ -79,7 +79,27 @@ it('shows saved projected cap values without exposing projection editing', async
 it('never falls back to another teams cap data', async () => { mount(); await tab('cap'); expect(host.querySelector('[data-shared-cap]').textContent).not.toContain('Private Player'); expect(host.querySelector('[data-shared-cap]').textContent).not.toContain('Private Team'); });
 it('exposes no team selector checkbox or cap mutation controls', async () => { mount(); await tab('cap'); expect(host.querySelector('[data-shared-cap] select')).toBeNull(); expect(host.querySelector('[data-shared-cap] form')).toBeNull(); expect(host.querySelector('[data-shared-cap] input')).toBeNull(); expect(host.textContent).not.toContain('Add buyout'); });
 it('omits the cap space summary and limits strip from the public roster', async () => { mount(); await tab('cap'); expect(host.querySelector('[data-cap-space-row]')).toBeNull(); expect(host.querySelector('[id^="shared-cap-summary-"]')).toBeNull(); expect(host.querySelector('[aria-label="Toggle cap summary"]')).toBeNull(); expect(host.textContent).not.toContain('Cap ceiling'); expect(host.textContent).not.toContain('Buyouts & retentions'); });
-it('uses the same compact identity and boxed cell renderer in Stats and Cap', async () => { mount(); const first = group('skater').querySelector('[data-player-id="2"]'); const identity = first.querySelector('th').innerHTML; expect(first.querySelector('[data-cap-cell="stat"]').classList.contains('ring-1')).toBe(true); await tab('cap'); const second = group('skater').querySelector('[data-player-id="2"]'); expect(second.querySelector('th').innerHTML).toBe(identity); expect(second.querySelector('[data-cap-cell="contract"]').classList.contains('ring-1')).toBe(true); });
+it('keeps Stats as plain text and Cap boxed while sharing compact identity', async () => {
+    mount();
+    const first = group('skater').querySelector('[data-player-id="2"]');
+    const identity = first.querySelector('th').innerHTML;
+    for (const cell of host.querySelectorAll('[data-cap-cell="stat"]')) {
+        expect([...cell.classList].some(name => name.startsWith('bg-') || name.startsWith('ring-') || name.startsWith('rounded'))).toBe(false);
+        expect(cell.classList.contains('tabular-nums')).toBe(true);
+    }
+    const cells = first.querySelectorAll('[data-cap-cell="stat"]');
+    expect(cells[0].textContent).toBe('$2.00M');
+    expect(cells[0].classList.contains('text-cyan-200')).toBe(true);
+    expect(cells[1].textContent).toBe('2');
+    expect(cells[1].classList.contains('text-slate-200')).toBe(true);
+    expect(group('minor_goalie').textContent).toContain('0.924');
+    await tab('cap');
+    const second = group('skater').querySelector('[data-player-id="2"]');
+    expect(second.querySelector('th').innerHTML).toBe(identity);
+    const amount = second.querySelector('[data-cap-cell="contract"]');
+    expect(amount.classList.contains('ring-1')).toBe(true);
+    expect(amount.classList.contains('bg-slate-50')).toBe(true);
+});
 it('preserves every group and player order when switching between Stats and Cap', async () => { mount(); const original = Object.fromEntries(['skater', 'goalie', 'minor', 'minor_goalie'].map(key => [key, ids(key)])); await click('Sort Skaters by G'); const sorted = ids(); await tab('cap'); expect(ids()).toEqual(sorted); for (const key of ['goalie', 'minor', 'minor_goalie']) expect(ids(key)).toEqual(original[key]); await tab('players'); expect(ids()).toEqual(sorted); });
 it('keeps accordion choices and saved draft picks available on Cap', async () => { mount(); host.querySelector('#shared-roster-minors-toggle').click(); host.querySelector('#shared-roster-picks-toggle').click(); await nextTick(); await tab('cap'); expect(host.querySelector('#shared-roster-minors-toggle').getAttribute('aria-expanded')).toBe('true'); expect(host.querySelector('#shared-roster-picks-toggle').getAttribute('aria-expanded')).toBe('true'); expect(host.querySelector('[data-shared-draft-picks]').textContent).toContain('Original Team'); expect(fetchMock).not.toHaveBeenCalled(); });
 it('retains a cap-season sort and reset when returning to Stats', async () => { mount(); await tab('cap'); await click('Sort Skaters by 2026-27'); expect(ids()).toEqual([1, 2, 3]); await tab('players'); expect(ids()).toEqual([1, 2, 3]); expect(group('skater').querySelector('thead [aria-hidden]')).toBeNull(); await click('Reset Skaters to roster order'); expect(ids()).toEqual([2, 1, 3]); });

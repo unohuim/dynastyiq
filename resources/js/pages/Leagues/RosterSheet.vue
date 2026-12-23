@@ -77,7 +77,8 @@ function capCell(player, key) {
                             <td class="px-1 py-1 text-right font-medium text-slate-300">{{ row.player.age ?? '—' }}</td>
                             <td v-if="state.customCap" class="py-1 pl-3 pr-1"><span v-if="state.contractTypeCode(row.player)" :title="state.contractTypeTitle(row.player)" class="inline-flex h-5 min-w-5 items-center justify-center rounded bg-slate-100 px-1 text-[10px] font-semibold text-slate-600 ring-1 ring-slate-200">{{ state.contractTypeCode(row.player) }}</span></td>
                             <td v-for="(column, index) in columns" :key="column.key" class="px-1 py-1 text-right" :class="index === 0 ? 'pl-5' : ''">
-                                <span v-if="row.cells[column.key].type !== 'missing'" class="inline-flex h-5 min-w-14 items-center justify-center whitespace-nowrap rounded px-1.5 text-[10px] font-semibold ring-1" :class="row.cells[column.key].className ?? 'bg-slate-50 text-slate-700 ring-slate-200'" :data-cap-cell="row.cells[column.key].type">{{ row.cells[column.key].label }}</span>
+                                <span v-if="row.cells[column.key].type === 'stat'" data-cap-cell="stat" class="whitespace-nowrap text-[10px] tabular-nums md:text-xs" :class="column.key === 'cap_hit' ? 'text-cyan-200' : 'text-slate-200'">{{ row.cells[column.key].label }}</span>
+                                <span v-else-if="row.cells[column.key].type !== 'missing'" class="inline-flex h-5 min-w-14 items-center justify-center whitespace-nowrap rounded px-1.5 text-[10px] font-semibold ring-1" :class="row.cells[column.key].className ?? 'bg-slate-50 text-slate-700 ring-slate-200'" :data-cap-cell="row.cells[column.key].type">{{ row.cells[column.key].label }}</span>
                                 <span v-else class="text-slate-500">—</span>
                             </td>
                         </tr>

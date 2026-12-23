@@ -1280,7 +1280,7 @@ $dto = $leagueShowViewModel->toDto();
 
 The public `/shared/rosters/{token}` Stats and Cap tabs share `RosterSheet.vue`.
 They preserve source roster order and group/disclosure state, using the compact
-Cap-style identity and boxed cells. Pro opens; Minors and Owned Draft Picks start
+Cap-style identity and compact rows; Stats values stay plain text and Cap values stay boxed. Pro opens; Minors and Owned Draft Picks start
 collapsed. The public cap-summary strip is omitted; authenticated `/leagues`,
 financial calculations and token access are unchanged.
 

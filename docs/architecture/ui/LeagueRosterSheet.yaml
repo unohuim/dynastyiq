@@ -13,7 +13,7 @@ when_not_to_use:
   - Redesigning the authenticated /leagues workspace.
   - Computing fantasy scoring, cap formulas, roster ownership or provider imports.
 rules:
-  - The public route uses one compact sheet renderer for Stats and Cap, including avatar/initials, team/source context, status, position, age, optional custom contract type and small boxed values. Only statistical versus season data columns change.
+  - The public route uses one compact sheet renderer for Stats and Cap, including avatar/initials, team/source context, status, position, age, optional custom contract type and compact value columns. Stats retain their previous plain-text presentation and colours without backgrounds, rings or badges; only Cap contract/projection/expiry values use boxes. Statistical versus season data columns change without changing the common roster layout.
   - Both tabs retain the same Pro Roster and Minor League sections and separate skater/goalie groups. Default and reset order come from the supplied rosterStats groups. Canonical player IDs join existing locked-team contract metadata without name matching or other-team substitution; separate minor league/team samples remain separate rows.
   - Stats values and formatting come from existing rosterStats headings and rosterValue. Preserve league scoring, current-season cap basis, provider provenance, minor basic columns, goalie decimals, nulls and measured zeros.
   - Cap values reuse existing season, saved projection and expiry helpers, including indigo RFA and emerald UFA timing and precedence. Neither tab displays a cap-space, summary or limit strip. No financial formulas, stored preferences or authenticated cap-management controls change.

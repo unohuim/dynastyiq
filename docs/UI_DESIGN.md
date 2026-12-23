@@ -51,7 +51,10 @@ Initialize Cap with the supplied shared team so opening an already hydrated page
 shows its contracts immediately. Reuse existing cap calculations in a read-only
 sheet. Preserve the earlier compact Cap design: avatar/initials and NHL team,
 free-agent status, position, age, optional custom contract type, and small boxed
-yearly cap amounts. Stats and Cap use this same compact table, under identical Pro Roster and Minor
+yearly cap amounts. Stats retain plain-text values in their previous colours: cyan for the pro Cap Hit
+context column and slate for statistics, without white backgrounds, rings or
+badges. Boxed contract/projection/expiry values belong only to Cap.
+Stats and Cap use the same compact table layout, under identical Pro Roster and Minor
 League accordions with separate skater/goalie groups. Only the data columns change.
 Retain avatar/initials, team and source labels, status, position, age and optional
 custom contract type in both modes. Preserve the current per-group player order
