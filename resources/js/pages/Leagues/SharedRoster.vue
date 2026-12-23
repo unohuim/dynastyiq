@@ -12,21 +12,49 @@ const props = defineProps(['league', 'team', 'teams', 'rosterStats', 'ownedDraft
     'customCap', 'salaryCap', 'capLimitsBySeason', 'capAdjustmentsByTeam', 'maxActiveBuyouts', 'maxActiveRetentions',
     'buyoutExtraPayoutYear', 'retentionExtraPayoutYear', 'fantraxContractCodes', 'fantraxContractCodeDefinitions']);
 const activeTab = ref('players');
+const loadingTab = ref('players');
 const tabLoading = ref(false);
-let tabLoadingTimer;
+let tabSelection = 0;
+let loadingFrame;
+let resolveFrameWait;
 function clearTabLoading() {
-    clearTimeout(tabLoadingTimer);
-    tabLoadingTimer = undefined;
+    tabSelection += 1;
+    if (loadingFrame !== undefined) cancelAnimationFrame(loadingFrame);
+    loadingFrame = undefined;
+    resolveFrameWait?.();
+    resolveFrameWait = undefined;
     tabLoading.value = false;
 }
-function selectTab(tab) {
+/** Let the browser paint before continuing; elapsed time does not imply readiness. */
+function waitForPaint() {
+    return new Promise(resolve => {
+        resolveFrameWait = resolve;
+        loadingFrame = requestAnimationFrame(() => {
+            loadingFrame = requestAnimationFrame(() => {
+                loadingFrame = undefined;
+                resolveFrameWait = undefined;
+                resolve();
+            });
+        });
+    });
+}
+async function selectTab(tab) {
     clearTabLoading();
+    const selection = tabSelection;
+    loadingTab.value = tab;
+    tabLoading.value = true;
+    await nextTick();
+    if (selection !== tabSelection) return;
+    await waitForPaint();
+    if (selection !== tabSelection) return;
     activeTab.value = tab;
     openSections.pro = true;
     openSections.minors = false;
     openSections.picks = false;
-    tabLoading.value = true;
-    tabLoadingTimer = setTimeout(clearTabLoading, 400);
+    await nextTick();
+    if (selection !== tabSelection) return;
+    await waitForPaint();
+    if (selection === tabSelection) clearTabLoading();
 }
 onBeforeUnmount(clearTabLoading);
 const sorts = reactive({});
@@ -85,8 +113,8 @@ function setSort(group, key) {
 function context(player) {
     return [player.league, player.team, player.source === 'provider' ? 'Provider totals' : null].filter(Boolean).join(' · ');
 }
-function moveTab(event) {
-    selectTab(event.key === 'Home' ? 'players' : event.key === 'End' ? 'cap'
+async function moveTab(event) {
+    await selectTab(event.key === 'Home' ? 'players' : event.key === 'End' ? 'cap'
         : activeTab.value === 'players' ? 'cap' : 'players');
     nextTick(() => document.getElementById(`shared-${activeTab.value}-tab`)?.focus());
 }
@@ -101,7 +129,7 @@ watch(() => props.publicLockedTeamId, () => {
 </script>
 
 <template>
-    <AppLoadingOverlay :active="tabLoading" :label="activeTab === 'cap' ? 'Loading cap sheet…' : 'Loading player stats…'" />
+    <AppLoadingOverlay :active="tabLoading" :label="loadingTab === 'cap' ? 'Loading cap sheet…' : 'Loading player stats…'" />
     <Head :title="`${team.name} · Shared Roster`"><meta name="robots" content="noindex,nofollow"/></Head>
     <main class="mx-auto min-h-screen w-full max-w-7xl min-w-0 space-y-4 overflow-x-clip px-2 py-4 pb-24 text-slate-100 sm:px-6 md:pb-8 lg:px-8" data-shared-roster-shell>
         <header class="flex min-w-0 items-center gap-3 px-1 sm:gap-4">

@@ -435,3 +435,28 @@ existing motion retained; no requests or jobs introduced. No endpoint/auth/scope
 changes; existing public-route coverage remains applicable.
 Per-file count: SharedRoster.test.js remains 64 it declarations. Static syntax
 and whitespace checks only; tests/builds were not run under execution policy.
+
+
+## Render-driven overlay correction · December 23, 2026
+
+The fixed-duration transition is removed. Overlay display precedes roster updates;
+dismissal waits for Vue DOM rendering and a browser paint opportunity. Page-local
+selection versions cancel obsolete work; shared-team changes and unmount cancel
+pending animation frames. No new requests, jobs, global state or API changes.
+
+| Requirement | Authored regression coverage |
+| --- | --- |
+| Overlay paints before expensive content changes | paints the loading overlay before changing tab content |
+| Elapsed time cannot dismiss an unfinished render | keeps loading until the latest tab has rendered and painted |
+| Obsolete selection cannot update roster or dismiss latest overlay | cancels an obsolete selection before it changes the roster |
+| Active-tab feedback and lifecycle cancellation | restarts rendering feedback when the active Cap tab is clicked again; existing team reset and unmount cases |
+
+Requirements checklist: no fixed timeout; overlay before work; dismissal after
+render/paint; Pro open and others closed; sorting and saved-only reads preserved.
+Frontend checklist: real overlay component, explicit controlled animation-frame
+queue, frozen clock, no network, keyboard selection, cancellation and cleanup.
+Endpoint/auth/scope checklist: unchanged, existing public-route matrix applies.
+Per-file count: SharedRoster.test.js has 66 it declarations. Previous timed-loading
+statements and test names above are historical and superseded by this section.
+Static syntax and whitespace checks passed. Tests, build and browser checks were
+not run under repository execution policy.

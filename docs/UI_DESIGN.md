@@ -85,14 +85,16 @@ stable on ties, and keeps unavailable numeric values last in either direction.
 Stats/Cap tabs support keyboard arrows, Home and End. No extra roster request,
 provider call or editing control is required to open Cap or sort.
 Every explicit Stats or Cap click, including the active tab, starts or restarts a
-400 ms AppLoadingOverlay. The reusable Vue component teleports to body, dims the
+render-driven AppLoadingOverlay. The reusable Vue component teleports to body, dims the
 entire app with a slate backdrop and blur, and centers a cyan animated spinner
 and polite loading label above the header, content and bottom navigation.
 Reduced motion disables spinner rotation. Do not add a second header spinner or
 cell skeletons. Keep the roster rendered underneath and expose aria-busy on the
 panel. On every selection, open Pro Roster and close Minor League and Owned Draft
-Picks; retain sorting. Clear the caller's timer on shared-team
-change or unmount. Initial saved rendering remains immediate. This explicit-action
+Picks; retain sorting. Show and paint the overlay before updating the roster, then wait for Vue rendering
+and a browser paint opportunity before dismissing it. Never use a fixed timeout
+as a readiness signal. Cancel pending animation frames and obsolete selections
+on shared-team change or unmount. Initial saved rendering remains immediate. This explicit-action
 feedback never fetches data or applies to background updates. Other pages may
 reuse AppLoadingOverlay with controlled active and label props, without global
 state or work initiated by the component.

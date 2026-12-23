@@ -36,9 +36,27 @@ const group = key => host.querySelector(`[data-roster-group="${key}"]`);
 const ids = (key = 'skater') => [...group(key).querySelectorAll('[data-roster-table] [data-player-id]')].map(row => Number(row.dataset.playerId));
 const click = async label => { host.querySelector(`[aria-label="${label}"]`).click(); await nextTick(); };
 const overlay = () => document.body.querySelector('[data-app-loading-overlay]');
-const tab = async key => { host.querySelector(`#shared-${key}-tab`).click(); await nextTick(); };
+let frames;
+let frameId;
+const paint = async () => {
+    const pending = [...frames.values()];
+    frames.clear();
+    pending.forEach(callback => callback(0));
+    await nextTick();
+    await Promise.resolve();
+    await nextTick();
+};
+const finishRendering = async () => { await paint(); await paint(); };
+const tab = async key => {
+    host.querySelector(`#shared-${key}-tab`).click();
+    await nextTick();
+    await finishRendering();
+};
 
 beforeEach(() => {
+    frames = new Map(); frameId = 0;
+    vi.stubGlobal('requestAnimationFrame', callback => { frames.set(++frameId, callback); return frameId; });
+    vi.stubGlobal('cancelAnimationFrame', id => frames.delete(id));
     vi.useFakeTimers(); vi.setSystemTime(new Date('2026-12-22T12:00:00Z'));
     fetchMock = vi.fn(() => Promise.reject(new Error('Unexpected request'))); vi.stubGlobal('fetch', fetchMock);
 });
@@ -130,7 +148,7 @@ it('removes the overlay after the tab transition while retaining sorting', async
     await nextTick();
     const before = ids();
     await tab('cap');
-    await vi.advanceTimersByTimeAsync(400);
+    await finishRendering();
     await nextTick();
     expect(host.querySelector('#shared-cap-panel').getAttribute('aria-busy')).toBe('false');
     expect(host.querySelector('[data-cap-skeleton]')).toBeNull();
@@ -140,31 +158,26 @@ it('removes the overlay after the tab transition while retaining sorting', async
     expect(host.querySelector('#shared-roster-minors-toggle').getAttribute('aria-expanded')).toBe('false');
     expect(fetchMock).not.toHaveBeenCalled();
 });
-it('starts a fresh Stats loading transition when returning immediately from Cap', async () => {
+it('keeps loading until the latest tab has rendered and painted', async () => {
     mount();
     await tab('cap');
-    await vi.advanceTimersByTimeAsync(50);
     await tab('players');
     expect(host.querySelector('#shared-players-panel').getAttribute('aria-busy')).toBe('true');
-    expect(overlay().textContent.trim()).toBe('Loading player stats…');
-    await vi.advanceTimersByTimeAsync(350);
+    await vi.advanceTimersByTimeAsync(60000);
     expect(overlay()).not.toBeNull();
-    await vi.advanceTimersByTimeAsync(50);
+    await paint();
+    expect(overlay()).not.toBeNull();
+    await paint();
     expect(overlay()).toBeNull();
     expect(host.querySelector('#shared-players-panel').getAttribute('aria-busy')).toBe('false');
-    expect(host.querySelector('[data-cap-skeleton]')).toBeNull();
-    expect(host.querySelector('[data-cap-cell="stat"]').textContent).toBe('$2.00M');
     expect(fetchMock).not.toHaveBeenCalled();
 });
-it('restarts loading when the active Cap tab is clicked again', async () => {
+it('restarts rendering feedback when the active Cap tab is clicked again', async () => {
     mount();
     await tab('cap');
-    await vi.advanceTimersByTimeAsync(300);
     await tab('cap');
-    await vi.advanceTimersByTimeAsync(100);
-    expect(host.querySelector('#shared-cap-panel').getAttribute('aria-busy')).toBe('true');
     expect(overlay()).not.toBeNull();
-    await vi.advanceTimersByTimeAsync(300);
+    await finishRendering();
     expect(overlay()).toBeNull();
     expect(host.querySelector('#shared-cap-panel').getAttribute('aria-busy')).toBe('false');
 });
@@ -182,7 +195,7 @@ it('loads on the initially active Stats tab and resets accordions while retainin
     expect(overlay().classList.contains('sr-only')).toBe(false);
     expect(overlay()).not.toBeNull();
     expect(ids()).toEqual(before);
-    await vi.advanceTimersByTimeAsync(400);
+    await finishRendering();
     expect(overlay()).toBeNull();
     expect(host.querySelector('#shared-players-panel').getAttribute('aria-busy')).toBe('false');
     for (const section of ['pro', 'minors', 'picks']) host.querySelector(`#shared-roster-${section}-toggle`).click();
@@ -201,21 +214,21 @@ it('resets pending cap loading for another shared team and respects reduced moti
     expect(host.querySelector('[data-roster-cell-value]').classList.contains('motion-reduce:transition-none')).toBe(true);
     props.publicLockedTeamId = 'another-team';
     await nextTick();
-    await vi.advanceTimersByTimeAsync(400);
+    await finishRendering();
     expect(overlay()).toBeNull();
     expect(host.querySelector('#shared-players-panel').getAttribute('aria-busy')).toBe('false');
     expect(host.querySelector('[data-cap-skeleton]')).toBeNull();
 });
-it('cleans up the pending cap-loading timer when the public page unmounts', async () => {
+it('cleans up pending loading animation frames when the public page unmounts', async () => {
     mount();
     await tab('cap');
     app.unmount(); app = null;
-    expect(vi.getTimerCount()).toBe(0);
-    await vi.advanceTimersByTimeAsync(400);
+    expect(frames.size).toBe(0);
+    await finishRendering();
     expect(host.childElementCount).toBe(0);
     expect(overlay()).toBeNull();
 });
-it('supports keyboard tab selection and moves focus to Cap', async () => { mount(); host.querySelector('#shared-players-tab').dispatchEvent(new KeyboardEvent('keydown', { key: 'ArrowRight', bubbles: true })); await nextTick(); await nextTick(); expect(host.querySelector('#shared-cap-tab').getAttribute('aria-selected')).toBe('true'); expect(document.activeElement.id).toBe('shared-cap-tab'); });
+it('supports keyboard tab selection and moves focus to Cap', async () => { mount(); host.querySelector('#shared-players-tab').dispatchEvent(new KeyboardEvent('keydown', { key: 'ArrowRight', bubbles: true })); await nextTick(); await finishRendering(); await finishRendering(); await nextTick(); expect(host.querySelector('#shared-cap-tab').getAttribute('aria-selected')).toBe('true'); expect(document.activeElement.id).toBe('shared-cap-tab'); });
 it('keeps a missing locked team explicit rather than showing an available foreign team', async () => { mount(value => ({ ...value, publicLockedTeamId: 'missing' })); await tab('cap'); expect(host.textContent).toContain('No roster cap data'); expect(host.textContent).not.toContain('Private Player'); });
 it('keeps measured zero and negative numeric values sortable', () => { const rows = [{ id: 1, stats: { g: -2 } }, { id: 2, stats: { g: 0 } }, { id: 3, stats: { g: 4 } }]; expect(sortRosterRows(rows, 'g', 'desc').map(row => row.id)).toEqual([3, 2, 1]); });
 it('keeps missing values last in both numeric directions', () => { const rows = [{ id: 1, stats: { g: null } }, { id: 2, stats: { g: 0 } }, { id: 3, stats: { g: 2 } }]; expect(sortRosterRows(rows, 'g').map(row => row.id)).toEqual([2, 3, 1]); expect(sortRosterRows(rows, 'g', 'desc').map(row => row.id)).toEqual([3, 2, 1]); });
@@ -262,9 +275,37 @@ it('keeps the app-wide overlay absent on initial saved rendering and after expir
     expect(overlay()).toBeNull();
     await tab('cap');
     expect(overlay()).not.toBeNull();
-    await vi.advanceTimersByTimeAsync(400);
+    await finishRendering();
     expect(overlay()).toBeNull();
     await tab('players');
     expect(overlay().textContent.trim()).toBe('Loading player stats…');
     expect(document.body.querySelectorAll('[data-app-loading-overlay]')).toHaveLength(1);
+});
+
+it('paints the loading overlay before changing tab content', async () => {
+    mount();
+    host.querySelector('#shared-cap-tab').click();
+    await nextTick();
+    expect(overlay()).not.toBeNull();
+    expect(host.querySelector('#shared-players-tab').getAttribute('aria-selected')).toBe('true');
+    await paint();
+    expect(host.querySelector('#shared-players-tab').getAttribute('aria-selected')).toBe('true');
+    await paint();
+    expect(host.querySelector('#shared-cap-tab').getAttribute('aria-selected')).toBe('true');
+    expect(overlay()).not.toBeNull();
+    await finishRendering();
+    expect(overlay()).toBeNull();
+});
+it('cancels an obsolete selection before it changes the roster', async () => {
+    mount();
+    host.querySelector('#shared-cap-tab').click();
+    await nextTick();
+    host.querySelector('#shared-players-tab').click();
+    await nextTick();
+    await finishRendering();
+    expect(host.querySelector('#shared-players-tab').getAttribute('aria-selected')).toBe('true');
+    expect(overlay()).not.toBeNull();
+    await finishRendering();
+    expect(overlay()).toBeNull();
+    expect(frames.size).toBe(0);
 });
