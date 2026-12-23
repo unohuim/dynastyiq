@@ -30,6 +30,10 @@ heading keys (including pro `cap_hit`). Cap reuses the existing `player`,
 `position` and `season:<season-key>` keys. These are page-local presentation state,
 not persisted roster ordering or API query values.
 
+Shared-page roster disclosure keys are `pro` (pro skater/goalie tables) and
+`minors` (minor skater/goalie tables). They are page-local presentation state,
+defaulting to expanded and collapsed respectively; they do not change API groups.
+
 ## Public statistics preparation
 
 - Queue `leaderboard` is reserved for public stats-dashboard refresh listeners, publishers and preparation batches. Model calculations, season aggregation and SAT goalie preparation retain `projections`.

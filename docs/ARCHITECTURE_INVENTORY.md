@@ -1310,6 +1310,9 @@ existing cap math without writes. Local column sorting is shared by desktop and
 mobile, independent per group, with plain active-heading arrows and a text
 roster-order reset. There are no sort dropdowns or separate direction buttons. Legacy Blade
 templates remain available to legacy consumers but are not this route's renderer.
+Pro skater/goalie tables share a Pro Roster accordion, open by default. Minor
+tables share an initially collapsed Minor League accordion. Both operate locally
+and independently with accessible, reduced-motion-aware disclosure controls.
 The complete shared shell canvas is graphite. Existing draft sync saves the
 validated latest future asset inventory in league settings, even without draft
 results; reads use current ownership and original-team labels without provider

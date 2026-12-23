@@ -97,6 +97,10 @@ New frontend coverage in `SharedRoster.test.js`:
 | Keyboard navigation | Authored | arrow selection and focus movement |
 | Future asset presentation | Authored | renders future pick years rounds and origins without inventing slot numbers |
 | Full shell canvas and navigation | Authored in tools-sheet.test.js | keeps the full shared roster canvas graphite and restores other page backgrounds on navigation |
+| Accordion defaults and group membership | Authored | starts with Pro Roster expanded and Minor League collapsed; keeps skaters and goalies within their matching pro or minor accordion |
+| Independent disclosure and accessible closed state | Authored | toggles roster sections independently without fetching data; links disclosure buttons to named regions and makes closed contents inert |
+| Preserved sorting and tab choices | Authored | preserves table sorting when a roster accordion closes and reopens; retains accordion choices after visiting Cap and returning to Players |
+| Scope reset and native controls | Authored | resets accordion defaults and sorting when the shared team scope changes; uses native disclosure buttons with reduced-motion-aware rotating carets |
 
 ## Requirements checklist
 
@@ -115,6 +119,7 @@ New frontend coverage in `SharedRoster.test.js`:
 13. Implemented, awaiting checks: graphite applies to the full shared shell, including page gutters and mobile navigation clearance, while navigation back to other pages restores their existing backgrounds.
 14. Implemented, awaiting checks: future inventory persists even without draft results. Explicit empty lists clear it; missing, malformed or conflicting responses preserve the last good snapshot. Per-league locked settings merge retains unrelated configuration. Existing leagues populate this inventory on their next league/draft sync; no backfill, external call or production operation was executed here.
 15. Implemented, awaiting checks: sorting is controlled by column headings on both viewports; dropdowns and standalone direction buttons are removed. Only the active column displays a plain arrow. A text reset restores canonical roster order. The matching existing regression cases are updated without adding a second responsive renderer.
+16. Implemented, awaiting checks: Pro Roster defaults open and Minor League closed, each containing its matching skater/goalie tables. Disclosure buttons support native keyboard activation and expose linked region state; closed regions are inert and v-show applies display:none after the animated close. Page-local state preserves independent choices and sorts across toggles/tab changes, and resets for a new shared team. No requests or membership changes occur on toggle.
 
 ## Endpoint × verb authorization/scope matrix
 
@@ -138,6 +143,7 @@ Public-token reads intentionally permit guests and do not require league members
 - Page: standard AppLayout, safe public identity props, one locked team, default Players and keyboard-operable Players/Cap tabs.
 - Player sections: canonical default order, per-section sorting on both viewports, missing numeric values last, stable ties and reset. Values remain source-bound; age/cap precede categories.
 - Sort controls: one responsive table, keyboard-focusable scroll region, no dropdowns/direction buttons, active arrow rendered as unstyled text only; changing columns removes the prior arrow. Default order has no arrow and text reset is available only after sorting.
+- Accordions: pro open/minors closed defaults; native header buttons, named regions and inert closed contents; independent state, preserved sorts, Cap round-trip retention and shared-team reset. Caret/grid/opacity transitions respect reduced motion; v-show hides contents after leave. Browser-level keyboard activation, animation timing and visual checks have not been run.
 - Cap: locked-team initialization independent of fetching, existing financial math, saved projections labelled, summary/limit toggles local, no mutations or other-team selection.
 - States: explicit absent scoring, empty groups/picks and absent contract data. Source labels and decimal formatting retained.
 - Shell canvas: whole-page graphite on SharedRoster only, ordinary scrolling, and original background restored on navigation. Future asset chips display year/round/origin and no fabricated pick numbers.
@@ -148,7 +154,7 @@ Public-token reads intentionally permit guests and do not require league members
 
 `tests/Feature/LeaguesAccessTest.php`: **117 `it(...)` declarations**. The latest follow-up adds seven cases for future inventory, including a four-case invalid-response dataset. Import action uses fake Fantrax responses, persists normalized settings and then reads via guest HTTP. Existing authorization/scoring coverage remains; time and queues are controlled and stray requests prevented.
 
-`resources/js/pages/Leagues/SharedRoster.test.js`: **34 `it(...)` declarations**. Existing dropdown/mobile-card cases now verify header-only sorting and the single responsive table, plain active arrow, text reset and retained values. Tests mount the actual page and Cap component with real league-state financial calculations. AppLayout/Head are mocked to isolate the page from shell network activity. Time is frozen, accidental requests fail, and Vue mounts/timers/globals are cleaned up after each case. No sleeps, snapshots, provider access or database writes outside the isolated PHP fixtures.
+`resources/js/pages/Leagues/SharedRoster.test.js`: **42 `it(...)` declarations**. Eight accordion cases cover defaults, grouping, independent toggles, linked/inert regions, sort retention, tab retention, scope reset and native/reduced-motion controls. Existing dropdown/mobile-card cases verify header-only sorting and the single responsive table, plain active arrow, text reset and retained values. Tests mount the actual page and Cap component with real league-state financial calculations. AppLayout/Head are mocked to isolate the page from shell network activity. Time is frozen, accidental requests fail, and Vue mounts/timers/globals are cleaned up after each case. No sleeps, snapshots, provider access or database writes outside the isolated PHP fixtures.
 
 `resources/js/layouts/tools-sheet.test.js`: **30 `it(...)` declarations**. One additional case mounts the actual AppLayout for SharedRoster and navigates to Dashboard to assert route-scoped canvas state. Existing shell network mocks, frozen time and cleanup are reused.
 

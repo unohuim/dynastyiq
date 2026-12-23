@@ -9,7 +9,14 @@ Show one compact team/league identity header; omit the duplicate
 legacy league hero on this public surface. Retain the existing avatar selection
 and Players/Cap navigation, with narrow focus-visible segmented controls. Scope
 these changes to the shared page; authenticated league shells remain unchanged.
-Its default Players view shows separate Skaters and Goalies tables with the
+Its default Players view groups tables into two independent accordions: Pro Roster
+contains pro Skaters/Goalies and opens by default; Minor League contains minor
+Skaters/Goalies and starts collapsed. Use native header buttons with named panels,
+aria-expanded/aria-controls, a rotating plain caret and reduced-motion-aware
+height/opacity transitions under UI_MOTION.md. Collapsed content is inert and
+hidden after its close animation. Preserve sorts and disclosure choices when
+switching to Cap and back; reset to the defaults for a different shared team.
+Within those accordions, show separate Skaters and Goalies tables with the
 league's configured category headings; points-only leagues show FPts. Desktop
 column order is Player, Age, Cap Hit, then categories. Minor tables use Player,
 Age, then their basic stats. Age comes from the existing player accessor and stays
