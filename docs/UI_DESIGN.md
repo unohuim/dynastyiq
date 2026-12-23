@@ -49,7 +49,23 @@ unknown values, money and goalie decimals. Keep cap access and existing token ac
 rules; expose neither other-team navigation nor editing or draft actions.
 Initialize Cap with the supplied shared team so opening an already hydrated page
 shows its contracts immediately. Reuse existing cap calculations in a read-only
-sheet. Column headings are the sort controls on both viewports. Show a plain ↑
+sheet. Preserve the earlier compact Cap design: avatar/initials and NHL team,
+free-agent status, position, age, optional custom contract type, and small boxed
+yearly cap amounts. Separate minors with an inline group row. Use the existing
+expiry helpers: RFA boxes use indigo-50/indigo-700/indigo-200; UFA boxes use
+emerald-50/emerald-700/emerald-200. Show the expiry box only in the first eligible
+post-contract season; preserve the existing separate expired-player status rule.
+Paid seasons and saved projections take precedence, and unknown status stays blank.
+Keep the sheet surround graphite and its header/identity column sticky within
+the scrollable sheet. Cap space remains visible above the player rows. Its arrow
+opens projected cap and buyout/retention summaries; the projected-cap arrow opens
+projections, cap ceiling and cap floor. Retain the existing nesting/defaults and
+financial calculations; summary visibility uses page-local arrow controls, never
+checkboxes. Summary rows fade under the existing table-row motion pattern and
+respect reduced motion. Saved projections remain labelled and read-only. Missing
+limits and cap space stay unavailable; negative cap space is red. This public
+presentation must not add editors, writes or change authenticated Cap preferences.
+Column headings are the sort controls on both viewports. Show a plain ↑
 or ↓ only beside the active column heading, without a badge, background or
 unsorted-direction icon. Do not add sort dropdowns or separate direction buttons.
 Default to Roster order, with a small text reset action after sorting. Sorting is local, independent per section,

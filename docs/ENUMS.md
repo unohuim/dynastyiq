@@ -34,6 +34,11 @@ Shared-page roster disclosure keys are `pro` (pro skater/goalie tables) and
 `minors` (minor skater/goalie tables). They are page-local presentation state,
 defaulting to expanded and collapsed respectively; they do not change API groups.
 
+Shared Cap presentation cell types are `contract`, `projection`, `expiry` and
+`missing`, using the existing contract/projection/expiry priority. They are local
+rendering categories, not stored financial states. Existing `RFA` and `UFA`
+contract statuses retain their source meaning and expiry timing.
+
 ## Public statistics preparation
 
 - Queue `leaderboard` is reserved for public stats-dashboard refresh listeners, publishers and preparation batches. Model calculations, season aggregation and SAT goalie preparation retain `projections`.

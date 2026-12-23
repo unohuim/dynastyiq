@@ -1313,6 +1313,10 @@ templates remain available to legacy consumers but are not this route's renderer
 Pro skater/goalie tables share a Pro Roster accordion, open by default. Minor
 tables share an initially collapsed Minor League accordion. Both operate locally
 and independently with accessible, reduced-motion-aware disclosure controls.
+The shared Cap sheet restores compact identity columns and boxed season values,
+with existing indigo RFA/green UFA expiry treatments. Cap space and arrow-expanded
+summary/limit rows sit above players, replacing the temporary checkboxes. Existing
+financial helpers and read-only scope remain authoritative.
 The complete shared shell canvas is graphite. Existing draft sync saves the
 validated latest future asset inventory in league settings, even without draft
 results; reads use current ownership and original-team labels without provider
