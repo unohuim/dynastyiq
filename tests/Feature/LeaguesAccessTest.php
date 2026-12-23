@@ -1530,6 +1530,33 @@ describe('shared roster statistics and owned picks', function (): void {
         expect(\App\Models\DraftPick::query()->count())->toBe(0);
     });
 
+    it('returns scoped saved draft assets with authenticated roster teams', function (): void {
+        IntegrationSecret::create(['user_id' => $this->shareManager->id, 'provider' => 'fantrax', 'secret' => 'test-secret', 'status' => 'connected']);
+        $this->shareManager->platformLeagues()->syncWithoutDetaching([
+            $this->sharePlatform->id => ['team_id' => $this->shareTeam->id, 'is_active' => true],
+        ]);
+        ($this->syncFuturePicks)(['futureDraftPicks' => [
+            ['currentOwnerTeamId' => (string) $this->shareTeam->platform_team_id,
+                'originalOwnerTeamId' => (string) $this->shareTeam->platform_team_id, 'round' => 1, 'year' => 2027],
+        ]]);
+        expect(data_get($this->sharePlatform->fresh()->settings, 'future_draft_assets.rows.0.round'))->toBe(1);
+        $response = $this->actingAs($this->shareManager)->getJson(route('leagues.players.payload', $this->sharePlatform->id))->assertOk();
+        $team = collect($response->json('teams'))->firstWhere('id', (string) $this->shareTeam->platform_team_id);
+        expect($team['owned_draft_picks'])->toHaveCount(1)
+            ->and($team['owned_draft_picks'][0]['year'])->toBe('2027');
+        $response->assertJsonMissingPath('settings')->assertDontSee('test-secret');
+    });
+
+    it('blocks guests from the authenticated roster asset payload', function (): void {
+        $this->getJson(route('leagues.players.payload', $this->sharePlatform->id))->assertUnauthorized();
+    });
+
+    it('does not expose roster assets from another users unassigned league', function (): void {
+        $other = ($this->createConnectedUser)();
+        ($this->createPlatformLeagueAssignment)($other, 'Separate League');
+        $this->actingAs($other)->getJson(route('leagues.players.payload', $this->sharePlatform->id))->assertNotFound();
+    });
+
     it('shows acquired future assets by current ownership with the original team label', function (): void {
         $original = PlatformTeam::create(['platform_league_id' => $this->sharePlatform->id,
             'platform_team_id' => 'pick-origin', 'name' => 'Original Owners']);

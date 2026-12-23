@@ -438,8 +438,17 @@ final class LeagueController extends Controller
         $leagueStatsControls = $this->leagueStatsPerspectiveControls($user, $league);
         $leagueSettings = $this->resolvedLeagueSettings($league, $user);
 
+        $teams = $this->teamsPayload($league, true, $user, $this->viewerFantraxScope($league, $user));
+        $models = $league->teams->keyBy('platform_team_id');
+        $teams = array_map(function (array $row) use ($league, $models): array {
+            $team = $models->get((string) ($row['id'] ?? ''));
+            $row['owned_draft_picks'] = $team ? $this->sharedRosterDraftPicks($league, $team) : [];
+
+            return $row;
+        }, $teams);
+
         return response()->json([
-            'teams' => $this->teamsPayload($league, true, $user, $this->viewerFantraxScope($league, $user)),
+            'teams' => $teams,
             'canShowLeagueStats' => $this->canShowLeagueStats($league),
             'leagueStatsPayloadUrl' => route('leagues.stats.payload', $league->id),
             'leagueStatsPerspectives' => $leagueStatsControls['perspectives'],

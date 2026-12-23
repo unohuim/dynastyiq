@@ -29,6 +29,24 @@ const mount = (extra = {}, component = Workspace) => {
 const click = async label => { button(label).click(); await settle(); };
 const fill = async (label, value) => { const input = host.querySelector(`[aria-label="${label}"]`); input.value = value; input.dispatchEvent(new Event('input', { bubbles: true })); await settle(); };
 const state = (extra = {}) => createLeagueState(payload(extra), { nextTick, loadStats: vi.fn(), notify: mocks.notify, logosChanged: vi.fn(), request: mocks.fetch, csrf: 'test-csrf' });
+const compactRoster = () => {
+    const player = (id, name, cap, minor = false) => ({ id, name, position: 'C', age: 25, roster_group: minor ? 'minor' : 'active', team_abbrev: 'EDM', contract: { seasons: [{ season_key: 20262027, label: '2026-27', cap_hit: cap, cap_hit_label: `$${(cap / 1000000).toFixed(2)}M` }] } });
+    const teams = [{ id: 'one', name: 'Calgary Gunners', owned_by_me: true, players: [player(11, 'Zulu Player', 5000000), player(12, 'Alpha Player', 1000000), player(13, 'Minor Player', 500000, true)], owned_draft_picks: [{ id: 'future:one', year: '2027', round: 1, original_team: 'Calgary Gunners' }] },
+        { id: 'two', name: 'Arizona Diamondbacks', players: [player(21, 'Other Player', 2000000)], owned_draft_picks: [{ id: 'future:two', year: '2028', round: 2, original_team: 'Arizona Diamondbacks' }] }];
+    const report = { headings: [{ key: 'name', label: 'Player' }, { key: 'g', label: 'G' }, { key: 'sog', label: 'SOG' }], data: [
+        { player_id: 12, name: 'Different report label', fantasy_team_id: 'one', g: 4, sog: 0 },
+        { player_id: 11, name: 'Zulu Player', fantasy_team_id: 'one', g: 1, sog: 9 },
+        { player_id: 21, fantasy_team_id: 'two', g: 2, sog: 5 },
+        { player_id: 31, fantasy_team_id: null, g: 0, sog: 6 },
+    ] };
+    mocks.fetch.mockImplementation(async url => ({ ok: true, json: async () => String(url).includes('resource=players') ? report
+        : String(url).includes('resource=teams') ? { headings: [], data: [] }
+            : String(url).includes('free-agents-payload') ? { freeAgents: [player(31, 'Free Agent', 900000)] }
+                : { teams, canShowLeagueStats: true, leagueStatsPayloadUrl: '/leagues/1/stats-payload', playersFreeAgentsPayloadUrl: '/leagues/1/free-agents-payload' } }));
+    return { teams, canShowLeagueStats: true, leagueStatsPayloadUrl: '/leagues/1/stats-payload' };
+};
+const rosterIds = () => [...host.querySelectorAll('[data-league-roster] [data-roster-section="pro"] [data-cap-player-id]')].map(row => Number(row.dataset.capPlayerId));
+const changeRosterTeam = async index => { const select = host.querySelector('[aria-label="Roster team"]'); select.value = index === -1 ? '__all_players__' : index === -2 ? '__free_agents__' : index === 0 ? 'one' : 'two'; select.dispatchEvent(new Event('change', { bubbles: true })); await settle(); };
 beforeEach(() => {
     vi.useFakeTimers(); vi.setSystemTime(new Date('2026-11-30T16:00:00Z')); vi.clearAllMocks(); localStorage.clear();
     mocks.fetch.mockResolvedValue({ ok: true, json: async () => ({ message: 'Saved.', teams: payload().teams, drafting: { has_canonical_draft: true, rows: [], status_text: 'Scheduled' } }) });
@@ -41,7 +59,7 @@ it('opens on Teams regardless of the previous legacy Draft preference', () => {
     mount(); expect(button('teams').getAttribute('aria-current')).toBe('page');
 });
 it('provides all league sections in the Vue navigation', () => {
-    mount(); for (const label of ['overview', 'draft', 'players', 'teams', 'cap', 'standings', 'activity']) expect(button(label)).toBeDefined();
+    mount(); for (const label of ['overview', 'draft', 'Stats', 'teams', 'cap', 'standings', 'activity']) expect(button(label)).toBeDefined();
 });
 it('renders a persistent desktop league sidebar with provider identity', () => {
     mount(); const sidebar = host.querySelector('[aria-label="League navigation"]');
@@ -148,9 +166,54 @@ it('loads cap rosters only when the Cap section is requested', async () => {
     expect(mocks.fetch).toHaveBeenCalledWith('/leagues/1/players-payload', expect.any(Object));
     expect(host.querySelector('[aria-label="Salary cap planning"]')).not.toBeNull();
 });
+it('uses the same compact identity and boxed value cells for Stats and Cap', async () => {
+    mount(compactRoster()); await click('Stats'); const statsRow = host.querySelector('[data-league-roster] [data-cap-player-id="11"]');
+    expect(statsRow.querySelector('th').textContent).toContain('Zulu Player'); expect(statsRow.querySelector('th').textContent).toContain('EDM'); expect(statsRow.querySelector('[data-cap-cell="stat"]').textContent).toBe('1');
+    await click('cap'); const capRow = host.querySelector('[data-league-roster] [data-cap-player-id="11"]'); expect(capRow.querySelector('th').textContent).toBe(statsRow.querySelector('th').textContent); expect(capRow.querySelector('[data-cap-cell="contract"]').textContent).toBe('$5.00M');
+});
+it('omits the cap space and expandable summary area from both main roster modes', async () => {
+    mount(compactRoster()); await click('Stats'); expect(host.querySelector('[data-cap-space-row]')).toBeNull(); await click('cap'); expect(host.querySelector('[data-cap-space-row]')).toBeNull(); expect(host.querySelector('[aria-label="Toggle cap summary"]')).toBeNull();
+});
+it('starts main roster accordions with pro open and minors and draft picks closed', async () => {
+    mount(compactRoster()); await click('Stats'); for (const [name, expanded] of [['Pro Roster', 'true'], ['Minor League', 'false'], ['Draft Picks', 'false']]) expect(button(`Toggle ${name}`).getAttribute('aria-expanded')).toBe(expanded);
+});
+it('preserves statistics sorting when switching to Cap instead of reordering players', async () => {
+    mount(compactRoster()); await click('Stats'); expect(rosterIds()).toEqual([11, 12]); await click('Sort stats by G'); expect(rosterIds()).toEqual([12, 11]); await click('cap'); expect(rosterIds()).toEqual([12, 11]); await click('Sort cap by 2026-27'); expect(rosterIds()).toEqual([11, 12]); await click('Stats'); expect(rosterIds()).toEqual([11, 12]);
+});
+it('keeps the selected roster team across Stats and Cap', async () => {
+    mount(compactRoster()); await click('Stats'); await changeRosterTeam(1); expect(rosterIds()).toEqual([21]); await click('cap'); expect(host.querySelector('[aria-label="Roster team"]').value).toBe('two'); expect(rosterIds()).toEqual([21]); expect(host.querySelector('[data-league-roster]').textContent).not.toContain('Zulu Player');
+});
+it('retains search and independently expanded sections when switching modes', async () => {
+    mount(compactRoster()); await click('Stats'); await click('Toggle Minor League'); await click('Toggle Draft Picks'); await fill('Search players', 'Alpha'); await click('cap'); expect(button('Toggle Minor League').getAttribute('aria-expanded')).toBe('true'); expect(button('Toggle Draft Picks').getAttribute('aria-expanded')).toBe('true'); expect(host.querySelector('[aria-label="Search players"]').value).toBe('Alpha'); expect(rosterIds()).toEqual([12]);
+});
+it('returns to canonical roster order in either mode with the shared reset action', async () => {
+    mount(compactRoster()); await click('Stats'); await click('Sort stats by G'); await click('cap'); await click('Reset roster order'); expect(rosterIds()).toEqual([11, 12]); await click('Stats'); expect(rosterIds()).toEqual([11, 12]);
+});
+it('uses saved owned picks for the selected team without a provider request on expansion', async () => {
+    mount(compactRoster()); await click('Stats'); const before = mocks.fetch.mock.calls.length; await click('Toggle Draft Picks'); const panel = host.querySelector('[data-league-roster] [data-roster-section="picks"]'); expect(panel.textContent).toContain('2027'); expect(panel.textContent).not.toContain('2028'); expect(mocks.fetch.mock.calls.length).toBe(before); await changeRosterTeam(1); expect(panel.textContent).toContain('2028'); expect(panel.textContent).not.toContain('2027');
+});
+it('matches statistical values by canonical identity and preserves measured zero', async () => {
+    mount(compactRoster()); await click('Stats'); const row = host.querySelector('[data-league-roster] [data-cap-player-id="12"]'); expect([...row.querySelectorAll('[data-cap-cell="stat"]')].map(cell => cell.textContent)).toEqual(['4', '0']); expect(host.querySelector('[data-league-roster]').textContent).not.toContain('Different report label');
+});
+it('retains all-player selection rather than replacing it with an owned Cap team', async () => {
+    mount(compactRoster()); await click('Stats'); await changeRosterTeam(-1); expect(rosterIds()).toContain(21); await click('cap'); expect(host.querySelector('[aria-label="Roster team"]').value).toBe('__all_players__'); expect(rosterIds()).toContain(11); expect(rosterIds()).toContain(21); expect(host.querySelector('[aria-label="Salary cap planning"]')).toBeNull();
+});
+it('keeps a unique roster selector after deferred synthetic teams are inserted', async () => {
+    mount(compactRoster()); await click('Stats'); expect([...host.querySelector('[aria-label="Roster team"]').options].map(option => option.value)).toEqual(['__all_players__', '__free_agents__', 'one', 'two']);
+});
+it('retains the Free Agents view and its values when switching to Cap', async () => {
+    mount(compactRoster()); await click('Stats'); await changeRosterTeam(-2); expect(rosterIds()).toEqual([31]); expect(mocks.fetch.mock.calls.some(([url]) => url === '/leagues/1/free-agents-payload')).toBe(true); await click('cap'); expect(rosterIds()).toEqual([31]); expect(host.querySelector('[data-league-roster] [data-cap-cell="contract"]').textContent).toBe('$0.90M'); expect(host.querySelector('[data-league-roster] input[placeholder="Project"]')).toBeNull();
+});
+it('retains the existing cap limit management form outside the roster sheet', async () => {
+    mount(compactRoster()); await click('cap'); await click('limits'); expect(button('Save season limits')).toBeDefined(); expect(host.querySelector('[data-league-roster] [data-cap-space-row]')).toBeNull();
+});
+it('keeps authenticated projection editing on the existing scoped endpoint', async () => {
+    const extra = compactRoster(); extra.capProjectionsUpdateUrl = '/leagues/1/cap-projections'; extra.teams[0].platform_team_record_id = 101; extra.teams[0].players[0].contract = { expiry_status: 'RFA', last_season_key: 20252026, seasons: [] };
+    mount(extra); await click('cap'); const input = host.querySelector('[aria-label="Zulu Player 2026-27 projected cap"]'); expect(input).not.toBeNull(); input.value = '2'; input.dispatchEvent(new Event('change', { bubbles: true })); await settle(); const call = mocks.fetch.mock.calls.find(([url]) => url === '/leagues/1/cap-projections'); expect(call[1].method).toBe('PUT'); expect(JSON.parse(call[1].body)).toMatchObject({ platform_team_id: 101, projections: [{ player_id: 11, season_key: 20262027 }] });
+});
 it('loads a roster when the team row is selected without a mapped statistics report', async () => {
     mount(); await click('Calgary Gunners');
-    expect(button('players').getAttribute('aria-current')).toBe('page');
+    expect(button('Stats').getAttribute('aria-current')).toBe('page');
     expect(mocks.fetch).toHaveBeenCalledWith('/leagues/1/players-payload', expect.any(Object));
 });
 it('requests a mapped team report using the existing teams resource', async () => {

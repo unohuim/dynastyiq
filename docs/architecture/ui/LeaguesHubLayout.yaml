@@ -7,6 +7,9 @@ location:
   - resources/js/pages/Leagues/LeagueList.vue
   - resources/js/pages/Leagues/LeagueDraft.vue
   - resources/js/pages/Leagues/LeagueCap.vue
+  - resources/js/pages/Leagues/LeagueRoster.vue
+  - resources/js/pages/Leagues/RosterSheet.vue
+  - resources/js/pages/Leagues/RosterSections.vue
   - resources/js/pages/Leagues/league-state.js
   - resources/js/components/StatsPage/stats-utils.js
   - resources/js/components/StatsPage/stats-desktop.js
@@ -23,6 +26,7 @@ when_not_to_use:
   - Community-only pages.
   - Generic stats pages.
 rules:
+  - Main Stats and Cap roster presentation follows ui/LeagueRosterSheet.yaml. One mounted roster view preserves selection, search, ordering and accordion state across data modes; compact identity and boxed values use the same renderer as public Cap. The main cap summary bar is omitted while existing adjustment/limit management and projection mutation contracts remain available.
   - GET /leagues and GET /leagues/{league} render Leagues/Index through Inertia and the existing shared AppLayout. Teams is the initial section. The migrated workspace does not mount Blade panels, Alpine, Livewire or legacy stats runtimes.
   - Desktop uses the persistent league sidebar and dashboard composition; mobile uses compact Teams content and a searchable accessible My Leagues drawer. UI_DESIGN.md identifies the authoritative references. Existing shared scoreboard and navigation remain authoritative for app chrome.
   - League identity props expose only display identity, provider, visibility, navigation URLs and sync timestamp. Provider credentials and raw league settings are never serialized as league identity props. Existing membership, provider readiness, viewer scope and manager checks remain server-owned on every read and mutation.

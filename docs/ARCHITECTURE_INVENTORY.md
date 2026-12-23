@@ -1274,6 +1274,17 @@ $dto = $leagueShowViewModel->toDto();
 
 ---
 
+### Unified League Roster Sheets
+
+**Authority:** `docs/architecture/ui/LeagueRosterSheet.yaml`
+
+`LeagueRoster.vue` keeps one team/search/order/disclosure state across main Stats
+and Cap. `RosterSheet.vue` supplies compact identity columns and boxed values for
+both modes and public Cap; `RosterSections.vue` supplies independent Pro, Minor
+and Draft Picks disclosures. The main summary bar is omitted; existing cap
+management/projection endpoints remain in use. The scoped players payload adds
+saved `owned_draft_picks` to visible teams without provider requests or imports.
+
 ### Platform Team Roster Share Links
 
 **Name:** Platform Team Roster Share Links

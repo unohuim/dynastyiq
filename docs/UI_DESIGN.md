@@ -27,7 +27,7 @@ contract cap hit otherwise; missing values stay unavailable.
 Identify the season, regular-season totals, saved provider totals when present,
 and NHL scouting totals distinctly. Missing values remain em dashes, including
 players without current-season history. Owned Draft Picks is a section above
-Players, with no public Draft Picks tab; use wrapping compact pick chips grouped
+Players in an accordion collapsed by default, with no public Draft Picks tab; use wrapping compact pick chips grouped
 by recorded year/draft and round,
 with original team only when recorded. Fantrax future inventory shows saved year,
 round and original team without made-up slot numbers, independently of a finished
@@ -72,6 +72,19 @@ Default to Roster order, with a small text reset action after sorting. Sorting i
 stable on ties, and keeps unavailable numeric values last in either direction.
 Players/Cap tabs support keyboard arrows, Home and End. No extra roster request,
 provider call or editing control is required to open Cap or sort.
+
+The main `/leagues` Stats (existing `players` navigation key) and Cap views use
+the same compact Cap-sheet identity columns, small boxed values and row spacing
+through `RosterSheet.vue`. Only report-versus-season data columns change. Retain
+the selected team, All Players/Free Agents view, search, player order and accordion
+choices when switching Stats/Cap; a sort on a currently hidden data column keeps
+its ordering without showing a false arrow on another column. Pro Roster opens
+by default; Minor League and Draft Picks start collapsed. Main roster sheets omit
+the entire Cap space/summary/limit strip. Existing projection editors and separate
+cap-management functions remain available for a selected real team; public shares
+stay read-only. Statistical/report controls keep their established data sources
+and rates, and missing values stay unavailable. Draft Picks reads saved owned
+assets from the scoped roster payload; expanding it does not fetch the provider.
 
 The `/communities` index uses the standard Vue/Inertia AppLayout, including its
 existing desktop and mobile navigation. Community controls and league panels are

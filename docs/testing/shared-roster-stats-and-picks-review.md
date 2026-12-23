@@ -9,6 +9,7 @@
 - `resources/views/leagues/_panel.blade.php`
 - `resources/js/pages/Leagues/SharedRoster.vue`
 - `resources/js/pages/Leagues/SharedRosterCap.vue`
+- `resources/js/pages/Leagues/RosterSheet.vue`
 - `resources/js/pages/Leagues/shared-roster.js`
 - `resources/js/pages/Leagues/SharedRoster.test.js`
 - `tests/Feature/LeaguesAccessTest.php`
@@ -101,6 +102,7 @@ New frontend coverage in `SharedRoster.test.js`:
 | Independent disclosure and accessible closed state | Authored | toggles roster sections independently without fetching data; links disclosure buttons to named regions and makes closed contents inert |
 | Preserved sorting and tab choices | Authored | preserves table sorting when a roster accordion closes and reopens; retains accordion choices after visiting Cap and returning to Players |
 | Scope reset and native controls | Authored | resets accordion defaults and sorting when the shared team scope changes; uses native disclosure buttons with reduced-motion-aware rotating carets |
+| Public pick disclosure | Authored | starts owned draft picks collapsed and opens saved contents without fetching; resets the public draft pick accordion for a changed team scope |
 | Cap summary restoration | Authored | keeps cap space visible above players before summary expansion; shows existing cap totals when the cap space arrow opens the summary; opens projections ceiling and floor through the nested summary arrow; collapses nested summary rows while retaining cap space and detail choices |
 | Compact cap identity and financial presentation | Authored | restores compact cap identity cells and boxed contract amounts; shows cap overages in red using the existing cap space calculation; restores custom contract type columns while retaining the saved salary basis |
 | RFA/UFA precedence and missing status | Authored | uses the former indigo RFA and green UFA boxes only in the first expiry column; restores the free agent status box beside an already expired player; keeps unknown expiry unknown instead of inventing a free agent box |
@@ -156,9 +158,9 @@ Public-token reads intentionally permit guests and do not require league members
 
 ## Per-file test count
 
-`tests/Feature/LeaguesAccessTest.php`: **117 `it(...)` declarations**. The latest follow-up adds seven cases for future inventory, including a four-case invalid-response dataset. Import action uses fake Fantrax responses, persists normalized settings and then reads via guest HTTP. Existing authorization/scoring coverage remains; time and queues are controlled and stray requests prevented.
+`tests/Feature/LeaguesAccessTest.php`: **120 `it(...)` declarations**. The unified main roster follow-up adds three authenticated asset read/scope cases; see `unified-league-roster-review.md`. Earlier future inventory coverage includes a four-case invalid-response dataset. Import action uses fake Fantrax responses, persists normalized settings and then reads via guest HTTP. Existing authorization/scoring coverage remains; time and queues are controlled and stray requests prevented.
 
-`resources/js/pages/Leagues/SharedRoster.test.js`: **51 `it(...)` declarations**. Nine Cap cases add summary defaults/nesting, cap-space overage, compact identity, RFA/UFA expiry timing and colours, already-expired status, unknown status and custom salary/type coverage; existing checkbox assertions are replaced with arrow-control behavior and a stricter no-input assertion. Eight accordion cases cover defaults, grouping, independent toggles, linked/inert regions, sort retention, tab retention, scope reset and native/reduced-motion controls. Existing dropdown/mobile-card cases verify header-only sorting and the single responsive table, plain active arrow, text reset and retained values. Tests mount the actual page and Cap component with real league-state financial calculations. AppLayout/Head are mocked to isolate the page from shell network activity. Time is frozen, accidental requests fail, and Vue mounts/timers/globals are cleaned up after each case. No sleeps, snapshots, provider access or database writes outside the isolated PHP fixtures.
+`resources/js/pages/Leagues/SharedRoster.test.js`: **53 `it(...)` declarations**. Two new cases cover the initially collapsed public pick disclosure and its scope reset. Nine Cap cases cover summary defaults/nesting, cap-space overage, compact identity, RFA/UFA expiry timing and colours, already-expired status, unknown status and custom salary/type; existing checkbox assertions use arrow-control behavior and a stricter no-input assertion. Eight accordion cases cover defaults, grouping, independent toggles, linked/inert regions, sort retention, tab retention, scope reset and native/reduced-motion controls. Existing sorting and data coverage remains. Tests mount the actual page, public Cap wrapper and shared RosterSheet renderer with real league-state financial calculations. AppLayout/Head are mocked to isolate the page from shell network activity. Time is frozen, accidental requests fail, and Vue mounts/timers/globals are cleaned up after each case. No sleeps, snapshots, provider access or database writes outside the isolated PHP fixtures.
 
 `resources/js/layouts/tools-sheet.test.js`: **30 `it(...)` declarations**. One additional case mounts the actual AppLayout for SharedRoster and navigates to Dashboard to assert route-scoped canvas state. Existing shell network mocks, frozen time and cleanup are reused.
 

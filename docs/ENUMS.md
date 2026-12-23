@@ -30,14 +30,24 @@ heading keys (including pro `cap_hit`). Cap reuses the existing `player`,
 `position` and `season:<season-key>` keys. These are page-local presentation state,
 not persisted roster ordering or API query values.
 
-Shared-page roster disclosure keys are `pro` (pro skater/goalie tables) and
-`minors` (minor skater/goalie tables). They are page-local presentation state,
-defaulting to expanded and collapsed respectively; they do not change API groups.
+Roster disclosure keys are `pro` (pro roster), `minors` (minor roster) and `picks`
+(owned draft picks). They are page-local presentation state, defaulting to
+expanded, collapsed and collapsed respectively; they do not change API groups.
 
-Shared Cap presentation cell types are `contract`, `projection`, `expiry` and
-`missing`, using the existing contract/projection/expiry priority. They are local
+Roster sheet modes are `stats` and `cap`. Presentation cell types are `stat`,
+`contract`, `projection`, `expiry` and `missing`, using the existing
+contract/projection/expiry priority for Cap. They are local
 rendering categories, not stored financial states. Existing `RFA` and `UFA`
 contract statuses retain their source meaning and expiry timing.
+
+Authenticated `leagues.players.payload` may include `teams[].owned_draft_picks`,
+using the same pick identity/year/round/original-team fields as public
+`ownedDraftPicks`. It contains only that visible team's saved owned assets.
+The main `players` navigation key remains unchanged and is displayed as Stats.
+Main roster ordering uses local identity keys `player`, `position`, `age`, or
+mode-qualified `stats:<metric-key>` and `cap:<season-key>`, with an empty key for
+canonical source order. Keeping a mode-qualified key across tab changes preserves
+the player order without claiming another visible column is sorted.
 
 ## Public statistics preparation
 

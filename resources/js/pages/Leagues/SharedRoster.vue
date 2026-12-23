@@ -12,7 +12,7 @@ const props = defineProps(['league', 'team', 'teams', 'rosterStats', 'ownedDraft
     'buyoutExtraPayoutYear', 'retentionExtraPayoutYear', 'fantraxContractCodes', 'fantraxContractCodeDefinitions']);
 const activeTab = ref('players');
 const sorts = reactive({});
-const openSections = reactive({ pro: true, minors: false });
+const openSections = reactive({ pro: true, minors: false, picks: false });
 const capState = computed(() => {
     const state = reactive(createLeagueState({ ...props, currentUserId: null,
         capSettingsUpdateUrl: '', capProjectionsUpdateUrl: '', canEditLeagueSettings: false, canManageLeague: false,
@@ -72,6 +72,7 @@ watch(() => props.publicLockedTeamId, () => {
     activeTab.value = 'players';
     openSections.pro = true;
     openSections.minors = false;
+    openSections.picks = false;
     Object.keys(sorts).forEach(key => delete sorts[key]);
 });
 </script>
@@ -88,8 +89,10 @@ watch(() => props.publicLockedTeamId, () => {
         </div>
         <div v-if="activeTab === 'players'" id="shared-players-panel" role="tabpanel" aria-labelledby="shared-players-tab" class="space-y-4">
             <section class="overflow-hidden rounded-xl border border-[#254052] bg-[#0b1e2b]" data-shared-draft-picks>
-                <header class="flex items-center justify-between border-b border-[#254052] bg-[#102a3b] px-3 py-2.5"><h2 class="text-xs font-semibold">Owned Draft Picks</h2><span class="text-[10px] tabular-nums text-cyan-200">{{ ownedDraftPicks?.length ?? 0 }}</span></header>
-                <div class="divide-y divide-[#1c3546]"><div v-for="group in pickGroups" :key="group.label" class="px-3 py-3"><h3 class="mb-2 break-words text-[10px] text-slate-400">{{ group.label }}</h3><ul class="flex flex-wrap gap-2"><li v-for="pick in group.picks" :key="pick.id" class="max-w-full rounded-lg border border-[#2a4a5f] bg-[#102b3d] px-2.5 py-1.5 text-[11px]"><span class="font-semibold text-cyan-100">Round {{ pick.round ?? 'TBD' }}</span><span v-if="pick.pick != null" class="ml-1 text-slate-400">Pick {{ pick.pick }}</span><span v-if="pick.overall_pick != null" class="ml-1 text-slate-400">#{{ pick.overall_pick }} overall</span><span v-if="pick.original_team" class="mt-0.5 block break-words text-[9px] text-slate-400">Originally {{ pick.original_team }}</span></li></ul></div><p v-if="!pickGroups.length" class="px-3 py-4 text-xs text-slate-400">No owned, unspent draft picks are saved for this team.</p></div>
+                <h2><button id="shared-roster-picks-toggle" type="button" :aria-expanded="openSections.picks" aria-controls="shared-roster-picks-panel" class="flex min-h-11 w-full items-center gap-2 bg-[#102a3b] px-3 py-2.5 text-left text-sm font-semibold focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-cyan-300" @click="openSections.picks = !openSections.picks">Owned Draft Picks <span class="text-[10px] font-normal tabular-nums text-cyan-200">{{ ownedDraftPicks?.length ?? 0 }}</span><svg aria-hidden="true" viewBox="0 0 24 24" fill="none" stroke="currentColor" class="ml-auto size-4 text-slate-400 transition-transform duration-300 ease-out motion-reduce:transition-none" :class="{ 'rotate-180': openSections.picks }"><path d="m6 9 6 6 6-6" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"/></svg></button></h2>
+                <Transition enter-active-class="transition-[grid-template-rows,opacity] duration-300 ease-out motion-reduce:transition-none" leave-active-class="transition-[grid-template-rows,opacity] duration-300 ease-out motion-reduce:transition-none" enter-from-class="grid-rows-[0fr] opacity-0" enter-to-class="grid-rows-[1fr] opacity-100" leave-from-class="grid-rows-[1fr] opacity-100" leave-to-class="grid-rows-[0fr] opacity-0">
+                    <div v-show="openSections.picks" id="shared-roster-picks-panel" role="region" aria-labelledby="shared-roster-picks-toggle" :aria-hidden="!openSections.picks" :inert="!openSections.picks || undefined" class="grid"><div class="min-h-0 overflow-hidden divide-y divide-[#1c3546]"><div v-for="group in pickGroups" :key="group.label" class="px-3 py-3"><h3 class="mb-2 break-words text-[10px] text-slate-400">{{ group.label }}</h3><ul class="flex flex-wrap gap-2"><li v-for="pick in group.picks" :key="pick.id" class="max-w-full rounded-lg border border-[#2a4a5f] bg-[#102b3d] px-2.5 py-1.5 text-[11px]"><span class="font-semibold text-cyan-100">Round {{ pick.round ?? 'TBD' }}</span><span v-if="pick.pick != null" class="ml-1 text-slate-400">Pick {{ pick.pick }}</span><span v-if="pick.overall_pick != null" class="ml-1 text-slate-400">#{{ pick.overall_pick }} overall</span><span v-if="pick.original_team" class="mt-0.5 block break-words text-[9px] text-slate-400">Originally {{ pick.original_team }}</span></li></ul></div><p v-if="!pickGroups.length" class="px-3 py-4 text-xs text-slate-400">No owned, unspent draft picks are saved for this team.</p></div></div>
+                </Transition>
             </section>
             <div class="px-1"><div class="flex flex-wrap items-center justify-between gap-2"><h2 class="text-sm font-semibold">Player stats</h2><span class="text-[10px] tabular-nums text-cyan-200">{{ season.slice(0, 4) }}–{{ season.slice(6) }} · Regular season</span></div><p class="mt-1 text-[10px] text-slate-400">Scouting totals, not roster-earned points. Provider totals labelled. Minor stats retain their league/team. — means unavailable.</p><p v-if="!rosterStats.configured" class="mt-2 text-xs text-amber-200">League scoring categories are not configured or mapped yet.</p></div>
             <section v-for="section in rosterSections" :key="section.key" :data-roster-section="section.key" class="min-w-0 overflow-hidden rounded-xl border border-[#254052] bg-[#0b1e2b]">
