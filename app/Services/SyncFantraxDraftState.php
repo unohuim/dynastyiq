@@ -118,22 +118,38 @@ final class SyncFantraxDraftState
     }
 
     /**
+     * Save a validated team-only observation without replacing other teams' inventories.
+     *
+     * @param array<string,mixed> $payload Provider draft-pick response.
+     */
+    public function syncFutureAssetsForTeam(PlatformLeague $league, PlatformTeam $team, array $payload): void
+    {
+        if ((int) $team->platform_league_id !== (int) $league->id) {
+            throw new \InvalidArgumentException('Shared team does not belong to this league.');
+        }
+        $this->assertFantraxPayload($payload);
+        if (! $this->persistFutureDraftAssets($league, $payload, CarbonImmutable::now(), (string) $team->platform_team_id)) {
+            throw new \RuntimeException('Fantrax returned an incomplete draft-pick inventory.');
+        }
+    }
+
+    /**
      * Retain the latest complete future-asset observation separately from draft-event slots.
      * Missing or malformed responses must not erase the last usable inventory.
      *
      * @param array<string,mixed> $payload
      */
-    private function persistFutureDraftAssets(PlatformLeague $league, array $payload, CarbonImmutable $now): void
+    private function persistFutureDraftAssets(PlatformLeague $league, array $payload, CarbonImmutable $now, ?string $onlyTeamId = null): bool
     {
         $items = $payload['futureDraftPicks'] ?? null;
         if ($league->platform !== 'fantrax' || ! is_array($items) || ! array_is_list($items)) {
-            return;
+            return false;
         }
 
         $rows = [];
         foreach ($items as $item) {
             if (! is_array($item)) {
-                return;
+                return false;
             }
             $owner = $item['currentOwnerTeamId'] ?? null;
             $original = $item['originalOwnerTeamId'] ?? null;
@@ -141,11 +157,11 @@ final class SyncFantraxDraftState
             $round = filter_var($item['round'] ?? null, FILTER_VALIDATE_INT);
             if (! is_string($owner) || trim($owner) === '' || ! is_string($original) || trim($original) === ''
                 || $year === false || $year < 1 || $round === false || $round < 1) {
-                return;
+                return false;
             }
             $key = $year.':'.$round.':'.trim($original);
             if (isset($rows[$key]) && $rows[$key]['provider_current_owner_team_id'] !== trim($owner)) {
-                return;
+                return false;
             }
             $rows[$key] = [
                 'year' => $year,
@@ -155,16 +171,34 @@ final class SyncFantraxDraftState
             ];
         }
 
-        DB::transaction(function () use ($league, $rows, $now): void {
+        DB::transaction(function () use ($league, $rows, $now, $onlyTeamId): void {
             $locked = PlatformLeague::query()->lockForUpdate()->findOrFail($league->id);
             $settings = is_array($locked->settings) ? $locked->settings : [];
-            $settings['future_draft_assets'] = [
-                'provider' => 'fantrax',
-                'checked_at' => $now->toIso8601String(),
-                'rows' => array_values($rows),
-            ];
+            if ($onlyTeamId === null) {
+                $settings['future_draft_assets'] = [
+                    'provider' => 'fantrax',
+                    'checked_at' => $now->toIso8601String(),
+                    'rows' => array_values($rows),
+                ];
+            } else {
+                $inventory = $settings['future_draft_assets'] ?? [];
+                $selected = array_filter($rows, static fn (array $row): bool => $row['provider_current_owner_team_id'] === $onlyTeamId);
+                $retained = [];
+                foreach ($inventory['rows'] ?? [] as $row) {
+                    $key = $row['year'].':'.$row['round'].':'.$row['provider_original_owner_team_id'];
+                    if ($row['provider_current_owner_team_id'] !== $onlyTeamId && ! isset($selected[$key])) {
+                        $retained[$key] = $row;
+                    }
+                }
+                $inventory['provider'] = 'fantrax';
+                $inventory['rows'] = array_values($retained + $selected);
+                $inventory['team_checked_at'][$onlyTeamId] = $now->toIso8601String();
+                $settings['future_draft_assets'] = $inventory;
+            }
             $locked->forceFill(['settings' => $settings])->save();
         });
+
+        return true;
     }
 
     /**

@@ -309,3 +309,11 @@ it('cancels an obsolete selection before it changes the roster', async () => {
     expect(overlay()).toBeNull();
     expect(frames.size).toBe(0);
 });
+
+it('shows a failed provider refresh without hiding the saved roster', () => {
+    mount(value => ({ ...value, rosterRefreshError: 'Fantrax could not refresh this roster and draft picks. Showing saved data.' }));
+    expect(host.querySelector('[role="alert"]').textContent).toContain('Showing saved data.');
+    expect(ids()).toEqual([2, 1, 3]);
+    expect(overlay()).toBeNull();
+    expect(fetchMock).not.toHaveBeenCalled();
+});

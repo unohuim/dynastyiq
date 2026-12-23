@@ -534,3 +534,24 @@ Minimum inspection checklist:
 - `getDraftPicks`: confirm future pick shape and whether original/current owner team IDs are present.
 - `getDraftResults`: confirm player IDs, team IDs, pick order, and whether auction/keeper metadata exists.
 - `getStandings`: confirm team IDs and ordering fields match Fantrax UI.
+
+
+### Public shared roster with missing picks
+
+For a valid `/public/r/{shortcode}` or legacy `/shared/rosters/{token}` page,
+zero owned picks triggers direct app-server reads of `getTeamRosters` and
+`getDraftPicks`, using the configured developer key. Fantrax returns league-wide
+payloads; DIQ filters roster persistence to the authorized shared team and merges
+only that team's future assets. Existing canonical identity/metadata rules apply.
+No league-info call, draft-history mirror, queue dispatch or other-team sync is
+performed. Each request has an eight-second timeout. A database-backed team lock
+coalesces concurrent refreshes. Both responses must be usable before transactional
+persistence; failures retain saved data and produce a generic page error.
+
+Full scheduled draft observations retain `future_draft_assets.checked_at`.
+Team-only observations record `future_draft_assets.team_checked_at[providerTeamId]`
+without claiming other teams were refreshed or replacing their saved inventories.
+A newly acquired asset replaces an old owner entry for that same year/round/origin.
+Nonzero saved inventories and standalone public `players-payload` reads remain
+saved-only. Legitimately zero-pick teams retry on subsequent page visits; this
+change does not repair Horizon's unapproved outbound IP.

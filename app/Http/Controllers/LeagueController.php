@@ -31,6 +31,7 @@ use App\Services\PlatformLeagueSettingsResolver;
 use App\Services\PlatformLeaguePlayerStatService;
 use App\Services\PlatformLeagueScoringCategoryService;
 use App\Services\SyncFantraxDraftState;
+use App\Services\SyncFantraxLeague;
 use App\Services\YahooFantasyLeagueService;
 use Illuminate\Contracts\View\View;
 use Illuminate\Http\JsonResponse;
@@ -290,10 +291,26 @@ final class LeagueController extends Controller
         $shareLink = $this->activeRosterShareLink($token, $shortcode);
         $league = $shareLink->platformLeague()->firstOrFail();
         $team = $shareLink->platformTeam()->firstOrFail();
+        $ownedDraftPicks = $this->sharedRosterDraftPicks($league, $team);
+        $rosterRefreshError = null;
+        if ($league->platform === 'fantrax' && $ownedDraftPicks === []) {
+            $lock = \Illuminate\Support\Facades\Cache::store('database')->lock('shared-roster-refresh:'.$team->id, 45);
+            if ($lock->get()) {
+                try {
+                    app(SyncFantraxLeague::class)->refreshSharedTeam($team);
+                } catch (\Throwable) {
+                    $rosterRefreshError = 'Fantrax could not refresh this roster and draft picks. Showing saved data.';
+                } finally {
+                    $lock->release();
+                }
+            }
+            $league->refresh();
+            $team->refresh();
+            $ownedDraftPicks = $this->sharedRosterDraftPicks($league, $team);
+        }
         $scope = ['scope' => 'all', 'division' => null];
         $teams = $this->lockedTeamRows($league, $team, null, $scope);
         $rosterStats = $this->sharedRosterStats($league, $teams);
-        $ownedDraftPicks = $this->sharedRosterDraftPicks($league, $team);
         $leagueSettings = [
             'settings' => is_array($league->settings) ? $league->settings : [],
             'source' => 'shared_roster',
@@ -312,6 +329,7 @@ final class LeagueController extends Controller
             'teams' => $teams,
             'rosterStats' => $rosterStats,
             'ownedDraftPicks' => $ownedDraftPicks,
+            'rosterRefreshError' => $rosterRefreshError,
             'customCap' => (bool) data_get($leagueSettings, 'settings.custom_cap', false),
             'salaryCap' => data_get($leagueSettings, 'settings.salary_cap'),
             'capLimitsBySeason' => data_get($leagueSettings, 'settings.cap_limits_by_season', []),
@@ -2668,7 +2686,10 @@ final class LeagueController extends Controller
         $inventory = data_get($league->settings, 'future_draft_assets', []);
         $futureRows = $league->platform === 'fantrax' && ($inventory['provider'] ?? null) === 'fantrax'
             && is_array($inventory['rows'] ?? null) ? collect($inventory['rows']) : collect();
-        $futureYears = $futureRows->pluck('year')->map(static fn ($year): string => (string) $year)->all();
+        $teamObserved = ! isset($inventory['team_checked_at']) || isset($inventory['checked_at'])
+            || isset($inventory['team_checked_at'][(string) $team->platform_team_id]);
+        $futureYears = ($teamObserved ? $futureRows : collect())->pluck('year')
+            ->map(static fn ($year): string => (string) $year)->all();
         $teamNames = $league->teams()->pluck('name', 'platform_team_id');
         $future = $futureRows
             ->filter(static fn (array $row): bool => (string) ($row['provider_current_owner_team_id'] ?? '') === (string) $team->platform_team_id)

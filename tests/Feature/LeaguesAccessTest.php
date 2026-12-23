@@ -1489,6 +1489,25 @@ describe('shared roster statistics and owned picks', function (): void {
                 \Carbon\CarbonImmutable::parse('2026-12-22 12:00:00 UTC'),
             );
         };
+        $this->fakeSharedRefresh = function (array $picks, ?array $rosters = null): void {
+            foreach ([$this->shareSkater, $this->shareGoalie] as $player) {
+                \App\Models\PlayerExternalIdentity::create([
+                    'provider' => 'fantrax', 'provider_player_id' => 'provider-'.$player->nhl_id,
+                    'player_id' => $player->id, 'match_status' => 'matched',
+                ]);
+            }
+            $rosters ??= [(string) $this->shareTeam->platform_team_id => [
+                'teamName' => $this->shareTeam->name,
+                'rosterItems' => [
+                    ['id' => 'provider-'.$this->shareSkater->nhl_id, 'position' => 'C', 'status' => 'RESERVE'],
+                    ['id' => 'provider-'.$this->shareGoalie->nhl_id, 'position' => 'G', 'status' => 'ACTIVE'],
+                ],
+            ]];
+            Http::fake([
+                '*getTeamRosters*' => Http::response(['rosters' => $rosters]),
+                '*getDraftPicks*' => Http::response($picks),
+            ]);
+        };
         $this->minorStats = function (Player $player, array $attributes = []): \App\Models\Stat {
             $this->shareTeam->roster()->updateExistingPivot($player->id, [
                 'slot' => 'MIN', 'status' => 'na', 'eligibility' => json_encode([$player->position], JSON_THROW_ON_ERROR),
@@ -2033,6 +2052,7 @@ describe('shared roster statistics and owned picks', function (): void {
 
 
     it('renders saved roster and picks without a refresh URL or provider and queue work', function (): void {
+        ($this->sharedPick)();
         $this->get($this->publicRosterUrl)->assertOk()->assertInertia(fn (Assert $page) => $page
             ->component('Leagues/SharedRoster')->missing('refreshUrl')->has('teams', 1)
             ->where('rosterStats.groups.0.players.0.name', $this->shareSkater->full_name));
@@ -2114,6 +2134,7 @@ describe('shared roster statistics and owned picks', function (): void {
     });
 
     it('serves the same saved roster and picks through short and existing long URLs', function (): void {
+        ($this->sharedPick)();
         $link = $this->publicLink->fresh();
         $this->get(route('public.rosters.show', ['shortcode' => $link->encrypted_shortcode]))->assertOk()
             ->assertInertia(fn (Assert $page) => $page->component('Leagues/SharedRoster')
@@ -2218,6 +2239,122 @@ describe('shared roster statistics and owned picks', function (): void {
         expect($this->publicLink->publicUrl())->toBe(route('shared.rosters.show', ['token' => $token]));
         $this->get($this->publicRosterUrl)->assertOk();
         expect($this->publicLink->fresh()->encrypted_token)->toBe($token);
+    });
+
+    it('refreshes a zero-pick shared team before rendering and persists its current roster and picks', function (): void {
+        $owner = (string) $this->shareTeam->platform_team_id;
+        ($this->fakeSharedRefresh)(['futureDraftPicks' => [
+            ['year' => 2027, 'round' => 1, 'currentOwnerTeamId' => $owner, 'originalOwnerTeamId' => $owner],
+        ]]);
+        $this->get($this->publicRosterUrl)->assertOk()->assertInertia(fn (Assert $page) => $page
+            ->has('ownedDraftPicks', 1)->where('ownedDraftPicks.0.round', 1)->where('rosterRefreshError', null));
+        expect(data_get($this->sharePlatform->fresh()->settings, 'future_draft_assets.rows.0.provider_current_owner_team_id'))->toBe($owner);
+        $this->assertDatabaseHas('platform_roster_memberships', [
+            'platform_team_id' => $this->shareTeam->id, 'player_id' => $this->shareSkater->id,
+            'slot' => 'RES', 'status' => 'bench', 'ends_at' => null,
+        ]);
+        $this->getJson($this->publicStatsUrl)->assertOk()->assertJsonCount(1, 'ownedDraftPicks');
+        Http::assertSentCount(2);
+        foreach (Http::recorded() as [$request]) {
+            expect($request['apiKey'])->toBe('fixture-api-key');
+        }
+        Queue::assertNothingPushed();
+    });
+
+    it('refreshes missing picks through the shortcode page as well as the legacy route', function (): void {
+        $owner = (string) $this->shareTeam->platform_team_id;
+        ($this->fakeSharedRefresh)(['futureDraftPicks' => [
+            ['year' => 2028, 'round' => 2, 'currentOwnerTeamId' => $owner, 'originalOwnerTeamId' => $owner],
+        ]]);
+        $this->get(route('public.rosters.show', ['shortcode' => $this->publicLink->encrypted_shortcode]))
+            ->assertOk()->assertInertia(fn (Assert $page) => $page->has('ownedDraftPicks', 1));
+        $this->get($this->publicRosterUrl)->assertOk();
+        Http::assertSentCount(2);
+    });
+
+    it('preserves other teams roster and picks when a missing shared inventory is refreshed', function (): void {
+        $other = PlatformTeam::create(['platform_league_id' => $this->sharePlatform->id,
+            'platform_team_id' => 'untouched-team', 'name' => 'Other team', 'extras' => ['keep' => true]]);
+        $otherPlayer = ($this->sharedPlayer)(8800999, 'Untouched Player', false, $other);
+        $owner = (string) $this->shareTeam->platform_team_id;
+        $otherPick = ['year' => 2027, 'round' => 3, 'provider_current_owner_team_id' => 'untouched-team',
+            'provider_original_owner_team_id' => 'untouched-team'];
+        $this->sharePlatform->update(['settings' => ['future_draft_assets' => ['provider' => 'fantrax', 'rows' => [$otherPick]]]]);
+        ($this->fakeSharedRefresh)(['futureDraftPicks' => [
+            ['year' => 2027, 'round' => 1, 'currentOwnerTeamId' => $owner, 'originalOwnerTeamId' => $owner],
+            ['year' => 2027, 'round' => 9, 'currentOwnerTeamId' => 'untouched-team', 'originalOwnerTeamId' => 'untouched-team'],
+        ]], [
+            $owner => ['teamName' => $this->shareTeam->name, 'rosterItems' => [
+                ['id' => 'provider-'.$this->shareSkater->nhl_id, 'position' => 'C', 'status' => 'ACTIVE'],
+            ]],
+            'untouched-team' => ['teamName' => 'Must not replace', 'rosterItems' => []],
+        ]);
+        $this->get($this->publicRosterUrl)->assertOk();
+        expect($other->fresh()->name)->toBe('Other team')->and($other->fresh()->extras)->toBe(['keep' => true]);
+        $this->assertDatabaseHas('platform_roster_memberships', ['platform_team_id' => $other->id,
+            'player_id' => $otherPlayer->id, 'ends_at' => null]);
+        $rows = data_get($this->sharePlatform->fresh()->settings, 'future_draft_assets.rows');
+        expect(collect($rows)->where('provider_current_owner_team_id', 'untouched-team')->values()->all())->toBe([$otherPick]);
+    });
+
+    it('keeps saved roster data and reports an error if the picks response is rejected', function (): void {
+        ($this->fakeSharedRefresh)(['error' => ['message' => 'This API key cannot be used from this address.']]);
+        $before = $this->sharePlatform->fresh()->settings;
+        $this->get($this->publicRosterUrl)->assertOk()->assertInertia(fn (Assert $page) => $page
+            ->where('rosterRefreshError', 'Fantrax could not refresh this roster and draft picks. Showing saved data.')
+            ->where('rosterStats.groups.0.players.0.id', $this->shareSkater->id));
+        expect($this->sharePlatform->fresh()->settings)->toBe($before);
+        $this->assertDatabaseHas('platform_roster_memberships', ['platform_team_id' => $this->shareTeam->id,
+            'player_id' => $this->shareSkater->id, 'slot' => 'C', 'ends_at' => null]);
+    });
+
+    it('rejects malformed future inventories without partially updating the selected roster', function (): void {
+        ($this->fakeSharedRefresh)(['futureDraftPicks' => [['year' => 2027]]]);
+        $before = $this->sharePlatform->fresh()->settings;
+        $this->get($this->publicRosterUrl)->assertOk()->assertInertia(fn (Assert $page) => $page
+            ->where('rosterRefreshError', 'Fantrax could not refresh this roster and draft picks. Showing saved data.'));
+        expect($this->sharePlatform->fresh()->settings)->toBe($before);
+        $this->assertDatabaseHas('platform_roster_memberships', ['platform_team_id' => $this->shareTeam->id,
+            'player_id' => $this->shareSkater->id, 'slot' => 'C', 'ends_at' => null]);
+    });
+
+    it('does not use a foreign team when the shared team is absent from Fantrax', function (): void {
+        ($this->fakeSharedRefresh)(['futureDraftPicks' => []], ['another-team' => [
+            'teamName' => 'Wrong team', 'rosterItems' => [],
+        ]]);
+        $this->get($this->publicRosterUrl)->assertOk()->assertInertia(fn (Assert $page) => $page
+            ->where('team.id', $this->shareTeam->id)->has('teams', 1)
+            ->where('rosterRefreshError', 'Fantrax could not refresh this roster and draft picks. Showing saved data.'));
+        expect(data_get($this->sharePlatform->fresh()->settings, 'future_draft_assets'))->toBeNull();
+    });
+
+    it('records a valid zero-pick observation and still refreshes roster metadata', function (): void {
+        ($this->fakeSharedRefresh)(['futureDraftPicks' => []]);
+        $this->get($this->publicRosterUrl)->assertOk()->assertInertia(fn (Assert $page) => $page
+            ->has('ownedDraftPicks', 0)->where('rosterRefreshError', null));
+        expect(data_get($this->sharePlatform->fresh()->settings,
+            'future_draft_assets.team_checked_at.'.$this->shareTeam->platform_team_id))->not->toBeNull();
+        $this->assertDatabaseHas('platform_roster_memberships', ['platform_team_id' => $this->shareTeam->id,
+            'player_id' => $this->shareSkater->id, 'slot' => 'RES', 'ends_at' => null]);
+    });
+
+    it('keeps standalone shared JSON reads saved-only when no picks are present', function (): void {
+        $this->getJson($this->publicStatsUrl)->assertOk()->assertJsonCount(0, 'ownedDraftPicks');
+        Http::assertNothingSent();
+        Queue::assertNothingPushed();
+    });
+
+    it('does not duplicate a shared refresh while another visitor holds the team lock', function (): void {
+        $lock = \Illuminate\Support\Facades\Cache::store('database')->lock('shared-roster-refresh:'.$this->shareTeam->id, 45);
+        expect($lock->get())->toBeTrue();
+        try {
+            $this->get($this->publicRosterUrl)->assertOk()->assertInertia(fn (Assert $page) => $page
+                ->where('team.id', $this->shareTeam->id)->where('rosterRefreshError', null));
+            Http::assertNothingSent();
+            Queue::assertNothingPushed();
+        } finally {
+            $lock->release();
+        }
     });
 
 });

@@ -97,6 +97,7 @@ rules:
   - Fantrax logo sync responses must distinguish skipped runs, no-candidate runs, unmatched-candidate runs, and persisted updates so commissioner-facing setup surfaces do not show false-positive success.
   - User-facing league reads in division-scoped Fantrax leagues must default to the viewer's own Fantrax division or pool, including commissioner users in the /leagues experience; all-division views belong in a separate explicit management surface.
   - Fantrax viewer division scope must be resolved through FantraxViewerScope when applied across league controllers, stats ownership hydration, or other /leagues read payloads.
+  - Shared public roster page entries with zero owned picks may call SyncFantraxLeague.refreshSharedTeam through the app server. This reads the two league-scoped roster/pick endpoints but persists only the validated share team's roster and future assets, without league settings, slot definitions, other-team diagnostics or draft-history updates. Both payloads must succeed before transactional persistence; failures retain saved data. Ordinary queued sync behavior is unchanged.
 public_interface:
   - leagues.resync
   - leagues.team-logos.sync
@@ -107,6 +108,7 @@ public_interface:
   - TeamLogosSynced
   - LeagueSyncStatusUpdated
   - SyncFantraxLeagueJob
+  - SyncFantraxLeague.refreshSharedTeam
   - SyncFantraxTeamJob
   - SyncFantraxRosterMembershipsForLinkedIdentity
   - FantraxLeagueService

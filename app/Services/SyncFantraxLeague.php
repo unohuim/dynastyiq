@@ -27,8 +27,39 @@ final class SyncFantraxLeague
     ) {
     }
 
-    /** Synchronize league source data through the existing manual and automated worker pathways. */
-    public function sync(int $platformLeagueId): void
+    /** Refresh only a shared team's roster and future assets from authenticated provider reads. */
+    public function refreshSharedTeam(PlatformTeam $team): void
+    {
+        $league = PlatformLeague::query()->findOrFail($team->platform_league_id);
+        if ($league->platform !== 'fantrax') {
+            return;
+        }
+
+        $rosters = $this->getFantraxApiData('team_rosters', ['leagueId' => $league->platform_league_id], timeout: 8);
+        $picks = $this->getFantraxApiData('draft_picks', ['leagueId' => $league->platform_league_id], timeout: 8);
+        $providerTeam = $rosters['rosters'][(string) $team->platform_team_id] ?? null;
+        if (! is_array($providerTeam) || ! is_array($providerTeam['rosterItems'] ?? null)) {
+            throw new \RuntimeException('Fantrax did not return the shared team roster.');
+        }
+
+        foreach ($providerTeam['rosterItems'] as $item) {
+            if (! is_array($item) || ! is_scalar($item['id'] ?? null) || trim((string) $item['id']) === '') {
+                throw new \RuntimeException('Fantrax returned an incomplete shared team roster.');
+            }
+        }
+
+        DB::transaction(function () use ($league, $team, $rosters, $picks): void {
+            $this->draftStateSync->syncFutureAssetsForTeam($league, $team, $picks);
+            $this->sync((int) $league->id, $team, $rosters);
+        });
+    }
+
+    /**
+     * Synchronize the league, or reuse roster persistence for a validated shared-team refresh.
+     *
+     * @param array<string,mixed>|null $rosterPayload Already fetched provider response for a shared team.
+     */
+    public function sync(int $platformLeagueId, ?PlatformTeam $onlyTeam = null, ?array $rosterPayload = null): void
     {
         //Log::info('Attempting to find platform league: ', ['leagueId'=>$platformLeagueId]);
 
@@ -42,22 +73,32 @@ final class SyncFantraxLeague
 
 
         // Required reads must succeed before updating any saved league settings.
-        $respLeagueInfo = $this->getAPIData('fantrax', 'league_info', [
+        if ($onlyTeam !== null && (int) $onlyTeam->platform_league_id !== (int) $league->id) {
+            throw new \InvalidArgumentException('Shared team does not belong to this league.');
+        }
+        $respLeagueInfo = $onlyTeam !== null ? [] : $this->getAPIData('fantrax', 'league_info', [
             'leagueId' => (string) $league->platform_league_id,
         ]);
-        $respTeamRosters = $this->getAPIData('fantrax', 'team_rosters', [
+        $respTeamRosters = $rosterPayload ?? $this->getAPIData('fantrax', 'team_rosters', [
             'leagueId' => (string) $league->platform_league_id,
         ]);
         $leagueInfo = is_array($respLeagueInfo) ? $respLeagueInfo : [];
 
         $leaguePlayerEligibilityByFantraxId = self::leaguePlayerEligibilityByFantraxId($leagueInfo);
-        $this->syncLeagueSettings($league, $leagueInfo);
+        if ($onlyTeam === null) {
+            $this->syncLeagueSettings($league, $leagueInfo);
+        }
         $leagueShape = $this->fantraxLeagueShape($leagueInfo);
         $leagueTeamsByProviderId = $this->fantraxTeamsByProviderId($leagueInfo);
 
         $now = now();
         $teamRosters = is_array($respTeamRosters) ? ($respTeamRosters['rosters'] ?? []) : [];
-        $this->syncFantraxRosterSlots($league, $leagueInfo, $now);
+        if ($onlyTeam !== null) {
+            $teamRosters = array_intersect_key($teamRosters, [(string) $onlyTeam->platform_team_id => true]);
+        }
+        if ($onlyTeam === null) {
+            $this->syncFantraxRosterSlots($league, $leagueInfo, $now);
+        }
         self::rememberLeagueRosterDiagnostics($league, $now, [
             'stage' => 'response_received',
             'response_keys' => is_array($respTeamRosters) ? array_keys($respTeamRosters) : [],
@@ -66,10 +107,12 @@ final class SyncFantraxLeague
             'roster_team_keys' => is_array($teamRosters) ? array_map('strval', array_keys($teamRosters)) : [],
             'league_info_keys' => array_keys($leagueInfo),
             'league_player_info_count' => count($leaguePlayerEligibilityByFantraxId),
-        ]);
+        ], $onlyTeam?->id);
 
         if (empty($teamRosters)) {
-            $this->refreshReadOnlyDraftMirror($league);
+            if ($onlyTeam === null) {
+                $this->refreshReadOnlyDraftMirror($league);
+            }
 
             return;
         }
@@ -131,7 +174,9 @@ final class SyncFantraxLeague
                 $teamIdMap[(string) $row['platform_team_id']] = (int) $platformTeam->id;
             }
         });
-        $this->mergeFantraxRosterShapeDetections($league, $teamRosters, $leagueShape);
+        if ($onlyTeam === null) {
+            $this->mergeFantraxRosterShapeDetections($league, $teamRosters, $leagueShape);
+        }
 
         $rosterTeamKeys = array_map('strval', array_keys($teamRosters));
         $dbTeamKeys = array_map('strval', array_keys($teamIdMap));
@@ -141,7 +186,7 @@ final class SyncFantraxLeague
             'db_team_keys' => $dbTeamKeys,
             'unmatched_roster_team_keys' => array_values(array_diff($rosterTeamKeys, $dbTeamKeys)),
             'unmatched_db_team_keys' => array_values(array_diff($dbTeamKeys, $rosterTeamKeys)),
-        ]);
+        ], $onlyTeam?->id);
 
         foreach ($teamRosters as $fantraxTeamKey => $team) {
             if (! is_array($team)) {
@@ -195,6 +240,11 @@ final class SyncFantraxLeague
         $allFantraxIds = array_values(array_unique($allFantraxIds));
 
         if (empty($allFantraxIds)) {
+            if ($onlyTeam !== null) {
+                DB::table('platform_roster_memberships')->where('platform_team_id', $onlyTeam->id)
+                    ->whereNull('ends_at')->update(['ends_at' => $now, 'updated_at' => $now]);
+            }
+
             return;
         }
 
@@ -207,7 +257,9 @@ final class SyncFantraxLeague
             $fantraxToPlayerId,
             $now,
         );
-        $this->syncProviderPlayerStats($league, $teamIdMap, $fantraxToPlayerId, $now);
+        if ($onlyTeam === null) {
+            $this->syncProviderPlayerStats($league, $teamIdMap, $fantraxToPlayerId, $now);
+        }
 
         // Invert for quick lookup player_id -> fantrax id
         $playerIdToFantrax = [];
@@ -436,7 +488,9 @@ final class SyncFantraxLeague
             }
         });
 
-        $this->refreshReadOnlyDraftMirror($league);
+        if ($onlyTeam === null) {
+            $this->refreshReadOnlyDraftMirror($league);
+        }
     }
 
     /**
@@ -1424,9 +1478,11 @@ final class SyncFantraxLeague
         PlatformLeague $league,
         CarbonInterface $now,
         array $summary,
+        ?int $onlyTeamId = null,
     ): void {
         PlatformTeam::query()
             ->where('platform_league_id', $league->id)
+            ->when($onlyTeamId !== null, static fn ($query) => $query->where('id', $onlyTeamId))
             ->get()
             ->each(static function (PlatformTeam $platformTeam) use ($now, $summary): void {
                 $extras = $platformTeam->extras ?? [];

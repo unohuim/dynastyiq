@@ -460,3 +460,54 @@ Per-file count: SharedRoster.test.js has 66 it declarations. Previous timed-load
 statements and test names above are historical and superseded by this section.
 Static syntax and whitespace checks passed. Tests, build and browser checks were
 not run under repository execution policy.
+
+
+## Zero-pick app-server refresh · December 23, 2026
+
+Approved: a valid public shared-page visit with zero owned picks reads Fantrax
+rosters and picks directly on the app server, then updates only the shared team.
+This supersedes earlier unconditional saved-only statements for page entry.
+Standalone JSON reads, existing nonzero inventories and client tabs remain
+saved-only. This is a code change; no live sync or production data write was run.
+
+Changed implementation: LeagueController.php, SyncFantraxLeague.php,
+SyncFantraxDraftState.php and SharedRoster.vue. Tests: LeaguesAccessTest.php and
+SharedRoster.test.js. Canonical contracts updated under architecture/community,
+architecture/integrations and architecture/ui, plus UI_DESIGN.md, fantrax-api.md
+and the derived ARCHITECTURE_INVENTORY.md. Existing JSON settings hold team
+observation timestamps; no migration or new endpoint.
+
+| Requirement | Authored coverage (not executed) |
+| --- | --- |
+| Page visit -> provider requests -> DB -> HTTP page/JSON | refreshes a zero-pick shared team before rendering and persists its current roster and picks |
+| Both public aliases; subsequent saved read avoids repeated acquisition | refreshes missing picks through the shortcode page as well as the legacy route |
+| Other-team isolation and retained pick ownership | preserves other teams roster and picks when a missing shared inventory is refreshed |
+| Failed provider responses preserve data and surface generic error | keeps saved roster data and reports an error if the picks response is rejected |
+| Reject malformed inventory before roster mutation | rejects malformed future inventories without partially updating the selected roster |
+| Reject missing selected team without substituting a foreign roster | does not use a foreign team when the shared team is absent from Fantrax |
+| Legitimate zero result still records observation and refreshes roster | records a valid zero-pick observation and still refreshes roster metadata |
+| No acquisition on standalone JSON reads | keeps standalone shared JSON reads saved-only when no picks are present |
+| Concurrent visits coalesced | does not duplicate a shared refresh while another visitor holds the team lock |
+| Failed-refresh UI retains content | shows a failed provider refresh without hiding the saved roster |
+
+Requirements checklist: selected-team persistence; two authenticated reads only;
+no league-info/history sync or jobs; transactional preservation on malformed or
+rejected responses; team-only timestamps; existing canonical identity and metadata
+resolution; no layout/tab/sort changes apart from generic refresh error.
+
+Endpoint/verb/auth/scope checklist:
+
+| Endpoint | Verb / scope | Existing or added coverage |
+| --- | --- | --- |
+| shared.rosters.show and public.rosters.show | GET, guest with valid published token | zero-pick refresh and both-alias cases above |
+| Both public page/JSON aliases | GET, expired/revoked/private blocked before refresh | keeps the same validity rules for both roster URL formats |
+| Shortcode aliases | GET, unknown/malformed/case mismatch blocked | does not resolve unknown malformed or differently cased shortcodes |
+| Shared refresh | token-bound team only; league response cannot change other teams | preserves other teams roster and picks when a missing shared inventory is refreshed |
+| Shared JSON aliases | GET, saved-only token-bound data | standalone JSON and existing short/long parity cases |
+
+Frontend checklist: generic role=alert only on failure, saved content retained,
+no credential leakage, client requests or jobs. Existing full-screen tab loading,
+Pro-only accordion defaults and sorting remain unchanged.
+Per-file counts: LeaguesAccessTest.php 140 it declarations; SharedRoster.test.js
+67 it declarations. Tests, CI, builds and live imports were not run. Static PHP
+lint, JavaScript script syntax and whitespace checks only.

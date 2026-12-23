@@ -5065,3 +5065,13 @@ Canonical authority: `docs/architecture/ui/AppLoadingOverlay.yaml`.
 full-screen dimmed backdrop, reduced-motion-aware spinner and polite status to
 body. It owns no global state, requests or timers. Public roster Stats/Cap clicks
 use it while keeping the underlying roster and existing sort choices mounted.
+
+
+### Shared roster zero-pick refresh
+
+Authority: `docs/architecture/community/PlatformTeamRosterShareLinks.yaml` and
+`docs/architecture/integrations/FantraxLeagueSync.yaml`. Valid zero-pick public
+page visits make two authenticated Fantrax reads on the app server and reuse
+existing roster persistence with a team scope. A per-team lock coalesces visits;
+transactional team-only future-asset merging preserves other saved inventories.
+Normal nonzero pages, standalone JSON reads and tab transitions stay saved-only.
