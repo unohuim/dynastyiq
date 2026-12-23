@@ -42,6 +42,7 @@ rules:
   - Preferred copy URLs are /public/r/{shortcode}, with case-sensitive twelve-character random alphanumeric aliases. The matching saved JSON read uses /public/r/{shortcode}/players-payload. Keep the existing shared.rosters.show and shared.rosters.players-payload routes and long token values unchanged; both aliases resolve to the same record, team, validity checks and access counters. Never replace or rotate an existing long token just to create a shortcode.
   - Store short aliases as a unique nullable SHA-256 shortcode_hash and encrypted_shortcode, never plaintext. Generate aliases for new model creations with bounded collision checks and a database unique constraint. Backfill existing records only through the new migration, without altering long-token ciphertext/hash, dates, public/revoked state or ownership. Listing/copying links must not generate or persist aliases; legacy-only records may still copy their original URL until migrated.
   - Raw public tokens and shortcodes must never be stored as plain text.
+  - Public Claim and Requested actions follow LeagueGmInterests.yaml. Viewer-specific requested state is private and noncacheable; public props never expose other candidates or commissioner notes. Interest does not alter ownership, share access, roster ordering or provider refresh behavior.
 public_interface:
   - community.leagues.teams.roster-share-links.index
   - community.leagues.teams.roster-share-links.store

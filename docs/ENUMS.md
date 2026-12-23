@@ -3641,3 +3641,22 @@ the existing receipt page and chunk index. Missing generation means 1 for
 previously queued payloads; a replacement carries the prepared higher generation.
 `reservation_recoveries` counts prepared replacement fences, not completed
 players or exception attempts. Existing model/build lifecycle states are unchanged.
+
+
+## League GM interest tracking
+
+`league_gm_interests.status` accepts:
+
+- `requested`: new or renewed interest awaiting commissioner follow-up.
+- `contacted`: commissioner has contacted the candidate.
+- `waitlisted`: commissioner has put the candidate on the waitlist.
+- `closed`: commissioner has closed this candidate's tracking entry.
+
+These are private tracking states, not ownership or authorization states.
+Applicant intent is active while `withdrawn_at` is null. The public button reads
+Requested for an active request irrespective of tracking status. Clicking it
+sets `withdrawn_at`; Claim restores the same record and resets tracking to
+`requested`, retaining private notes. `withdrawn` is an inventory filter derived
+from `withdrawn_at`, not an additional stored status. The community league's
+page-local tab key `prospects` is labelled Prospective GMs and is shown only when
+an authorized inventory URL is supplied.

@@ -17,6 +17,7 @@ rules:
   - Social accounts identify users for authentication.
   - Provider service connections that sync organization data must use provider-specific models.
   - OAuth callback handling must remain server-owned.
+  - Successful Discord login may complete a recent server-stored roster Claim intent under community/LeagueGmInterests.yaml before the intended redirect. Consume once and revalidate the share; this consent continuation never grants team ownership, community membership or roles.
 public_interface:
   - /auth/discord/redirect
   - /auth/discord/callback

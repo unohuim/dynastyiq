@@ -1472,3 +1472,27 @@ and default settings. Add an independent Weekly preview switch and always-visibl
 Sunday start time (03:00 Eastern by default) in the same drawer. Explain that it
 predicts next Monday–Sunday and requires master automation enabled. Loading or
 saving settings does not run predictions or enable weekly previews implicitly.
+
+
+### Shared roster interest and commissioner prospects
+
+Show Claim right-aligned immediately above the shared roster Stats/Cap controls.
+The accessible native button reads Requested when the current viewer has an
+active request, including after reloads or visiting a different link for the
+same team. Clicking Requested withdraws interest; Claim restores it. Explain
+withdrawal in the button title and expose pressed/busy state. Disable duplicate
+submissions while saving, show explicit failure without changing saved state,
+and acknowledge a saved request with brief visible text. Reuse the existing
+Discord sign-in; return to the shared roster with the original request recorded.
+Claim does not award or reserve ownership. Tab loading and Pro-only accordion
+reset behavior are unchanged.
+
+Within a selected community league, show Prospective GMs only for authorized
+commissioners. Use the existing Vue/Inertia app and community layout, theme
+controls and shell toast. Display Discord identity, requested team/date, private
+notes and tracking status in compact stacked mobile rows and desktop columns.
+Provide status filtering, a withdrawn view, bounded pagination, explicit Save,
+loading/error/Retry states and Refresh. Draft edits must not auto-save; successful
+saves reuse the existing toast. Abort pending requests on navigation and ignore
+obsolete filter responses. No applicant inventory or notes belong on public
+roster pages.

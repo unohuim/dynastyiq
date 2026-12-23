@@ -2358,3 +2358,278 @@ describe('shared roster statistics and owned picks', function (): void {
     });
 
 });
+
+
+describe('public team interest and commissioner prospects', function (): void {
+    beforeEach(function (): void {
+        Carbon::setTestNow('2026-12-23 12:00:00 UTC');
+        Queue::fake();
+        Http::preventStrayRequests();
+        [$this->gmCommissioner, $this->gmCommunity, $this->gmLeague, $this->gmPlatform, $this->gmTeam]
+            = ($this->createRosterShareFixture)();
+        $this->gmLink = PlatformTeamRosterShareLink::create([
+            'league_id' => $this->gmLeague->id, 'platform_league_id' => $this->gmPlatform->id,
+            'platform_team_id' => $this->gmTeam->id, 'created_by' => $this->gmCommissioner->id,
+            'label' => 'Recruiting', 'token_hash' => hash('sha256', 'gm-interest-token'),
+            'encrypted_token' => 'gm-interest-token', 'is_public' => true, 'expires_at' => now()->addDays(10),
+        ]);
+        $this->gmPlatform->update(['settings' => ['future_draft_assets' => ['provider' => 'fantrax', 'rows' => [[
+            'year' => 2027, 'round' => 1, 'provider_current_owner_team_id' => $this->gmTeam->platform_team_id,
+            'provider_original_owner_team_id' => $this->gmTeam->platform_team_id,
+        ]]]]]);
+        $this->gmApplicant = User::factory()->create(['name' => 'Applicant']);
+        \App\Models\SocialAccount::create(['user_id' => $this->gmApplicant->id, 'provider' => 'discord',
+            'provider_user_id' => 'candidate-'.$this->gmApplicant->id, 'nickname' => 'Discord Applicant',
+            'name' => 'Applicant', 'avatar' => 'https://example.test/avatar.png']);
+        $this->gmClaimUrl = route('public.rosters.interest', ['token' => $this->gmLink->encrypted_shortcode]);
+        $this->gmIndexUrl = route('community.leagues.gm-interests.index', [
+            'c_id' => $this->gmCommunity->id, 'l_id' => $this->gmLeague->id,
+        ]);
+        $this->gmUpdateUrl = fn ($interest) => route('community.leagues.gm-interests.update', [
+            'c_id' => $this->gmCommunity->id, 'l_id' => $this->gmLeague->id, 'interest' => $interest->id,
+        ]);
+        $this->makeGmRequest = function () {
+            $this->actingAs($this->gmApplicant)->postJson($this->gmClaimUrl, ['requested' => true])->assertOk()
+                ->assertJsonPath('requested', true);
+            return \App\Models\LeagueGmInterest::query()->sole();
+        };
+    });
+
+    it('records authenticated Discord interest and reads Requested on the public page', function (): void {
+        $interest = ($this->makeGmRequest)();
+        $this->assertDatabaseHas('league_gm_interests', ['id' => $interest->id, 'user_id' => $this->gmApplicant->id,
+            'league_id' => $this->gmLeague->id, 'platform_team_id' => $this->gmTeam->id, 'withdrawn_at' => null]);
+        $this->get($this->gmLink->publicUrl())->assertOk()->assertInertia(fn (Assert $page) => $page
+            ->where('claim.requested', true)->where('claim.url', $this->gmClaimUrl));
+        Queue::assertNothingPushed();
+        Http::assertNothingSent();
+    });
+
+    it('withdraws interest without deleting commissioner notes or assigning a team', function (): void {
+        $interest = ($this->makeGmRequest)();
+        $interest->update(['notes' => 'Private note']);
+        $memberships = DB::table('platform_roster_memberships')->count();
+        $this->postJson($this->gmClaimUrl, ['requested' => false])->assertOk()->assertJsonPath('requested', false);
+        expect($interest->fresh()->withdrawn_at)->not->toBeNull();
+        expect($interest->fresh()->notes)->toBe('Private note');
+        expect(DB::table('platform_roster_memberships')->count())->toBe($memberships);
+        $this->get($this->gmLink->publicUrl())->assertInertia(fn (Assert $page) => $page->where('claim.requested', false));
+    });
+
+    it('restores a withdrawn request without creating duplicate candidates', function (): void {
+        $interest = ($this->makeGmRequest)();
+        $this->postJson($this->gmClaimUrl, ['requested' => false])->assertOk();
+        $this->postJson($this->gmClaimUrl, ['requested' => true])->assertOk();
+        expect(\App\Models\LeagueGmInterest::query()->count())->toBe(1);
+        expect($interest->fresh()->withdrawn_at)->toBeNull();
+    });
+
+    it('treats duplicate desired-state submissions as idempotent', function (): void {
+        $interest = ($this->makeGmRequest)();
+        $interest->update(['status' => 'contacted']);
+        $this->postJson($this->gmClaimUrl, ['requested' => true])->assertOk()->assertJsonPath('requested', true);
+        expect(\App\Models\LeagueGmInterest::query()->count())->toBe(1);
+        expect($interest->fresh()->status)->toBe('contacted');
+    });
+
+    it('shares interest state across legacy and shortcode links for the same team', function (): void {
+        ($this->makeGmRequest)();
+        $url = route('shared.rosters.interest', ['token' => $this->gmLink->encrypted_token]);
+        $this->postJson($url, ['requested' => false])->assertOk()->assertJsonPath('requested', false);
+        expect(\App\Models\LeagueGmInterest::query()->count())->toBe(1);
+    });
+
+    it('keeps another applicants public request state private', function (): void {
+        ($this->makeGmRequest)();
+        auth()->logout();
+        $this->actingAs(User::factory()->create(['name' => 'Different visitor']));
+        $this->get($this->gmLink->publicUrl())->assertInertia(fn (Assert $page) => $page
+            ->where('claim.requested', false)->missing('claim.notes')->missing('claim.applicants'));
+    });
+
+    it('stores a guest Claim intent and returns the existing Discord sign-in URL', function (): void {
+        $this->postJson($this->gmClaimUrl, ['requested' => true])->assertOk()->assertJsonPath('redirect', route('discord.redirect'))
+            ->assertSessionHas('roster_claim.share_link_id', $this->gmLink->id)
+            ->assertSessionHas('url.intended', $this->gmLink->publicUrl());
+        $this->assertDatabaseCount('league_gm_interests', 0);
+    });
+
+    it('requires Discord authentication even for an existing non-Discord account', function (): void {
+        $this->actingAs($this->gmCommissioner)->postJson($this->gmClaimUrl, ['requested' => true])->assertOk()
+            ->assertJsonPath('redirect', route('discord.redirect'));
+        $this->assertDatabaseCount('league_gm_interests', 0);
+    });
+
+    it('does not create a withdrawal record for an anonymous visitor', function (): void {
+        $this->postJson($this->gmClaimUrl, ['requested' => false])->assertUnauthorized();
+        $this->assertDatabaseCount('league_gm_interests', 0);
+    });
+
+    it('rejects invalid requested state and ignores attempted private-field writes', function (): void {
+        $this->actingAs($this->gmApplicant)->postJson($this->gmClaimUrl, ['requested' => 'invalid'])->assertUnprocessable();
+        $this->postJson($this->gmClaimUrl, ['requested' => true, 'status' => 'closed', 'notes' => 'Injected',
+            'user_id' => $this->gmCommissioner->id])->assertOk();
+        $row = \App\Models\LeagueGmInterest::query()->sole();
+        expect($row->user_id)->toBe($this->gmApplicant->id)->and($row->status)->toBe('requested')->and($row->notes)->toBeNull();
+    });
+
+    it('blocks claim writes on expired revoked and private shares', function (string $state): void {
+        $this->gmLink->update(match ($state) {
+            'expired' => ['expires_at' => now()->subMinute()], 'revoked' => ['revoked_at' => now()],
+            'private' => ['is_public' => false],
+        });
+        $this->actingAs($this->gmApplicant);
+        foreach ([$this->gmClaimUrl, route('shared.rosters.interest', ['token' => $this->gmLink->encrypted_token])] as $url) {
+            $this->postJson($url, ['requested' => true])->assertNotFound();
+        }
+        $this->assertDatabaseCount('league_gm_interests', 0);
+    })->with(['expired', 'revoked', 'private']);
+
+    it('blocks unknown share tokens before saving OAuth intent', function (): void {
+        $this->postJson(route('public.rosters.interest', ['token' => 'Unknown12345']), ['requested' => true])
+            ->assertNotFound()->assertSessionMissing('roster_claim');
+    });
+
+    it('lists Discord candidates and private tracking for an authorized commissioner', function (): void {
+        ($this->makeGmRequest)();
+        $this->actingAs($this->gmCommissioner)->getJson($this->gmIndexUrl)->assertOk()
+            ->assertJsonPath('data.0.name', 'Discord Applicant')->assertJsonPath('data.0.team', $this->gmTeam->name)
+            ->assertJsonPath('data.0.status', 'requested')->assertJsonPath('total', 1)
+            ->assertJsonMissingPath('data.0.access_token')->assertJsonMissingPath('data.0.email');
+    });
+
+    it('allows commissioner status and notes changes without altering applicant intent', function (): void {
+        $interest = ($this->makeGmRequest)();
+        $this->actingAs($this->gmCommissioner)->putJson(($this->gmUpdateUrl)($interest), ['status' => 'waitlisted', 'notes' => 'Contact next week'])
+            ->assertOk()->assertJsonPath('saved', true);
+        $this->assertDatabaseHas('league_gm_interests', ['id' => $interest->id, 'status' => 'waitlisted',
+            'notes' => 'Contact next week', 'managed_by' => $this->gmCommissioner->id, 'withdrawn_at' => null]);
+        $this->getJson($this->gmIndexUrl)->assertJsonPath('data.0.notes', 'Contact next week');
+        $this->actingAs($this->gmApplicant)->get($this->gmLink->publicUrl())->assertInertia(fn (Assert $page) => $page
+            ->where('claim.requested', true)->missing('claim.notes'));
+    });
+
+    it('rejects unsupported commissioner statuses and oversized notes', function (): void {
+        $interest = ($this->makeGmRequest)();
+        $this->actingAs($this->gmCommissioner)->putJson(($this->gmUpdateUrl)($interest), ['status' => 'owner'])->assertUnprocessable();
+        $this->putJson(($this->gmUpdateUrl)($interest), ['status' => 'requested', 'notes' => str_repeat('x', 5001)])->assertUnprocessable();
+        expect($interest->fresh()->status)->toBe('requested');
+    });
+
+    it('denies guest access to commissioner inventory and updates', function (): void {
+        $interest = ($this->makeGmRequest)(); auth()->logout();
+        $this->getJson($this->gmIndexUrl)->assertUnauthorized();
+        $this->putJson(($this->gmUpdateUrl)($interest), ['status' => 'closed'])->assertUnauthorized();
+    });
+
+    it('denies nonmember applicants access to commissioner inventory and updates', function (): void {
+        $interest = ($this->makeGmRequest)();
+        $this->getJson($this->gmIndexUrl)->assertNotFound();
+        $this->putJson(($this->gmUpdateUrl)($interest), ['status' => 'closed'])->assertNotFound();
+    });
+
+    it('denies community members without commissioner rights', function (): void {
+        $interest = ($this->makeGmRequest)();
+        $this->gmCommunity->users()->attach($this->gmApplicant->id);
+        $this->getJson($this->gmIndexUrl)->assertForbidden();
+        $this->putJson(($this->gmUpdateUrl)($interest), ['status' => 'closed'])->assertForbidden();
+    });
+
+    it('does not allow another community commissioner to view or update these candidates', function (): void {
+        $interest = ($this->makeGmRequest)();
+        $other = User::factory()->create();
+        $otherCommunity = Organization::create(['name' => 'Other recruiting community', 'slug' => 'other-recruiting', 'settings' => ['commissioner_tools' => true]]);
+        $otherCommunity->users()->attach($other->id);
+        $otherLeague = League::create(['name' => 'Other recruiting league', 'sport' => 'hockey']);
+        $otherCommunity->leagues()->attach($otherLeague->id);
+        LeagueUserRole::create(['league_id' => $otherLeague->id, 'user_id' => $other->id, 'role' => 'commissioner']);
+        $this->actingAs($other)->getJson($this->gmIndexUrl)->assertNotFound();
+        $this->putJson(($this->gmUpdateUrl)($interest), ['status' => 'closed'])->assertNotFound();
+    });
+
+    it('filters withdrawn requests separately without losing their tracking history', function (): void {
+        $interest = ($this->makeGmRequest)();
+        $this->postJson($this->gmClaimUrl, ['requested' => false])->assertOk();
+        $this->actingAs($this->gmCommissioner)->getJson($this->gmIndexUrl)->assertJsonCount(0, 'data');
+        $this->getJson($this->gmIndexUrl.'?status=withdrawn')->assertJsonPath('data.0.id', $interest->id);
+    });
+
+    it('consumes pending OAuth intent once and rechecks share validity', function (): void {
+        $this->postJson($this->gmClaimUrl, ['requested' => true])->assertOk();
+        $this->gmLink->update(['revoked_at' => now()]);
+        $service = app(\App\Services\LeagueGmInterestService::class);
+        $service->completePending(request(), $this->gmApplicant);
+        $this->assertDatabaseCount('league_gm_interests', 0);
+        expect(session()->has('roster_claim'))->toBeFalse();
+    });
+
+    it('finishes the original Claim after Discord OAuth without requiring another click', function (): void {
+        config(['services.discord.diq_guild_id' => '']);
+        $account = $this->gmApplicant->socialAccounts()->where('provider', 'discord')->firstOrFail();
+        $oauth = (new \Laravel\Socialite\Two\User())->map(['id' => $account->provider_user_id,
+            'nickname' => 'Discord Applicant', 'name' => 'Applicant', 'email' => $this->gmApplicant->email, 'avatar' => null]);
+        $oauth->token = 'test-token';
+        $driver = \Mockery::mock();
+        $driver->shouldReceive('redirectUrl')->andReturnSelf();
+        $driver->shouldReceive('stateless')->andReturnSelf();
+        $driver->shouldReceive('user')->andReturn($oauth);
+        \Laravel\Socialite\Facades\Socialite::shouldReceive('driver')->with('discord')->andReturn($driver);
+        $this->postJson($this->gmClaimUrl, ['requested' => true])->assertOk();
+        $this->get(route('discord.callback'))->assertRedirect($this->gmLink->publicUrl());
+        $this->assertDatabaseHas('league_gm_interests', ['user_id' => $this->gmApplicant->id,
+            'platform_team_id' => $this->gmTeam->id, 'withdrawn_at' => null]);
+        $this->get($this->gmLink->publicUrl())->assertInertia(fn (Assert $page) => $page->where('claim.requested', true));
+    });
+    it('blocks updating an interest from a different league even for a valid commissioner', function (): void {
+        $otherLeague = League::create(['name' => 'Other interest scope', 'sport' => 'hockey']);
+        $interest = \App\Models\LeagueGmInterest::create(['league_id' => $otherLeague->id,
+            'platform_team_id' => $this->gmTeam->id, 'user_id' => $this->gmApplicant->id, 'requested_at' => now()]);
+        $this->actingAs($this->gmCommissioner)->putJson(($this->gmUpdateUrl)($interest), ['status' => 'closed'])->assertNotFound();
+        $this->getJson($this->gmIndexUrl)->assertJsonCount(0, 'data');
+    });
+
+    it('ignores expired OAuth intent and consumes it without creating interest', function (): void {
+        $this->postJson($this->gmClaimUrl, ['requested' => true])->assertOk();
+        session()->put('roster_claim', ['share_link_id' => $this->gmLink->id, 'expires_at' => now()->subMinute()->timestamp]);
+        app(\App\Services\LeagueGmInterestService::class)->completePending(request(), $this->gmApplicant);
+        $this->assertDatabaseCount('league_gm_interests', 0);
+        expect(session()->has('roster_claim'))->toBeFalse();
+    });
+
+    it('paginates prospective GMs and rejects unknown filter statuses', function (): void {
+        foreach (range(1, 26) as $number) {
+            $user = User::factory()->create(['name' => 'Candidate '.$number]);
+            \App\Models\LeagueGmInterest::create(['league_id' => $this->gmLeague->id,
+                'platform_team_id' => $this->gmTeam->id, 'user_id' => $user->id, 'requested_at' => now()]);
+        }
+        $this->actingAs($this->gmCommissioner)->getJson($this->gmIndexUrl)->assertJsonCount(25, 'data')
+            ->assertJsonPath('total', 26)->assertJsonPath('last_page', 2);
+        $this->getJson($this->gmIndexUrl.'?page=2')->assertJsonCount(1, 'data');
+        $this->getJson($this->gmIndexUrl.'?status=owner')->assertUnprocessable();
+    });
+
+    it('deduplicates separate share links for the same applicant league and team', function (): void {
+        ($this->makeGmRequest)();
+        $second = PlatformTeamRosterShareLink::create(['league_id' => $this->gmLeague->id,
+            'platform_league_id' => $this->gmPlatform->id, 'platform_team_id' => $this->gmTeam->id,
+            'token_hash' => hash('sha256', 'second-interest-link'), 'encrypted_token' => 'second-interest-link',
+            'label' => 'Second share', 'is_public' => true, 'expires_at' => now()->addDays(2)]);
+        $this->postJson(route('public.rosters.interest', ['token' => $second->encrypted_shortcode]), ['requested' => true])->assertOk();
+        $this->assertDatabaseCount('league_gm_interests', 1);
+        $this->get($second->publicUrl())->assertInertia(fn (Assert $page) => $page->where('claim.requested', true));
+    });
+
+    it('marks applicant-specific public pages private and noncacheable', function (): void {
+        ($this->makeGmRequest)();
+        $response = $this->get($this->gmLink->publicUrl())->assertOk();
+        expect($response->headers->get('Cache-Control'))->toContain('private')->toContain('no-store');
+    });
+
+    it('continues guest Claim from the legacy share URL through Discord sign-in', function (): void {
+        $this->postJson(route('shared.rosters.interest', ['token' => $this->gmLink->encrypted_token]), ['requested' => true])
+            ->assertOk()->assertJsonPath('redirect', route('discord.redirect'))
+            ->assertSessionHas('roster_claim.share_link_id', $this->gmLink->id);
+        $this->assertDatabaseCount('league_gm_interests', 0);
+    });
+
+});

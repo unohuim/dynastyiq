@@ -330,6 +330,10 @@ final class LeagueController extends Controller
             'rosterStats' => $rosterStats,
             'ownedDraftPicks' => $ownedDraftPicks,
             'rosterRefreshError' => $rosterRefreshError,
+            'claim' => [
+                'requested' => app(\App\Services\LeagueGmInterestService::class)->requested($shareLink, request()->user()),
+                'url' => route($shortcode ? 'public.rosters.interest' : 'shared.rosters.interest', ['token' => $token]),
+            ],
             'customCap' => (bool) data_get($leagueSettings, 'settings.custom_cap', false),
             'salaryCap' => data_get($leagueSettings, 'settings.salary_cap'),
             'capLimitsBySeason' => data_get($leagueSettings, 'settings.cap_limits_by_season', []),

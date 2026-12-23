@@ -1,0 +1,34 @@
+name: League GM Interests
+type: Applicant Consent and Commissioner Inventory
+location:
+  - app/Models/LeagueGmInterest.php
+  - app/Services/LeagueGmInterestService.php
+  - app/Http/Controllers/LeagueGmInterestController.php
+  - resources/js/pages/Leagues/SharedRoster.vue
+  - resources/js/pages/Communities/CommunityGmProspects.vue
+purpose: Record interest in a shared team and give authorized commissioners private candidate tracking without assigning ownership.
+when_to_use:
+  - A visitor claims interest in a public shared roster.
+  - Commissioners review prospective GMs for a community league.
+when_not_to_use:
+  - Awarding team ownership, league membership, roles or permissions.
+  - Discord notifications or recruiting messages.
+rules:
+  - Only an explicit CSRF-protected desired-state action changes applicant intent. Repeat submissions are idempotent; each user has one record per internal league and platform team across share-link aliases and separate links.
+  - Validate share accessibility and team binding before writes. A request requires a signed-in Discord identity but never requires Discord server membership or a Fantrax connection.
+  - Guest Claim actions store a short-lived server-side intent and an internally generated return URL before the existing Discord OAuth flow. After successful login, consume the intent once, recheck share validity and record the request. No OAuth query string may select an applicant or return destination.
+  - Withdrawal records a timestamp and retains commissioner notes. Re-requesting restores the same record. Commissioner tracking status never independently withdraws applicant intent; canonical values are in ENUMS.md.
+  - Public roster props expose only the viewer's requested flag and action URL. Personalized public page responses are private and noncacheable. Applicant identities, tracking status, notes and other candidates must not appear in public payloads.
+  - Commissioner list and update actions require membership in the route's community, association of the league with that community and the existing roster-share commissioner permission boundary. Record IDs cannot cross league boundaries.
+  - Paginate the private inventory. Return only safe Discord identity, requested team/date and private tracking fields; never OAuth tokens, email or the underlying user model.
+  - Candidate actions never write roster memberships, team ownership, role assignments, Fantrax data or notification jobs.
+public_interface:
+  - public.rosters.interest POST requested boolean
+  - shared.rosters.interest POST requested boolean
+  - community.leagues.gm-interests.index GET
+  - community.leagues.gm-interests.update PUT
+  - SharedRoster claim.requested and claim.url
+  - LeagueGmInterestService.setRequested and completePending
+example_usage: |
+  Claim records interest; Requested withdraws it.
+  A commissioner reviews the same team request under Community > League > Prospective GMs.

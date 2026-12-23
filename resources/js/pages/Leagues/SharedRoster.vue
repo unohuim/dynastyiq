@@ -1,6 +1,6 @@
 <script setup>
 import { computed, nextTick, onBeforeUnmount, reactive, ref, watch } from 'vue';
-import { Head } from '@inertiajs/vue3';
+import { Head, usePage } from '@inertiajs/vue3';
 import AppLayout from '../../layouts/AppLayout.vue';
 import RosterSheet from './RosterSheet.vue';
 import AppLoadingOverlay from '../../components/AppLoadingOverlay.vue';
@@ -9,8 +9,49 @@ import { rosterValue, sortRosterRows } from './shared-roster';
 
 defineOptions({ layout: AppLayout });
 const props = defineProps(['league', 'team', 'teams', 'rosterStats', 'ownedDraftPicks', 'publicLockedTeamId',
-    'rosterRefreshError', 'customCap', 'salaryCap', 'capLimitsBySeason', 'capAdjustmentsByTeam', 'maxActiveBuyouts', 'maxActiveRetentions',
+    'claim', 'rosterRefreshError', 'customCap', 'salaryCap', 'capLimitsBySeason', 'capAdjustmentsByTeam', 'maxActiveBuyouts', 'maxActiveRetentions',
     'buyoutExtraPayoutYear', 'retentionExtraPayoutYear', 'fantraxContractCodes', 'fantraxContractCodeDefinitions']);
+const page = usePage();
+const requested = ref(Boolean(props.claim?.requested));
+const claimBusy = ref(false);
+const claimError = ref('');
+let claimRequest;
+watch(() => [props.claim?.url, props.claim?.requested], () => {
+    claimRequest?.abort();
+    requested.value = Boolean(props.claim?.requested);
+    claimBusy.value = false;
+    claimError.value = '';
+});
+/** Submit explicit intent and retain saved state on failure. */
+async function toggleClaim() {
+    if (claimBusy.value || !props.claim?.url) return;
+    claimBusy.value = true;
+    claimError.value = '';
+    const controller = new AbortController();
+    claimRequest = controller;
+    try {
+        const response = await fetch(props.claim.url, {
+            method: 'POST', credentials: 'same-origin', signal: controller.signal,
+            headers: { Accept: 'application/json', 'Content-Type': 'application/json', 'X-CSRF-TOKEN': page.props.shell?.csrf ?? '' },
+            body: JSON.stringify({ requested: !requested.value }),
+        });
+        const data = await response.json().catch(() => ({}));
+        if (controller.signal.aborted) return;
+        if (!response.ok) throw new Error(data.message || 'Could not update your interest. Please try again.');
+        if (data.redirect) {
+            window.location.assign(data.redirect);
+        } else if (typeof data.requested === 'boolean') {
+            requested.value = data.requested;
+        } else {
+            throw new Error('Could not confirm your request. Please try again.');
+        }
+    } catch (error) {
+        if (!controller.signal.aborted) claimError.value = error.message || 'Could not update your interest.';
+    } finally {
+        if (!controller.signal.aborted) claimBusy.value = false;
+    }
+}
+onBeforeUnmount(() => claimRequest?.abort());
 const activeTab = ref('players');
 const loadingTab = ref('players');
 const tabLoading = ref(false);
@@ -137,6 +178,15 @@ watch(() => props.publicLockedTeamId, () => {
             <div class="min-w-0 flex-1"><p class="text-[9px] font-semibold uppercase tracking-[0.18em] text-cyan-300">Shared Roster</p><h1 class="mt-0.5 break-words text-xl font-semibold text-white sm:text-3xl">{{ team.name }}</h1><p class="mt-1 truncate text-xs text-slate-400">{{ league.name }} · {{ league.platform }}</p></div>
         </header>
         <p v-if="rosterRefreshError" role="alert" class="px-1 text-xs text-amber-200">{{ rosterRefreshError }}</p>
+        <div v-if="claim?.url" class="flex flex-wrap items-center justify-end gap-2">
+            <p v-if="claimError" role="alert" class="text-xs text-rose-300">{{ claimError }}</p>
+            <p v-else-if="requested" role="status" class="text-xs text-slate-400">Your interest has been recorded.</p>
+            <button type="button" data-roster-claim :disabled="claimBusy" :aria-pressed="requested"
+                    :aria-busy="claimBusy" :title="requested ? 'Withdraw your interest in this team' : 'Express interest in managing this team'"
+                    class="min-h-11 rounded-lg border px-5 py-2 text-sm font-semibold transition-colors duration-150 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-cyan-300 disabled:opacity-60 motion-reduce:transition-none"
+                    :class="requested ? 'border-slate-600 bg-slate-800 text-cyan-200' : 'border-cyan-400/40 bg-cyan-500/15 text-cyan-100 hover:bg-cyan-500/25'"
+                    @click="toggleClaim">{{ claimBusy ? 'Saving…' : requested ? 'Requested' : 'Claim' }}</button>
+        </div>
         <div role="tablist" aria-label="Shared roster sections" class="flex gap-1 rounded-lg border border-[#254153] bg-[#071621] p-1">
             <button v-for="tab in ['players', 'cap']" :id="`shared-${tab}-tab`" :key="tab" type="button" role="tab" :aria-selected="activeTab === tab" :tabindex="activeTab === tab ? 0 : -1" :aria-controls="`shared-${tab}-panel`" class="rounded-md px-4 py-2 text-xs font-semibold capitalize transition-colors duration-150 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-cyan-300" :class="activeTab === tab ? 'bg-[#15374c] text-cyan-100' : 'text-slate-400 hover:text-white'" @click="selectTab(tab)" @keydown.right.prevent="moveTab" @keydown.left.prevent="moveTab" @keydown.home.prevent="moveTab" @keydown.end.prevent="moveTab">{{ tab === 'players' ? 'Stats' : 'Cap' }}</button>
         </div>

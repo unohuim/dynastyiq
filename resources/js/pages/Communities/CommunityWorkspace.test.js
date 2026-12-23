@@ -83,3 +83,23 @@ it('switches communities through the thin mobile selector using the supplied URL
 it('ignores an unknown community selector value', async () => { mount(); const select = host.querySelector('select[aria-label="Select community"]'); select.value = '999'; select.dispatchEvent(new Event('change', { bubbles: true })); await settle(); expect(mocks.visit).not.toHaveBeenCalled(); });
 it('uses the compact totals as direct links to their sections', async () => { mount(); const totals = host.querySelector('[aria-label="Community totals"]'); totals.querySelectorAll('button')[0].click(); await settle(); expect(host.querySelector('[aria-label="Community members"]')).not.toBeNull(); totals.querySelectorAll('button')[1].click(); await settle(); expect(host.querySelector('[aria-label="Community leagues"]')).not.toBeNull(); totals.querySelectorAll('button')[2].click(); await settle(); expect(host.querySelector('[aria-label="Community connections"]')).not.toBeNull(); });
 it('opens a linked league from the Home overview', async () => { mount(Workspace, payload({ leagues: [league] })); const overview = host.querySelector('[aria-label="Connected services overview"]'); expect(overview.textContent).toContain('Hockey League'); overview.querySelectorAll('button')[1].click(); await settle(); expect(mocks.fetch).toHaveBeenCalledWith(league.teamsUrl, expect.any(Object)); });
+
+
+it('opens commissioner prospects within the selected league without leaving the workspace', async () => {
+    const prospectsUrl = '/org/1/leagues/3/gm-interests';
+    mocks.fetch.mockImplementation(async url => String(url).startsWith(prospectsUrl)
+        ? { ok: true, json: async () => ({ data: [], current_page: 1, last_page: 1, total: 0 }) }
+        : respond({ ok: true, data: [], teams: [] }));
+    mount(Workspace, payload({ leagues: [{ ...league, prospectsUrl }] }));
+    const overview = host.querySelector('[aria-label="Connected services overview"]');
+    overview.querySelectorAll('button')[1].click(); await settle();
+    await click('Prospective GMs');
+    expect(host.querySelector('[aria-label="Prospective GMs"]')).not.toBeNull();
+    expect(mocks.fetch).toHaveBeenCalledWith(prospectsUrl + '?page=1', expect.any(Object));
+    expect(mocks.visit).not.toHaveBeenCalled();
+});
+it('does not expose prospect navigation when commissioner access is absent', async () => {
+    mount(Workspace, payload({ leagues: [league] }));
+    host.querySelector('[aria-label="Connected services overview"]').querySelectorAll('button')[1].click(); await settle();
+    expect(button('Prospective GMs')).toBeUndefined();
+});

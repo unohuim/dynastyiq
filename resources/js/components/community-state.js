@@ -582,7 +582,7 @@ export function createCommunityHub(config) {
         },
         openCommunityLeague(league, tab = "draft") {
             this.selectedLeague = league;
-            this.activeLeagueTab = ["home", "teams", "transactions", "draft", "setup"].includes(tab)
+            this.activeLeagueTab = ["home", "teams", "prospects", "transactions", "draft", "setup"].includes(tab)
                 ? tab
                 : "draft";
             this.activeCommunityDraftTab = "live";
@@ -647,7 +647,7 @@ export function createCommunityHub(config) {
             this.teamLogosError = "";
         },
         openCommunityLeagueTab(tab) {
-            this.activeLeagueTab = ["home", "teams", "transactions", "draft", "setup"].includes(tab)
+            this.activeLeagueTab = ["home", "teams", "prospects", "transactions", "draft", "setup"].includes(tab)
                 ? tab
                 : "draft";
 

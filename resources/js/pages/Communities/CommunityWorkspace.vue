@@ -3,6 +3,7 @@ import { computed, inject, nextTick, onBeforeUnmount, onMounted, reactive, ref }
 import { Link, router } from '@inertiajs/vue3';
 import { createCommunityHub, createCommunityMembersStore } from '../../components/community-state';
 import CommunityLeaguePanel from './CommunityLeaguePanel.vue';
+import CommunityGmProspects from './CommunityGmProspects.vue';
 import CommunityNotifications from './CommunityNotifications.vue';
 import WorkspaceDialog from './WorkspaceDialog.vue';
 import communityReference from '../../../../docs/designs/communities-notifications-reference.png';
@@ -56,7 +57,7 @@ function selectCommunity(event) {
     const community = props.communities.find(row => String(row.id) === event.target.value);
     if (community && community.id !== props.activeCommunity.id) router.visit(community.url);
 }
-const leagueTabs = ['home', 'draft', 'teams', 'transactions', 'setup'];
+const leagueTabs = ['home', 'draft', 'teams', 'prospects', 'transactions', 'setup'];
 const connectedCount = computed(() => Number(props.servers.length > 0) + Number(Boolean(props.patreon)) + Number(props.fantraxConnected));
 const totalMembers = computed(() => Object.values(props.membershipProviderCounts).reduce((sum, value) => sum + Number(value), 0));
 const connectionOpen = ref(false);
@@ -251,8 +252,9 @@ onBeforeUnmount(() => {
             <CommunityNotifications v-else-if="hub.activeTab === 'notifications'" :url="endpoints.notifications" :theme="hub.theme" />
         </template>
         <template v-else>
-            <nav aria-label="League sections" class="flex gap-1 overflow-x-auto"><template v-for="tab in leagueTabs" :key="tab"><button v-if="(tab !== 'setup' || canEdit) && (tab !== 'transactions' || hub.selectedLeague.transactionsUrl)" type="button" class="capitalize" :aria-pressed="hub.activeLeagueTab === tab" @click="hub.openCommunityLeagueTab(tab)">{{ tab }}</button></template></nav>
-            <CommunityLeaguePanel :hub="hub" :can-edit="canEdit" />
+            <nav aria-label="League sections" class="flex gap-1 overflow-x-auto"><template v-for="tab in leagueTabs" :key="tab"><button v-if="(tab !== 'setup' || canEdit) && (tab !== 'prospects' || hub.selectedLeague.prospectsUrl) && (tab !== 'transactions' || hub.selectedLeague.transactionsUrl)" type="button" class="capitalize" :aria-pressed="hub.activeLeagueTab === tab" @click="hub.openCommunityLeagueTab(tab)">{{ tab === 'prospects' ? 'Prospective GMs' : tab }}</button></template></nav>
+            <CommunityGmProspects v-if="hub.activeLeagueTab === 'prospects' && hub.selectedLeague.prospectsUrl" :key="hub.selectedLeague.id" :url="hub.selectedLeague.prospectsUrl" />
+            <CommunityLeaguePanel v-else :hub="hub" :can-edit="canEdit" />
         </template>
 
         </main>

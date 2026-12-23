@@ -5,7 +5,7 @@ import SharedRoster from './SharedRoster.vue';
 import AppLayout from '../../layouts/AppLayout.vue';
 import { rosterValue, sortRosterRows } from './shared-roster';
 
-vi.mock('@inertiajs/vue3', () => ({ Head: { render: () => null } }));
+vi.mock('@inertiajs/vue3', () => ({ Head: { render: () => null }, usePage: () => ({ props: { shell: { csrf: 'fixture-csrf' } } }) }));
 vi.mock('../../layouts/AppLayout.vue', () => ({ default: { name: 'AppLayoutStub', template: '<div><slot /></div>' } }));
 const player = (id, name, age, goals, cap) => ({ id, name, age, position: 'C', roster_slot: 'C',
     roster_group: 'active', is_goalie: false, source: 'nhl_season', cap_hit_label: cap == null ? '—' : `$${(cap / 1000000).toFixed(2)}M`,
@@ -316,4 +316,69 @@ it('shows a failed provider refresh without hiding the saved roster', () => {
     expect(ids()).toEqual([2, 1, 3]);
     expect(overlay()).toBeNull();
     expect(fetchMock).not.toHaveBeenCalled();
+});
+
+
+it('places Claim above Stats and Cap when an interest endpoint is supplied', () => {
+    mount(value => ({ ...value, claim: { requested: false, url: '/claim' } }));
+    const button = host.querySelector('[data-roster-claim]');
+    expect(button.textContent).toBe('Claim');
+    expect(button.getAttribute('aria-pressed')).toBe('false');
+    expect(button.parentElement.classList.contains('justify-end')).toBe(true);
+    expect(host.innerHTML.indexOf('data-roster-claim')).toBeLessThan(host.innerHTML.indexOf('role="tablist"'));
+});
+it('restores Requested from saved applicant state', () => {
+    mount(value => ({ ...value, claim: { requested: true, url: '/claim' } }));
+    expect(host.querySelector('[data-roster-claim]').textContent).toBe('Requested');
+    expect(host.querySelector('[data-roster-claim]').getAttribute('aria-pressed')).toBe('true');
+    expect(host.textContent).toContain('Your interest has been recorded.');
+});
+it('posts explicit request intent with CSRF and changes to Requested after success', async () => {
+    fetchMock.mockResolvedValue({ ok: true, json: async () => ({ requested: true }) });
+    mount(value => ({ ...value, claim: { requested: false, url: '/claim' } }));
+    host.querySelector('[data-roster-claim]').click();
+    for (let i = 0; i < 6; i++) await nextTick();
+    expect(fetchMock).toHaveBeenCalledWith('/claim', expect.objectContaining({ method: 'POST',
+        credentials: 'same-origin', body: JSON.stringify({ requested: true }),
+        headers: expect.objectContaining({ 'X-CSRF-TOKEN': 'fixture-csrf' }) }));
+    expect(host.querySelector('[data-roster-claim]').textContent).toBe('Requested');
+});
+it('withdraws the existing request when Requested is clicked', async () => {
+    fetchMock.mockResolvedValue({ ok: true, json: async () => ({ requested: false }) });
+    mount(value => ({ ...value, claim: { requested: true, url: '/claim' } }));
+    host.querySelector('[data-roster-claim]').click();
+    for (let i = 0; i < 6; i++) await nextTick();
+    expect(JSON.parse(fetchMock.mock.calls[0][1].body)).toEqual({ requested: false });
+    expect(host.querySelector('[data-roster-claim]').textContent).toBe('Claim');
+});
+it('prevents duplicate claim submissions while the request is pending', async () => {
+    fetchMock.mockImplementation(() => new Promise(() => {}));
+    mount(value => ({ ...value, claim: { requested: false, url: '/claim' } }));
+    host.querySelector('[data-roster-claim]').click();
+    host.querySelector('[data-roster-claim]').click();
+    await nextTick();
+    expect(fetchMock).toHaveBeenCalledTimes(1);
+    expect(host.querySelector('[data-roster-claim]').disabled).toBe(true);
+    expect(host.querySelector('[data-roster-claim]').textContent).toBe('Saving…');
+});
+it('keeps Requested and exposes an error when withdrawal fails', async () => {
+    fetchMock.mockResolvedValue({ ok: false, json: async () => ({ message: 'Please sign in again.' }) });
+    mount(value => ({ ...value, claim: { requested: true, url: '/claim' } }));
+    host.querySelector('[data-roster-claim]').click();
+    for (let i = 0; i < 6; i++) await nextTick();
+    expect(host.querySelector('[data-roster-claim]').textContent).toBe('Requested');
+    expect(host.querySelector('[role="alert"]').textContent).toBe('Please sign in again.');
+});
+it('cancels a pending claim on unmount', async () => {
+    fetchMock.mockImplementation(() => new Promise(() => {}));
+    mount(value => ({ ...value, claim: { requested: false, url: '/claim' } }));
+    host.querySelector('[data-roster-claim]').click(); await nextTick();
+    const signal = fetchMock.mock.calls[0][1].signal;
+    app.unmount(); app = null;
+    expect(signal.aborted).toBe(true);
+});
+it('resets claim state when the shared team changes', async () => {
+    mount(value => ({ ...value, claim: { requested: true, url: '/claim-one' } }));
+    props.claim = { requested: false, url: '/claim-two' }; await nextTick();
+    expect(host.querySelector('[data-roster-claim]').textContent).toBe('Claim');
 });

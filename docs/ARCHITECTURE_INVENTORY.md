@@ -5075,3 +5075,14 @@ page visits make two authenticated Fantrax reads on the app server and reuse
 existing roster persistence with a team scope. A per-team lock coalesces visits;
 transactional team-only future-asset merging preserves other saved inventories.
 Normal nonzero pages, standalone JSON reads and tab transitions stay saved-only.
+
+
+### League GM interests
+
+Authority: `docs/architecture/community/LeagueGmInterests.yaml`.
+An authenticated Discord applicant can request/withdraw interest from either
+public roster alias. The existing OAuth callback consumes an explicit pending
+Claim action and returns to the roster. A unique league/team/user record retains
+withdrawn history and private commissioner tracking without granting membership
+or ownership. Community league Prospective GMs provides scoped pagination,
+filters, notes and statuses. Public pages expose only the viewer's request flag.

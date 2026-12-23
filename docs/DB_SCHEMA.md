@@ -5382,3 +5382,17 @@ access counters and timestamps. New model creations assign aliases using the
 same existing application encryption mechanism. Raw shortcodes are never stored
 as plaintext. Rollback drops only the alias columns/index; long-token storage
 and share records remain intact. Migrations remain the schema authority.
+
+
+## League GM interests
+
+Migration `2026_12_23_000002_create_league_gm_interests_table.php` creates
+`league_gm_interests` with an ID, required league/team/user foreign keys,
+nullable originating share-link reference, status, private notes, nullable
+managing user reference, requested/withdrawn timestamps and ordinary timestamps.
+The unique `(league_id, platform_team_id, user_id)` constraint prevents duplicate
+interest records across share links. A league/withdrawal/request-date index
+supports the private inventory. League, team and applicant deletion cascade;
+originating share-link and managing-user deletion null their references.
+Status semantics are canonical in ENUMS.md. No ownership or membership table is
+changed. Migrations remain the schema authority.

@@ -56,15 +56,20 @@ Route::middleware(GlobalFreshInstallGuard::class)->group(function () {
         ->middleware('web')
         ->name('stats.payload');
 
+    Route::post('/public/r/{token}/interest', [\App\Http\Controllers\LeagueGmInterestController::class, 'store'])
+        ->where('token', '[A-Za-z0-9]{12}')->middleware('throttle:30,1')->name('public.rosters.interest');
+    Route::post('/shared/rosters/{token}/interest', [\App\Http\Controllers\LeagueGmInterestController::class, 'store'])
+        ->middleware('throttle:30,1')->name('shared.rosters.interest');
+
     Route::get('/public/r/{shortcode}', [LeagueController::class, 'publicRoster'])
         ->where('shortcode', '[A-Za-z0-9]{12}')
-        ->name('public.rosters.show');
+        ->middleware('cache.headers:private;no_store')->name('public.rosters.show');
     Route::get('/public/r/{shortcode}/players-payload', [LeagueController::class, 'publicRosterPlayersPayload'])
         ->where('shortcode', '[A-Za-z0-9]{12}')
         ->name('public.rosters.players-payload');
 
     Route::get('/shared/rosters/{token}', [LeagueController::class, 'sharedRoster'])
-        ->name('shared.rosters.show');
+        ->middleware('cache.headers:private;no_store')->name('shared.rosters.show');
     Route::get('/shared/rosters/{token}/players-payload', [LeagueController::class, 'sharedRosterPlayersPayload'])
         ->name('shared.rosters.players-payload');
 
@@ -216,6 +221,10 @@ Route::middleware(GlobalFreshInstallGuard::class)->group(function () {
             ->name('organizations.discord-servers.bot.status');
 
         // Community Leagues
+        Route::get('/communities/{c_id}/leagues/{l_id}/gm-interests', [\App\Http\Controllers\LeagueGmInterestController::class, 'index'])
+            ->middleware(['auth', 'cache.headers:private;no_store'])->name('community.leagues.gm-interests.index');
+        Route::put('/communities/{c_id}/leagues/{l_id}/gm-interests/{interest}', [\App\Http\Controllers\LeagueGmInterestController::class, 'update'])
+            ->middleware('auth')->name('community.leagues.gm-interests.update');
         Route::get('/communities/{c_id}/leagues/{l_id}', [CommunityLeagues::class, 'show'])
             ->middleware('auth')
             ->name('community.leagues.show');
