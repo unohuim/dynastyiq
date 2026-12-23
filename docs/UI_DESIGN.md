@@ -21,8 +21,8 @@ contains pro Skaters/Goalies and opens by default; Minor League contains minor
 Skaters/Goalies and starts collapsed. Use native header buttons with named panels,
 aria-expanded/aria-controls, a rotating plain caret and reduced-motion-aware
 height/opacity transitions under UI_MOTION.md. Collapsed content is inert and
-hidden after its close animation. Preserve sorts and disclosure choices when
-switching to Cap and back; reset to the defaults for a different shared team.
+hidden after its close animation. Preserve sorts when switching tabs; every tab selection opens Pro Roster and
+closes Minor League and Owned Draft Picks. Reset sorting for a different shared team.
 Within those accordions, show separate Skaters and Goalies tables with the
 league's configured category headings; points-only leagues show FPts. Desktop
 identity columns include Player, status, Pos and Age (and Type for custom cap);
@@ -64,8 +64,8 @@ badges. Boxed contract/projection/expiry values belong only to Cap.
 Stats and Cap use the same compact table layout, under identical Pro Roster and Minor
 League accordions with separate skater/goalie groups. Only the data columns change.
 Retain avatar/initials, team and source labels, status, position, age and optional
-custom contract type in both modes. Preserve the current per-group player order
-and disclosure choices across tabs. Use existing expiry helpers: RFA boxes use
+custom contract type in both modes. Preserve the current per-group player order across tabs; reset disclosures to
+Pro Roster open and Minor League and Owned Draft Picks closed. Use existing expiry helpers: RFA boxes use
 indigo-50/indigo-700/indigo-200; UFA boxes use emerald-50/emerald-700/emerald-200.
 Paid seasons and saved projections take priority; unknown status stays blank.
 Omit the entire Cap space/summary/limit strip in this public view. Existing
@@ -90,8 +90,8 @@ entire app with a slate backdrop and blur, and centers a cyan animated spinner
 and polite loading label above the header, content and bottom navigation.
 Reduced motion disables spinner rotation. Do not add a second header spinner or
 cell skeletons. Keep the roster rendered underneath and expose aria-busy on the
-panel. Reopen Pro Roster on every selection; retain sorting and the Minor League
-and Owned Draft Picks disclosure choices. Clear the caller's timer on shared-team
+panel. On every selection, open Pro Roster and close Minor League and Owned Draft
+Picks; retain sorting. Clear the caller's timer on shared-team
 change or unmount. Initial saved rendering remains immediate. This explicit-action
 feedback never fetches data or applies to background updates. Other pages may
 reuse AppLoadingOverlay with controlled active and label props, without global

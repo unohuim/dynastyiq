@@ -410,3 +410,28 @@ page suite using the real reusable component and controlled fake timers.
 Per-file count: SharedRoster.test.js has 64 it declarations. No new test file or
 backend test modifications. Tests, builds and browser checks not run per execution
 policy; only static JavaScript syntax and diff whitespace checks performed.
+
+
+## Accordion reset correction · December 23, 2026
+
+Every Stats/Cap selection (including active-tab selection and keyboard navigation)
+opens Pro Roster and closes Minor League and Owned Draft Picks. Sorting and the
+existing full-app loading overlay remain unchanged. This supersedes earlier
+statements about retaining Minor/Picks disclosure choices across tabs.
+
+Coverage matrix (authored, not executed):
+
+| Requirement | Regression case |
+| --- | --- |
+| Cap to Stats closes both other sections | resets accordion defaults after visiting Cap and returning to Players |
+| Stats to Cap closes both other sections without removing saved picks | closes other accordions while keeping saved draft picks available on Cap |
+| Active Stats selection resets disclosures; sorting and overlay retained | loads on the initially active Stats tab and resets accordions while retaining sorting |
+| Sorting survives timed overlay dismissal | removes the overlay after the tab transition while retaining sorting |
+
+Requirements checklist: tab resets implemented; independent toggling within a tab
+preserved; canonical sorting, saved data and full-app overlay unchanged.
+Frontend checklist: local state only; native buttons, inert closed content and
+existing motion retained; no requests or jobs introduced. No endpoint/auth/scope
+changes; existing public-route coverage remains applicable.
+Per-file count: SharedRoster.test.js remains 64 it declarations. Static syntax
+and whitespace checks only; tests/builds were not run under execution policy.

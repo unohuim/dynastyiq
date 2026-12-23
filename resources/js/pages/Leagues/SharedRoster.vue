@@ -23,6 +23,8 @@ function selectTab(tab) {
     clearTabLoading();
     activeTab.value = tab;
     openSections.pro = true;
+    openSections.minors = false;
+    openSections.picks = false;
     tabLoading.value = true;
     tabLoadingTimer = setTimeout(clearTabLoading, 400);
 }

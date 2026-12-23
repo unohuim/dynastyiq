@@ -53,7 +53,7 @@ it('keeps skaters and goalies within their matching pro or minor accordion', () 
 it('toggles roster sections independently without fetching data', async () => { mount(); host.querySelector('#shared-roster-minors-toggle').click(); await nextTick(); expect(host.querySelector('#shared-roster-pro-toggle').getAttribute('aria-expanded')).toBe('true'); expect(host.querySelector('#shared-roster-minors-toggle').getAttribute('aria-expanded')).toBe('true'); host.querySelector('#shared-roster-pro-toggle').click(); await nextTick(); expect(host.querySelector('#shared-roster-pro-toggle').getAttribute('aria-expanded')).toBe('false'); expect(host.querySelector('#shared-roster-minors-toggle').getAttribute('aria-expanded')).toBe('true'); expect(fetchMock).not.toHaveBeenCalled(); });
 it('links disclosure buttons to named regions and makes closed contents inert', async () => { mount(); const toggle = host.querySelector('#shared-roster-minors-toggle'); const panel = host.querySelector(`#${toggle.getAttribute('aria-controls')}`); expect(panel.getAttribute('role')).toBe('region'); expect(panel.getAttribute('aria-labelledby')).toBe(toggle.id); expect(panel.getAttribute('aria-hidden')).toBe('true'); expect(panel.hasAttribute('inert')).toBe(true); toggle.click(); await nextTick(); expect(panel.getAttribute('aria-hidden')).toBe('false'); expect(panel.hasAttribute('inert')).toBe(false); });
 it('preserves table sorting when a roster accordion closes and reopens', async () => { mount(); await click('Sort Skaters by G'); const toggle = host.querySelector('#shared-roster-pro-toggle'); toggle.click(); await nextTick(); toggle.click(); await nextTick(); expect(ids()).toEqual([1, 2, 3]); expect(group('skater').querySelector('th[aria-sort="descending"]').textContent).toContain('G'); });
-it('retains accordion choices after visiting Cap and returning to Players', async () => { mount(); host.querySelector('#shared-roster-minors-toggle').click(); await nextTick(); await tab('cap'); await tab('players'); expect(host.querySelector('#shared-roster-minors-toggle').getAttribute('aria-expanded')).toBe('true'); });
+it('resets accordion defaults after visiting Cap and returning to Players', async () => { mount(); host.querySelector('#shared-roster-minors-toggle').click(); await nextTick(); await tab('cap'); host.querySelector('#shared-roster-minors-toggle').click(); host.querySelector('#shared-roster-picks-toggle').click(); await nextTick(); await tab('players'); expect(host.querySelector('#shared-roster-pro-toggle').getAttribute('aria-expanded')).toBe('true'); expect(host.querySelector('#shared-roster-minors-toggle').getAttribute('aria-expanded')).toBe('false'); expect(host.querySelector('#shared-roster-picks-toggle').getAttribute('aria-expanded')).toBe('false'); });
 it('resets accordion defaults and sorting when the shared team scope changes', async () => { mount(); await click('Sort Skaters by G'); host.querySelector('#shared-roster-minors-toggle').click(); host.querySelector('#shared-roster-pro-toggle').click(); await nextTick(); props.publicLockedTeamId = 'new-team'; await nextTick(); expect(host.querySelector('#shared-roster-pro-toggle').getAttribute('aria-expanded')).toBe('true'); expect(host.querySelector('#shared-roster-minors-toggle').getAttribute('aria-expanded')).toBe('false'); expect(ids()).toEqual([2, 1, 3]); });
 it('uses native disclosure buttons with reduced-motion-aware rotating carets', async () => { mount(); const toggle = host.querySelector('#shared-roster-pro-toggle'); expect(toggle.tagName).toBe('BUTTON'); expect(toggle.type).toBe('button'); const caret = toggle.querySelector('svg'); expect(caret.classList.contains('motion-reduce:transition-none')).toBe(true); expect(caret.classList.contains('rotate-180')).toBe(true); toggle.click(); await nextTick(); expect(caret.classList.contains('rotate-180')).toBe(false); });
 it('shows only Players and Cap tabs with picks above player stats', () => { mount(); expect([...host.querySelectorAll('[role="tab"]')].map(node => node.textContent)).toEqual(['Stats', 'Cap']); expect(host.innerHTML.indexOf('Owned Draft Picks')).toBeLessThan(host.innerHTML.indexOf('Player stats')); });
@@ -102,7 +102,7 @@ it('keeps Stats as plain text and Cap boxed while sharing compact identity', asy
     expect(amount.classList.contains('bg-slate-50')).toBe(true);
 });
 it('preserves every group and player order when switching between Stats and Cap', async () => { mount(); const original = Object.fromEntries(['skater', 'goalie', 'minor', 'minor_goalie'].map(key => [key, ids(key)])); await click('Sort Skaters by G'); const sorted = ids(); await tab('cap'); expect(ids()).toEqual(sorted); for (const key of ['goalie', 'minor', 'minor_goalie']) expect(ids(key)).toEqual(original[key]); await tab('players'); expect(ids()).toEqual(sorted); });
-it('keeps accordion choices and saved draft picks available on Cap', async () => { mount(); host.querySelector('#shared-roster-minors-toggle').click(); host.querySelector('#shared-roster-picks-toggle').click(); await nextTick(); await tab('cap'); expect(host.querySelector('#shared-roster-minors-toggle').getAttribute('aria-expanded')).toBe('true'); expect(host.querySelector('#shared-roster-picks-toggle').getAttribute('aria-expanded')).toBe('true'); expect(host.querySelector('[data-shared-draft-picks]').textContent).toContain('Original Team'); expect(fetchMock).not.toHaveBeenCalled(); });
+it('closes other accordions while keeping saved draft picks available on Cap', async () => { mount(); host.querySelector('#shared-roster-minors-toggle').click(); host.querySelector('#shared-roster-picks-toggle').click(); await nextTick(); await tab('cap'); expect(host.querySelector('#shared-roster-minors-toggle').getAttribute('aria-expanded')).toBe('false'); expect(host.querySelector('#shared-roster-picks-toggle').getAttribute('aria-expanded')).toBe('false'); expect(host.querySelector('[data-shared-draft-picks]').textContent).toContain('Original Team'); expect(fetchMock).not.toHaveBeenCalled(); });
 it('retains a cap-season sort and reset when returning to Stats', async () => { mount(); await tab('cap'); await click('Sort Skaters by 2026-27'); expect(ids()).toEqual([1, 2, 3]); await tab('players'); expect(ids()).toEqual([1, 2, 3]); expect(group('skater').querySelector('thead [aria-hidden]')).toBeNull(); await click('Reset Skaters to roster order'); expect(ids()).toEqual([2, 1, 3]); });
 it('restores compact cap identity cells and boxed contract amounts', async () => { mount(value => { Object.assign(value.teams[0].players[0], { avatar_url: '/player.png', team_abbrev: 'NYR' }); return value; }); await tab('cap'); const row = host.querySelector('[data-cap-player-id="2"]'); expect(row.querySelector('img').getAttribute('src')).toBe('/player.png'); expect(row.querySelector('th').textContent).toContain('NYR'); expect(row.textContent).toContain('22'); const amount = row.querySelector('[data-cap-cell="contract"]'); expect(amount.textContent).toBe('$2.00M'); expect(amount.classList.contains('ring-1')).toBe(true); });
 it('uses the former indigo RFA and green UFA boxes only in the first expiry column', async () => { mount(value => { value.capLimitsBySeason = { '20272028': { ceiling: 10000000 }, '20282029': { ceiling: 10000000 } }; for (const [index, status] of [[0, 'RFA'], [1, 'UFA']]) Object.assign(value.teams[0].players[index].contract, { expiry_status: status, last_season_key: 20262027 }); return value; }); await tab('cap'); const rfa = host.querySelector('[data-cap-player-id="2"] [data-cap-cell="expiry"]'); const ufa = host.querySelector('[data-cap-player-id="1"] [data-cap-cell="expiry"]'); expect(rfa.textContent).toBe('RFA'); expect(rfa.classList.contains('bg-indigo-50')).toBe(true); expect(ufa.textContent).toBe('UFA'); expect(ufa.classList.contains('bg-emerald-50')).toBe(true); expect(host.querySelectorAll('[data-cap-cell="expiry"]')).toHaveLength(2); expect(host.querySelector('[data-cap-player-id="2"] [data-cap-cell="contract"]').textContent).toBe('$2.00M'); });
@@ -123,7 +123,7 @@ it('shows the app-wide loading overlay when switching Stats to Cap', async () =>
     expect(group('skater').querySelector('[data-player-id="2"] th').textContent).toContain('Zulu Skater');
     expect(fetchMock).not.toHaveBeenCalled();
 });
-it('removes the overlay after the tab transition without changing roster state', async () => {
+it('removes the overlay after the tab transition while retaining sorting', async () => {
     mount();
     await click('Sort Skaters by G');
     host.querySelector('#shared-roster-minors-toggle').click();
@@ -137,7 +137,7 @@ it('removes the overlay after the tab transition without changing roster state',
     expect(group('skater').querySelector('[data-roster-cell-value]').classList.contains('opacity-100')).toBe(true);
     expect(group('skater').querySelector('[data-cap-cell="contract"]').textContent).toBe('$5.00M');
     expect(ids()).toEqual(before);
-    expect(host.querySelector('#shared-roster-minors-toggle').getAttribute('aria-expanded')).toBe('true');
+    expect(host.querySelector('#shared-roster-minors-toggle').getAttribute('aria-expanded')).toBe('false');
     expect(fetchMock).not.toHaveBeenCalled();
 });
 it('starts a fresh Stats loading transition when returning immediately from Cap', async () => {
@@ -168,7 +168,7 @@ it('restarts loading when the active Cap tab is clicked again', async () => {
     expect(overlay()).toBeNull();
     expect(host.querySelector('#shared-cap-panel').getAttribute('aria-busy')).toBe('false');
 });
-it('loads on the initially active Stats tab and reopens Pro without resetting other choices', async () => {
+it('loads on the initially active Stats tab and resets accordions while retaining sorting', async () => {
     mount();
     await click('Sort Skaters by G');
     const before = ids();
@@ -177,18 +177,20 @@ it('loads on the initially active Stats tab and reopens Pro without resetting ot
     expect(host.querySelector('#shared-roster-pro-toggle').getAttribute('aria-expanded')).toBe('false');
     await tab('players');
     expect(host.querySelector('#shared-roster-pro-toggle').getAttribute('aria-expanded')).toBe('true');
-    expect(host.querySelector('#shared-roster-minors-toggle').getAttribute('aria-expanded')).toBe('true');
-    expect(host.querySelector('#shared-roster-picks-toggle').getAttribute('aria-expanded')).toBe('true');
+    expect(host.querySelector('#shared-roster-minors-toggle').getAttribute('aria-expanded')).toBe('false');
+    expect(host.querySelector('#shared-roster-picks-toggle').getAttribute('aria-expanded')).toBe('false');
     expect(overlay().classList.contains('sr-only')).toBe(false);
     expect(overlay()).not.toBeNull();
     expect(ids()).toEqual(before);
     await vi.advanceTimersByTimeAsync(400);
     expect(overlay()).toBeNull();
     expect(host.querySelector('#shared-players-panel').getAttribute('aria-busy')).toBe('false');
-    host.querySelector('#shared-roster-pro-toggle').click();
+    for (const section of ['pro', 'minors', 'picks']) host.querySelector(`#shared-roster-${section}-toggle`).click();
     await nextTick();
     await tab('cap');
     expect(host.querySelector('#shared-roster-pro-toggle').getAttribute('aria-expanded')).toBe('true');
+    expect(host.querySelector('#shared-roster-minors-toggle').getAttribute('aria-expanded')).toBe('false');
+    expect(host.querySelector('#shared-roster-picks-toggle').getAttribute('aria-expanded')).toBe('false');
     expect(ids()).toEqual(before);
     expect(fetchMock).not.toHaveBeenCalled();
 });
