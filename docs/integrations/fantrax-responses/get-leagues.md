@@ -3,7 +3,7 @@
 ## Endpoint
 
 ```text
-https://www.fantrax.com/fxea/general/getLeagues?userSecretId=[USER_SECRET_ID]
+https://www.fantrax.com/fxea/general/getLeagues?userSecretId=[USER_SECRET_ID]&apiKey=[API_KEY]
 ```
 
 Config key:
@@ -20,6 +20,12 @@ Current DynastyIQ consumer:
 ## Purpose
 
 This is the Fantrax connection entry point. It uses a Fantrax user secret ID to discover leagues and teams owned by the connected Fantrax user.
+
+The live developer page, rechecked December 22, 2026, also requires a
+**multiple-league API key**, supplied as `apiKey`, from a registered outbound IP.
+The user secret identifies whose leagues to list; it does not replace that API
+key. Single-league keys cannot call this endpoint. See the
+[shared authentication contract](../fantrax-api.md#api-key-and-user-secret-id).
 
 DynastyIQ uses this response to bootstrap:
 
@@ -93,7 +99,9 @@ Current behavior:
 - `ConnectFantraxUser` stores the user secret ID as an integration secret.
 - It calls `fantrax.user_leagues`.
 - It reads `response.leagues`.
-- Empty `response.leagues` is treated as invalid Fantrax Secret ID.
+- Current code treats empty `response.leagues` as an invalid Fantrax Secret ID.
+  This is not a valid diagnosis when Fantrax returned an API-key/error response;
+  the application must handle provider errors before inspecting league rows.
 - `FantraxLeagueService` normalizes the flat observed response shape.
 - `platform_leagues` are upserted by `platform + platform_league_id`.
 - `platform_teams` are upserted by `platform_league_id + platform_team_id`.

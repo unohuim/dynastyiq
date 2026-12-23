@@ -3,7 +3,7 @@
 ## Endpoint
 
 ```text
-https://www.fantrax.com/fxea/general/getLeagueInfo?leagueId=[LEAGUE_ID]
+https://www.fantrax.com/fxea/general/getLeagueInfo?leagueId=[LEAGUE_ID]&apiKey=[API_KEY]
 ```
 
 Config key:
@@ -20,6 +20,11 @@ Current DynastyIQ consumers:
 - `App\Services\FantraxDraftingWindow`
 
 ## Purpose
+
+Authentication rechecked December 22, 2026: `apiKey` and an identifying User-Agent
+are required under the [shared authentication contract](../fantrax-api.md#api-key-and-user-secret-id).
+Use a key authorized for the league and outbound IP as applicable. Provider
+errors are not evidence that settings, player pools or team maps are empty.
 
 This is the primary league setup response. It describes league-level configuration, teams, matchups, roster constraints, player-pool metadata, scoring settings, schedule periods, draft settings, and league identity fields.
 

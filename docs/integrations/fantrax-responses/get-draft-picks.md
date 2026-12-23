@@ -3,7 +3,7 @@
 ## Endpoint
 
 ```text
-https://www.fantrax.com/fxea/general/getDraftPicks?leagueId=[LEAGUE_ID]
+https://www.fantrax.com/fxea/general/getDraftPicks?leagueId=[LEAGUE_ID]&apiKey=[API_KEY]
 ```
 
 Config key:
@@ -25,6 +25,12 @@ This response describes Fantrax draft pick inventory for a league. Observed payl
 
 - `futureDraftPicks`: future-year dynasty draft assets, including current owner and original owner.
 - `currentDraftPicks`: current draft-order rows, including round, pick number, and owning team.
+
+Authentication rechecked December 22, 2026: this endpoint requires `apiKey` under
+the [shared authentication contract](../fantrax-api.md#api-key-and-user-secret-id).
+A single-league key must cover this league; multiple-league keys must be used from
+their registered server IPs. `userSecretId` is not a substitute. A provider error
+means inventory unavailable, not zero owned picks, and must not clear saved assets.
 
 DynastyIQ currently uses `currentDraftPicks` as a draft status signal. Actual made-player selections come from `getDraftResults`, not this endpoint.
 

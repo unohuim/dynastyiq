@@ -3,7 +3,7 @@
 ## Endpoint
 
 ```text
-https://www.fantrax.com/fxea/general/getDraftResults?leagueId=[LEAGUE_ID]
+https://www.fantrax.com/fxea/general/getDraftResults?leagueId=[LEAGUE_ID]&apiKey=[API_KEY]
 ```
 
 Config key:
@@ -20,6 +20,11 @@ Current DynastyIQ consumers:
 - `App\Jobs\SyncFantraxDraftStateJob`
 
 ## Purpose
+
+Authentication rechecked December 22, 2026: `apiKey` and an identifying User-Agent
+are required under the [shared authentication contract](../fantrax-api.md#api-key-and-user-secret-id).
+The key must cover the league and outbound IP as applicable. An API error cannot
+establish a finished draft or an empty pick list; retain the last usable evidence.
 
 This response describes draft results and draft lifecycle state for a Fantrax league. It is the observed authority for made-player selections.
 

@@ -1,6 +1,10 @@
 # Fantrax API Reference
 
-Version: v1.8 (Beta); current Matchup endpoints rechecked December 8, 2026.
+Version: v1.8 (Beta); authentication and endpoint documentation rechecked December 22, 2026.
+
+Primary source: [Fantrax developer documentation](https://www.fantrax.com/developer).
+The current JavaScript-rendered page was reviewed directly; search-indexed copies
+may still show the earlier examples without API keys.
 
 ## Introduction
 
@@ -16,19 +20,95 @@ Response semantics that affect DynastyIQ league setup, roster sync, draft sync, 
 
 The Fantrax API is a REST API. Requests are made with HTTP requests, and responses are returned in JSON format.
 
+### API key and user secret ID
+
+Every external API request requires a Fantrax-issued **API key**. Supply it as
+the `apiKey` query parameter for GET, or as `apiKey` in the JSON body for POST.
+The current documentation does not specify a Bearer token or API-key header.
+Also send an identifying `User-Agent`, such as `DynastyIQ/1.0`; missing user
+agents can be rejected at the edge with HTTP 403 / error 1010 before API handling.
+
+The API key and the user's **User Secret ID** are different credentials:
+
+| Credential | Purpose | Required where |
+| --- | --- | --- |
+| Fantrax-issued API key (`apiKey`) | Authorizes the API consumer and its permitted league/IP scope. | Every external API call. |
+| User Secret ID (`userSecretId`) | Identifies whose owned leagues/teams to discover. | `getLeagues`, in addition to a multiple-league API key. |
+
+Adding `userSecretId` to a roster or draft-pick request does not replace `apiKey`.
+The existing DIQ user secret remains encrypted in `IntegrationSecret`; it is not
+the developer API key and is not a Fantrax website session.
+
+Request a key using the form on the developer page. Fantrax reviews requests and
+emails approved keys. The two options have different scopes:
+
+| Key type | Scope and acquisition | Endpoint implications |
+| --- | --- | --- |
+| Single-league · My own league | Select or supply the league; the key remains usable when that league renews. | Its own League Info, League Seasons, Draft Picks, Draft Results, Team Rosters, Standings and Matchup Scores; also Player IDs and Player Info/ADP. It cannot support `getLeagues`. |
+| Multiple-league · Site/app/service | Supply company/site details, server IP addresses, intended use and contact email. Requests must originate from registered IPs. | Required for `getLeagues` and for a service reading multiple leagues. |
+
+DynastyIQ's existing user-secret league-discovery flow needs a multiple-league
+key alongside each connected user's secret ID. Register the outbound public IPs
+of every server that will actually call Fantrax, including application and queue
+servers as applicable. Do not assume a successful request from one host proves
+another host is authorized.
+
+For a single-league key, omitting `leagueId` selects that league's newest season.
+Except for `getLeagueSeasons`, Fantrax returns HTTP 307 to the URL containing the
+season's league ID; the client must follow redirects. Explicit season IDs are
+preferable for historical reads.
+
+Keys are issued for personal non-commercial use or tools supporting leagues
+hosted on Fantrax. The developer page also imposes restrictions on league/data
+migration to competing league-hosting services and on competing products, and
+reserves the right to limit or withdraw access. Review the linked Terms of Service
+(including section 8.12) and obtain approval for DynastyIQ's stated use; this is a
+provider requirement, not a claim that DIQ's use has been approved.
+
+### Current DIQ implementation gap and observed failure
+
+At this review, `config/apiurls.php` still describes Fantrax as requiring no API
+key and uses `auth.in = none`. `HasAPITrait` therefore sends no `apiKey` for the
+current Fantrax consumers. Updating this reference does not change that code or
+provision credentials. Request wiring, credential storage and deployment require
+a separate implementation change.
+
+Read-only checks on December 22, 2026 observed this response from both
+`getDraftPicks` and `getLeagues`, including a connection request using an existing
+saved User Secret ID:
+
+```json
+{
+  "error": {
+    "onScreen": false,
+    "code": "WARNING",
+    "message": "This API requires an API key. Request one at https://www.fantrax.com/developer"
+  }
+}
+```
+
+This is an API failure, not evidence of an invalid user secret, zero owned picks,
+an empty roster or no leagues. Inspect the JSON error as well as HTTP status;
+HTTP-client exception handling alone is insufficient. Do not replace previously
+saved source data with empty arrays or mark a refresh successful when the provider
+has returned an error. Successful key-authenticated requests, approval, permitted
+IPs, limits and any further error codes have not yet been verified in DIQ.
+
 Extra request data can be sent either as query string parameters or as JSON in the body of a POST request.
+Endpoint parameter lists below omit the shared `apiKey` requirement; a list saying
+"None" never means the endpoint is unauthenticated.
 
 Equivalent request examples:
 
 ```text
-https://www.fantrax.com/fxea/general/getAdp?sport=MLB
+https://www.fantrax.com/fxea/general/getAdp?sport=MLB&apiKey=[API_KEY]
 ```
 
 ```http
 POST https://www.fantrax.com/fxea/general/getAdp
 Content-Type: application/json
 
-{"sport":"NFL"}
+{"sport":"NFL","apiKey":"[API_KEY]"}
 ```
 
 ## Endpoints
@@ -40,7 +120,7 @@ Retrieves the Fantrax IDs that identify every player. Other Fantrax API calls us
 URL:
 
 ```text
-https://www.fantrax.com/fxea/general/getPlayerIds?sport=NFL
+https://www.fantrax.com/fxea/general/getPlayerIds?sport=NFL&apiKey=[API_KEY]
 ```
 
 Request parameters:
@@ -78,17 +158,17 @@ Request parameters:
 Request body examples:
 
 ```json
-{"sport":"NFL"}
+{"sport":"NFL","apiKey":"[API_KEY]"}
 ```
 
 ```json
-{"sport":"NFL","position":"QB","start":1,"limit":5,"order":"NAME"}
+{"sport":"NFL","position":"QB","start":1,"limit":5,"order":"NAME","apiKey":"[API_KEY]"}
 ```
 
 Query string example:
 
 ```text
-https://www.fantrax.com/fxea/general/getAdp?sport=NFL
+https://www.fantrax.com/fxea/general/getAdp?sport=NFL&apiKey=[API_KEY]
 ```
 
 DynastyIQ usage:
@@ -114,16 +194,18 @@ Request parameters:
 | --- | --- | --- |
 | `userSecretId` | Yes | Secret ID shown on the Fantrax user profile screen. |
 
+This call requires a **multiple-league** API key as well as `userSecretId`.
+
 Request body example:
 
 ```json
-{"userSecretId":"24pscnquxwekzngy"}
+{"userSecretId":"[USER_SECRET_ID]","apiKey":"[API_KEY]"}
 ```
 
 Query string example:
 
 ```text
-https://www.fantrax.com/fxea/general/getLeagues?userSecretId=24pscnquxwekzngy
+https://www.fantrax.com/fxea/general/getLeagues?userSecretId=[USER_SECRET_ID]&apiKey=[API_KEY]
 ```
 
 DynastyIQ usage:
@@ -140,7 +222,7 @@ Retrieves information about a specific league. This includes team names and IDs,
 URL:
 
 ```text
-https://www.fantrax.com/fxea/general/getLeagueInfo?leagueId=[League ID]
+https://www.fantrax.com/fxea/general/getLeagueInfo?leagueId=[League ID]&apiKey=[API_KEY]
 ```
 
 Request parameters:
@@ -162,6 +244,26 @@ DynastyIQ usage:
 - Current app behavior should prefer `playerInfo.*.eligiblePos` for `platform_roster_memberships.eligibility` when syncing rostered players.
 - Free-agent storage is intentionally deferred until the app has a dedicated model for league-specific player pool state.
 
+### Retrieve League Seasons
+
+Lists the readable seasons of a league, newest first. Renewing a league produces
+a different league ID for each season; pass the desired season's ID to historical
+league, roster and draft reads.
+
+```text
+https://www.fantrax.com/fxea/general/getLeagueSeasons?leagueId=[LEAGUE_ID]&apiKey=[API_KEY]
+```
+
+`leagueId` is optional with a single-league key. With a multiple-league key, supply
+the ID of any season belonging to the league. Documented response shape:
+
+```json
+{"seasons":[{"year":2026,"leagueId":"[CURRENT_SEASON_LEAGUE_ID]"},{"year":2025,"leagueId":"[PRIOR_SEASON_LEAGUE_ID]"}]}
+```
+
+This is a provider capability; DIQ does not yet configure this endpoint or import
+league-season relationships. Do not infer those relationships from names alone.
+
 ### Retrieve Draft Pick Info
 
 Retrieves future and current draft picks in a specific league.
@@ -169,7 +271,7 @@ Retrieves future and current draft picks in a specific league.
 URL:
 
 ```text
-https://www.fantrax.com/fxea/general/getDraftPicks?leagueId=[League ID]
+https://www.fantrax.com/fxea/general/getDraftPicks?leagueId=[League ID]&apiKey=[API_KEY]
 ```
 
 Request parameters:
@@ -190,7 +292,7 @@ Retrieves draft results for a specific league. Results can be retrieved live dur
 URL:
 
 ```text
-https://www.fantrax.com/fxea/general/getDraftResults?leagueId=[League ID]
+https://www.fantrax.com/fxea/general/getDraftResults?leagueId=[League ID]&apiKey=[API_KEY]
 ```
 
 Request parameters:
@@ -213,7 +315,7 @@ By default, rosters are retrieved for the upcoming/current period. The current p
 URL:
 
 ```text
-https://www.fantrax.com/fxea/general/getTeamRosters?leagueId=[League ID]&period=6
+https://www.fantrax.com/fxea/general/getTeamRosters?leagueId=[League ID]&period=6&apiKey=[API_KEY]
 ```
 
 Request parameters:
@@ -245,7 +347,7 @@ Individual stats are not yet included, but Fantrax expects to include them in a 
 URL:
 
 ```text
-https://www.fantrax.com/fxea/general/getStandings?leagueId=[League ID]
+https://www.fantrax.com/fxea/general/getStandings?leagueId=[League ID]&apiKey=[API_KEY]
 ```
 
 Request parameters:
@@ -263,7 +365,7 @@ DynastyIQ usage:
 
 Verified source: [Fantrax developer documentation](https://www.fantrax.com/developer).
 
-`GET /fxea/general/getMatchupScores?leagueId=...&period=N` returns the head-to-head
+`GET /fxea/general/getMatchupScores?leagueId=...&period=N&apiKey=...` returns the head-to-head
 scoring-period scores. Send `User-Agent: DynastyIQ/1.0`. Always pass the explicit
 scoring period selected from `getLeagueInfo.scoringPeriods`, since the provider's
 default period may advance before its calendar window closes.
@@ -316,8 +418,12 @@ Codex sessions must not read `.env*` files or commit real Fantrax secrets. Use t
 
 Set shell variables:
 
+These are local diagnostic placeholders, not implemented DIQ deployment settings.
+Use a key authorized for the requested league and your outbound IP.
+
 ```bash
 export FANTRAX_SECRET_ID='your-secret-id'
+export FANTRAX_API_KEY='your-approved-api-key'
 export FANTRAX_LEAGUE_ID='your-league-id'
 export FANTRAX_PLAYER_ID='player-id-from-roster-or-player-list'
 ```
@@ -325,16 +431,24 @@ export FANTRAX_PLAYER_ID='player-id-from-roster-or-player-list'
 Fetch payloads:
 
 ```bash
-curl -s "https://www.fantrax.com/fxea/general/getLeagues?userSecretId=${FANTRAX_SECRET_ID}" | jq .
-curl -s "https://www.fantrax.com/fxea/general/getLeagueInfo?leagueId=${FANTRAX_LEAGUE_ID}" | jq .
-curl -s "https://www.fantrax.com/fxea/general/getTeamRosters?leagueId=${FANTRAX_LEAGUE_ID}" | jq .
-curl -s "https://www.fantrax.com/fxea/general/getPlayerIds?sport=NHL" | jq .
-curl -s "https://www.fantrax.com/fxea/general/getAdp?sport=NHL&showAllPositions=true&limit=10" | jq .
-curl -s "https://www.fantrax.com/fxea/general/getDraftPicks?leagueId=${FANTRAX_LEAGUE_ID}" | jq .
-curl -s "https://www.fantrax.com/fxea/general/getDraftResults?leagueId=${FANTRAX_LEAGUE_ID}" | jq .
-curl -s "https://www.fantrax.com/fxea/general/getStandings?leagueId=${FANTRAX_LEAGUE_ID}" | jq .
-curl -s "https://www.fantrax.com/fxea/general/getPlayerProfile?leagueId=${FANTRAX_LEAGUE_ID}&playerId=${FANTRAX_PLAYER_ID}" | jq .
+curl -sS -L -A 'DynastyIQ/1.0' "https://www.fantrax.com/fxea/general/getLeagues?userSecretId=${FANTRAX_SECRET_ID}&apiKey=${FANTRAX_API_KEY}" | jq .
+curl -sS -L -A 'DynastyIQ/1.0' "https://www.fantrax.com/fxea/general/getLeagueInfo?leagueId=${FANTRAX_LEAGUE_ID}&apiKey=${FANTRAX_API_KEY}" | jq .
+curl -sS -L -A 'DynastyIQ/1.0' "https://www.fantrax.com/fxea/general/getTeamRosters?leagueId=${FANTRAX_LEAGUE_ID}&apiKey=${FANTRAX_API_KEY}" | jq .
+curl -sS -L -A 'DynastyIQ/1.0' "https://www.fantrax.com/fxea/general/getPlayerIds?sport=NHL&apiKey=${FANTRAX_API_KEY}" | jq .
+curl -sS -L -A 'DynastyIQ/1.0' "https://www.fantrax.com/fxea/general/getAdp?sport=NHL&showAllPositions=true&limit=10&apiKey=${FANTRAX_API_KEY}" | jq .
+curl -sS -L -A 'DynastyIQ/1.0' "https://www.fantrax.com/fxea/general/getDraftPicks?leagueId=${FANTRAX_LEAGUE_ID}&apiKey=${FANTRAX_API_KEY}" | jq .
+curl -sS -L -A 'DynastyIQ/1.0' "https://www.fantrax.com/fxea/general/getDraftResults?leagueId=${FANTRAX_LEAGUE_ID}&apiKey=${FANTRAX_API_KEY}" | jq .
+curl -sS -L -A 'DynastyIQ/1.0' "https://www.fantrax.com/fxea/general/getStandings?leagueId=${FANTRAX_LEAGUE_ID}&apiKey=${FANTRAX_API_KEY}" | jq .
+curl -sS -L -A 'DynastyIQ/1.0' "https://www.fantrax.com/fxea/general/getLeagueSeasons?leagueId=${FANTRAX_LEAGUE_ID}&apiKey=${FANTRAX_API_KEY}" | jq .
+curl -sS -L -A 'DynastyIQ/1.0' "https://www.fantrax.com/fxea/general/getMatchupScores?leagueId=${FANTRAX_LEAGUE_ID}&period=5&apiKey=${FANTRAX_API_KEY}" | jq .
 ```
+
+These examples describe the external API, not the authenticated website RPC.
+Do not print real keys, full credential-bearing URLs, request bodies or user secret
+IDs in logs, screenshots or shared diagnostic output. Check for an `error` object
+before interpreting the payload; piping JSON to `jq` does not validate success.
+The legacy `player_data` / `getPlayerProfile` configuration is not listed on the
+current developer page and should not be presented as a newly verified endpoint.
 
 Fantrax logo work is currently tabled. Do not wire new Fantrax logo persistence or UI from these payloads without reopening the feature and adding fresh tests.
 

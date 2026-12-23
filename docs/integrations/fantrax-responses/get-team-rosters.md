@@ -3,7 +3,7 @@
 ## Endpoint
 
 ```text
-https://www.fantrax.com/fxea/general/getTeamRosters?leagueId=[LEAGUE_ID]&period=[PERIOD]
+https://www.fantrax.com/fxea/general/getTeamRosters?leagueId=[LEAGUE_ID]&period=[PERIOD]&apiKey=[API_KEY]
 ```
 
 Config key:
@@ -18,6 +18,11 @@ Current DynastyIQ consumers:
 - `App\Services\PlatformLeaguePlayerStatService`
 
 ## Purpose
+
+Authentication rechecked December 22, 2026: send `apiKey` and an identifying
+User-Agent under the [shared authentication contract](../fantrax-api.md#api-key-and-user-secret-id).
+The key must cover the requested league and, for multiple-league keys, the
+outbound server IP. A provider authentication error does not mean an empty roster.
 
 This response is the observed authority for current Fantrax roster membership. It returns rosters by Fantrax team id, with rostered player ids, current roster slot assignment, roster status, and optional salary/contract metadata.
 

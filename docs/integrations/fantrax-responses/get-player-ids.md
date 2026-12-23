@@ -3,7 +3,7 @@
 ## Endpoint
 
 ```text
-https://www.fantrax.com/fxea/general/getPlayerIds?sport=NHL
+https://www.fantrax.com/fxea/general/getPlayerIds?sport=NHL&apiKey=[API_KEY]
 ```
 
 Config key:
@@ -20,6 +20,11 @@ Current DynastyIQ consumers:
 - `App\Services\SyncFantraxLeague`
 
 ## Purpose
+
+Authentication rechecked December 22, 2026: `apiKey` and an identifying User-Agent
+are required under the [shared authentication contract](../fantrax-api.md#api-key-and-user-secret-id).
+Fantrax permits this endpoint with either key type. Multiple-league keys retain
+their registered-IP restriction. An API error is not an empty player pool.
 
 This response is the broad Fantrax NHL player identity pool. It returns Fantrax player ids and basic player metadata that DynastyIQ uses to populate `fantrax_players` and `player_external_identities`.
 

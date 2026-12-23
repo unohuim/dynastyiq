@@ -2,6 +2,15 @@
 
 This directory records observed Fantrax response fields and response shapes that affect DynastyIQ behavior.
 
+## Authentication · rechecked December 22, 2026
+
+Read [the shared API-key requirements](../fantrax-api.md#api-key-and-user-secret-id)
+before using these endpoint references. Every external API call requires `apiKey`
+and an identifying User-Agent. `getLeagues` additionally needs `userSecretId` and a
+multiple-league key; a saved user secret alone no longer authorizes the request.
+Historical samples describe response shapes, not proof of current unauthenticated
+access. The current DIQ request-wiring gap is recorded in the main reference.
+
 When DynastyIQ consumes a Fantrax endpoint and a new meaningful response data point is discovered, update the matching endpoint file with:
 
 - Sample response, sanitized when copied from a real account.

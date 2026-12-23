@@ -4,9 +4,16 @@ This file maps Fantrax-specific data needs to the Fantrax endpoint or response s
 
 Use this before wiring a Fantrax feature so the code reads from the right provider payload and does not infer authority from a convenient but weaker endpoint.
 
+All external `fxea/general` endpoints require `apiKey` and an identifying
+User-Agent under the [shared authentication contract](../fantrax-api.md#api-key-and-user-secret-id),
+verified on the live developer page December 22, 2026. The API key authorizes the
+consumer; the User Secret ID identifies a user for league discovery. They are not
+interchangeable. Provider error payloads do not establish empty source data.
+
 | Fantrax Need | Primary Source | Secondary / Fallback Source | Do Not Use | DynastyIQ Notes |
 | --- | --- | --- | --- | --- |
-| Fantrax user-owned league discovery | `getLeagues` / `fantrax.user_leagues` | None observed. | `getLeagueInfo`, `getTeamRosters` | Requires `userSecretId`. Bootstraps `platform_leagues`, `platform_teams`, and `league_user_teams`. |
+| Fantrax user-owned league discovery | `getLeagues` / `fantrax.user_leagues` | None observed. | `getLeagueInfo`, `getTeamRosters` | Requires both `userSecretId` and a multiple-league API key from registered server IPs. Bootstraps `platform_leagues`, `platform_teams`, and `league_user_teams`. |
+| Fantrax league season IDs | `getLeagueSeasons` | None documented. | League names or inferred year suffixes | Newest-first season/year list. Multiple-league keys require a leagueId from any season; single-league keys can omit it. Documented provider capability, not yet configured/imported in DIQ. |
 | Fantrax league display name | `getLeagueInfo.leagueName` | `getLeagues.leagues[].leagueName` during connection bootstrap. | Team names | Provider league id remains stable identity; names are display values. |
 | Fantrax league team map | `getLeagueInfo.teamInfo` and `getLeagueInfo` top-level team map entries | `getTeamRosters.rosters` when roster payload includes team ids/names. | `getLeagues` | `getLeagues` only returns teams owned by the connected user, not the whole league. |
 | Fantrax league division / player-pool map | `getLeagueInfo.teamInfo` or top-level team map `division` plus `poolSettings.duplicatePlayerType` | `getLeagueInfo.playerInfo` division-group keys for player-pool clues. | `getLeagues` | Required for `ACROSS_DIVISIONS` leagues. Division text alone can also be scheduling/standings structure, as CLH shows with `duplicatePlayerType = NONE`. |
