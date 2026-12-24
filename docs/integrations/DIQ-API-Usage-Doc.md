@@ -2663,7 +2663,8 @@ These are **internal bot interfaces**, not partner API endpoints. Use the existi
 `X-DIQ-Bot-Secret` matching `services.discord.bot_api_secret`. A partner bearer
 token or Discord role grants no access. They require the bot-management migration;
 missing/mismatched secret returns 401, absent schema 503, invalid data 422.
-Browser `/admin/automations` routes instead require a global super-admin session
+The browser DIQ panel lives at `/admin?tab=diq`; its retained
+`/admin/automations` routes require a global super-admin session
 and CSRF for writes. The bridge cannot invoke browser controls.
 
 `POST /api/discord/bot/heartbeat` stores one latest runtime observation, not an

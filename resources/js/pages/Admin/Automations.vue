@@ -5,7 +5,7 @@ import AppLayout from '../../layouts/AppLayout.vue';
 import WorkspaceDialog from '../Communities/WorkspaceDialog.vue';
 
 defineOptions({ layout: AppLayout });
-const props = defineProps({ initial: { type: Object, required: true }, endpoints: { type: Object, required: true } });
+const props = defineProps({ initial: { type: Object, default: null }, endpoints: { type: Object, required: true }, embedded: { type: Boolean, default: false } });
 const page = usePage();
 const notify = inject('notify', () => {});
 const overview = ref(props.initial), tab = ref('overview'), rows = ref([]), commands = ref({ definitions: [], registered: [], usage: [] });
@@ -108,13 +108,19 @@ async function probe() {
 }
 function openConversation(row) { conversation.value = row.conversation_key; void load(); }
 function closeConversation() { conversation.value = ''; void load(); }
-onMounted(() => { timer = setInterval(() => { if (!document.hidden) void refreshOverview(true); }, 10000); });
+onMounted(() => {
+    if (!overview.value) void refreshOverview();
+    timer = setInterval(() => { if (overview.value && !document.hidden) void refreshOverview(true); }, 10000);
+});
 onBeforeUnmount(() => { disposed = true; clearInterval(timer); requests.forEach(controller => controller.abort()); requests.clear(); });
 </script>
 
 <template>
-    <Head title="Automations · DIQ" />
-    <main class="mx-auto w-full max-w-[1500px] space-y-4 px-3 py-5 text-slate-100 sm:px-6 sm:py-7" data-diq-panel>
+    <Head v-if="!embedded" title="Automations · DIQ" />
+    <component :is="embedded ? 'section' : 'main'" class="mx-auto w-full max-w-[1500px] space-y-4 px-3 py-5 text-slate-100 sm:px-6 sm:py-7" :class="embedded ? 'rounded-xl bg-[#101820]' : ''" :aria-busy="!overview && !error" data-diq-panel>
+        <p v-if="!overview && !error" role="status" class="text-sm text-slate-400">Loading DIQ…</p>
+        <div v-if="!overview && error" class="space-y-2"><p role="alert" class="text-sm text-rose-300">{{ error }}</p><button type="button" class="min-h-11 rounded-lg border border-slate-600 px-3 text-xs" @click="error = ''; refreshOverview()">Retry</button></div>
+        <template v-if="overview">
         <header class="flex flex-wrap items-center justify-between gap-3">
             <div><p class="text-[10px] font-semibold uppercase tracking-[.2em] text-cyan-400">Automations</p><div class="mt-1 flex items-center gap-3"><h1 class="text-2xl font-semibold">DIQ</h1><span class="rounded-full border border-slate-600 px-2 py-0.5 text-[11px]">Discord bot</span></div></div>
             <div class="flex items-center gap-2"><span class="rounded-full border px-3 py-1 text-xs capitalize" :class="status === 'online' ? 'border-emerald-500/40 text-emerald-300' : 'border-slate-600 text-slate-300'" data-bot-status>{{ status }}</span><button type="button" class="min-h-11 rounded-lg border border-slate-600 px-3 text-xs hover:bg-slate-800" @click="load(currentPage)">Refresh</button></div>
@@ -151,5 +157,6 @@ onBeforeUnmount(() => { disposed = true; clearInterval(timer); requests.forEach(
 
         <nav v-if="tab !== 'overview' && tab !== 'commands' && lastPage > 1" aria-label="DIQ pages" class="flex items-center justify-between text-xs"><button type="button" :disabled="currentPage <= 1 || loading" class="min-h-11 px-3 disabled:opacity-40" @click="load(currentPage - 1)">Previous</button><span>{{ currentPage }} / {{ lastPage }}</span><button type="button" :disabled="currentPage >= lastPage || loading" class="min-h-11 px-3 disabled:opacity-40" @click="load(currentPage + 1)">Next</button></nav>
         <WorkspaceDialog :model-value="!!dialog" :title="dialog?.action === 'features' ? 'Server settings' : `DIQ · ${dialog?.action || 'Control'}`" theme="dark" @update:model-value="value => { if (!value && !saving) dialog = null; }"><form v-if="dialog" class="space-y-4" @submit.prevent="submit"><p class="text-sm">{{ dialog.server?.name || 'DIQ process · all connected servers' }}</p><p v-if="dialog.action === 'pause'" class="text-sm text-slate-400">Pause DIQ actions here while preserving installation, permissions and settings. Requests already sending may finish. Skipped work will not replay on resume.</p><p v-if="dialog.action === 'resume'" class="text-sm text-slate-400">Resume new activity. DIQ must still be installed in this server.</p><p v-if="dialog.action === 'remove'" class="text-sm text-rose-300">DIQ will leave this server. Its saved configuration and history remain. Reinstallation requires Discord authorization.</p><div v-if="dialog.action === 'features'" class="space-y-1"><label v-for="feature in features" :key="feature" class="flex min-h-11 items-center justify-between gap-3 text-sm capitalize">{{ feature }}<input v-model="dialog.features[feature]" type="checkbox" class="rounded border-slate-600 text-cyan-500"></label></div><label v-if="['start', 'stop', 'restart', 'remove'].includes(dialog.action)" class="block text-sm">Type {{ dialog.action === 'remove' ? 'REMOVE' : 'CONFIRM' }}<input v-model="dialog.confirmation" required :pattern="dialog.action === 'remove' ? 'REMOVE' : 'CONFIRM'" aria-label="Control confirmation" class="mt-2 min-h-11 w-full rounded-lg border border-slate-600 bg-slate-800 px-3 text-sm"></label><p v-if="dialogError" role="alert" class="text-sm text-rose-300">{{ dialogError }}</p><div class="flex justify-end gap-2"><button type="button" :disabled="saving" class="min-h-11 px-4 text-sm" @click="dialog = null">Cancel</button><button type="submit" :disabled="saving" class="min-h-11 rounded-lg bg-cyan-500/20 px-4 text-sm text-cyan-200 disabled:opacity-40">{{ saving ? 'Working…' : 'Confirm' }}</button></div></form></WorkspaceDialog>
-    </main>
+        </template>
+    </component>
 </template>

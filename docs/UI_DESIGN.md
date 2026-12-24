@@ -1517,10 +1517,15 @@ Never infer availability from provider ownership; never create public roster
 links merely by viewing vacancies. Show existing published links when available.
 
 
-## Automations → DIQ
+## Admin → DIQ
 
-Use `/admin/automations` with the existing desktop/mobile AppLayout and dark
-workspace styling. Only global administrators see its Admin navigation item.
+Place DIQ in the existing `/admin` tab row, deep-linked by `/admin?tab=diq`.
+The account menu DIQ link opens that tab on desktop and mobile. Only global
+administrators see the tab or receive its endpoint configuration. Mount the same
+Vue panel only while DIQ is selected, loading its saved overview on entry and
+disposing polls/requests on exit. Keep the existing AppLayout once; do not use an
+iframe or nested app shell. The embedded panel retains its dark workspace styling.
+`/admin/automations` remains a compatible standalone entry using the same panel.
 DIQ is initially the sole bot. Sections are Overview, Servers, Conversations,
 Activity and Commands; Commands is read-only inventory, not a terminal editor.
 

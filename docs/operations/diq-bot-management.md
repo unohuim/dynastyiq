@@ -1,7 +1,8 @@
 # DIQ bot management activation
 
-PR21 adds Admin → Automations → DIQ at `/admin/automations`. Only a global
-super-admin can open it. Community managers continue using Communities. The
+Open `/admin` and choose the DIQ tab, or visit `/admin?tab=diq` directly.
+The account menu DIQ link opens the same tab. `/admin/automations` remains a
+compatible standalone entry. Only a global super-admin can open the panel. Community managers continue using Communities. The
 existing DIQ process is shared by all connected Discord servers.
 
 ## Separate production approval required
@@ -48,6 +49,9 @@ Do not enable these controls on Horizon or a host with a different PM2 instance.
 
 ## Use the panel
 
+- Opening the DIQ tab loads its saved overview; other admin tabs do not load
+  DIQ health. Leaving DIQ disposes its polls and requests. Initial failures
+  stay inside that tab with Retry.
 - Overview reads saved heartbeat and activity immediately. Unknown means no fresh
   runtime evidence. A process check is explicit, not automatic on page load.
 - Check worker sends one bounded job to the existing default queue. It reports

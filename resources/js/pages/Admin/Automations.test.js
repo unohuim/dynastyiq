@@ -1,5 +1,9 @@
 /* @vitest-environment jsdom */
-import { afterEach, beforeEach, expect, it, vi } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { readFileSync } from 'node:fs';
+import { URL as FileURL } from 'node:url';
+import { parse, compileTemplate } from '@vue/compiler-sfc';
+import adminHub from '../../admin/admin-hub';
 import { createApp, h, nextTick } from 'vue';
 import Automations from './Automations.vue';
 vi.mock('@inertiajs/vue3', () => ({ Head: { render: () => null }, usePage: () => ({ props: { shell: { csrf: 'fixture-csrf' } } }) }));
@@ -71,3 +75,88 @@ it('aborts pending inventory requests on navigation', async () => { fetchMock.mo
 it('offers page controls only when the inventory has more than one page', async () => { fetchMock.mockResolvedValue(response({ ...listing([server()]), last_page: 2, total: 26 })); mount(); await click('servers'); expect(button('Previous').disabled).toBe(true); await click('Next'); expect(fetchMock.mock.calls.at(-1)[0]).toContain('page=2'); });
 it('shows explicit inventory errors without discarding health observations', async () => { mount(); fetchMock.mockResolvedValue(response({ message: 'Unavailable' }, false)); await click('servers'); expect(host.querySelector('[role="alert"]').textContent).toBe('Unavailable'); expect(host.querySelector('[data-bot-status]').textContent).toBe('online'); });
 it('aborts unfinished requests when the panel is removed', async () => { fetchMock.mockImplementation(() => new Promise(() => {})); mount(); await click('servers'); const signal = fetchMock.mock.calls[0][1].signal; app.unmount(); app = null; expect(signal.aborted).toBe(true); });
+
+
+it('loads the embedded DIQ overview only when the panel mounts', async () => {
+    mount({ initial: null, embedded: true });
+    expect(host.querySelector('[role="status"]').textContent).toBe('Loading DIQ…');
+    expect(fetchMock).toHaveBeenCalledWith('/overview', expect.objectContaining({ credentials: 'same-origin' }));
+    await settle();
+    expect(host.querySelector('[aria-label="DIQ overview"]')).not.toBeNull();
+    expect(fetchMock).toHaveBeenCalledTimes(1);
+});
+it('embeds every DIQ section without a second app layout or main element', async () => {
+    mount({ initial: null, embedded: true }); await settle();
+    expect(host.querySelector('[data-diq-panel]').tagName).toBe('SECTION');
+    expect(host.querySelector('main')).toBeNull();
+    for (const name of ['overview', 'servers', 'conversations', 'activity', 'commands']) expect(button(name)).toBeDefined();
+});
+it('keeps a failed initial DIQ load local and offers Retry', async () => {
+    fetchMock.mockResolvedValueOnce(response({ message: 'Migration required' }, false));
+    mount({ initial: null, embedded: true }); await settle();
+    expect(host.querySelector('[role="alert"]').textContent).toBe('Migration required');
+    expect(host.querySelector('[aria-label="DIQ overview"]')).toBeNull();
+    await click('Retry');
+    expect(host.querySelector('[aria-label="DIQ overview"]')).not.toBeNull();
+});
+it('does not repeatedly poll an initial overview that failed to load', async () => {
+    fetchMock.mockResolvedValue(response({ message: 'Unavailable' }, false));
+    mount({ initial: null, embedded: true }); await settle();
+    await vi.advanceTimersByTimeAsync(30000); await settle();
+    expect(fetchMock).toHaveBeenCalledTimes(1);
+});
+it('aborts initial DIQ loading when its admin tab is left', async () => {
+    fetchMock.mockImplementation(() => new Promise(() => {}));
+    mount({ initial: null, embedded: true });
+    const signal = fetchMock.mock.calls[0][1].signal;
+    app.unmount(); app = null;
+    expect(signal.aborted).toBe(true);
+});
+it('uses the same server controls inside the embedded admin panel', async () => {
+    mount({ initial: null, embedded: true }); await settle();
+    await click('servers'); await click('Pause');
+    expect(host.querySelector('dialog').textContent).toContain('League server');
+    host.querySelector('dialog form').dispatchEvent(new Event('submit', { bubbles: true, cancelable: true }));
+    await settle();
+    expect(fetchMock.mock.calls.some(([url, settings]) => url === '/connections/1' && JSON.parse(settings.body).action === 'pause')).toBe(true);
+});
+
+describe('DIQ admin tab', () => {
+    afterEach(() => vi.unstubAllGlobals());
+
+    it('opens the DIQ query tab for an authorized administrator', async () => {
+        vi.stubGlobal('window', { location: { search: '?tab=diq' } });
+        expect(adminHub({ canManageDiq: true }).activeTab).toBe('diq');
+    });
+
+    it('ignores the DIQ query tab without bot management permission', async () => {
+        vi.stubGlobal('window', { location: { search: '?tab=diq' } });
+        expect(adminHub({ canManageDiq: false }).activeTab).toBe('imports');
+    });
+
+    it('keeps unauthorized programmatic tab changes out of DIQ', async () => {
+        const hub = adminHub({ canManageDiq: false });
+        await hub.setTab('diq');
+        expect(hub.activeTab).toBe('imports');
+    });
+
+    it('updates the tab URL without fetching bot data from the shared admin helper', async () => {
+        const replaceState = vi.fn();
+        vi.stubGlobal('window', { location: { search: '', href: 'http://localhost/admin' }, history: { replaceState, state: null } });
+        vi.stubGlobal('fetch', vi.fn());
+        const hub = adminHub({ canManageDiq: true });
+        await hub.setTab('diq');
+        expect(hub.activeTab).toBe('diq');
+        expect(replaceState.mock.calls[0][2]).toContain('tab=diq');
+        expect(fetch).not.toHaveBeenCalled();
+    });
+
+    it('places DIQ in the real admin tab row and mounts its renderer conditionally', () => {
+        const source = readFileSync(new FileURL('./Dashboard.vue', import.meta.url), 'utf8');
+        expect(source).toContain('data-track="admin.tab.diq"');
+        expect(source).toContain("@click=\"setTab('diq')\"");
+        expect(source).toContain("<Automations v-if=\"activeTab === 'diq' && diqEndpoints\" :endpoints=\"diqEndpoints\" embedded />");
+        expect(source).not.toContain('<iframe');
+        expect(compileTemplate({ source: parse(source).descriptor.template.content, filename: 'Dashboard.vue', id: 'diq-tab' }).errors).toEqual([]);
+    });
+});

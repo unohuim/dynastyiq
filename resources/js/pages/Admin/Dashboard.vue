@@ -2,10 +2,11 @@
 import adminHub from '../../admin/admin-hub';
 import GamePredictions from './GamePredictions.vue';
 import SourceHealth from './SourceHealth.vue';
+import Automations from './Automations.vue';
 
 export default {
     name: 'AdminDashboard',
-    components: { GamePredictions, SourceHealth },
+    components: { GamePredictions, SourceHealth, Automations },
     props: {
         imports: { type: Array, default: () => [] },
         users: { type: Array, default: () => [] },
@@ -14,6 +15,7 @@ export default {
         hasFantraxPlayers: { type: Boolean, default: false },
         predictionDate: { type: String, required: true },
         urls: { type: Object, required: true },
+        diqEndpoints: { type: Object, default: null },
     },
     data() {
         return { gameImportSection: 'imports', ...adminHub({
@@ -22,6 +24,7 @@ export default {
             activity: this.activity,
             hasPlayers: this.hasPlayers,
             hasFantrax: this.hasFantraxPlayers,
+            canManageDiq: Boolean(this.diqEndpoints),
             ...this.urls,
         }) };
     },
@@ -104,6 +107,7 @@ export default {
                     Game Imports
                 </button>
                 <button type="button" class="border-b-2 px-0 pb-3 text-sm font-semibold" data-track="admin.tab.game-predictions" @click="setTab('game-predictions')" :class="activeTab === 'game-predictions' ? 'border-indigo-500 text-indigo-700' : 'border-transparent text-gray-600 hover:text-gray-800'">Game Predictions</button>
+                <button v-if="diqEndpoints" type="button" class="min-h-11 border-b-2 px-0 pb-3 text-sm font-semibold transition-colors duration-150 focus-visible:ring-2 focus-visible:ring-indigo-500 motion-reduce:transition-none" :aria-current="activeTab === 'diq' ? 'page' : undefined" data-track="admin.tab.diq" @click="setTab('diq')" :class="activeTab === 'diq' ? 'border-indigo-500 text-indigo-700' : 'border-transparent text-gray-600 hover:text-gray-800'">DIQ</button>
                 <button
                     type="button"
                     class="border-b-2 px-0 pb-3 text-sm font-semibold"
@@ -663,6 +667,7 @@ export default {
             </div>
 
             <GamePredictions v-if="activeTab === 'game-predictions'" :url="urls.gamePredictionsUrl" :today="predictionDate" />
+            <Automations v-if="activeTab === 'diq' && diqEndpoints" :endpoints="diqEndpoints" embedded />
 
             <div v-show="activeTab === 'game-imports'" >
                 <nav aria-label="Game import sections" class="mb-3 flex gap-4 border-b border-gray-300 text-sm"><button type="button" class="border-b-2 px-1 py-2 transition-colors duration-150 focus-visible:ring-2 focus-visible:ring-indigo-500 motion-reduce:transition-none" :class="gameImportSection === 'imports' ? 'border-indigo-600 text-indigo-700' : 'border-transparent text-gray-600'" :aria-current="gameImportSection === 'imports' ? 'page' : undefined" @click="gameImportSection = 'imports'">Imports</button><button type="button" class="border-b-2 px-1 py-2 transition-colors duration-150 focus-visible:ring-2 focus-visible:ring-indigo-500 motion-reduce:transition-none" :class="gameImportSection === 'sources' ? 'border-indigo-600 text-indigo-700' : 'border-transparent text-gray-600'" :aria-current="gameImportSection === 'sources' ? 'page' : undefined" @click="gameImportSection = 'sources'">Sources</button></nav>

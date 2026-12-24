@@ -45,13 +45,14 @@ export default function adminHub(options = {}) {
     const requestedTab = new URLSearchParams(
         typeof window !== 'undefined' && window.location?.search ? window.location.search : ''
     ).get('tab');
-    const validInitialTabs = ['imports', 'platform-imports', 'users', 'activity', 'api-keys', 'game-imports', 'game-predictions', 'triage', 'validations', 'shift-mismatches'];
+    const validInitialTabs = ['imports', 'platform-imports', 'users', 'activity', 'api-keys', 'game-imports', 'game-predictions', 'triage', 'validations', 'shift-mismatches', ...(options.canManageDiq ? ['diq'] : [])];
 
     const initialTab = validInitialTabs.includes(requestedTab) ? requestedTab : 'imports';
     const initialSource = nhlAvailable ? 'nhl' : fantraxAvailable ? 'fantrax' : 'nhl';
 
     return {
         activeTab: initialTab,
+        canManageDiq: Boolean(options.canManageDiq),
         discoverySchedule: {
             open: false, loading: false, saving: false, loaded: false, error: '', success: '', enabled: false,
             start_time: '03:50', frequency_hours: 24, days_back: 3,
@@ -250,6 +251,9 @@ export default function adminHub(options = {}) {
          * --------------------------- */
 
         async setTab(tab, options = {}) {
+            if (tab === 'diq' && !this.canManageDiq) {
+                return;
+            }
             if (tab === 'nhl' && !this.hasPlayerData) {
                 return;
             }

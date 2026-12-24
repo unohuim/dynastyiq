@@ -15,8 +15,9 @@ Code has been implemented; human completion review and production activation
 remain outstanding. This snapshot does not replace the unrelated active PR.
 Follows [PR20](2026-12-23-pr20-community-recruiting-verification.md).
 
-Admin → Automations opens `/admin/automations` in the existing Vue/Inertia/
-Tailwind app shell. DIQ is initially the only bot. Global super-admins alone
+The approved navigation correction places DIQ in `/admin` at
+`/admin?tab=diq`, using the existing Vue/Inertia/Tailwind app shell.
+All five sections are inside that tab. `/admin/automations` remains compatible. DIQ is initially the only bot. Global super-admins alone
 use this panel; community managers keep their existing Communities controls.
 
 | Section | Implemented responsibility |
@@ -42,6 +43,10 @@ or historical backfill. Modal values are redacted. Observation buffering is
 bounded and non-durable; pending/dropped counts disclose outage limits. No
 automated retention deletion is enabled. The fixed controller is independent of
 [PR22](2026-12-23-pr22-automation-control-centre.md)'s future command editor.
+
+The shared panel mounts and loads saved overview only when DIQ is selected;
+leaving the tab disposes its requests and polls. Navigation changes require no
+additional migration or production operations.
 
 Canonical contract: `docs/architecture/application/DiqBotManagement.yaml`.
 Review, matrices, executed results and limitations:

@@ -5102,9 +5102,12 @@ with safe delivery status. They never transfer teams or grant app permissions.
 ### DIQ bot management
 
 Authority: `architecture/application/DiqBotManagement.yaml`. Global
-administrators use Automations → DIQ for stored health, explicit worker probes,
+administrators use the DIQ tab at `/admin?tab=diq` for stored health, explicit worker probes,
 guild policy and fixed host-bound PM2 controls. Separate global operational
 records retain encrypted/redacted future exchanges and control outcomes.
 Pause/remove never delete community links; Laravel deliveries and bot actions
 recheck guild policy. The Commands section is inventory only, independent of
 future command-editor work.
+
+The admin hub mounts the shared DIQ Vue panel only while its tab is selected.
+The retained `/admin/automations` entry uses that same panel and endpoints.

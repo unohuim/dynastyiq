@@ -314,3 +314,42 @@ it('does not replay a recruiting action when its server was paused before execut
     (new \App\Jobs\RunCommunityRecruitingAction($action->id))->handle(app(CommunityRecruitingDiscord::class));
     Http::assertNothingSent();
 });
+
+
+it('supplies DIQ tab endpoints without reading bot observations on the admin page', function (): void {
+    DB::enableQueryLog();
+    $this->actingAs($this->admin)->get('/admin?tab=diq')->assertOk()->assertInertia(fn (Assert $page) => $page
+        ->component('Admin/Dashboard')->where('diqEndpoints.overview', route('admin.automations.overview'))
+        ->where('diqEndpoints.servers', route('admin.automations.servers'))->missing('initial'));
+    expect(collect(DB::getQueryLog())->contains(fn (array $query): bool => str_contains($query['query'], 'diq_bot')))->toBeFalse();
+    DB::disableQueryLog();
+    Queue::assertNothingPushed(); Http::assertNothingSent(); Process::assertNothingRan();
+});
+
+it('omits DIQ configuration for an organization scoped administrator', function (): void {
+    $org = Organization::create(['name' => 'Org admin', 'slug' => 'org-admin']);
+    $role = Role::create(['slug' => 'org-admin', 'name' => 'Org admin', 'scope' => 'organization', 'level' => 100]);
+    $this->member->roles()->attach($role->id, ['organization_id' => $org->id]);
+    $this->actingAs($this->member)->get('/admin?tab=diq')->assertOk()->assertInertia(fn (Assert $page) => $page->where('diqEndpoints', null));
+    $this->getJson('/admin/automations/overview')->assertForbidden();
+});
+
+it('denies guests the admin DIQ tab entry', function (): void {
+    $this->getJson('/admin?tab=diq')->assertUnauthorized();
+});
+
+it('denies ordinary members the admin DIQ tab entry', function (): void {
+    $this->actingAs($this->member)->getJson('/admin?tab=diq')->assertForbidden();
+});
+
+it('points DIQ navigation at the embedded admin tab', function (): void {
+    $this->actingAs($this->admin)->get('/admin?tab=diq')->assertOk()->assertInertia(fn (Assert $page) => $page
+        ->where('shell.admin', fn ($links): bool => collect($links)->contains(fn ($link): bool => $link['label'] === 'DIQ'
+            && $link['href'] === route('admin.dashboard', ['tab' => 'diq']) && $link['active'] === true)));
+});
+
+it('shares the same endpoints between the retained standalone page and admin tab', function (): void {
+    $standalone = $this->actingAs($this->admin)->get('/admin/automations')->assertOk();
+    $expected = $standalone->viewData('page')['props']['endpoints'];
+    $this->get('/admin?tab=diq')->assertOk()->assertInertia(fn (Assert $page) => $page->where('diqEndpoints', $expected));
+});

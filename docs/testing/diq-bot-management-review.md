@@ -69,10 +69,10 @@ Browser mutations use normal session/CSRF; telemetry uses only its internal secr
 
 | New or modified test file | Explicit `it` declarations | Executed cases |
 | --- | ---: | ---: |
-| `tests/Feature/DiqBotManagementTest.php` | 41 | 57 |
+| `tests/Feature/DiqBotManagementTest.php` | 47 | 63 |
 | `tests/Feature/CommunityRecruitingTest.php` | 41 | 48 |
 | `resources/js/components/diq-bot-management.test.js` | 32 | 32 |
-| `resources/js/pages/Admin/Automations.test.js` | 30 | 30 |
+| `resources/js/pages/Admin/Automations.test.js` | 41 | 41 |
 
 The existing recruiting fixture now answers the new last-mile channel lookup
 with a real DM channel shape. New PHP suites are Pest with strict types; clocks
@@ -124,3 +124,45 @@ archived. The Node observation buffer is bounded and non-durable; no retention
 deletion is enabled. PR22's command editor/runner and multiple bot runtimes are
 excluded. Domain delivery records remain the authority when operational
 observation capture is unavailable.
+
+
+## Approved follow-up: place DIQ inside `/admin`
+
+The shared Vue panel now mounts under the authorized DIQ tab at
+`/admin?tab=diq`. Both desktop/mobile account links target that tab. The retained
+standalone route uses the same renderer and endpoint configuration. No additional
+migration, bot restart or production configuration change belongs to this UI fix.
+
+| Requirement | Test evidence |
+| --- | --- |
+| Admin page supplies endpoint URLs without reading DIQ health | PHP `supplies DIQ tab endpoints without reading bot observations on the admin page`; asserts no bot-table queries, jobs, HTTP or processes |
+| Existing admin access boundary | PHP `denies guests the admin DIQ tab entry`, `denies ordinary members the admin DIQ tab entry` |
+| Organization admin cannot access global bot data | PHP `omits DIQ configuration for an organization scoped administrator`; hub keeps unauthorized query/programmatic selections on existing tabs |
+| Correct navigation and retained entry | PHP `points DIQ navigation at the embedded admin tab`, `shares the same endpoints between the retained standalone page and admin tab` |
+| Mounted content contains all five sections without nested shell | Vue `embeds every DIQ section without a second app layout or main element`; dashboard template compiles with conditional shared-panel mounting and no iframe |
+| Initial request, inline failure/Retry, no polling a failed initial load | Vue `loads the embedded DIQ overview only when the panel mounts`, `keeps a failed initial DIQ load local and offers Retry`, `does not repeatedly poll an initial overview that failed to load` |
+| Leaving tab cancels in-flight work | Vue `aborts initial DIQ loading when its admin tab is left`; existing unmount/poll disposal tests retained |
+| Existing actions still work inside tab | Vue `uses the same server controls inside the embedded admin panel` |
+
+Endpoint/verb matrix additions: GET `/admin?tab=diq` returns 401 for JSON guests,
+403 for ordinary members and 200 for an authorized global admin with safe endpoint
+props. An organization-scoped admin may enter the existing admin shell but receives
+null DIQ endpoint configuration; DIQ API reads remain 403. The prior browser/bot
+endpoint matrices remain unchanged. No new public API or mutation is introduced.
+
+Follow-up checklist: authorized tab/deep-link state, mount-only data acquisition,
+all five sections, standalone compatibility, inline loading/error/Retry, cleanup,
+existing shared shell once, direct account-menu link, safe endpoint props and
+unchanged action authorization are covered. Real-device visual review is pending.
+
+Follow-up execution uses the same disposable local PHP environment documented
+above. Focused PHP suites, focused JavaScript suites and production build were
+rerun. The older unchanged `admin-hub.test.js` was also run separately: 111 pass,
+54 fail, with the exact same failing test names on baseline `826caacb`. Its
+existing browser-fixture/asset-URL issues were not changed as part of this fix.
+New DIQ hub behavior is covered in the cohesive Automations component suite.
+The expanded legacy suite therefore remains non-green, independently of DIQ.
+
+Follow-up focused result: **330 PHP tests / 1,889 assertions passed**,
+**141 JavaScript tests passed**, and the production build passed (1,352 modules).
+PHP/Node syntax, YAML parsing and scoped whitespace checks passed.

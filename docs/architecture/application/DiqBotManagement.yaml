@@ -9,6 +9,8 @@ location:
   - app/Jobs/CheckDiqBotWorkerHealth.php
   - diq-bot/features/management.js
   - resources/js/pages/Admin/Automations.vue
+  - resources/js/pages/Admin/Dashboard.vue
+  - resources/js/admin/admin-hub.js
 purpose: Observe and control the existing DIQ bot without creating a general command runner or changing community ownership.
 when_to_use:
   - Global administrator bot health, connection controls and future interaction history.
@@ -31,7 +33,8 @@ rules:
   - Confirmed delivery remains owned by domain delivery records. An observation failure must not replay an already delivered message. No automated transcript deletion is enabled until a retention policy is approved.
   - Commands are read-only inventory and usage here. Existing command definitions retain their current authority; a future editor must not be introduced through this panel.
 public_interface:
-  - /admin/automations and its overview, servers, exchanges, commands, process, worker-check and connections routes
+  - /admin?tab=diq embeds the shared panel; /admin/automations retains the standalone entry
+  - /admin/automations overview, servers, exchanges, commands, process, worker-check and connections routes
   - /api/discord/bot/heartbeat
   - /api/discord/bot/policy
   - /api/discord/bot/exchanges

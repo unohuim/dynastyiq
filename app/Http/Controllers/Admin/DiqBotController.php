@@ -38,11 +38,17 @@ class DiqBotController extends Controller
     {
         $this->authorizeAdmin($management);
 
-        return Inertia::render('Admin/Automations', ['initial' => $this->overview($management), 'endpoints' => [
+        return Inertia::render('Admin/Automations', ['initial' => $this->overview($management), 'endpoints' => self::panelEndpoints()]);
+    }
+
+    /** Share route configuration between the admin tab and the retained standalone entry point. */
+    public static function panelEndpoints(): array
+    {
+        return [
             'overview' => route('admin.automations.overview'), 'servers' => route('admin.automations.servers'),
             'exchanges' => route('admin.automations.exchanges'), 'commands' => route('admin.automations.commands'),
             'process' => route('admin.automations.process'), 'probe' => route('admin.automations.probe'),
-        ]]);
+        ];
     }
 
     /** Quiet polling reads snapshots; runtime readiness and stale evidence are separate. */

@@ -3709,3 +3709,7 @@ Typed confirmations: `CONFIRM` for process changes; `REMOVE` for bot removal.
 Observed runtime display: `online`, `connecting`, `unknown`; a fresh explicit
 process check may additionally support `stopped`. Raw PM2 process observations
 are provider evidence, not connection or application authorization states.
+
+Admin dashboard tab key `diq` selects the global-admin bot management panel.
+Its internal sections retain `overview`, `servers`, `conversations`, `activity`
+and `commands`; it does not replace the admin hub’s separate Activity tab.

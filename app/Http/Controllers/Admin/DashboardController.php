@@ -79,6 +79,7 @@ class DashboardController extends Controller
             'activity' => $this->activityPayload(),
             'urls' => $this->adminDashboardUrls(),
             'predictionDate' => Carbon::now('America/Toronto')->toDateString(),
+            'diqEndpoints' => $request->user()->can('manage-diq-bot') ? DiqBotController::panelEndpoints() : null,
         ]);
     }
 
