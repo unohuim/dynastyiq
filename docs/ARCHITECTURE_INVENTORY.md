@@ -5084,5 +5084,16 @@ An authenticated Discord applicant can request/withdraw interest from either
 public roster alias. The existing OAuth callback consumes an explicit pending
 Claim action and returns to the roster. A unique league/team/user record retains
 withdrawn history and private commissioner tracking without granting membership
-or ownership. Community league Prospective GMs provides scoped pagination,
-filters, notes and statuses. Public pages expose only the viewer's request flag.
+or ownership. Community Members > Waitlist provides scoped pagination,
+filters, notes, statuses and associated team interests under CommunityRecruiting.yaml. Public pages expose only the viewer's request flag.
+
+
+### Community waitlist and vacancies
+
+Authority: `architecture/community/CommunityRecruiting.yaml`. Community managers
+maintain a Discord-identity candidate pool under Members > Waitlist and explicit
+team availability across linked leagues. Public invitations and positive Claims
+join the same pool; leaving it preserves team requests. `/waitlist` toggles the
+dedicated role; `/vacancy` requests all manually vacant teams by DM. Explicit
+manager DMs and confirmed selected-server kicks use persisted, bounded actions
+with safe delivery status. They never transfer teams or grant app permissions.

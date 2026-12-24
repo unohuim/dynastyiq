@@ -81,7 +81,7 @@ const teamGradients = {
 };
 
 const fallbackTeamGradient = "linear-gradient(to bottom, #e5e7eb, #9ca3af)";
-const communityTabs = new Set(["home", "members", "leagues", "connections", "notifications"]);
+const communityTabs = new Set(["home", "members", "leagues", "vacancies", "connections", "notifications"]);
 
 export function initialCommunityTab(search = window.location.search) {
     const tab = new URLSearchParams(search).get("tab") || "";
@@ -582,7 +582,7 @@ export function createCommunityHub(config) {
         },
         openCommunityLeague(league, tab = "draft") {
             this.selectedLeague = league;
-            this.activeLeagueTab = ["home", "teams", "prospects", "transactions", "draft", "setup"].includes(tab)
+            this.activeLeagueTab = ["home", "teams", "transactions", "draft", "setup"].includes(tab)
                 ? tab
                 : "draft";
             this.activeCommunityDraftTab = "live";
@@ -647,7 +647,7 @@ export function createCommunityHub(config) {
             this.teamLogosError = "";
         },
         openCommunityLeagueTab(tab) {
-            this.activeLeagueTab = ["home", "teams", "prospects", "transactions", "draft", "setup"].includes(tab)
+            this.activeLeagueTab = ["home", "teams", "transactions", "draft", "setup"].includes(tab)
                 ? tab
                 : "draft";
 

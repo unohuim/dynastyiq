@@ -1491,12 +1491,27 @@ Discord sign-in; return to the shared roster with the original request recorded.
 Claim does not award or reserve ownership. Tab loading and Pro-only accordion
 reset behavior are unchanged.
 
-Within a selected community league, show Prospective GMs only for authorized
-commissioners. Use the existing Vue/Inertia app and community layout, theme
-controls and shell toast. Display Discord identity, requested team/date, private
-notes and tracking status in compact stacked mobile rows and desktop columns.
-Provide status filtering, a withdrawn view, bounded pagination, explicit Save,
-loading/error/Retry states and Refresh. Draft edits must not auto-save; successful
-saves reuse the existing toast. Abort pending requests on navigation and ignore
-obsolete filter responses. No applicant inventory or notes belong on public
-roster pages.
+Use Community → Members → Members | Tiers | Waitlist for the manager-only
+candidate inventory. It replaces the league-level Prospective GMs tab. Display
+Discord identity, joined date, individual team interests, private notes and
+tracking status in compact stacked mobile rows and desktop columns. Provide
+status filtering, a Left waitlist view, sortable name/joined/status, bounded
+pagination, explicit Save, loading/error/Retry states and Refresh. Draft edits
+must not auto-save; successful saves reuse the existing toast. Abort pending
+requests and bounded status polls on navigation and ignore obsolete responses.
+Candidate inventories and private notes never belong on public pages.
+
+Offer an explicit shareable Join Waitlist link and per-server dedicated Waitlist
+role setup. General joining does not require selecting a team. Reuse the app
+layout and Discord OAuth for the public invitation. Existing GMs may join.
+Separate Remove from Waitlist, Message and Remove from Discord actions. Reuse
+WorkspaceDialog for composition and confirmation; kicking requires selected
+server, a clear warning and typed REMOVE. Show queued/running/confirmed/failed
+or unconfirmed outcomes without describing admission as delivery. Leaving the
+pool preserves team requests and existing teams.
+
+Community Vacant Teams lists manual availability across linked leagues. League
+Teams places a Taken/Vacant control beside Share. Keep Share's icon 24px with
+a 44px touch target, compact mobile rows and existing identity information.
+Never infer availability from provider ownership; never create public roster
+links merely by viewing vacancies. Show existing published links when available.

@@ -34,7 +34,7 @@ rules:
   - Abort pending requests and remove timers, reconciliation listeners and OAuth message listeners when leaving the workspace.
   - Community layout behavior must remain scoped to community pages.
   - New or materially touched community UI must also comply with docs/UI_DESIGN.md.
-  - Selected leagues may expose a commissioner-only Prospective GMs tab using LeagueGmInterests.yaml. Its inventory stays within the workspace, is loaded only when selected and never grants candidate ownership or membership. Backend authorization remains authoritative.
+  - Community Members contains Members, Tiers and a manager-only Waitlist under CommunityRecruiting.yaml. Vacant Teams is community-wide across linked leagues. Remove the league-level Prospective GMs tab while retaining its legacy scoped API routes. Inventories load only when selected; backend authorization remains authoritative.
 public_interface:
   - communities.index -> Communities/Index
   - community.leagues.draft-summary?structured=1

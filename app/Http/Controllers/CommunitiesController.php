@@ -194,8 +194,6 @@ class CommunitiesController extends Controller
                 'scope' => data_get($league->activePlatformScope(), 'scope_label'),
                 'server' => $servers->firstWhere('id', $league->pivot?->discord_server_id)['name'] ?? null,
                 'teamsUrl' => $url('teams'),
-                'prospectsUrl' => (request()->user()?->can('refresh-leagues') || request()->user()?->isCommissionerForLeague((int) $league->id))
-                    ? $url('gm-interests.index') : null,
                 'draftSummaryUrl' => $url('draft-summary').'?structured=1',
                 'draftSettingsUrl' => $url('draft-settings'),
                 'leagueOptionsUrl' => $canEdit ? $url('options') : '',
@@ -220,6 +218,8 @@ class CommunitiesController extends Controller
             ] : null,
             'endpoints' => [
                 'members' => route('communities.members.index', $organization, false),
+                'waitlist' => $canEdit ? route('community.waitlist.index', $organization, false) : null,
+                'vacancies' => route('community.vacancies.index', $organization, false),
                 'notifications' => route('communities.notifications.index', $organization, false),
                 'tiers' => route('communities.tiers.index', $organization, false),
                 'settings' => route('organizations.settings.update', ['organization' => $id], false),

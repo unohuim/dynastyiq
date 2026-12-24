@@ -18,6 +18,7 @@ rules:
   - Bot code must treat Laravel APIs as the domain authority.
   - Bot code must not duplicate Laravel authorization or persistence rules.
   - Bot behavior that depends on app state must read that state through documented API or broadcast interfaces.
+  - Recruiting slash commands live in features/recruiting.js. Register them without deleting unrelated commands, acknowledge privately, derive stable request IDs from interactions and poll only a bounded number of times. Laravel owns recruitment authorization, desired role state and queued Discord delivery; the bot never queries the database.
 public_interface:
   - diq-bot/bot.js
   - diq-bot/features/user-teams.js

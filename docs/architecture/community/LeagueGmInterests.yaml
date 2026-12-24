@@ -9,7 +9,7 @@ location:
 purpose: Record interest in a shared team and give authorized commissioners private candidate tracking without assigning ownership.
 when_to_use:
   - A visitor claims interest in a public shared roster.
-  - Commissioners review prospective GMs for a community league.
+  - Commissioners review specific team interests alongside the community waitlist.
 when_not_to_use:
   - Awarding team ownership, league membership, roles or permissions.
   - Discord notifications or recruiting messages.
@@ -21,7 +21,7 @@ rules:
   - Public roster props expose only the viewer's requested flag and action URL. Personalized public page responses are private and noncacheable. Applicant identities, tracking status, notes and other candidates must not appear in public payloads.
   - Commissioner list and update actions require membership in the route's community, association of the league with that community and the existing roster-share commissioner permission boundary. Record IDs cannot cross league boundaries.
   - Paginate the private inventory. Return only safe Discord identity, requested team/date and private tracking fields; never OAuth tokens, email or the underlying user model.
-  - Candidate actions never write roster memberships, team ownership, role assignments, Fantrax data or notification jobs.
+  - Team-interest actions never assign ownership, roster memberships, GM roles or app access. A positive Claim also adds or restores the originating community waitlist through CommunityRecruiting.yaml, which owns dedicated Waitlist role synchronization. Withdrawing a team request does not leave the general pool.
 public_interface:
   - public.rosters.interest POST requested boolean
   - shared.rosters.interest POST requested boolean
@@ -31,4 +31,4 @@ public_interface:
   - LeagueGmInterestService.setRequested and completePending
 example_usage: |
   Claim records interest; Requested withdraws it.
-  A commissioner reviews the same team request under Community > League > Prospective GMs.
+  A commissioner reviews team requests under Community > Members > Waitlist; legacy league-scoped inventory endpoints remain compatible.

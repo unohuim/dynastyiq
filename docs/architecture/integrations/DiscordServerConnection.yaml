@@ -36,6 +36,7 @@ rules:
   - Removing a Discord server from a community must delete the community Discord server record and clear that Discord server from organization league associations without detaching the leagues from the community.
   - Discord server removal may also remove Discord memberships only when explicitly requested by the user, and must scope that removal to memberships imported from that stable Discord guild identity.
   - Discord connection state must not replace app authorization.
+  - Recruiting uses only the dedicated Waitlist role configured in server meta under community/CommunityRecruiting.yaml. An explicit selected-server kick is separate from leaving the pool and does not deactivate local app membership or transfer teams.
 public_interface:
   - discord-server.redirect
   - discord-server.callback

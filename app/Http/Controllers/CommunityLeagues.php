@@ -184,13 +184,18 @@ class CommunityLeagues extends Controller
                 ->keyBy(static fn (PlatformTeam $team): string => (string) $team->platform_team_id)
             : collect();
         $canShareRosters = $this->canManageLeague($league, $user);
+        $canSetVacancy = app(\App\Services\CommunityRecruiting::class)->manager($user, $community);
+        $vacancies = DB::table('community_team_vacancies')->where('organization_id', $community->id)
+            ->where('league_id', $league->id)->pluck('is_vacant', 'platform_team_id');
         $teams = collect($teams)
-            ->map(function (array $team) use ($draftTeamMetaByFantraxId, $platformTeamsByProviderId, $canShareRosters, $community, $league): array {
+            ->map(function (array $team) use ($draftTeamMetaByFantraxId, $platformTeamsByProviderId, $canShareRosters, $community, $league, $canSetVacancy, $vacancies): array {
                 $teamMeta = $draftTeamMetaByFantraxId[(string) ($team['id'] ?? '')] ?? [];
                 $platformTeam = $platformTeamsByProviderId->get((string) ($team['id'] ?? ''));
 
                 return array_merge($team, [
                     'platform_team_record_id' => $platformTeam?->id,
+                    'is_vacant' => (bool) $vacancies->get($platformTeam?->id, false),
+                    'vacancy_url' => $canSetVacancy && $platformTeam ? route('community.vacancies.update', [$community->id, $league->id, $platformTeam->id]) : null,
                     'owner_avatar_url' => $teamMeta['owner_avatar_url'] ?? null,
                     'logo_url' => $teamMeta['logo_url'] ?? ($team['logo_url'] ?? null),
                     'can_share_roster' => $canShareRosters && $platformTeam instanceof PlatformTeam,
@@ -338,16 +343,21 @@ class CommunityLeagues extends Controller
         }
 
         $canShareRosters = $this->canManageLeague($league, $user);
+        $canSetVacancy = app(\App\Services\CommunityRecruiting::class)->manager($user, $community);
+        $vacancies = DB::table('community_team_vacancies')->where('organization_id', $community->id)
+            ->where('league_id', $league->id)->pluck('is_vacant', 'platform_team_id');
 
         return response()->json([
             'ok' => true,
             'teams' => collect($this->communityTeamRows(
                 $platformLeague,
                 $this->communityProviderScope($platformLeague, $league->activePlatformScope())
-            ))->map(function (array $team) use ($canShareRosters, $community, $league): array {
+            ))->map(function (array $team) use ($canShareRosters, $community, $league, $canSetVacancy, $vacancies): array {
                 $platformTeamId = (int) ($team['platform_team_record_id'] ?? 0);
 
                 return array_merge($team, [
+                    'is_vacant' => (bool) $vacancies->get($platformTeamId, false),
+                    'vacancy_url' => $canSetVacancy && $platformTeamId > 0 ? route('community.vacancies.update', [$community->id, $league->id, $platformTeamId]) : null,
                     'can_share_roster' => $canShareRosters && $platformTeamId > 0,
                     'share_links_url' => $platformTeamId > 0
                         ? route('community.leagues.teams.roster-share-links.index', [

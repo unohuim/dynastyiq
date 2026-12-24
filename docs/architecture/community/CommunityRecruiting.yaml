@@ -1,0 +1,45 @@
+name: Community Recruiting
+type: Community Waitlist and Manual Vacancy Contract
+location:
+  - app/Services/CommunityRecruiting.php
+  - app/Services/CommunityRecruitingDiscord.php
+  - app/Http/Controllers/CommunityRecruitingController.php
+  - app/Http/Controllers/Api/CommunityRecruitingBotController.php
+  - app/Jobs/RunCommunityRecruitingAction.php
+  - resources/js/pages/Communities/CommunityGmProspects.vue
+  - resources/js/pages/Communities/CommunityVacancies.vue
+  - resources/js/pages/Communities/JoinWaitlist.vue
+  - diq-bot/features/recruiting.js
+purpose: Maintain a community candidate pool, explicit team availability and auditable manager or applicant Discord actions without granting team ownership or app access.
+when_to_use:
+  - Managing candidates under Community Members and viewing vacant teams across linked leagues.
+  - Joining through a published invitation, a roster Claim or a connected-server slash command.
+  - Explicit manager direct messages, Waitlist role synchronization or confirmed selected-server removal.
+when_not_to_use:
+  - Automatically awarding teams, assigning GM roles or granting community authorization.
+  - Inferring vacancies from Fantrax ownership or sending unsolicited availability campaigns.
+rules:
+  - One candidate belongs to one community and Discord identity, independently of an optional DIQ user. Existing GMs may join; no team selection or Discord server membership is required for the public invitation.
+  - Managers must belong to the route community and satisfy its management permission. Candidate, action, server, league and team identifiers must be checked against that scope. Other community members may read manually vacant teams, not candidate details.
+  - General waitlist membership and individual team interests are separate consent records. A positive roster Claim adds or restores the source community pool; withdrawing that request or leaving the pool does not withdraw the other consent. Preserve private notes and original team requests.
+  - Roster share links record their source community. Backfill historical links only when league-to-community ownership is unambiguous; never guess when multiple communities share a league.
+  - A published invitation uses hashed lookup and encrypted token storage. Consume explicit short-lived OAuth intent once after revalidating the invitation and community. Public reads reveal only the viewer's membership state.
+  - Team availability is an explicit community, league and team choice, initially Taken. Provider imports and manager vacancy actions never change team ownership. Availability reads and slash commands never create public roster links.
+  - Bot commands require the existing internal bot secret and verified Discord membership. Resolve the invoking guild to exactly one connected community. Interaction-derived request UUIDs deduplicate admission and polling remains bound to the same guild and person.
+  - The waitlist command toggles the person's actual dedicated Waitlist role and records the resulting desired pool membership. Role synchronization touches only an unmanaged role named Waitlist, never GM roles. Managers may explicitly select or create that zero-permission role.
+  - Pool membership synchronizes the role in connected servers where the person is present. Absence does not add the person to a server; record that outcome. Joining a server later requires another explicit synchronization request.
+  - The vacancy command sends all manually vacant teams for the invoking community to the requesting person, with existing valid roster links where available. Split long lists into bounded messages rather than dropping teams.
+  - Manual messages require a selected community server and live membership. Removing pool membership is separate from kicking; kicking requires a selected server and explicit typed confirmation, and never transfers teams or changes local app permissions.
+  - Persist every explicit remote action and its desired-state payload before dispatch after commit. Deduplicate request IDs, serialize actions for the same community/person, and advance at most one server or message page per delivery. Waits have a bounded deadline.
+  - Revalidate community and server scope at execution and skip superseded role intent. Only confirmed Discord responses may be reported as success. Ambiguous sends are not automatically retried; retain safe errors and confirmed page progress without exposing tokens or private message bodies in status payloads.
+  - Candidate reads and opening dialogs do not send messages or start synchronization. Client polling is bounded and disposed on navigation. Enum values remain in docs/ENUMS.md.
+public_interface:
+  - community.waitlist.index, update, action, status, link and role
+  - community.vacancies.index and update
+  - waitlist.show and waitlist.join at /public/w/{token}
+  - discord.recruiting.command and discord.recruiting.status
+  - Discord /waitlist and /vacancy
+example_usage: |
+  A commissioner marks a league team Vacant. A server member uses /vacancy,
+  receives the existing roster link by DM and Claims interest. The manager
+  reviews that candidate in Members > Waitlist without assigning the team.

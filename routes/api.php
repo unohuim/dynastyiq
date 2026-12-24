@@ -85,3 +85,8 @@ Route::post('/nhl-lineups', \App\Http\Controllers\Api\NhlLineupSubmissionsContro
 
 // Stats
 Route::get('/stats', [StatsController::class, 'payload'])->name('api.stats');
+
+Route::post('/discord/recruiting', [\App\Http\Controllers\Api\CommunityRecruitingBotController::class, 'command'])
+    ->middleware('throttle:60,1')->name('discord.recruiting.command');
+Route::get('/discord/recruiting/{action}', [\App\Http\Controllers\Api\CommunityRecruitingBotController::class, 'status'])
+    ->middleware('throttle:180,1')->name('discord.recruiting.status');

@@ -2,6 +2,7 @@
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 import { createApp, h, nextTick, reactive } from 'vue';
 import SharedRoster from './SharedRoster.vue';
+import JoinWaitlist from '../Communities/JoinWaitlist.vue';
 import AppLayout from '../../layouts/AppLayout.vue';
 import { rosterValue, sortRosterRows } from './shared-roster';
 
@@ -386,4 +387,48 @@ it('resets claim state when the shared team changes', async () => {
     mount(value => ({ ...value, claim: { requested: true, url: '/claim-one' } }));
     props.claim = { requested: false, url: '/claim-two' }; await nextTick();
     expect(host.querySelector('[data-roster-claim]').textContent).toBe('Claim');
+});
+
+
+it('offers community waitlist joining without selecting a team', () => {
+    host = document.createElement('div'); document.body.append(host);
+    app = createApp({ render: () => h(JoinWaitlist, { communityName: 'Community A', joined: false, joinUrl: '/join' }) }); app.mount(host);
+    expect(host.textContent).toContain('Community A');
+    expect(host.querySelector('button').textContent).toBe('Join Waitlist');
+    expect(host.querySelector('select')).toBeNull();
+    expect(fetchMock).not.toHaveBeenCalled();
+});
+it('restores joined community state separately from a team claim', () => {
+    host = document.createElement('div'); document.body.append(host);
+    app = createApp({ render: () => h(JoinWaitlist, { communityName: 'Community A', joined: true, joinUrl: '/join' }) }); app.mount(host);
+    expect(host.querySelector('button').textContent).toBe('Leave Waitlist');
+    expect(host.textContent).toContain('does not change your existing teams or withdraw individual team requests');
+});
+it('submits explicit community waitlist intent with the existing CSRF token', async () => {
+    vi.stubGlobal('crypto', { randomUUID: () => '11111111-1111-4111-8111-111111111111' });
+    fetchMock.mockResolvedValue({ ok: true, json: async () => ({ joined: true }) });
+    host = document.createElement('div'); document.body.append(host);
+    app = createApp({ render: () => h(JoinWaitlist, { communityName: 'Community A', joined: false, joinUrl: '/join' }) }); app.mount(host);
+    host.querySelector('button').click(); for (let i = 0; i < 12; i++) await nextTick();
+    expect(JSON.parse(fetchMock.mock.calls[0][1].body)).toEqual({ joined: true, request_id: '11111111-1111-4111-8111-111111111111' });
+    expect(fetchMock.mock.calls[0][1].headers['X-CSRF-TOKEN']).toBe('fixture-csrf');
+    expect(host.querySelector('button').textContent).toBe('Leave Waitlist');
+});
+it('keeps community membership unchanged after a failed leave request', async () => {
+    vi.stubGlobal('crypto', { randomUUID: () => '11111111-1111-4111-8111-111111111111' });
+    fetchMock.mockResolvedValue({ ok: false, json: async () => ({ message: 'Could not confirm' }) });
+    host = document.createElement('div'); document.body.append(host);
+    app = createApp({ render: () => h(JoinWaitlist, { communityName: 'Community A', joined: true, joinUrl: '/join' }) }); app.mount(host);
+    host.querySelector('button').click(); for (let i = 0; i < 12; i++) await nextTick();
+    expect(host.querySelector('button').textContent).toBe('Leave Waitlist');
+    expect(host.querySelector('[role="alert"]').textContent).toBe('Could not confirm');
+});
+
+it('resets public waitlist state when a different community invitation is opened', async () => {
+    const invitation = reactive({ communityName: 'Community A', joined: true, joinUrl: '/join-a' });
+    host = document.createElement('div'); document.body.append(host);
+    app = createApp({ render: () => h(JoinWaitlist, invitation) }); app.mount(host);
+    invitation.communityName = 'Community B'; invitation.joined = false; invitation.joinUrl = '/join-b'; await nextTick();
+    expect(host.querySelector('button').textContent).toBe('Join Waitlist');
+    expect(fetchMock).not.toHaveBeenCalled();
 });

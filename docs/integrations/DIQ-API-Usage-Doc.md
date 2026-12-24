@@ -2599,3 +2599,59 @@ derived evidence is withheld and noted rather than converted to zero. A saved
 schedule is not a promise that a report has been sent. Transport failures are not
 automatically replayed; an uncertain outcome requires checking the destination
 before another explicit Send now action.
+
+
+## Internal Discord recruiting bridge
+
+This is a first-party bot contract, not a partner prediction endpoint. Canonical
+behavior: `docs/architecture/community/CommunityRecruiting.yaml`. No changes to
+existing partner keys or prediction payloads are required.
+
+`POST /api/discord/recruiting` requires `X-DIQ-Bot-Secret`, matching the existing
+`services.discord.bot_api_secret` configuration (`DIQ_BOT_API_SECRET`, existing
+`DISCORD_WEBHOOK_SECRET` fallback). Never send this credential to browsers.
+The bot must supply verified interaction guild/user IDs and a stable UUID derived
+from that interaction; repeated admission is deduplicated.
+
+```json
+{
+  "guild_id": "123456789012345678",
+  "discord_user_id": "234567890123456789",
+  "command": "waitlist",
+  "request_id": "11111111-1111-4111-8111-111111111111"
+}
+```
+
+Commands are `waitlist` (toggle actual dedicated role and shared pool membership)
+and `vacancy` (DM all manually vacant teams for the invoking community). Guilds
+must resolve to exactly one connected community; live server membership is
+verified. A vacancy response includes only already-published valid roster links;
+no published link means explicit unavailable link text, not automatic publication.
+
+```json
+{
+  "id": 42,
+  "kind": "role",
+  "status": "queued",
+  "error": null,
+  "superseded": false,
+  "role_not_in_server": false,
+  "status_url": "https://dynastyiq.com/communities/7/recruiting-actions/42"
+}
+```
+
+Admission generally returns 202; a deduplicated existing command returns 200.
+The bot polls `GET /api/discord/recruiting/42?guild_id=...&discord_user_id=...`
+with the same secret, not the manager-only browser `status_url`. Polling is
+restricted to the invoking guild/community and person. Missing credentials fail
+401; invalid scope/membership fails closed. Action statuses and result flags
+are defined in ENUMS.md. Only succeeded means confirmed; queued is not sent and
+unknown must not trigger an automatic resend. Message bodies and credentials are
+never returned in status payloads. Browser manager routes require normal session
+authentication, community permission and CSRF on writes.
+
+After deploying, run the recruiting migration and restart the existing DIQ bot
+process to register `/waitlist` and `/vacancy`. The bot needs Manage Roles above
+the dedicated Waitlist role; kicking requires Kick Members. DMs require a shared
+connected server and the recipient's Discord settings may block them. No new
+OAuth DM scope or mandatory DIQ-server join is introduced.

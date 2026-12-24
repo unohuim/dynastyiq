@@ -5396,3 +5396,30 @@ supports the private inventory. League, team and applicant deletion cascade;
 originating share-link and managing-user deletion null their references.
 Status semantics are canonical in ENUMS.md. No ownership or membership table is
 changed. Migrations remain the schema authority.
+
+
+## Community recruiting and manual vacancies (2026-12-23)
+
+Source: `2026_12_23_000003_add_community_waitlists_and_team_vacancies.php`.
+Migrations remain authoritative.
+
+- `platform_team_roster_share_links.organization_id`: nullable source-community
+  FK, null on community deletion. Historical links are backfilled only for
+  unambiguous internal league ownership.
+- `community_waitlist_links`: one published invitation per community, unique
+  SHA-256 token hash, encrypted token and enabled flag.
+- `community_waitlist_entries`: unique community/Discord identity, optional DIQ
+  user FK, display identity/avatar, tracking status, private notes, joined and
+  left timestamps. Indexed for community membership/date inventory.
+- `community_team_vacancies`: unique community/internal-league/platform-team
+  tuple, explicit is_vacant false by default and nullable manager updater FK.
+- `community_recruiting_actions`: unique request UUID, owning community,
+  optional candidate and actor FKs, target Discord identity, kind/status,
+  JSON desired payload and confirmed progress/result, safe error, timestamps;
+  indexed by community/candidate/id for latest status reads.
+
+Community-owned rows cascade on deletion; optional user/actor/candidate
+references null on deletion. Active historical team requests are copied into
+community pools only where their source community and Discord identity can be
+resolved; original request records remain intact. No Discord calls or queue
+admission occur in this migration. Membership does not grant organization access.

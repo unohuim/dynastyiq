@@ -3,7 +3,8 @@ import { computed, inject, nextTick, onBeforeUnmount, onMounted, reactive, ref }
 import { Link, router } from '@inertiajs/vue3';
 import { createCommunityHub, createCommunityMembersStore } from '../../components/community-state';
 import CommunityLeaguePanel from './CommunityLeaguePanel.vue';
-import CommunityGmProspects from './CommunityGmProspects.vue';
+import CommunityWaitlist from './CommunityGmProspects.vue';
+import CommunityVacancies from './CommunityVacancies.vue';
 import CommunityNotifications from './CommunityNotifications.vue';
 import WorkspaceDialog from './WorkspaceDialog.vue';
 import communityReference from '../../../../docs/designs/communities-notifications-reference.png';
@@ -52,12 +53,12 @@ hub.$store = { communityMembers: members };
 hub.$refs = {};
 hub.$nextTick = nextTick;
 hub.theme = 'dark';
-const tabs = ['home', 'members', 'leagues', 'connections', 'notifications'];
+const tabs = ['home', 'members', 'leagues', 'vacancies', 'connections', 'notifications'];
 function selectCommunity(event) {
     const community = props.communities.find(row => String(row.id) === event.target.value);
     if (community && community.id !== props.activeCommunity.id) router.visit(community.url);
 }
-const leagueTabs = ['home', 'draft', 'teams', 'prospects', 'transactions', 'setup'];
+const leagueTabs = ['home', 'draft', 'teams', 'transactions', 'setup'];
 const connectedCount = computed(() => Number(props.servers.length > 0) + Number(Boolean(props.patreon)) + Number(props.fantraxConnected));
 const totalMembers = computed(() => Object.values(props.membershipProviderCounts).reduce((sum, value) => sum + Number(value), 0));
 const connectionOpen = ref(false);
@@ -149,8 +150,8 @@ onBeforeUnmount(() => {
 <template>
     <div class="community-workspace min-h-[calc(100dvh-8rem)] bg-[var(--community-bg)] text-[var(--community-text)] [--community-bg:#f8fafc] [--community-surface:#ffffff] [--community-border:#cbd5e1] [--community-muted:#526477] [--community-hover:#e2e8f0] [--community-text:#0f172a] data-[theme=dark]:[--community-bg:#071218] data-[theme=dark]:[--community-surface:#0d1b24] data-[theme=dark]:[--community-border:#344651] data-[theme=dark]:[--community-muted:#b6c4d0] data-[theme=dark]:[--community-hover:#152833] data-[theme=dark]:[--community-text:#f1f5f9] [&_.surface]:rounded-lg [&_.surface]:border [&_.surface]:border-[var(--community-border)] [&_.surface]:bg-[var(--community-surface)] [&_.surface]:p-5 [&_.muted]:text-[var(--community-muted)] [&_.divider]:border-[var(--community-border)] [&_.border]:border-[var(--community-border)] [&_.subtle]:border-[var(--community-border)] [&_.subtle]:bg-[var(--community-bg)] [&_button]:rounded-md [&_button]:px-3 [&_button]:py-2 [&_button]:text-sm [&_button]:transition-colors [&_button]:duration-150 [&_button:hover]:bg-[var(--community-hover)] [&_button:focus-visible]:outline [&_button:focus-visible]:outline-2 [&_button:focus-visible]:outline-cyan-400 [&_button:disabled]:cursor-not-allowed [&_button:disabled]:opacity-40 motion-reduce:[&_button]:transition-none [&_label]:block [&_label]:text-sm [&_input:not([type=checkbox])]:block [&_input:not([type=checkbox])]:w-full [&_input:not([type=checkbox])]:rounded-md [&_input:not([type=checkbox])]:border [&_input:not([type=checkbox])]:border-[var(--community-border)] [&_input:not([type=checkbox])]:bg-[var(--community-surface)] [&_input:not([type=checkbox])]:px-3 [&_input:not([type=checkbox])]:py-2 [&_input:not([type=checkbox])]:text-sm [&_select]:block [&_select]:w-full [&_select]:rounded-md [&_select]:border [&_select]:border-[var(--community-border)] [&_select]:bg-[var(--community-surface)] [&_select]:px-3 [&_select]:py-2 [&_select]:text-sm [&_textarea]:block [&_textarea]:w-full [&_textarea]:rounded-md [&_textarea]:border [&_textarea]:border-[var(--community-border)] [&_textarea]:bg-[var(--community-surface)] [&_textarea]:px-3 [&_textarea]:py-2 [&_button.border]:border-[var(--community-border)] [&_button[aria-pressed=true]:not(.theme-toggle)]:bg-cyan-400/10 [&_button[aria-pressed=true]:not(.theme-toggle)]:text-cyan-500" :data-theme="hub.theme">
     <div class="mx-auto w-full max-w-[1600px] px-3 pb-5 sm:px-6 lg:py-5">
-    <nav v-if="!hub.selectedLeague" aria-label="Community sections" class="grid grid-cols-5 border-b border-[var(--community-border)] lg:mb-5 lg:flex lg:gap-5">
-        <button v-for="tab in tabs" :key="tab" type="button" :aria-current="hub.activeTab === tab ? 'page' : undefined" class="community-tab min-w-0 !rounded-none border-b-[3px] border-transparent !px-0.5 !py-3 !text-[10px] capitalize min-[380px]:!text-xs sm:!text-sm lg:!px-3 aria-[current=page]:border-cyan-400 aria-[current=page]:font-semibold" @click="showTab(tab)">{{ tab }}</button>
+    <nav v-if="!hub.selectedLeague" aria-label="Community sections" class="grid grid-cols-6 border-b border-[var(--community-border)] lg:mb-5 lg:flex lg:gap-5">
+        <button v-for="tab in tabs" :key="tab" type="button" :aria-current="hub.activeTab === tab ? 'page' : undefined" class="community-tab min-w-0 break-words !rounded-none border-b-[3px] border-transparent !px-0.5 !py-3 !text-[10px] capitalize min-[380px]:!text-xs sm:!text-sm lg:!px-3 aria-[current=page]:border-cyan-400 aria-[current=page]:font-semibold" @click="showTab(tab)">{{ tab === 'vacancies' ? 'Vacant Teams' : tab }}</button>
     </nav>
     <div class="grid gap-5 lg:grid-cols-[300px_minmax(0,1fr)] lg:gap-6">
         <aside class="hidden self-start border-r border-[var(--community-border)] pr-5 lg:sticky lg:top-5 lg:block lg:min-h-[calc(100dvh-14rem)]" aria-label="Community navigation">
@@ -226,16 +227,18 @@ onBeforeUnmount(() => {
 
             <section v-else-if="hub.activeTab === 'members'" aria-label="Community members" class="surface space-y-4">
                 <div class="flex flex-wrap items-center justify-between gap-2"><h2 class="font-semibold">Members & tiers</h2><div v-if="canEdit" class="flex flex-wrap gap-2"><button type="button" :disabled="pending.has('refresh-members')" @click="action('refresh-members', endpoints.refreshMembers).then(ok => { if (ok) members.fetchMembers(); })">Refresh members</button><button type="button" @click="members.openTierModal()">Add tier</button><button type="button" @click="members.openMemberModal()">Add member</button></div></div>
-                <div class="flex gap-2"><button type="button" :aria-pressed="members.activeCollectionTab === 'members'" @click="members.activeCollectionTab = 'members'">Members</button><button type="button" :aria-pressed="members.activeCollectionTab === 'tiers'" @click="members.activeCollectionTab = 'tiers'">Tiers</button></div>
+                <div class="flex gap-2"><button type="button" :aria-pressed="members.activeCollectionTab === 'members'" @click="members.activeCollectionTab = 'members'">Members</button><button type="button" :aria-pressed="members.activeCollectionTab === 'tiers'" @click="members.activeCollectionTab = 'tiers'">Tiers</button><button v-if="endpoints.waitlist" type="button" :aria-pressed="members.activeCollectionTab === 'waitlist'" @click="members.activeCollectionTab = 'waitlist'">Waitlist</button></div>
                 <p v-if="fieldErrors(members.errors.member) || fieldErrors(members.errors.tier)" role="alert">{{ fieldErrors(members.errors.member) || fieldErrors(members.errors.tier) }}</p>
                 <div v-if="members.activeCollectionTab === 'members'" :aria-busy="members.loading.members">
                     <p v-if="!members.members.length" class="py-5 text-sm muted">No members yet.</p>
                     <div v-for="member in members.members" :key="member.id" class="flex items-center justify-between gap-3 border-b divider py-3 text-sm"><div class="flex min-w-0 items-center gap-3"><img v-if="member.avatar_url" :src="member.avatar_url" alt="" class="h-9 w-9 rounded-lg object-cover"><div><p>{{ member.display_name || member.name || 'Member' }}</p><p class="text-xs muted">{{ member.email }} · {{ member.tier?.name || 'No tier' }} · {{ member.provider || 'Manual' }} · {{ members.statusLabel(member.status) }}</p></div></div><div v-if="canEdit" class="flex gap-1"><button v-if="!member.provider_managed" type="button" @click="members.openMemberModal(member)">Edit</button><button v-if="!member.provider_managed" type="button" @click="members.deleteMember(member.id)">Remove</button></div></div>
                     <div class="mt-3 flex items-center justify-between text-xs"><button type="button" :disabled="members.loading.members || members.memberMeta.current_page <= 1" @click="members.fetchMembers(members.memberMeta.current_page - 1)">Previous</button><span>Page {{ members.memberMeta.current_page }} / {{ members.memberMeta.last_page }} · {{ members.memberMeta.total }} members</span><button type="button" :disabled="members.loading.members || members.memberMeta.current_page >= members.memberMeta.last_page" @click="members.fetchMembers(members.memberMeta.current_page + 1)">Next</button></div>
                 </div>
-                <div v-else :aria-busy="members.loading.tiers"><p v-if="!members.tiers.length" class="text-sm muted">No tiers yet.</p><div v-for="tier in members.tiers" :key="tier.id" class="flex items-center justify-between gap-2 border-b divider py-3 text-sm"><div>{{ tier.name }}<p class="text-xs muted">{{ members.formatMoney(tier.amount_cents, tier.currency) }} · {{ tier.description }}</p></div><div v-if="canEdit" class="flex gap-1"><button type="button" @click="members.openTierModal(tier)">Edit</button><button type="button" @click="members.deleteTier(tier.id)">Remove</button></div></div></div>
+                <div v-else-if="members.activeCollectionTab === 'tiers'" :aria-busy="members.loading.tiers"><p v-if="!members.tiers.length" class="text-sm muted">No tiers yet.</p><div v-for="tier in members.tiers" :key="tier.id" class="flex items-center justify-between gap-2 border-b divider py-3 text-sm"><div>{{ tier.name }}<p class="text-xs muted">{{ members.formatMoney(tier.amount_cents, tier.currency) }} · {{ tier.description }}</p></div><div v-if="canEdit" class="flex gap-1"><button type="button" @click="members.openTierModal(tier)">Edit</button><button type="button" @click="members.deleteTier(tier.id)">Remove</button></div></div></div>
+                <CommunityWaitlist v-if="members.activeCollectionTab === 'waitlist' && endpoints.waitlist" :url="endpoints.waitlist" />
             </section>
 
+            <CommunityVacancies v-else-if="hub.activeTab === 'vacancies'" :url="endpoints.vacancies" />
             <section v-else-if="hub.activeTab === 'leagues'" aria-label="Community leagues" class="surface">
                 <div class="flex items-center justify-between"><h2 class="font-semibold">Leagues</h2><button v-if="canEdit" type="button" @click="createOpen = true">Add league</button></div>
                 <p v-if="!leagues.length" class="mt-4 text-sm muted">No leagues connected yet.</p>
@@ -252,9 +255,8 @@ onBeforeUnmount(() => {
             <CommunityNotifications v-else-if="hub.activeTab === 'notifications'" :url="endpoints.notifications" :theme="hub.theme" />
         </template>
         <template v-else>
-            <nav aria-label="League sections" class="flex gap-1 overflow-x-auto"><template v-for="tab in leagueTabs" :key="tab"><button v-if="(tab !== 'setup' || canEdit) && (tab !== 'prospects' || hub.selectedLeague.prospectsUrl) && (tab !== 'transactions' || hub.selectedLeague.transactionsUrl)" type="button" class="capitalize" :aria-pressed="hub.activeLeagueTab === tab" @click="hub.openCommunityLeagueTab(tab)">{{ tab === 'prospects' ? 'Prospective GMs' : tab }}</button></template></nav>
-            <CommunityGmProspects v-if="hub.activeLeagueTab === 'prospects' && hub.selectedLeague.prospectsUrl" :key="hub.selectedLeague.id" :url="hub.selectedLeague.prospectsUrl" />
-            <CommunityLeaguePanel v-else :hub="hub" :can-edit="canEdit" />
+            <nav aria-label="League sections" class="flex gap-1 overflow-x-auto"><template v-for="tab in leagueTabs" :key="tab"><button v-if="(tab !== 'setup' || canEdit) && (tab !== 'transactions' || hub.selectedLeague.transactionsUrl)" type="button" class="capitalize" :aria-pressed="hub.activeLeagueTab === tab" @click="hub.openCommunityLeagueTab(tab)">{{ tab }}</button></template></nav>
+            <CommunityLeaguePanel :hub="hub" :can-edit="canEdit" />
         </template>
 
         </main>

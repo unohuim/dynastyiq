@@ -46,6 +46,9 @@ final class LeagueGmInterestService
                 $interest->forceFill(['withdrawn_at' => now()])->save();
             }
         });
+        if ($requested) {
+            app(CommunityRecruiting::class)->fromInterest($link, $user);
+        }
     }
 
     /** Consume only a recent, explicit Claim intent after successful Discord sign-in. */

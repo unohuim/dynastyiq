@@ -1,0 +1,31 @@
+import { createRequire } from 'node:module';
+import { beforeEach, expect, it, vi } from 'vitest';
+const require = createRequire(import.meta.url);
+const { commandJson, requestId, handle } = require('../../../diq-bot/features/recruiting.js');
+let interaction, http, dependencies;
+beforeEach(() => {
+    interaction = { id: '112233445566778899', guildId: '123456789012345678', user: { id: '234567890123456789' },
+        commandName: 'waitlist', isChatInputCommand: () => true, reply: vi.fn(), deferReply: vi.fn(), editReply: vi.fn() };
+    http = { post: vi.fn(async () => ({ data: { id: 1, status: 'succeeded' } })), get: vi.fn(async () => ({ data: { id: 1, status: 'succeeded' } })) };
+    dependencies = { http, secret: 'fixture-secret', origin: 'https://diq.test', sleep: vi.fn(async () => {}) };
+});
+it('defines waitlist and vacancy commands', () => { expect(commandJson().map(row => row.name)).toEqual(['waitlist', 'vacancy']); });
+it('restricts commands to guild installations and guild contexts', () => { commandJson().forEach(row => { expect(row.contexts).toEqual([0]); expect(row.integration_types).toEqual([0]); }); });
+it('derives stable UUID request identities from Discord interactions', () => { expect(requestId('one')).toBe(requestId('one')); expect(requestId('one')).toMatch(/^[0-9a-f-]{36}$/); });
+it('does not reuse request identities for different interactions', () => { expect(requestId('one')).not.toBe(requestId('two')); });
+it('ignores unrelated commands without network calls', async () => { interaction.commandName = 'other'; expect(await handle(interaction, dependencies)).toBe(false); expect(http.post).not.toHaveBeenCalled(); });
+it('ignores non-command interactions', async () => { interaction.isChatInputCommand = () => false; expect(await handle(interaction, dependencies)).toBe(false); });
+it('rejects direct-message invocation privately', async () => { interaction.guildId = null; await handle(interaction, dependencies); expect(interaction.reply).toHaveBeenCalledWith(expect.objectContaining({ flags: 64 })); expect(http.post).not.toHaveBeenCalled(); });
+it('defers privately before doing network work', async () => { await handle(interaction, dependencies); expect(interaction.deferReply).toHaveBeenCalledWith({ flags: 64 }); expect(interaction.deferReply.mock.invocationCallOrder[0]).toBeLessThan(http.post.mock.invocationCallOrder[0]); });
+it('fails closed without the internal bot credential', async () => { dependencies.secret = ''; await handle(interaction, dependencies); expect(http.post).not.toHaveBeenCalled(); expect(interaction.editReply).toHaveBeenCalledWith(expect.stringContaining('credential')); });
+it('sends the actual interaction actor and guild to Laravel', async () => { await handle(interaction, dependencies); expect(http.post.mock.calls[0][1]).toMatchObject({ guild_id: interaction.guildId, discord_user_id: interaction.user.id, command: 'waitlist' }); });
+it('authenticates API calls without putting the secret in the URL', async () => { await handle(interaction, dependencies); expect(http.post.mock.calls[0][0]).toBe('https://diq.test/api/discord/recruiting'); expect(http.post.mock.calls[0][2].headers['X-DIQ-Bot-Secret']).toBe('fixture-secret'); });
+it('uses the interaction UUID to deduplicate admission', async () => { await handle(interaction, dependencies); expect(http.post.mock.calls[0][1].request_id).toBe(requestId(interaction.id)); });
+it('confirms a completed waitlist change', async () => { await handle(interaction, dependencies); expect(interaction.editReply).toHaveBeenCalledWith(expect.stringContaining('membership and Waitlist role are updated')); });
+it('confirms vacancy DMs only after successful delivery', async () => { interaction.commandName = 'vacancy'; await handle(interaction, dependencies); expect(interaction.editReply).toHaveBeenCalledWith(expect.stringContaining('sent to your DMs')); });
+it('does not report a queued vacancy message as sent', async () => { interaction.commandName = 'vacancy'; http.post.mockResolvedValue({ data: { id: 1, status: 'queued' } }); http.get.mockResolvedValue({ data: { id: 1, status: 'queued' } }); await handle(interaction, dependencies); expect(http.get).toHaveBeenCalledTimes(5); expect(interaction.editReply).toHaveBeenCalledWith(expect.stringContaining('not been confirmed')); });
+it('scopes status polls to the same actor and guild', async () => { http.post.mockResolvedValue({ data: { id: 9, status: 'queued' } }); await handle(interaction, dependencies); expect(http.get.mock.calls[0][0]).toBe('https://diq.test/api/discord/recruiting/9'); expect(http.get.mock.calls[0][1].params).toEqual({ guild_id: interaction.guildId, discord_user_id: interaction.user.id }); });
+it('shows a failed delivery privately', async () => { http.post.mockResolvedValue({ data: { id: 1, status: 'failed', error: 'DM blocked' } }); await handle(interaction, dependencies); expect(interaction.editReply).toHaveBeenCalledWith('DM blocked'); });
+it('does not claim success for ambiguous remote outcomes', async () => { http.post.mockResolvedValue({ data: { id: 1, status: 'unknown' } }); await handle(interaction, dependencies); expect(interaction.editReply).toHaveBeenCalledWith(expect.stringContaining('could not be confirmed')); });
+it('explains superseded actions without claiming that older intent was applied', async () => { http.post.mockResolvedValue({ data: { id: 1, status: 'succeeded', superseded: true } }); await handle(interaction, dependencies); expect(interaction.editReply).toHaveBeenCalledWith(expect.stringContaining('newer waitlist request')); });
+it('uses a safe generic error instead of exposing Axios credential-bearing errors', async () => { http.post.mockRejectedValue(new Error('url with secret')); await handle(interaction, dependencies); expect(interaction.editReply).toHaveBeenCalledWith('DIQ could not confirm this request. Please check with your commissioner.'); });

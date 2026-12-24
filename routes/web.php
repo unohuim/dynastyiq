@@ -56,6 +56,10 @@ Route::middleware(GlobalFreshInstallGuard::class)->group(function () {
         ->middleware('web')
         ->name('stats.payload');
 
+    Route::get('/public/w/{token}', [\App\Http\Controllers\CommunityRecruitingController::class, 'show'])
+        ->middleware('cache.headers:private;no_store')->name('waitlist.show');
+    Route::post('/public/w/{token}', [\App\Http\Controllers\CommunityRecruitingController::class, 'join'])
+        ->middleware('throttle:30,1')->name('waitlist.join');
     Route::post('/public/r/{token}/interest', [\App\Http\Controllers\LeagueGmInterestController::class, 'store'])
         ->where('token', '[A-Za-z0-9]{12}')->middleware('throttle:30,1')->name('public.rosters.interest');
     Route::post('/shared/rosters/{token}/interest', [\App\Http\Controllers\LeagueGmInterestController::class, 'store'])
@@ -220,6 +224,14 @@ Route::middleware(GlobalFreshInstallGuard::class)->group(function () {
             ->middleware('auth')
             ->name('organizations.discord-servers.bot.status');
 
+        Route::get('/communities/{organization}/waitlist', [\App\Http\Controllers\CommunityRecruitingController::class, 'index'])->middleware(['auth', 'cache.headers:private;no_store'])->name('community.waitlist.index');
+        Route::put('/communities/{organization}/waitlist/{entry}', [\App\Http\Controllers\CommunityRecruitingController::class, 'update'])->middleware('auth')->name('community.waitlist.update');
+        Route::post('/communities/{organization}/waitlist/{entry}/actions', [\App\Http\Controllers\CommunityRecruitingController::class, 'action'])->middleware('auth')->name('community.waitlist.action');
+        Route::get('/communities/{organization}/recruiting-actions/{action}', [\App\Http\Controllers\CommunityRecruitingController::class, 'status'])->middleware('auth')->name('community.waitlist.status');
+        Route::post('/communities/{organization}/waitlist-link', [\App\Http\Controllers\CommunityRecruitingController::class, 'link'])->middleware('auth')->name('community.waitlist.link');
+        Route::post('/communities/{organization}/waitlist-role/{server}', [\App\Http\Controllers\CommunityRecruitingController::class, 'role'])->middleware('auth')->name('community.waitlist.role');
+        Route::get('/communities/{organization}/vacancies', [\App\Http\Controllers\CommunityRecruitingController::class, 'vacancies'])->middleware('auth')->name('community.vacancies.index');
+        Route::put('/communities/{organization}/leagues/{league}/vacancies/{team}', [\App\Http\Controllers\CommunityRecruitingController::class, 'vacancy'])->middleware('auth')->name('community.vacancies.update');
         // Community Leagues
         Route::get('/communities/{c_id}/leagues/{l_id}/gm-interests', [\App\Http\Controllers\LeagueGmInterestController::class, 'index'])
             ->middleware(['auth', 'cache.headers:private;no_store'])->name('community.leagues.gm-interests.index');

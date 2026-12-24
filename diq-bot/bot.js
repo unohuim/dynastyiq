@@ -84,6 +84,8 @@ const {
     assignFantraxRoleForUser,
 } = require("./features/assign-fantrax-roles");
 
+const recruiting = require("./features/recruiting");
+
 // ---------- Discord client ----------
 const client = new Client({
     intents: [GatewayIntentBits.Guilds, GatewayIntentBits.GuildMembers],
@@ -261,8 +263,9 @@ client.once(Events.ClientReady, async function (c) {
                 process.env.GUILD_ID ||
                 process.env.DISCORD_GUILD_ID ||
                 process.env.DIQ_GUILD_ID,
-            additionalCommands: [connectCommandJson()],
+            additionalCommands: [connectCommandJson(), ...recruiting.commandJson()],
         });
+        await recruiting.register({ token: process.env.DISCORD_BOT_TOKEN, clientId: process.env.CLIENT_ID || process.env.DISCORD_CLIENT_ID });
         console.log("✅ Registered DIQ commands");
     } catch (e) {
         console.error(
@@ -350,6 +353,7 @@ client.on(Events.GuildMemberAdd, async function (member) {
 
 // ---------- Interactions ----------
 client.on(Events.InteractionCreate, async function (interaction) {
+    if (await recruiting.handle(interaction)) return;
     if (await handleConnect(interaction)) return;
     if (await handleUserTeams(interaction)) return;
     // other handlers…

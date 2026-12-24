@@ -130,6 +130,7 @@ class SocialiteCallbackController extends Controller
 
         Auth::login($account->user, remember: true);
         app(\App\Services\LeagueGmInterestService::class)->completePending(request(), $account->user);
+        app(\App\Services\CommunityRecruiting::class)->completePending(request(), $account->user);
 
         session(['diq-user.connected' => false]);
 

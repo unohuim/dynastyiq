@@ -20,6 +20,7 @@ rules:
   - Laravel remains the source of truth for user, team, and integration state.
   - Bot-facing payload changes must preserve compatibility with diq-bot consumers.
   - Bot-originated account connection actions must call Laravel APIs; Laravel remains responsible for validating and persisting integration credentials.
+  - Recruiting command admission and polling use the existing internal bot secret, verified invoking guild/person scope and Laravel-owned persistence under community/CommunityRecruiting.yaml. Never treat this credential as partner API authentication.
 public_interface:
   - /api/discord/users/{discord_id}
   - /api/discord/fantrax/connect

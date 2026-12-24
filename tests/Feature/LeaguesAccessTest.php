@@ -1490,6 +1490,7 @@ describe('shared roster statistics and owned picks', function (): void {
             );
         };
         $this->fakeSharedRefresh = function (array $picks, ?array $rosters = null): void {
+            $this->futurePicksPayload = $picks;
             foreach ([$this->shareSkater, $this->shareGoalie] as $player) {
                 \App\Models\PlayerExternalIdentity::create([
                     'provider' => 'fantrax', 'provider_player_id' => 'provider-'.$player->nhl_id,

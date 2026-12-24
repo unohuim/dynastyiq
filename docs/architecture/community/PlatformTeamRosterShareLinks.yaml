@@ -19,7 +19,7 @@ when_not_to_use:
   - League-wide public exports.
   - Permanent public league pages.
 rules:
-  - Share links are owned by an internal league, a platform league, and exactly one platform team.
+  - Share links are owned by an internal league, a platform league, and exactly one platform team. Record the originating community for recruiting under CommunityRecruiting.yaml; historical ambiguous ownership remains unset. Vacancy reads never publish links.
   - Share links must be private by default.
   - Public access requires is_public to be true, revoked_at to be null, and expires_at to be in the future.
   - Share links must expire automatically after 30 days unless a future approved workflow changes that lifecycle.

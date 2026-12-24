@@ -3657,6 +3657,31 @@ Applicant intent is active while `withdrawn_at` is null. The public button reads
 Requested for an active request irrespective of tracking status. Clicking it
 sets `withdrawn_at`; Claim restores the same record and resets tracking to
 `requested`, retaining private notes. `withdrawn` is an inventory filter derived
-from `withdrawn_at`, not an additional stored status. The community league's
-page-local tab key `prospects` is labelled Prospective GMs and is shown only when
-an authorized inventory URL is supplied.
+from `withdrawn_at`, not an additional stored status. The former `prospects` league
+tab is replaced by the community Members subtab `waitlist`; legacy league
+inventory routes remain available. Community tab `vacancies` is labelled
+Vacant Teams.
+
+
+## Community recruiting
+
+`community_waitlist_entries.status` uses the same private tracking states as
+League GM interest tracking above. Active membership means `left_at` is null;
+`left` is an inventory filter, not a stored tracking status. Membership changes
+do not withdraw specific team requests. `community_team_vacancies.is_vacant`
+uses false = Taken (default), true = Vacant.
+
+Manager action inputs: `join`, `leave`, `message`, `kick`. Stored recruiting
+`kind`: `role` (desired membership synchronization), `message` (manual DM),
+`vacancies` (requested vacancy-list DM), `kick` (selected-server removal).
+Stored action `status`: `queued`, `running`, `succeeded`, `failed`, `unknown`.
+Unknown means delivery was not confirmed; it must never be displayed as sent.
+Status reads also show stale running actions as unknown after two minutes.
+
+Role result steps: `synced`, `already_synced`, `not_in_server`,
+`server_disconnected`. A `superseded` result flag means newer membership intent
+replaced the role action. Kick result step: `removed_from_selected_server`.
+Message result steps contain confirmed Discord message IDs, not state labels.
+Discord command names: `waitlist`, `vacancy`. The dedicated role name is
+`Waitlist`; its selected ID is stored in connected-server meta as
+`waitlist_role_id`.

@@ -1,5 +1,5 @@
 <script>
-import { toRefs } from 'vue';
+import { toRefs, ref, reactive, onBeforeUnmount } from 'vue';
 import WorkspaceDialog from './WorkspaceDialog.vue';
 import CommunityDraftLive from './CommunityDraftLive.vue';
 const outside = {
@@ -11,7 +11,24 @@ export default {
     directives: { outside },
     props: { hub: { type: Object, required: true }, canEdit: Boolean },
     setup(props) {
-        return { ...Object.fromEntries(Object.entries(toRefs(props.hub)).filter(([key]) => !key.startsWith('$'))),
+        const vacancyPending = reactive(new Set()), vacancyError = ref('');
+        const requests = new Set(); let disposed = false;
+        onBeforeUnmount(() => { disposed = true; requests.forEach(controller => controller.abort()); });
+        async function toggleVacancy(team) {
+            if (vacancyPending.has(team.id) || !team.vacancy_url) return;
+            vacancyPending.add(team.id); vacancyError.value = '';
+            const controller = new AbortController(); requests.add(controller);
+            try {
+                const response = await fetch(team.vacancy_url, { method: 'PUT', credentials: 'same-origin', signal: controller.signal,
+                    headers: { Accept: 'application/json', 'Content-Type': 'application/json', 'X-CSRF-TOKEN': document.querySelector('meta[name="csrf-token"]')?.content ?? '' }, body: JSON.stringify({ is_vacant: !team.is_vacant }) });
+                const data = await response.json().catch(() => ({}));
+                if (disposed) return;
+                if (!response.ok) throw new Error(data.message || 'Could not update availability.');
+                team.is_vacant = Boolean(data.is_vacant);
+            } catch (error) { if (!disposed) vacancyError.value = error.message; }
+            finally { requests.delete(controller); if (!disposed) vacancyPending.delete(team.id); }
+        }
+        return { vacancyPending, vacancyError, toggleVacancy, ...Object.fromEntries(Object.entries(toRefs(props.hub)).filter(([key]) => !key.startsWith('$'))),
             optionGroups: { 'Auto-Pick': ['Enable Auto-Pick', 'Auto-Pick Strategy'], 'Queue Settings': ['Queue Prioritization', 'Max Queue Size', 'Duplicates'], 'Sound & Notifications': ['Pick Time Alerts', 'Sound Notifications'], 'League Info': ['League Home', 'View Managers', 'Draft Order'] } };
     },
 };
@@ -45,6 +62,7 @@ export default {
                 </div>
 
                 <div v-show="activeLeagueTab === 'teams'" >
+                    <p v-if="vacancyError" role="alert" class="mb-3 text-xs text-rose-400">{{ vacancyError }}</p>
                     <div class="mb-5 flex flex-wrap items-center justify-between gap-3">
                         <div>
                             <h3 class="text-lg font-semibold">Teams</h3>
@@ -77,6 +95,7 @@ export default {
                                     </template>
                                     <div class="min-w-0">
                                         <div class="truncate text-sm font-semibold" v-text="team.name"></div>
+                                        <p v-if="team.owner_names?.length" class="truncate text-[10px] text-slate-400 sm:hidden">{{ team.owner_names.join(', ') }}</p>
                                         <div class="mt-0.5 flex flex-wrap gap-2 text-xs" :class="theme === 'dark' ? 'text-slate-400' : 'text-slate-500'">
                                             <span v-show="team.fantrax_division" v-text="team.fantrax_division"></span>
                                             <span v-show="team.fantrax_pool" v-text="team.fantrax_pool"></span>
@@ -87,16 +106,17 @@ export default {
                                     <template v-for="avatar in (team.owner_avatar_urls || []).slice(0, 3)" :key="avatar">
                                         <img :src="avatar" alt="" class="h-7 w-7 rounded-full object-cover ring-1 ring-slate-200">
                                     </template>
-                                    <span class="max-w-48 truncate text-right text-xs" :class="theme === 'dark' ? 'text-slate-400' : 'text-slate-500'" v-text="(team.owner_names || []).join(', ')"></span>
+                                    <span class="hidden max-w-48 truncate text-right text-xs sm:block" :class="theme === 'dark' ? 'text-slate-400' : 'text-slate-500'" v-text="(team.owner_names || []).join(', ')"></span>
+                                    <button v-if="team.vacancy_url" type="button" :disabled="vacancyPending.has(team.id)" :aria-pressed="!!team.is_vacant" :aria-label="`Availability for ${team.name}`" class="min-h-11 rounded-md border px-2 text-xs font-semibold transition-colors duration-150 motion-reduce:transition-none" :class="team.is_vacant ? 'border-emerald-400/40 text-emerald-300' : 'border-slate-600 text-slate-400'" @click="toggleVacancy(team)">{{ team.is_vacant ? 'Vacant' : 'Taken' }}</button>
                                     <button
                                         type="button"
                                         v-show="team.can_share_roster"
                                         @click="openRosterShare(team)"
-                                        class="inline-flex h-8 w-8 shrink-0 items-center justify-center rounded-md border shadow-sm transition focus:outline-none focus:ring-2 focus:ring-indigo-200"
+                                        class="inline-flex h-11 w-11 shrink-0 items-center justify-center rounded-md border shadow-sm transition focus:outline-none focus:ring-2 focus:ring-indigo-200"
                                         :class="theme === 'dark' ? 'border-slate-700 bg-slate-900 text-slate-300 hover:border-indigo-400 hover:text-indigo-300' : 'border-slate-200 bg-white text-slate-500 hover:border-indigo-200 hover:bg-indigo-50 hover:text-indigo-700'"
                                         :aria-label="`Share roster for ${team.name || 'team'}`"
                                     >
-                                        <svg viewBox="0 0 20 20" fill="currentColor" class="h-4 w-4" aria-hidden="true">
+                                        <svg viewBox="0 0 20 20" fill="currentColor" class="h-6 w-6" aria-hidden="true">
                                             <path d="M13 5a3 3 0 1 1 .88 2.12l-5.18 2.59a3.02 3.02 0 0 1 0 .58l5.18 2.59A3 3 0 1 1 13 15a2.96 2.96 0 0 1 .05-.53L7.87 11.88a3 3 0 1 1 0-3.76l5.18-2.59A2.96 2.96 0 0 1 13 5Z"/>
                                         </svg>
                                     </button>

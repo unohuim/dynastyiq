@@ -48,6 +48,7 @@ class PlatformTeamRosterShareLinkController extends Controller
 
         $link = PlatformTeamRosterShareLink::create([
             'league_id' => $league->id,
+            'organization_id' => $cId,
             'platform_league_id' => $team->platform_league_id,
             'platform_team_id' => $team->id,
             'created_by' => $request->user()?->id,
