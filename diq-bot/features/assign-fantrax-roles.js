@@ -117,11 +117,12 @@ async function fetchConnectedIds(discordIds) {
     return set;
 }
 
-async function assignFantraxRoleForUser(client, discordId, shouldHaveRole) {
+async function assignFantraxRoleForUser(client, discordId, shouldHaveRole, allowed = async () => true, changeRole = (member, role, action, reason) => member.roles[action](role, reason)) {
     const limiter = makeLimiter(5); // reuse your limiter helper
     const guildsMeta = await client.guilds.fetch();
 
     for (const [, meta] of guildsMeta) {
+        if (!await allowed(meta.id, 'roles')) continue;
         let guild;
         try {
             guild = await client.guilds.fetch(meta.id);
@@ -147,17 +148,15 @@ async function assignFantraxRoleForUser(client, discordId, shouldHaveRole) {
 
         const has = member.roles.cache.has(role.id);
         if (shouldHaveRole && !has) {
-            await limiter(() => member.roles.add(role, "DIQ Fantrax link"));
+            await limiter(async () => { if (await allowed(guild.id, 'roles')) await changeRole(member, role, "add", "DIQ Fantrax link"); });
         } else if (!shouldHaveRole && has) {
-            await limiter(() =>
-                member.roles.remove(role, "DIQ Fantrax unlink")
-            );
+            await limiter(async () => { if (await allowed(guild.id, 'roles')) await changeRole(member, role, "remove", "DIQ Fantrax unlink"); });
         }
     }
 }
 
 /** Assign/remove the Fantrax role per user per guild, based on Laravel's isFantrax(). */
-async function assignFantraxRole(client) {
+async function assignFantraxRole(client, allowed = async () => true, changeRole = (member, role, action, reason) => member.roles[action](role, reason)) {
     const limiter = makeLimiter(10);
 
     // Collect all members from all guilds
@@ -167,6 +166,7 @@ async function assignFantraxRole(client) {
 
     console.log(`🤝 Bot in ${guildsMeta.size} guild(s). Collecting members…`);
     for (const [, meta] of guildsMeta) {
+        if (!await allowed(meta.id, 'roles')) continue;
         try {
             const guild = await client.guilds.fetch(meta.id);
             guilds.push(guild);
@@ -193,6 +193,7 @@ async function assignFantraxRole(client) {
 
     // Per guild: ensure role exists, then add/remove per member
     for (const guild of guilds) {
+        if (!await allowed(guild.id, 'roles')) continue;
         let role;
         try {
             role = await ensureRole(guild);
@@ -226,29 +227,29 @@ async function assignFantraxRole(client) {
         for (const id of toAdd) {
             const member = members.get(id);
             if (!member) continue;
-            await limiter(() =>
-                member.roles
-                    .add(role, "DIQ Fantrax sync (add)")
+            await limiter(async () => {
+                if (!await allowed(guild.id, 'roles')) return;
+                return changeRole(member, role, "add", "DIQ Fantrax sync (add)")
                     .catch((e) =>
                         console.warn(
                             `⚠️ add failed ${guild.id}/${id}: ${e?.message}`
                         )
-                    )
-            );
+                    );
+            });
         }
 
         for (const id of toRemove) {
             const member = members.get(id);
             if (!member) continue;
-            await limiter(() =>
-                member.roles
-                    .remove(role, "DIQ Fantrax sync (remove)")
+            await limiter(async () => {
+                if (!await allowed(guild.id, 'roles')) return;
+                return changeRole(member, role, "remove", "DIQ Fantrax sync (remove)")
                     .catch((e) =>
                         console.warn(
                             `⚠️ remove failed ${guild.id}/${id}: ${e?.message}`
                         )
-                    )
-            );
+                    );
+            });
         }
     }
 

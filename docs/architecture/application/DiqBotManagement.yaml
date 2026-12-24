@@ -1,0 +1,42 @@
+name: DIQ Bot Management
+type: Global Operational Control and Observation Boundary
+location:
+  - app/Http/Controllers/Admin/DiqBotController.php
+  - app/Http/Controllers/Api/DiqBotTelemetryController.php
+  - app/Services/DiqBotManagement.php
+  - app/Services/DiqBotHttpPolicy.php
+  - app/Services/DiqBotProcessManager.php
+  - app/Jobs/CheckDiqBotWorkerHealth.php
+  - diq-bot/features/management.js
+  - resources/js/pages/Admin/Automations.vue
+purpose: Observe and control the existing DIQ bot without creating a general command runner or changing community ownership.
+when_to_use:
+  - Global administrator bot health, connection controls and future interaction history.
+  - Rechecking authoritative guild policy before bot actions execute.
+when_not_to_use:
+  - Community membership authorization or replacement of community server connections.
+  - Arbitrary terminal commands, additional bot runtimes or historical chat collection.
+rules:
+  - Only the global super-admin role grants manage-diq-bot. Internal bot credentials grant telemetry and policy access only, never browser or process controls.
+  - The four diq_bot operational tables are global observations and controls, not tenant access records. They never grant membership, transfer teams or delete community integration records.
+  - Opening and polling the panel reads saved observations only. A queue worker configuration probe and live process or installation checks require explicit controls.
+  - Runtime, app configuration and actual worker configuration are separate observations. Missing or stale evidence is unknown; credentials and raw process-manager output never enter payloads.
+  - Pause retains installation and configuration, affects only the selected guild and is rechecked at execution. Requests already sending may finish; suppressed work is never silently replayed on resume.
+  - Laravel bot mutations pass the shared HTTP boundary; channel writes resolve their guild before admission. Originating guild checks also protect recruiting DMs. Native independent webhook destinations remain separate.
+  - Removing the bot leaves the Discord guild but retains configuration, history and community links. Resuming requires a currently verified installation; Discord installation still requires external administrator authorization.
+  - Fixed process controls target only the existing diq-bot PM2 registration on an explicitly enabled matching app host. No request supplies executable text, paths, arguments or environment values.
+  - Persist control intent and deduplicate its UUID against actor, bot, connection, action and parameters. Ambiguous outcomes remain unknown and require inspection before another request.
+  - Store future commands, addressed mentions, DMs, outgoing messages and observed action outcomes; never archive unrelated server chat or reconstruct historical messages. Encrypt transcript content and redact known credentials, webhook secrets and modal input values before storage.
+  - The Node retry buffer contains observations only, is bounded and is not durable across restarts. Expose pending and dropped counts; never claim guaranteed capture while telemetry is unavailable.
+  - Confirmed delivery remains owned by domain delivery records. An observation failure must not replay an already delivered message. No automated transcript deletion is enabled until a retention policy is approved.
+  - Commands are read-only inventory and usage here. Existing command definitions retain their current authority; a future editor must not be introduced through this panel.
+public_interface:
+  - /admin/automations and its overview, servers, exchanges, commands, process, worker-check and connections routes
+  - /api/discord/bot/heartbeat
+  - /api/discord/bot/policy
+  - /api/discord/bot/exchanges
+  - DiqBotManagement::allowed, assertAllowed, record and observe
+example_usage: |
+  An administrator pauses one guild. Commands and queued bot writes for that
+  guild stop while other guilds continue. The administrator observes fresh
+  heartbeat and control outcomes, then verifies installation before resuming.

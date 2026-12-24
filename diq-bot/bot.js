@@ -18,7 +18,7 @@ const PUBLIC_ORIGIN =
 
 const crypto = require("crypto");
 const axios = require("axios");
-const { Client, GatewayIntentBits, Events } = require("discord.js");
+const { Client, GatewayIntentBits, Events, Partials } = require("discord.js");
 
 // ---------- Force Origin header for all ws connections ----------
 const wsModulePath = require.resolve("ws");
@@ -85,10 +85,12 @@ const {
 } = require("./features/assign-fantrax-roles");
 
 const recruiting = require("./features/recruiting");
+const management = require("./features/management").createManagement();
 
 // ---------- Discord client ----------
 const client = new Client({
-    intents: [GatewayIntentBits.Guilds, GatewayIntentBits.GuildMembers],
+    intents: [GatewayIntentBits.Guilds, GatewayIntentBits.GuildMembers, GatewayIntentBits.GuildMessages, GatewayIntentBits.DirectMessages],
+    partials: [Partials.Channel],
 });
 
 // ---------- Utilities ----------
@@ -127,7 +129,7 @@ function buildOrigin({ scheme, host, port }) {
 // ---------- On boot ----------
 async function onBoot({ client }) {
     console.log("🛠 onBoot: starting Fantrax bulk sync…");
-    await assignFantraxRole(client);
+    await assignFantraxRole(client, management.allowed, management.role);
     console.log("🛠 onBoot: bulk sync finished.");
 }
 
@@ -224,7 +226,7 @@ function wireRealtime({ client }) {
             const discordId = String(payload?.discord_user_id || "");
             if (!discordId)
                 return console.warn("fantrax-linked: missing discord_user_id");
-            await assignFantraxRoleForUser(client, discordId, true);
+            await assignFantraxRoleForUser(client, discordId, true, management.allowed, management.role);
             console.log(`✅ fantrax-linked DONE for ${discordId}`);
         } catch (e) {
             console.error("💥 fantrax-linked handler error:", e?.message || e);
@@ -239,7 +241,7 @@ function wireRealtime({ client }) {
                 return console.warn(
                     "fantrax-unlinked: missing discord_user_id"
                 );
-            await assignFantraxRoleForUser(client, discordId, false);
+            await assignFantraxRoleForUser(client, discordId, false, management.allowed, management.role);
             console.log(`✅ fantrax-unlinked DONE for ${discordId}`);
         } catch (e) {
             console.error(
@@ -253,6 +255,7 @@ function wireRealtime({ client }) {
 // ---------- Ready ----------
 client.once(Events.ClientReady, async function (c) {
     console.log(`🤖 DIQ Bot logged in as ${c.user.tag}`);
+    management.start(c);
 
     try {
         console.log("🧾 Registering context menu command DIQ: User Teams…");
@@ -303,6 +306,7 @@ async function loadWelcomeMarkdown() {
 }
 
 client.on(Events.GuildMemberAdd, async function (member) {
+    if (!await management.allowed(member.guild.id, 'welcome')) return;
     console.log(`👤 New member joined: ${member.user.tag} (${member.id})`);
 
     const OAUTH_URL = process.env.DISCORD_OAUTH_URL;
@@ -318,16 +322,16 @@ client.on(Events.GuildMemberAdd, async function (member) {
     }
 
     try {
-        await member.send(dmBody);
+        await management.send(member, dmBody, member.guild.id);
         console.log(`✅ DM sent to ${member.user.tag}`);
     } catch (err) {
         const why = (err && (err.code || err.message)) || err;
         console.warn(`⚠️ Could not DM ${member.user.tag}: ${why}`);
         try {
             const owner = await member.guild.fetchOwner();
-            await owner.send(
+            await management.send(owner,
                 `FYI: I couldn't DM ${member.user.tag} (DMs likely off). ` +
-                    `Please ask them to connect here: ${OAUTH_URL}`
+                    `Please ask them to connect here: ${OAUTH_URL}`, member.guild.id
             );
             console.log(`✅ Owner notified about ${member.user.tag}`);
         } catch (e2) {
@@ -353,11 +357,13 @@ client.on(Events.GuildMemberAdd, async function (member) {
 
 // ---------- Interactions ----------
 client.on(Events.InteractionCreate, async function (interaction) {
-    if (await recruiting.handle(interaction)) return;
-    if (await handleConnect(interaction)) return;
-    if (await handleUserTeams(interaction)) return;
-    // other handlers…
+    await management.interaction(interaction, async observed => {
+        if (await recruiting.handle(observed)) return;
+        if (await handleConnect(observed)) return;
+        if (await handleUserTeams(observed)) return;
+    });
 });
+client.on(Events.MessageCreate, message => { void management.message(message, client.user?.id); });
 
 // ---------- Start ----------
 console.log("🚀 Logging in to Discord…");

@@ -57,6 +57,12 @@ class AppServiceProvider extends ServiceProvider
                 || $user->roles()->where('level', '>=', 99)->exists();
         });
 
+        Gate::define('manage-diq-bot', fn (User $user): bool => $user->hasGlobalRole('super-admin'));
+
+        \Illuminate\Support\Facades\Http::globalRequestMiddleware(
+            fn (\Psr\Http\Message\RequestInterface $request) => app(\App\Services\DiqBotHttpPolicy::class)->check($request)
+        );
+
 
         // Socialite: extend with Discord provider
         Event::listen(function (\SocialiteProviders\Manager\SocialiteWasCalled $event) {

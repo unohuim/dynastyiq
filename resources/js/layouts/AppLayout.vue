@@ -15,7 +15,7 @@ const gamePage = computed(() => page.component === 'Games/Show');
 const leaguesPage = computed(() => page.component === 'Leagues/Index');
 const sharedRosterPage = computed(() => page.component === 'Leagues/SharedRoster');
 const schedulePage = computed(() => page.component === 'Tools/Schedule');
-const webhooksPage = computed(() => page.component === 'Admin/Webhooks');
+const webhooksPage = computed(() => ['Admin/Webhooks', 'Admin/Automations'].includes(page.component));
 const shell = computed(() => page.props.shell);
 const user = computed(() => page.props.auth?.user);
 const drawer = ref(null);

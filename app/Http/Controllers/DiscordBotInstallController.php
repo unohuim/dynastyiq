@@ -120,6 +120,10 @@ class DiscordBotInstallController extends Controller
         abort_unless($user, 403);
         abort_unless((int) $discordServer->organization_id === (int) $organization->id, 404);
 
+        if ($user->can('manage-diq-bot')) {
+            return;
+        }
+
         $roleLevel = (int) ($user->roles()
             ->wherePivot('organization_id', $organization->id)
             ->max('level') ?? 0);

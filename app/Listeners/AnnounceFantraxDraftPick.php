@@ -582,7 +582,7 @@ final class AnnounceFantraxDraftPick implements ShouldQueue
      */
     private function discordRequest(string $channelId, string $token, array $payload, ?string $cardContents = null): Response
     {
-        $request = Http::withHeaders(['Authorization' => 'Bot ' . $token])
+        $request = Http::withHeaders(['Authorization' => 'Bot ' . $token, 'X-DIQ-Bot-Feature' => 'drafts'])
             ->acceptJson();
 
         if ($cardContents === null) {

@@ -27,6 +27,7 @@ rules:
   - One queued job owns one bounded attempt and at most one delivery POST. No automatic HTTP replay occurs. Uncertain transport or expired-worker outcomes instruct the manager to inspect the destination before retrying.
   - Only remote confirmation marks an attempt sent. Expired leases and safe failures are durable; provider exception bodies, URLs, tokens and snapshots never enter public status or logs.
   - Only active attempts are polled, quietly and without layout shifts. Polls and requests stop on unmount. Gear, Copy, Trash and Play remain directly visible with hover/focus helpers and screen-reader labels on desktop, mobile and the Home overview. No overflow menu hides these actions.
+  - Bot delivery rechecks the originating guild reports policy at execution under application/DiqBotManagement.yaml; native webhook delivery remains independent. Operational observations cannot cause an accepted message to be resent.
 public_interface:
   - POST /communities/{organization}/notifications/{notification}/send
   - GET /communities/{organization}/notifications/deliveries/{delivery}

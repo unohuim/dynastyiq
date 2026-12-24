@@ -70,11 +70,15 @@ final class RunCommunityRecruitingAction implements ShouldQueue
                 $ids = $payload['server_ids'];
                 if (isset($ids[$cursor])) {
                     $server = DiscordServer::where('organization_id', $action->organization_id)->find($ids[$cursor]);
+                    if ($server) {
+                        app(\App\Services\DiqBotManagement::class)->assertAllowed($server->discord_guild_id, 'recruiting');
+                    }
                     $result['steps'][] = $server ? $discord->syncRole($server, $action->discord_user_id, $payload['joined']) : 'server_disconnected';
                 }
                 $more = isset($ids[$cursor + 1]);
             } else {
                 $server = DiscordServer::where('organization_id', $action->organization_id)->findOrFail($payload['server_id']);
+                app(\App\Services\DiqBotManagement::class)->assertAllowed($server->discord_guild_id, 'recruiting');
                 if ($action->kind === 'kick') {
                     $discord->request('DELETE', '/guilds/'.$discord->id($server->discord_guild_id).'/members/'.$discord->id($action->discord_user_id), allowMissing: true);
                     $result['steps'][] = 'removed_from_selected_server';
@@ -97,6 +101,15 @@ final class RunCommunityRecruitingAction implements ShouldQueue
             $safe = get_class($error) === \RuntimeException::class ? mb_substr($error->getMessage(), 0, 240) : 'The Discord action could not be confirmed.';
             $action->update(['status' => in_array($action->kind, ['message', 'vacancies'], true) ? 'unknown' : 'failed', 'error' => $safe]);
         } finally {
+            $action->refresh();
+            app(\App\Services\DiqBotManagement::class)->observe([
+                'event_id' => 'recruiting:'.$action->id.':'.($action->result['cursor'] ?? 0).':'.$action->status,
+                'guild_id' => isset($server) ? $server->discord_guild_id : null, 'actor_id' => $action->discord_user_id,
+                'kind' => $action->kind === 'role' ? 'role' : 'message', 'direction' => 'system',
+                'status' => in_array($action->status, ['failed', 'unknown'], true) ? $action->status : 'succeeded',
+                'content' => $action->kind.': '.($action->error ?? 'Confirmed step '.($action->result['cursor'] ?? 0)),
+                'source' => 'recruiting',
+            ]);
             $lock->release();
         }
     }

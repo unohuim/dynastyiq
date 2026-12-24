@@ -360,6 +360,17 @@ Route::middleware(GlobalFreshInstallGuard::class)->group(function () {
             ->middleware(['admin.super', 'admin.lifecycle'])
             ->group(function () {
 
+                Route::prefix('automations')->name('admin.automations.')->controller(\App\Http\Controllers\Admin\DiqBotController::class)->group(function () {
+                    Route::get('/', 'index')->name('index');
+                    Route::get('/overview', 'status')->name('overview');
+                    Route::get('/servers', 'servers')->name('servers');
+                    Route::get('/exchanges', 'exchanges')->name('exchanges');
+                    Route::get('/commands', 'commands')->name('commands');
+                    Route::post('/process', 'process')->name('process');
+                    Route::post('/worker-check', 'probe')->name('probe');
+                    Route::post('/connections/{connection}', 'connection')->name('connection');
+                });
+
                 Route::prefix('webhooks')->name('admin.webhooks.')->controller(\App\Http\Controllers\Admin\WebhookController::class)->group(function () {
                     Route::get('/', 'index')->name('index');
                     Route::post('/', 'store')->name('store');

@@ -32,6 +32,7 @@ class CommunityNotificationTransport
             if (! $server || $token === '' || ! preg_match('/^\d{6,25}$/', (string) $config['channel_id'])) {
                 throw new RuntimeException('The DIQ bot destination is no longer available. Update its server and channel.');
             }
+            app(DiqBotManagement::class)->assertAllowed($server->discord_guild_id, 'reports');
             $channelUrl = 'https://discord.com/api/v10/channels/'.$config['channel_id'];
             $check = Http::withToken($token, 'Bot')->withOptions($options)->connectTimeout(3)->timeout(8)->get($channelUrl);
             if (! $check->successful() || (string) $check->json('guild_id') !== (string) $server->discord_guild_id) {
@@ -57,6 +58,12 @@ class CommunityNotificationTransport
         $message = $discord ? $response->json('id') : null;
         if ($discord && (! is_string($message) || $message === '')) {
             throw new RuntimeException('Discord did not confirm a message ID. Check the channel before sending again.');
+        }
+
+        if ($bot) {
+            app(DiqBotManagement::class)->observe(['event_id' => 'report:'.$delivery->request_id,
+                'guild_id' => $server->discord_guild_id, 'channel_id' => $config['channel_id'], 'kind' => 'report',
+                'direction' => 'system', 'status' => 'succeeded', 'content' => 'Report delivered: '.$report['title'], 'source' => 'community_report']);
         }
 
         return ['status' => $response->status(), 'message_id' => $message];

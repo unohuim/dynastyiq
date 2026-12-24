@@ -3685,3 +3685,27 @@ Message result steps contain confirmed Discord message IDs, not state labels.
 Discord command names: `waitlist`, `vacancy`. The dedicated role name is
 `Waitlist`; its selected ID is stored in connected-server meta as
 `waitlist_role_id`.
+
+
+## DIQ bot management
+
+`diq_bots.key` initially `diq`, `type` initially `discord`. These are operational
+identities, not a new executable catalogue. Connection `state`: `active`,
+`paused`, `removed`; `installed` is a separate nullable observation.
+Feature keys: `commands`, `welcome`, `roles`, `recruiting`, `reports`, `drafts`.
+Missing feature entries preserve enabled behavior.
+
+Exchange `kind`: `command`, `message`, `reply`, `role`, `report`, `control`.
+Exchange `direction`: `in`, `out`, `system`.
+Exchange `status`: `received`, `sent`, `succeeded`, `failed`, `paused`, `unknown`.
+Sources currently emitted: `discord_interaction`, `discord_message`,
+`fantrax_roles`, `recruiting`, `community_report`, `admin`.
+
+Control `action`: process `status`, `start`, `stop`, `restart`; connection
+`pause`, `resume`, `remove`, `refresh`, `features`.
+Control `status`: `running`, `succeeded`, `unknown`. A running observation older
+than two minutes serializes as unknown without rewriting the saved record.
+Typed confirmations: `CONFIRM` for process changes; `REMOVE` for bot removal.
+Observed runtime display: `online`, `connecting`, `unknown`; a fresh explicit
+process check may additionally support `stopped`. Raw PM2 process observations
+are provider evidence, not connection or application authorization states.

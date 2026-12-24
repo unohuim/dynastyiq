@@ -33,6 +33,7 @@ rules:
   - Persist every explicit remote action and its desired-state payload before dispatch after commit. Deduplicate request IDs, serialize actions for the same community/person, and advance at most one server or message page per delivery. Waits have a bounded deadline.
   - Revalidate community and server scope at execution and skip superseded role intent. Only confirmed Discord responses may be reported as success. Ambiguous sends are not automatically retried; retain safe errors and confirmed page progress without exposing tokens or private message bodies in status payloads.
   - Candidate reads and opening dialogs do not send messages or start synchronization. Client polling is bounded and disposed on navigation. Enum values remain in docs/ENUMS.md.
+  - Execute recruiting actions only while the originating guild permits recruiting under application/DiqBotManagement.yaml; paused queued work becomes an explicit unconfirmed or failed outcome and is not automatically replayed on resume.
 public_interface:
   - community.waitlist.index, update, action, status, link and role
   - community.vacancies.index and update

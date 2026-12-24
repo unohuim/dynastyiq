@@ -31,6 +31,7 @@ final class CommunityRecruitingBotController extends Controller
         $data = $request->validate(['guild_id' => ['required', 'regex:/^\d{6,25}$/'], 'discord_user_id' => ['required', 'regex:/^\d{6,25}$/'],
             'command' => ['required', 'in:waitlist,vacancy'], 'request_id' => ['required', 'uuid']]);
         $server = $recruiting->server($data['guild_id']);
+        abort_unless(app(\App\Services\DiqBotManagement::class)->allowed($server->discord_guild_id, 'recruiting'), 409, 'DIQ is paused or recruiting is disabled for this server.');
         $existing = CommunityRecruitingAction::where('request_id', $data['request_id'])->first();
         if ($existing) {
             abort_unless((int) $existing->organization_id === (int) $server->organization_id && $existing->discord_user_id === $data['discord_user_id']

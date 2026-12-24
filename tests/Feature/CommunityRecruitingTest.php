@@ -70,6 +70,7 @@ beforeEach(function (): void {
             : Http::response(['roles' => $this->remoteRoles, 'user' => ['id' => $this->discordId, 'username' => 'Candidate']], $this->memberMissing ? 404 : 200);
         if (str_ends_with($url, '/roles')) return Http::response($request->method() === 'POST' ? ['id' => '345678901234567890', 'name' => 'Waitlist'] : $this->availableRoles);
         if (str_ends_with($url, '/users/@me/channels')) return Http::response(['id' => '456789012345678901'], $this->dmBlocked ? 403 : 200);
+        if ($request->method() === 'GET' && str_ends_with($url, '/channels/456789012345678901')) return Http::response(['id' => '456789012345678901', 'type' => 1]);
         if (str_ends_with($url, '/messages')) return Http::response(['id' => '567890123456789012']);
         throw new RuntimeException('Unexpected external request in recruiting test.');
     });

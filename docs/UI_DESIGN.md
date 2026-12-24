@@ -1515,3 +1515,29 @@ Teams places a Taken/Vacant control beside Share. Keep Share's icon 24px with
 a 44px touch target, compact mobile rows and existing identity information.
 Never infer availability from provider ownership; never create public roster
 links merely by viewing vacancies. Show existing published links when available.
+
+
+## Automations → DIQ
+
+Use `/admin/automations` with the existing desktop/mobile AppLayout and dark
+workspace styling. Only global administrators see its Admin navigation item.
+DIQ is initially the sole bot. Sections are Overview, Servers, Conversations,
+Activity and Commands; Commands is read-only inventory, not a terminal editor.
+
+Separate observed runtime status, saved guild pause state, installation evidence
+and credential presence for the app, bot and the actual probed queue worker.
+Show observation timestamps and Unknown for unavailable/stale evidence. Never
+render credential values or raw PM2 output. Process controls remain disabled
+until explicitly bound to the app host. Explain their all-server impact.
+
+Use existing WorkspaceDialog and injected toast feedback for explicit controls.
+Pause retains configuration; Remove bot is distinct and requires typed REMOVE.
+Process mutations require typed CONFIRM. Keep uncertain results visible and
+never toast success for an unknown outcome. In-flight actions can finish;
+resuming does not replay suppressed work.
+
+Quiet overview polling retains existing content without layout-shifting banners.
+Initial tab loads and explicit actions have loading/error states. Paginate
+servers and exchanges, group conversations, offer identity/server/channel/date
+filters and abort requests/timers on navigation. Render transcript text as text,
+never HTML. Capture begins with the updated bot runtime, not historical chat.

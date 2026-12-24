@@ -90,3 +90,9 @@ Route::post('/discord/recruiting', [\App\Http\Controllers\Api\CommunityRecruitin
     ->middleware('throttle:60,1')->name('discord.recruiting.command');
 Route::get('/discord/recruiting/{action}', [\App\Http\Controllers\Api\CommunityRecruitingBotController::class, 'status'])
     ->middleware('throttle:180,1')->name('discord.recruiting.status');
+
+Route::prefix('discord/bot')->name('discord.bot.')->controller(\App\Http\Controllers\Api\DiqBotTelemetryController::class)->group(function () {
+    Route::post('/heartbeat', 'heartbeat')->middleware('throttle:120,1')->name('heartbeat');
+    Route::get('/policy', 'policy')->middleware('throttle:1800,1')->name('policy');
+    Route::post('/exchanges', 'exchange')->middleware('throttle:1800,1')->name('exchange');
+});

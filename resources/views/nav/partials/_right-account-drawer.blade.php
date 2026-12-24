@@ -242,6 +242,11 @@
                                 class="group flex items-center gap-3 rounded-xl px-3 py-2 hover:bg-white/5">
                                 <span class="text-sm">Webhooks</span>
                             </a>
+                            @can('manage-diq-bot')
+                                <a href="{{ route('admin.automations.index') }}" class="group flex items-center gap-3 rounded-xl px-3 py-2 hover:bg-white/5">
+                                    <span class="text-sm">Automations</span>
+                                </a>
+                            @endcan
                         </div>
                     </div>
                 @endif

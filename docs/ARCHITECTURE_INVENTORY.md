@@ -5097,3 +5097,14 @@ join the same pool; leaving it preserves team requests. `/waitlist` toggles the
 dedicated role; `/vacancy` requests all manually vacant teams by DM. Explicit
 manager DMs and confirmed selected-server kicks use persisted, bounded actions
 with safe delivery status. They never transfer teams or grant app permissions.
+
+
+### DIQ bot management
+
+Authority: `architecture/application/DiqBotManagement.yaml`. Global
+administrators use Automations → DIQ for stored health, explicit worker probes,
+guild policy and fixed host-bound PM2 controls. Separate global operational
+records retain encrypted/redacted future exchanges and control outcomes.
+Pause/remove never delete community links; Laravel deliveries and bot actions
+recheck guild policy. The Commands section is inventory only, independent of
+future command-editor work.

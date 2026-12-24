@@ -5423,3 +5423,24 @@ references null on deletion. Active historical team requests are copied into
 community pools only where their source community and Discord identity can be
 resolved; original request records remain intact. No Discord calls or queue
 admission occur in this migration. Membership does not grant organization access.
+
+
+## DIQ bot management operational records
+
+Migration: `2026_12_24_000001_add_diq_bot_management_tables.php`.
+Migrations remain the schema authority; these are global admin operational
+records, not community membership or permission grants.
+
+- `diq_bots`: unique runtime key, name/type, latest heartbeat/runtime JSON and
+  actual worker configuration observation/time. Initially one DIQ identity.
+- `diq_bot_connections`: unique bot/guild identity, saved state, nullable
+  installation observation, observed permissions, feature configuration and
+  checked timestamp. Existing connected guilds are copied without remote calls.
+- `diq_bot_exchanges`: bot, unique source event identity, hashed conversation
+  grouping, optional guild/channel/actor identities, kind/direction/status,
+  encrypted transcript content, command, duration, source and timestamps.
+  Indexed for bounded bot/date, guild, actor, command and conversation reads.
+- `diq_bot_controls`: unique request UUID, bot/optional connection/actor,
+  action, parameter hash, status, safe error/result and timestamps. Actor and
+  connection deletion null their references; bot deletion cascades operational
+  rows only. No cleanup job or retention deletion is introduced.

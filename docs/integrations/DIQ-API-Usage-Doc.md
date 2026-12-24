@@ -2655,3 +2655,73 @@ process to register `/waitlist` and `/vacancy`. The bot needs Manage Roles above
 the dedicated Waitlist role; kicking requires Kick Members. DMs require a shared
 connected server and the recipient's Discord settings may block them. No new
 OAuth DM scope or mandatory DIQ-server join is introduced.
+
+
+## Internal DIQ bot management bridge (PR21)
+
+These are **internal bot interfaces**, not partner API endpoints. Use the existing
+`X-DIQ-Bot-Secret` matching `services.discord.bot_api_secret`. A partner bearer
+token or Discord role grants no access. They require the bot-management migration;
+missing/mismatched secret returns 401, absent schema 503, invalid data 422.
+Browser `/admin/automations` routes instead require a global super-admin session
+and CSRF for writes. The bridge cannot invoke browser controls.
+
+`POST /api/discord/bot/heartbeat` stores one latest runtime observation, not an
+append-only heartbeat history. Send at most 100 guilds per request (page larger
+inventories), with nonnegative uptime/latency and credential-presence booleans:
+
+```json
+{
+  "ready": true,
+  "uptime_seconds": 3600,
+  "latency_ms": 20,
+  "bot_token_present": true,
+  "guilds": [{
+    "id": "123456789012345678",
+    "name": "Example server",
+    "permissions": {"manage_roles": true, "send_messages": true, "view_channel": true, "kick_members": false}
+  }],
+  "commands": ["waitlist", "vacancy"],
+  "pending_exchanges": 0,
+  "dropped_exchanges": 0
+}
+```
+
+An empty guild array is valid. Heartbeats never undo saved pauses/removals.
+`GET /api/discord/bot/policy?guild_id=123456789012345678&feature=commands`
+returns only `{"allowed":true}` or `{"allowed":false}`. Feature keys are in
+ENUMS.md. Bot clients fail closed on unavailable policy and recheck before
+executing commands, welcome messages and role mutations.
+
+`POST /api/discord/bot/exchanges` records a future observation once per event ID:
+
+```json
+{
+  "event_id": "interaction:123456789012345679:reply:1",
+  "guild_id": "123456789012345678",
+  "channel_id": "234567890123456789",
+  "actor_id": "345678901234567890",
+  "actor_name": "Example GM",
+  "kind": "reply",
+  "direction": "out",
+  "status": "sent",
+  "content": "You joined the waitlist.",
+  "command": "waitlist",
+  "duration_ms": 420,
+  "source": "discord_interaction"
+}
+```
+
+Returns `{"accepted":true,"id":42}`. Guild/channel/actor may be null for
+appropriate DM/system observations. Content is capped at 12,000 characters,
+redacted and encrypted. Modal values are never submitted. Conversation grouping
+uses guild plus channel (or source event for channel-less actions); an outgoing
+interaction retains the requesting actor for correlation. This is future
+capture only: unrelated chat and historical backfill are excluded. Credentials,
+webhook URLs and raw provider errors must never be submitted.
+
+Runtime heartbeats age to Unknown after 90 seconds. A bounded in-memory buffer
+retries at most 25 observations per heartbeat; its 500-entry capacity and
+process restart can lose observations. Pending/dropped counts disclose this;
+these retries never replay Discord actions. Domain delivery records remain the
+authority for confirmed sends. No retention deletion is enabled yet.

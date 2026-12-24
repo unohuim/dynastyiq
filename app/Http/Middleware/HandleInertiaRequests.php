@@ -116,6 +116,7 @@ class HandleInertiaRequests extends Middleware
                 $link('SAT Engines', 'admin.nhl-sat-engines.index', 'admin.nhl-sat-engines.*'),
                 $link('Admin Faceoffs', 'admin.nhl-faceoffs.index', 'admin.nhl-faceoffs.*'),
                 $link('Webhooks', 'admin.webhooks.index', 'admin.webhooks.*'),
+                ...($user->can('manage-diq-bot') ? [$link('Automations', 'admin.automations.index', 'admin.automations.*')] : []),
             ] : [],
             'avatar' => $user?->socialAccounts()->where('provider', 'discord')->value('avatar'),
             'login_url' => route('discord.redirect'),
