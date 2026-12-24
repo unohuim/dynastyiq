@@ -322,7 +322,7 @@ it('does not expose another communitys entry action or server through bound IDs'
 });
 it('ignores expired general-waitlist OAuth intent without inventing a team request', function (): void {
     $this->actingAs($this->manager)->postJson(route('community.waitlist.link', $this->community));
-    $link = CommunityWaitlistLink::sole(); auth()->logout();
+    $link = CommunityWaitlistLink::sole(); auth('web')->logout(); auth()->forgetGuards();
     $this->postJson(route('waitlist.join', ['token' => $link->encrypted_token]), ['joined' => true, 'request_id' => ($this->recruitingUuid)()])
         ->assertOk()->assertJsonPath('redirect', route('discord.redirect'));
     $pending = session('community_waitlist_join'); $pending['expires_at'] = now()->subMinute()->timestamp; session()->put('community_waitlist_join', $pending);
@@ -331,7 +331,7 @@ it('ignores expired general-waitlist OAuth intent without inventing a team reque
 });
 it('completes a valid general-waitlist OAuth intent once without adding access membership', function (): void {
     $this->actingAs($this->manager)->postJson(route('community.waitlist.link', $this->community));
-    $link = CommunityWaitlistLink::sole(); auth()->logout(); $this->entry->delete();
+    $link = CommunityWaitlistLink::sole(); auth('web')->logout(); auth()->forgetGuards(); $this->entry->delete();
     $this->postJson(route('waitlist.join', ['token' => $link->encrypted_token]), ['joined' => true, 'request_id' => ($this->recruitingUuid)()])->assertOk();
     $before = DB::table('organization_user')->count();
     app(CommunityRecruiting::class)->completePending(request(), $this->applicant);
@@ -355,7 +355,7 @@ it('adds a positive roster Claim to the community pool and preserves it after te
     $link = \App\Models\PlatformTeamRosterShareLink::create([
         'organization_id' => $this->community->id, 'league_id' => $this->league->id,
         'platform_league_id' => $this->platform->id, 'platform_team_id' => $this->team->id,
-        'created_by' => $this->manager->id, 'is_public' => true,
+        'created_by' => $this->manager->id, 'is_public' => true, 'label' => 'Recruiting fixture',
         'token_hash' => hash('sha256', 'fixture-recruiting-share'), 'encrypted_token' => 'fixture-recruiting-share',
         'expires_at' => now()->addDay(),
     ]);

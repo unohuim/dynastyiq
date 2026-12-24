@@ -49,7 +49,9 @@
 
 ## Finalized minimum coverage matrix
 
-COVERED below means regression assertions authored, not executed or certified.
+COVERED below means regression assertions authored and exercised by the local
+checks recorded below. Both PHP suites and the targeted frontend suites pass.
+This is not production acceptance.
 
 | Category | Authored coverage | Status |
 | --- | --- | --- |
@@ -74,12 +76,12 @@ COVERED below means regression assertions authored, not executed or certified.
 9. SATISFIED in code: no team transfer, GM role or app authorization grant; foreign-community records rejected.
 10. SATISFIED in code: persisted action progress, bounded worker steps, safe unknown outcomes and no automatic ambiguous DM resend.
 11. SATISFIED in code: migration preserves source team requests and backfills only unambiguous source communities.
-12. SATISFIED in docs: canonical architecture, UI, enums, schema and internal bot API usage updated. Execution validation remains pending human checks.
+12. SATISFIED in docs: canonical architecture, UI, enums, schema and internal bot API usage updated. Local checks pass; production migration and command registration were verified as recorded below.
 
 ## Endpoint × verb authorization / scope matrix
 
 All test names below belong to `tests/Feature/CommunityRecruitingTest.php`
-unless stated otherwise. Matrix assertions are authored and unexecuted.
+unless stated otherwise. All PHP matrix assertions passed in the local run.
 
 The parameterized test **requires manager authentication and scope on every recruiting control endpoint**
 (`M`) supplies a distinct row for each manager endpoint below and asserts guest
@@ -114,7 +116,7 @@ asserts the new write → DB → manager read contract.
 - Authored: CommunityVacancies integration loads the explicit vacancy endpoint and existing roster link inside CommunityWorkspace.test.js.
 - Authored: bot handler uses injected HTTP/sleep, private acknowledgement, stable actor/guild/request UUID, bounded polling and truthful delivery labels.
 - No external providers, background processes or real waits are required by the new suites. Frontend clocks and interaction UUIDs used in action assertions are controlled.
-- Not executed: browser layout, keyboard operation, Vue template compilation, build and regression suites. These require human validation.
+- Executed: frontend regression suites and Vite production compilation. PHP integration checks also passed. Browser visual review and real Discord permissions/delivery remain unverified.
 
 ## Per-file test count report
 
@@ -129,33 +131,91 @@ Counts are `it(...)` declarations, not runtime parameter-expanded test totals.
 
 ## Checks actually performed and deployment requirements
 
-Performed only static PHP syntax checks (`php -l`), JavaScript syntax checks
-(`node --check`), extracted Vue script syntax checks, architecture YAML parsing
-and Git whitespace checks.
-No test suite, CI, build, bot, migration, scheduler, queue or production operation
-was run by Codex. These static checks do not validate Vue templates or Discord
-permissions/delivery. Unrelated local files remain outside this change.
+The implementation pass performed static PHP/JavaScript syntax checks,
+architecture YAML parsing and Git whitespace checks. The later PR20 local
+verification pass was explicitly authorized to run relevant tests/build and fix
+in-scope failures, without production operations, application database migrations,
+bot restart or push. The human separately approved automatic schema migrations
+inside a disposable SQLite in-memory test database.
+
+| Local check | Actual result |
+| --- | --- |
+| recruiting-bot.test.js | 20 passed |
+| CommunityGmProspects.test.js | 25 passed |
+| CommunityWorkspace.test.js | Initially 2 failures; 43 passed after test-harness corrections |
+| SharedRoster.test.js | Initially 20 failures; 80 passed after test-harness correction |
+| npm run build | Passed; Vue templates compiled |
+| PHP syntax on recruiting controllers/services/job and both feature suites | Passed |
+| CommunityRecruitingTest.php | 48 passed (parameter-expanded); 175 assertions |
+| LeaguesAccessTest.php | 177 passed (parameter-expanded); 1,374 assertions |
+
+The 22 frontend failures were test-only issues: fake timers overwrote the
+controlled animation-frame implementation, a mocked Boolean prop lost Vue's
+Boolean casting, and a title assertion ran before the mounted-state DOM update.
+Fixes retain all assertions and change no application behavior. All 168 targeted
+JavaScript tests passed across the final file-level runs. The build reported an
+outdated Browserslist dataset; no dependency update was made. An intentional
+legacy-refresh-prop test emits a Vue warning but passes.
+
+The first PHP run exposed fixture failures. Corrections explicitly log out the
+web guard and clear cached guards, supply a required share label/import, refresh
+a model after publication so disabling it performs a real write, and normalize
+raw SQLite boolean assertions. Existing broader league fixtures now fake queued
+work and provider reads and prevent stray HTTP requests; queue assertions reset
+after fixture creation so they measure the request rather than player-observer
+setup. No production behavior or assertions were removed.
+
+The final combined PHP run passed **225 tests / 1,549 assertions** in 4.18s.
+It used `APP_ENV=testing`, `DB_CONNECTION=sqlite`, `DB_DATABASE=:memory:`, an empty
+`DB_URL` and a separate unused config-cache path. Only disposable test schema
+setup was authorized and run during local verification. Local build output was
+generated; unrelated local edits remain outside the change. The human then
+separately approved committing/pushing PR20 fixes, checking deployment, applying
+only the recruiting migration if needed, restarting only the DIQ bot if needed
+and verifying health/command registration. Production results follow.
+
+## Approved production verification
+
+Observed on 2026-12-24 UTC (2026-12-23 Eastern):
+
+- Production checkout contained implementation commit `2f468a7f`.
+- `migrate:status --path=database/migrations/2026_12_23_000003_add_community_waitlists_and_team_vacancies.php`
+  reported **Ran, batch 84**. The migration was already applied; it was not rerun.
+- Existing PM2 process `diq-bot` was online but Discord's global command inventory
+  lacked `waitlist` and `vacancy`.
+- The approved targeted operation `pm2 restart diq-bot` succeeded. PM2 reported
+  online after restart; no other service was restarted or reconfigured.
+- Discord's API confirmed both new global commands at
+  `2026-12-24T03:41:13.944Z`, preserving `diq` and `DIQ: User Teams`.
+- Credentials were consumed server-side and not printed or added to files.
+- No live DMs, role changes, kicks or test notifications were sent. Registration
+  and process health are verified; recipient-specific live permissions/delivery
+  and manual visual review remain unverified.
+
+The verification changes are test-only plus this review and PR20's map. Generated
+build output, other future plans and unrelated working-tree edits are excluded
+from the PR20 verification commit.
 
 **Migration required:**
 `database/migrations/2026_12_23_000003_add_community_waitlists_and_team_vacancies.php`.
-Before using the feature, the human must run:
+Already confirmed applied in this production installation. For an installation
+where it is still pending, the scoped command is:
 
 ```sh
-php artisan migrate --force
+php artisan migrate --path=database/migrations/2026_12_23_000003_add_community_waitlists_and_team_vacancies.php --force
 ```
 
-Restart the existing DIQ bot after deployment to register `/waitlist` and
-`/vacancy`. The existing default queue workers execute explicit recruiting
+The approved existing DIQ bot restart registered `/waitlist` and `/vacancy`. The existing default queue workers execute explicit recruiting
 steps; no new queue or worker process configuration is introduced. Configure the
 dedicated Waitlist role in the UI and ensure the bot is above it with Manage
 Roles. Server removal separately requires Kick Members. Discord may reject DMs
 because of recipient settings. Joining outside a connected server saves the
 pool entry; it does not join the server or grant its role later automatically.
 
-Suggested human validation commands (not run):
+Validation commands (all executed locally; PHP uses forced disposable settings):
 
 ```sh
-php artisan test tests/Feature/CommunityRecruitingTest.php tests/Feature/LeaguesAccessTest.php
+APP_ENV=testing DB_CONNECTION=sqlite DB_DATABASE=:memory: DB_URL= APP_CONFIG_CACHE=/tmp/diq-pr20-unused-config-cache.php CACHE_STORE=array SESSION_DRIVER=array QUEUE_CONNECTION=sync php artisan test tests/Feature/CommunityRecruitingTest.php tests/Feature/LeaguesAccessTest.php
 npx vitest run resources/js/pages/Communities/CommunityGmProspects.test.js resources/js/pages/Communities/CommunityWorkspace.test.js resources/js/pages/Leagues/SharedRoster.test.js resources/js/components/recruiting-bot.test.js
 npm run build
 ```

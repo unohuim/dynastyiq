@@ -2,6 +2,7 @@
 
 declare(strict_types=1);
 
+use App\Models\FantasyScoringCategoryMapping;
 use App\Models\IntegrationSecret;
 use App\Models\League;
 use App\Models\LeagueUserRole;
@@ -31,6 +32,8 @@ afterEach(function (): void {
 });
 
 beforeEach(function (): void {
+    Http::preventStrayRequests();
+    Queue::fake();
     config()->set('apiurls.fantrax.key', 'fixture-api-key');
     $this->withoutVite();
     $this->createConnectedUser = function (): User {
@@ -546,6 +549,11 @@ it('community league commissioners can create private roster share links', funct
 });
 
 it('community league commissioners see roster share buttons on team rows', function (): void {
+    Http::fake([
+        '*getLeagueInfo*' => Http::response([]),
+        '*getDraftResults*' => Http::response([]),
+        '*getDraftPicks*' => Http::response([]),
+    ]);
     [$user, $organization, $internalLeague] = ($this->createRosterShareFixture)();
 
     $this->actingAs($user)
@@ -558,6 +566,11 @@ it('community league commissioners see roster share buttons on team rows', funct
 });
 
 it('super admins see roster share buttons without league commissioner role', function (): void {
+    Http::fake([
+        '*getLeagueInfo*' => Http::response([]),
+        '*getDraftResults*' => Http::response([]),
+        '*getDraftPicks*' => Http::response([]),
+    ]);
     [$user, $organization, $internalLeague] = ($this->createRosterShareFixture)();
     LeagueUserRole::query()
         ->where('league_id', $internalLeague->id)
@@ -1197,7 +1210,7 @@ it('league visibility endpoint hides a current user league', function (): void {
         ->assertJsonPath('league_id', $league->id)
         ->assertJsonPath('is_visible', false);
 
-    expect(DB::table('league_user_teams')
+    expect((bool) DB::table('league_user_teams')
         ->where('user_id', $user->id)
         ->where('platform_league_id', $league->id)
         ->value('is_visible'))->toBeFalse();
@@ -1232,7 +1245,7 @@ it('league visibility endpoint shows a current user league', function (): void {
         ->assertJsonPath('league_id', $league->id)
         ->assertJsonPath('is_visible', true);
 
-    expect(DB::table('league_user_teams')
+    expect((bool) DB::table('league_user_teams')
         ->where('user_id', $user->id)
         ->where('platform_league_id', $league->id)
         ->value('is_visible'))->toBeTrue();
@@ -1466,7 +1479,8 @@ describe('shared roster statistics and owned picks', function (): void {
             ...$params, 'shareLink' => $this->publicLink->id,
         ]), ['is_public' => true])->assertOk();
         $this->assertDatabaseHas('platform_team_roster_share_links', ['id' => $this->publicLink->id, 'is_public' => true]);
-        auth()->logout();
+        $this->publicLink->refresh();
+        auth('web')->logout(); auth()->forgetGuards();
         $this->publicRosterUrl = route('shared.rosters.show', ['token' => $this->publicLink->encrypted_token]);
         $this->publicStatsUrl = route('shared.rosters.players-payload', ['token' => $this->publicLink->encrypted_token]);
         $this->shareDraft = \App\Models\Draft::create(['platform_league_id' => $this->sharePlatform->id,
@@ -1519,6 +1533,8 @@ describe('shared roster statistics and owned picks', function (): void {
                 'gp' => 20, 'g' => 8, 'a' => 15, 'pts' => 23, 'pim' => 12, 'sog' => 64,
             ], $attributes));
         };
+        // Measure request-time queue work independently of fixture player observers.
+        Queue::fake();
     });
 
     it('serves league category values to guests after commissioner link publication', function (): void {
@@ -2442,7 +2458,7 @@ describe('public team interest and commissioner prospects', function (): void {
 
     it('keeps another applicants public request state private', function (): void {
         ($this->makeGmRequest)();
-        auth()->logout();
+        auth('web')->logout(); auth()->forgetGuards();
         $this->actingAs(User::factory()->create(['name' => 'Different visitor']));
         $this->get($this->gmLink->publicUrl())->assertInertia(fn (Assert $page) => $page
             ->where('claim.requested', false)->missing('claim.notes')->missing('claim.applicants'));
@@ -2518,7 +2534,7 @@ describe('public team interest and commissioner prospects', function (): void {
     });
 
     it('denies guest access to commissioner inventory and updates', function (): void {
-        $interest = ($this->makeGmRequest)(); auth()->logout();
+        $interest = ($this->makeGmRequest)(); auth('web')->logout(); auth()->forgetGuards();
         $this->getJson($this->gmIndexUrl)->assertUnauthorized();
         $this->putJson(($this->gmUpdateUrl)($interest), ['status' => 'closed'])->assertUnauthorized();
     });

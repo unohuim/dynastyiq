@@ -55,10 +55,10 @@ const tab = async key => {
 };
 
 beforeEach(() => {
+    vi.useFakeTimers(); vi.setSystemTime(new Date('2026-12-22T12:00:00Z'));
     frames = new Map(); frameId = 0;
     vi.stubGlobal('requestAnimationFrame', callback => { frames.set(++frameId, callback); return frameId; });
     vi.stubGlobal('cancelAnimationFrame', id => frames.delete(id));
-    vi.useFakeTimers(); vi.setSystemTime(new Date('2026-12-22T12:00:00Z'));
     fetchMock = vi.fn(() => Promise.reject(new Error('Unexpected request'))); vi.stubGlobal('fetch', fetchMock);
 });
 afterEach(() => { app?.unmount(); host?.remove(); app = null; host = null; vi.unstubAllGlobals(); vi.useRealTimers(); });
