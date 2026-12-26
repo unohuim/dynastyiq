@@ -10,6 +10,7 @@ use Carbon\CarbonImmutable;
 use Closure;
 use DomainException;
 use Generator;
+use Illuminate\Support\Facades\Cache;
 use Illuminate\Support\Facades\DB;
 
 /** Bounded historical result reader and chronological, model-owned custom-engine input builder. */

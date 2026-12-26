@@ -74,6 +74,8 @@ beforeEach(function (): void {
                 'away_team_id' => 1, 'home_team_id' => 2, 'away_team_abbrev' => 'BUF', 'home_team_abbrev' => 'COL',
                 'away_team_score' => 99, 'home_team_score' => 0,
                 'home_pp_opportunities' => 3, 'away_pp_opportunities' => 3, 'home_pp_goals' => 1, 'away_pp_goals' => 1]);
+            // PostgreSQL DATE columns normalize this cast; SQLite fixtures need the date-only value explicitly.
+            DB::table('nhl_games')->where('nhl_game_id', $id)->update(['game_date' => $date]);
             if ($id === 2026020002) {
                 continue;
             }
@@ -2484,5 +2486,71 @@ describe('operational roster preparation reuse', function (): void {
         config(['nhl-custom-prediction.defense.prior_minutes' => 987]);
         expect($forecast->advancePreparation(2026020002, $this->rosterModel))->toBeFalse()
             ->and(Cache::get($key.':work'))->toBeNull();
+    });
+});
+
+
+describe('historical defensive reference cache', function (): void {
+    beforeEach(function (): void {
+        [$this->cacheReader, $this->cacheModel, $this->cacheLineups] = ($this->forecastFixture)('FUT', true, true);
+        $this->cacheReader->beginQueuedForecast($this->cacheModel, '2026-11-05', $this->cacheLineups);
+        $this->cacheReader->setHistoricalReferenceIdentity('cache-regression');
+        $this->finishReferenceCachePreparation = function (): array {
+            for ($page = 0; $page < 100; $page++) {
+                $step = $this->cacheReader->advanceQueuedForecast();
+                if ($step['complete']) {
+                    return $step;
+                }
+            }
+
+            throw new RuntimeException('Reference cache fixture did not finish.');
+        };
+    });
+
+    it('saves calculated historical references through the Laravel cache during queued preparation', function (): void {
+        $step = ($this->finishReferenceCachePreparation)();
+        $state = $this->cacheReader->checkpointState();
+        $saved = Cache::get('nhl:custom-history-allowance:v1:cache-regression:2025020001');
+
+        expect($step['errors'])->toBe([])
+            ->and($step['inputs'])->toHaveKey(2026020002)
+            ->and($saved)->toBe([
+                'values' => $state['pastAllowances'][2025020001],
+                'sources' => $state['allowanceSources'][2025020001],
+            ]);
+        Http::assertNothingSent();
+        Bus::assertNothingDispatched();
+    });
+
+    it('restores cached historical values and provenance when a new player joins the lineup', function (): void {
+        ($this->finishReferenceCachePreparation)();
+        $saved = Cache::get('nhl:custom-history-allowance:v1:cache-regression:2025020001');
+        $state = $this->cacheReader->checkpointState();
+        $state['pastAllowances'] = [];
+        $state['allowanceSources'] = [];
+        $this->cacheReader->restoreCheckpointState($state);
+        $lineups = $this->cacheLineups;
+        $lineups[2026020002]['players'][999] = ['id' => 999, 'team' => 1, 'name' => 'Fixture 999', 'role' => 'F'];
+        $this->cacheReader->refreshQueuedForecastTargets($lineups);
+
+        $step = ($this->finishReferenceCachePreparation)();
+        $restored = $this->cacheReader->checkpointState();
+
+        expect($step['errors'])->toBe([])
+            ->and($step['inputs'][2026020002]['teams']['away']['players'])->toHaveKey(999)
+            ->and($restored['pastAllowances'][2025020001])->toBe($saved['values'])
+            ->and($restored['allowanceSources'][2025020001])->toBe($saved['sources'])
+            ->and($restored['forecastWork']['defense'])->toEqual($state['forecastWork']['defense']);
+        Http::assertNothingSent();
+        Bus::assertNothingDispatched();
+    });
+
+    it('keeps an unsuccessful historical reference cache write as an explicit preparation error', function (): void {
+        Cache::shouldReceive('putMany')->once()->andReturnFalse();
+
+        expect(fn () => ($this->finishReferenceCachePreparation)())
+            ->toThrow(RuntimeException::class, 'Unable to retain historical defensive references.');
+        Http::assertNothingSent();
+        Bus::assertNothingDispatched();
     });
 });
