@@ -1527,7 +1527,9 @@ disposing polls/requests on exit. Keep the existing AppLayout once; do not use a
 iframe or nested app shell. The embedded panel retains its dark workspace styling.
 `/admin/automations` remains a compatible standalone entry using the same panel.
 DIQ is initially the sole bot. Sections are Overview, Servers, Conversations,
-Activity and Commands; Commands is read-only inventory, not a terminal editor.
+Activity and Commands. Existing Discord observations remain read-only; the
+separate administrative task editor and executions follow the DIQ command centre
+contract below and `architecture/application/AutomationControlCentre.yaml`.
 
 Separate observed runtime status, saved guild pause state, installation evidence
 and credential presence for the app, bot and the actual probed queue worker.
@@ -1546,3 +1548,29 @@ Initial tab loads and explicit actions have loading/error states. Paginate
 servers and exchanges, group conversations, offer identity/server/channel/date
 filters and abort requests/timers on navigation. Render transcript text as text,
 never HTML. Capture begins with the updated bot runtime, not historical chat.
+
+
+### DIQ command centre
+
+Inside Admin → DIQ → Commands, retain existing registered-command observations
+and add the task catalogue and bounded execution history. Reuse the existing
+AppLayout, WorkspaceDialog and injected toasts; no second shell or new global
+state. Use compact divided rows on mobile with labelled icon-only Gear/Edit and
+Play/Preview controls, a New command action and two compact runner observations.
+
+Editing is an explicit save of a new version. The editor separates trusted
+terminal text from typed invocation inputs, selected server/environment, approval,
+concurrency/resource scope and optional Discord binding controls. Opening a run
+previews the name/version/server/target/inputs before its RUN confirmation.
+Approval details expose the frozen terminal version and inputs to authorized
+approvers. Never label admission, approval or termination requests as completed
+processes. Unconfirmed work exposes an explicit host-inspection resolution with
+a required note.
+
+History rows retain status, originating surface, server/target, timestamps and
+measured elapsed time. Detail shows bounded plain-text redacted output and
+control actors/evidence. No fabricated percent, CPU or memory indicators. Poll
+saved observations quietly every five seconds, retain filters and content, abort
+requests on navigation and keep initial/action errors local with Retry. Existing
+DIQ sections continue to load independently. Canonical behavior is owned by
+`architecture/application/AutomationControlCentre.yaml`.

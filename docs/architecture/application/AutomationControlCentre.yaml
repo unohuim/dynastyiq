@@ -1,0 +1,49 @@
+name: Automation Control Centre
+type: Versioned Administrative Command And Host Runner Boundary
+location:
+  - app/Services/AutomationControlCentre.php
+  - app/Services/AutomationDiscordAccess.php
+  - app/Jobs/RunAutomationExecution.php
+  - app/Console/Commands/WorkAutomations.php
+  - app/Http/Controllers/Admin/AutomationCommandController.php
+  - app/Http/Controllers/Api/AutomationBotController.php
+  - diq-bot/features/automations.js
+  - resources/js/pages/Admin/AutomationCommands.vue
+  - database/migrations/2026_12_28_000001_create_automation_control_centre_tables.php
+purpose: Run explicitly configured administrative tasks through shared authorization and immutable execution records on either approved Linux host.
+when_to_use:
+  - Creating privileged command definitions and optional Discord bindings inside the DIQ Commands section.
+  - Admitting, approving, inspecting and controlling explicit host-scoped administrative executions.
+when_not_to_use:
+  - Replacing ordinary domain jobs, automatic imports or existing Discord handlers.
+  - Provisioning servers, changing environment files or automatically approving production work.
+  - Claiming Windows, macOS, Git, scheduled or agent execution before those adapters are approved.
+rules:
+  - Existing DiscordCommand definitions cannot represent immutable shell versions, host capabilities or execution outcomes. Use the separate operational catalogue and its version, binding, runner and execution records; existing bot management remains independent.
+  - Only global administrators currently hold the separate automation command view, edit, run, approve, cancel and output Gates. Enforce mutation abilities in the shared service and again at HTTP boundaries. Discord server roles restrict configured invocation scopes but never confer DIQ administrative rights.
+  - Editing appends encrypted immutable definitions. Invocation freezes the version, validated inputs, actor, entry point, runner, deployment target and request identity. A production target always requires explicit approval of that exact execution, including its source code and inputs.
+  - Terminal text is trusted administrator code. Invocation values must be strictly typed and allowlisted, normalized before resource identity, and passed only as named process environment values. Never interpolate invocation text into shell templates or accept executable text through the run endpoint. Administrators must reference secrets from server configuration.
+  - App and Horizon have separate automation queues on the dedicated database-backed automation connection. An explicitly provisioned host-bound consumer owns each queue; browser and bot handlers never execute terminal code or start consumers. Verify enabled configuration, exact hostname and fresh heartbeat at admission and exact hostname, current user authority, target environment, command enablement and required approval at execution.
+  - Admission serializes only the selected command. Its configured input scopes overlap protection to one resource; separate resources may proceed up to the command concurrency limit. Duplicate request identity must match actor, command, entry point, identity and normalized inputs before returning the original record.
+  - A queue delivery atomically claims a queued execution once. Preserve completed work and never replay running or unknown deliveries. Process runtime is bounded independently of the longer queue reservation; uncertain starts, timeout, lost workers and running termination remain unconfirmed. Arbitrary shell tasks have no automatic checkpoints; broad domain work should dispatch its existing bounded jobs.
+  - Cancellation before launch is terminal. Running cancellation is a request and never implies rollback or confirmed child-process termination. Unknown outcomes retain their resource claims until an explicit authorized host-inspection resolution records the actor, verified outcome and note. Safe retries require a confirmed failed or cancelled outcome, an unchanged definition, a fresh request identity and renewed approval when required.
+  - Runner heartbeat is observed presence, not a claim of worker capacity or process success. Saved GETs neither probe hosts nor change execution state. Reconciliation of a stale running execution is explicit. Bound and redact output before persistence; transcript encryption, unrelated bot controls and production queues retain their separate owners.
+  - Discord admission requires current live guild membership and allowed roles/channel/guild, a linked DIQ identity and the run Gate. Recheck all of these and guild pause at execution. The bridge never receives terminal definitions or execution output.
+  - Discord registration may create or delete only this catalogue's recorded remote command IDs. Preserve retired registration identities for cleanup, reject collisions with unrelated names, and expose uncertain registration without bulk replacing existing commands. New registrations default to restricted server-only access; Discord integration permissions remain an external prerequisite.
+  - UI polls saved bounded histories quietly while retaining filters and content. Commands, output and controls use the existing Vue/Inertia shell, shared dialog and toast patterns. Resource usage and percentage progress are not fabricated from output or heartbeat.
+public_interface:
+  - /admin?tab=diq → Commands
+  - /admin/automations/tasks
+  - /admin/automations/tasks/{command}
+  - /admin/automations/tasks/{command}/run
+  - /admin/automations/tasks/executions/{execution}
+  - /admin/automations/tasks/executions/{execution}/control
+  - /api/discord/automations
+  - /api/discord/automations/run
+  - /api/discord/automations/bindings/{binding}/registration
+  - automation:work app
+  - automation:work horizon
+example_usage: |
+  An administrator saves a game-scoped command for Horizon, previews its version
+  and inputs, then submits and explicitly approves that production execution.
+  The Horizon consumer runs it while another game's execution proceeds independently.

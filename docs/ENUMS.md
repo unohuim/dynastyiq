@@ -3713,3 +3713,30 @@ are provider evidence, not connection or application authorization states.
 Admin dashboard tab key `diq` selects the global-admin bot management panel.
 Its internal sections retain `overview`, `servers`, `conversations`, `activity`
 and `commands`; it does not replace the admin hub’s separate Activity tab.
+
+
+## Automation control centre
+
+Owner: `docs/architecture/application/AutomationControlCentre.yaml`. These values
+are separate from ordinary Laravel job and DIQ bot-control statuses.
+
+| Field | Values | Meaning |
+| --- | --- | --- |
+| Runner key | `app`, `horizon` | Explicitly configured existing Linux host and its dedicated queue. |
+| Entry point | `admin`, `discord` | Originating authenticated invocation surface. |
+| Target | `local`, `testing`, `staging`, `production` | Must match the runner application's environment at execution. |
+| Input type | `string`, `integer`, `boolean` | Strict allowed input representation, normalized before resource identity. |
+| Execution status | `pending_approval`, `queued`, `running`, `succeeded`, `failed`, `cancelled`, `unknown` | Exact saved invocation approval/delivery/process outcome. |
+| Control action | `approve`, `cancel`, `retry`, `reconcile`, `resolve` | Explicit separately authorized operation. |
+| Registration error | `collision`, `registration_failed` | Catalogue ownership conflict or unconfirmed remote registration. |
+
+`unknown` means external effects or child-process completion are not confirmed;
+it holds the resource claim. `cancelled` before launch certifies no launch.
+Running termination stays unknown until explicit host inspection. `resolve`
+records a manually verified final outcome and inspection evidence. `failed`
+means either rejection before launch or a confirmed nonzero process exit.
+`stale` is a read-only heartbeat flag, not an automatic saved status transition.
+Permission Gates are `automation-commands-view`, `automation-commands-edit`,
+`automation-commands-run`, `automation-commands-approve`,
+`automation-commands-cancel` and `automation-commands-output`; each currently
+requires the global super-admin role. Discord roles never grant these abilities.

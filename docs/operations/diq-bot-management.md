@@ -66,8 +66,10 @@ Do not enable these controls on Horizon or a host with a different PM2 instance.
 - Conversations groups by guild/channel and opens a chronological thread.
   Activity shows individual exchanges and recorded outcomes. Search uses safe
   person/command metadata, not encrypted message-body scanning.
-- Commands shows the stored definitions, observed global Discord registration
-  and usage. Guild-only registration may differ; this is not an editing screen.
+- Commands retains stored definitions, observed global Discord registration and
+  usage. Guild-only registration may differ. Its separate administrative task
+  editor and execution history require PR22's migration and runner setup; see
+  [automation control centre](automation-control-centre.md).
 
 ## Capture boundaries
 

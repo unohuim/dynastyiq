@@ -5444,3 +5444,20 @@ records, not community membership or permission grants.
   action, parameter hash, status, safe error/result and timestamps. Actor and
   connection deletion null their references; bot deletion cascades operational
   rows only. No cleanup job or retention deletion is introduced.
+
+
+## Automation control centre operational records
+
+Source of truth: `database/migrations/2026_12_28_000001_create_automation_control_centre_tables.php`.
+
+- `automation_runners`: keyed app/Horizon host identity and latest observed heartbeat.
+- `automation_commands`: stable owner/name/enabled catalogue identity and current version number.
+- `automation_command_versions`: unique command/version pair, encrypted immutable definition and editing actor.
+- `automation_bindings`: unique optional slash name, command relationship, guild/channel/role allowlists, enablement, owned Discord registration ID, registration error and retirement timestamp. Retired rows preserve remote cleanup ownership.
+- `automation_executions`: unique request identity; frozen command/version/actor/server/target/entry point and Discord identity; normalized inputs and resource scope; status, approval actor/time, cancellation request, bounded redacted process output/error, exit code, progress timestamps and control actor/inspection history.
+
+These tables do not change `discord_commands`, community memberships or domain
+job tables. The dedicated `automation` queue connection uses the existing jobs
+table with server-specific queues. Enum authority remains `docs/ENUMS.md`;
+authorization and recovery rules remain in
+`docs/architecture/application/AutomationControlCentre.yaml`.

@@ -2726,3 +2726,47 @@ retries at most 25 observations per heartbeat; its 500-entry capacity and
 process restart can lose observations. Pending/dropped counts disclose this;
 these retries never replay Discord actions. Domain delivery records remain the
 authority for confirmed sends. No retention deletion is enabled yet.
+
+
+## Internal automation command bridge (not a partner prediction endpoint)
+
+Canonical authority: `../architecture/application/AutomationControlCentre.yaml`.
+These endpoints are for the DIQ bot runtime only. They do not change NHL partner
+payloads, keys, prediction calculations or public API authorization.
+
+The internal `X-DIQ-Bot-Secret` header is required on each request. It never grants
+browser or terminal-edit access. Run admission additionally requires a linked DIQ
+administrator with the run permission, verified live Discord membership/roles,
+configured guild/channel scope and active bot guild policy. The trusted bot
+asserts the originating Gateway interaction's identity; keep this bridge secret
+confidential and never expose these requests in browser code.
+
+| Method and path | Purpose |
+| --- | --- |
+| GET `/api/discord/automations` | Bounded catalogue registration manifest with owned remote IDs and active flags; no terminal definitions or output. |
+| POST `/api/discord/automations/run` | Validate inputs and admit one immutable invocation, returning HTTP 202 with execution ID and actual status. |
+| POST `/api/discord/automations/bindings/{id}/registration` | Record remote registration ownership/error only; cannot edit command code, allowlists or permissions. |
+
+Run example (identifiers are illustrative):
+
+```json
+{
+  "name": "refresh-game",
+  "guild_id": "123456789012345678",
+  "channel_id": "234567890123456789",
+  "discord_user_id": "345678901234567890",
+  "inputs": { "game_id": 2026020606 },
+  "request_id": "11111111-1111-4111-8111-111111111111"
+}
+```
+
+```json
+{ "id": 42, "status": "pending_approval" }
+```
+
+The request ID is stable per interaction. Reusing it with a different actor,
+command, entry point, identity or normalized inputs returns 409. Production
+requests wait for explicit approval in DIQ; the bot never approves or executes
+them. Disabled, revoked or paused scope is rejected before process launch.
+Registration is server-only and restricted by default; Discord integration
+permission changes still require an authorized Discord server administrator.

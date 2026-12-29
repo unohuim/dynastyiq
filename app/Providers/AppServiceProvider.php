@@ -58,6 +58,9 @@ class AppServiceProvider extends ServiceProvider
         });
 
         Gate::define('manage-diq-bot', fn (User $user): bool => $user->hasGlobalRole('super-admin'));
+        foreach (['view', 'edit', 'run', 'approve', 'cancel', 'output'] as $action) {
+            Gate::define('automation-commands-'.$action, fn (User $user): bool => $user->hasGlobalRole('super-admin'));
+        }
 
         \Illuminate\Support\Facades\Http::globalRequestMiddleware(
             fn (\Psr\Http\Message\RequestInterface $request) => app(\App\Services\DiqBotHttpPolicy::class)->check($request)

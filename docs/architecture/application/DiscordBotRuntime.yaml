@@ -20,6 +20,7 @@ rules:
   - Bot behavior that depends on app state must read that state through documented API or broadcast interfaces.
   - Recruiting slash commands live in features/recruiting.js. Register them without deleting unrelated commands, acknowledge privately, derive stable request IDs from interactions and poll only a bounded number of times. Laravel owns recruitment authorization, desired role state and queued Discord delivery; the bot never queries the database.
   - Runtime management, pause checks and future exchange capture follow application/DiqBotManagement.yaml. GuildMessages and DirectMessages plus Channel partials expose supported DIQ exchanges without enabling broad MessageContent collection.
+  - Configured administrative task commands use features/automations.js and application/AutomationControlCentre.yaml. Register only catalogue-owned identities, acknowledge privately and let Laravel authorize and admit the immutable execution. Never run terminal code or return process output from the Discord runtime.
 public_interface:
   - diq-bot/bot.js
   - diq-bot/features/user-teams.js

@@ -96,3 +96,9 @@ Route::prefix('discord/bot')->name('discord.bot.')->controller(\App\Http\Control
     Route::get('/policy', 'policy')->middleware('throttle:1800,1')->name('policy');
     Route::post('/exchanges', 'exchange')->middleware('throttle:1800,1')->name('exchange');
 });
+
+Route::prefix('discord/automations')->name('discord.automations.')->controller(\App\Http\Controllers\Api\AutomationBotController::class)->middleware('throttle:120,1')->group(function () {
+    Route::get('/', 'manifest')->name('manifest');
+    Route::post('/run', 'run')->name('run');
+    Route::post('/bindings/{binding}/registration', 'registered')->name('registered');
+});

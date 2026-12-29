@@ -30,6 +30,16 @@ return [
 
     'connections' => [
 
+        // Only the explicitly host-bound automation consumers subscribe to these queues.
+        'automation' => [
+            'driver' => 'database',
+            'connection' => env('DB_QUEUE_CONNECTION'),
+            'table' => 'jobs',
+            'queue' => 'automation-app',
+            'retry_after' => 3900,
+            'after_commit' => true,
+        ],
+
         'sync' => [
             'driver' => 'sync',
         ],

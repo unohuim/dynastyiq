@@ -86,6 +86,7 @@ const {
 
 const recruiting = require("./features/recruiting");
 const management = require("./features/management").createManagement();
+const automations = require('./features/automations').createAutomations();
 
 // ---------- Discord client ----------
 const client = new Client({
@@ -256,6 +257,7 @@ function wireRealtime({ client }) {
 client.once(Events.ClientReady, async function (c) {
     console.log(`🤖 DIQ Bot logged in as ${c.user.tag}`);
     management.start(c);
+    automations.start();
 
     try {
         console.log("🧾 Registering context menu command DIQ: User Teams…");
@@ -358,6 +360,7 @@ client.on(Events.GuildMemberAdd, async function (member) {
 // ---------- Interactions ----------
 client.on(Events.InteractionCreate, async function (interaction) {
     await management.interaction(interaction, async observed => {
+        if (await automations.handle(observed)) return;
         if (await recruiting.handle(observed)) return;
         if (await handleConnect(observed)) return;
         if (await handleUserTeams(observed)) return;

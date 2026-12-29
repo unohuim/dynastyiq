@@ -31,7 +31,7 @@ rules:
   - Store future commands, addressed mentions, DMs, outgoing messages and observed action outcomes; never archive unrelated server chat or reconstruct historical messages. Encrypt transcript content and redact known credentials, webhook secrets and modal input values before storage.
   - The Node retry buffer contains observations only, is bounded and is not durable across restarts. Expose pending and dropped counts; never claim guaranteed capture while telemetry is unavailable.
   - Confirmed delivery remains owned by domain delivery records. An observation failure must not replay an already delivered message. No automated transcript deletion is enabled until a retention policy is approved.
-  - Commands are read-only inventory and usage here. Existing command definitions retain their current authority; a future editor must not be introduced through this panel.
+  - Existing registered-command observations remain read-only. The Commands section delegates its separate privileged task catalogue, editor and execution history to application/AutomationControlCentre.yaml; bot management itself never becomes a generic process runner.
 public_interface:
   - /admin?tab=diq embeds the shared panel; /admin/automations retains the standalone entry
   - /admin/automations overview, servers, exchanges, commands, process, worker-check and connections routes

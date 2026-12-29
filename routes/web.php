@@ -371,6 +371,16 @@ Route::middleware(GlobalFreshInstallGuard::class)->group(function () {
                     Route::post('/connections/{connection}', 'connection')->name('connection');
                 });
 
+                Route::prefix('automations/tasks')->name('admin.automation-tasks.')->controller(\App\Http\Controllers\Admin\AutomationCommandController::class)->group(function () {
+                    Route::get('/', 'index')->name('index');
+                    Route::post('/', 'store')->name('store');
+                    Route::get('/{command}', 'show')->whereNumber('command')->name('show');
+                    Route::put('/{command}', 'update')->whereNumber('command')->name('update');
+                    Route::post('/{command}/run', 'run')->whereNumber('command')->name('run');
+                    Route::get('/executions/{execution}', 'execution')->name('execution');
+                    Route::post('/executions/{execution}/control', 'control')->name('control');
+                });
+
                 Route::prefix('webhooks')->name('admin.webhooks.')->controller(\App\Http\Controllers\Admin\WebhookController::class)->group(function () {
                     Route::get('/', 'index')->name('index');
                     Route::post('/', 'store')->name('store');

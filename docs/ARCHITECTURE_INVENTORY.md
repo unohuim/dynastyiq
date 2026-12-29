@@ -5106,8 +5106,20 @@ administrators use the DIQ tab at `/admin?tab=diq` for stored health, explicit w
 guild policy and fixed host-bound PM2 controls. Separate global operational
 records retain encrypted/redacted future exchanges and control outcomes.
 Pause/remove never delete community links; Laravel deliveries and bot actions
-recheck guild policy. The Commands section is inventory only, independent of
-future command-editor work.
+recheck guild policy. Existing registered-command observations remain inventory
+only; the separate PR22 task catalogue follows `application/AutomationControlCentre.yaml`.
 
 The admin hub mounts the shared DIQ Vue panel only while its tab is selected.
 The retained `/admin/automations` entry uses that same panel and endpoints.
+
+
+### Automation control centre (PR22)
+
+Canonical authority: `architecture/application/AutomationControlCentre.yaml`.
+Admin → DIQ → Commands now includes a separate versioned privileged task
+catalogue, immutable execution history and explicit approval/control actions.
+Host-bound Linux consumers use dedicated app/Horizon queues through the
+`automation` database connection. Optional Discord bindings reuse the same
+Laravel admission and current actor/guild permissions; the bot never runs code.
+Existing bot controls and registered-command observations retain their ownership.
+Production migration and runner/bot activation are separate operations.

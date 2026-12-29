@@ -48,6 +48,7 @@ class DiqBotController extends Controller
             'overview' => route('admin.automations.overview'), 'servers' => route('admin.automations.servers'),
             'exchanges' => route('admin.automations.exchanges'), 'commands' => route('admin.automations.commands'),
             'process' => route('admin.automations.process'), 'probe' => route('admin.automations.probe'),
+            'workspace' => route('admin.automation-tasks.index'),
         ];
     }
 
