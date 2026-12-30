@@ -169,7 +169,8 @@ class VerifyNhlHtmlPlayByPlay
             $resolvedHtmlPlayers = $this->resolvedHtmlOnIcePlayers($htmlEvent, $context);
             $key = $this->participantMatchKey($apiEvent->period, $apiEvent->time_in_period, $apiEvent->type_desc_key);
             $uniqueParticipants = ($htmlEvent['type'] ?? null) === 'penalty' ? $uniquePenalty
-                : (($apiCounts[$key] ?? 0) === 1 && ($htmlCounts[$key] ?? 0) === 1);
+                : ((($apiCounts[$key] ?? 0) === 1 && ($htmlCounts[$key] ?? 0) === 1)
+                    || $this->sameClockRosterAgrees($apiEvent, $htmlEvents, $apiCounts[$key] ?? 0, $context));
             if ($eventMismatches === [] && $uniqueParticipants) {
                 $evidence = $this->participantEvidence($apiEvent, $htmlEvent, $resolvedHtmlPlayers, $sourceUrl, $context);
                 if ($evidence !== null) {
@@ -277,6 +278,40 @@ class VerifyNhlHtmlPlayByPlay
             'source_url' => $url, 'report_sha256' => $context['report_sha256'],
             'roster_fingerprint' => $context['roster_fingerprint'],
             'checked_at' => now()->toIso8601String(), 'players' => array_values($roster)];
+    }
+
+    /**
+     * Repeated same-clock attempts may share roster proof only when every report row agrees.
+     * This proves participants, not a fabricated one-to-one event-number correspondence.
+     *
+     * @param array<int,array<string,mixed>> $htmlEvents
+     * @param array<string,mixed> $context
+     */
+    private function sameClockRosterAgrees(PlayByPlay $event, array $htmlEvents, int $apiCount, array $context): bool
+    {
+        if ($apiCount < 2 || ! in_array($event->type_desc_key, ['goal', 'shot-on-goal', 'missed-shot', 'blocked-shot'], true)) {
+            return false;
+        }
+        $key = $this->participantMatchKey($event->period, $event->time_in_period, $event->type_desc_key);
+        $rows = array_filter($htmlEvents, fn ($row) => $this->participantMatchKey(
+            $row['period'] ?? 0, $row['time_in_period'] ?? '', $row['type'] ?? '') === $key);
+        if (count($rows) !== $apiCount) {
+            return false;
+        }
+        $roster = null;
+        foreach ($rows as $row) {
+            $players = $this->resolvedHtmlOnIcePlayers($row, $context);
+            if ($this->participantEvidence($event, $row, $players, 'same-clock-proof', $context) === null) {
+                return false;
+            }
+            $ids = $players->pluck('nhl_player_id')->map(fn ($id) => (int) $id)->sort()->values()->all();
+            if ($roster !== null && $roster !== $ids) {
+                return false;
+            }
+            $roster = $ids;
+        }
+
+        return $roster !== null;
     }
 
     /**

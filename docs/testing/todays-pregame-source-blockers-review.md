@@ -389,3 +389,26 @@ Auth/scope and frontend matrices remain not applicable. No migration or frontend
 build. These figures certify the specified checks, not all remaining production
 sources or today's final Pregame inputs. Participant/TOI conflicts remain under
 investigation within the approved pass.
+
+
+### Identical same-clock report rosters
+
+Read-only inspection of DAL at EDM (2023020152), API attempts 168 and 169,
+found two NHL HTML report shots at 19:36 of period 2 with the identical outgoing
+Dallas roster; the following faceoff reports the incoming roster. Linking already
+used the official shot roster. Verification withheld independent roster proof
+solely because there were two same-clock shots, causing the raw-shift checker to
+expect the incoming cohort instead. The verifier now accepts shared participant
+proof only when the original API and report group counts match and every report
+roster independently resolves, satisfies the existing guards and contains the
+same canonical players. Event IDs, reports, fingerprints and jersey mappings
+remain individually bound. Penalties, missing or conflicting rows, unknown
+identities, duplicate players and mismatched manpower cannot use this proof.
+No linker priority, shift interval or predicted value changes.
+
+Actual tests: unit participant-evidence suite 35 passed / 37 assertions; new real
+verification persistence cases 2 passed / 8 assertions. The latter checks both
+saved per-event proof and refusal for a conflicting report roster. Literal it
+counts: participant unit file 23, HTML batching feature file 23. Both exceed 20.
+Auth/scope and frontend are not applicable. No migration. Production verification
+and resulting fact checks are separate from these local regression results.

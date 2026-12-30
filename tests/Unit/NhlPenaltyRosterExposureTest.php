@@ -147,3 +147,59 @@ it('does not let old saved HTML evidence force incoming penalty participants', f
     expect(($this->auditProof)())->toBeNull();
     expect($this->event->metadata['html_on_ice']['players'])->toHaveCount(8);
 });
+
+/** Build independent equal-roster report rows without relying on event-unit links. */
+function sameClockRosterFixture(): array
+{
+    $event = new \App\Models\PlayByPlay(['nhl_game_id' => 2023020152, 'nhl_event_id' => '168',
+        'period' => 2, 'period_type' => 'REG', 'seconds_in_game' => 2376, 'time_in_period' => '19:36',
+        'type_desc_key' => 'shot-on-goal', 'event_owner_team_id' => 1, 'situation_code' => '1331']);
+    $event->id = 11;
+    $players = array_map(fn ($id) => ['nhl_player_id' => $id, 'team_abbrev' => $id < 200 ? 'TOR' : 'MTL'],
+        [101, 102, 103, 104, 201, 202, 203, 204]);
+    $row = ['period' => 2, 'time_in_period' => '19:36', 'type' => 'shot-on-goal', 'on_ice_players' => $players];
+    $context = ['game' => (object) ['home_team_id' => 1, 'away_team_id' => 2],
+        'team_ids' => ['TOR' => 1, 'MTL' => 2], 'jerseys' => collect(),
+        'player_ids' => array_combine(array_column($players, 'nhl_player_id'), array_column($players, 'nhl_player_id')),
+        'participant_teams' => array_column(array_map(fn ($p) => ['id' => $p['nhl_player_id'], 'team' => $p['nhl_player_id'] < 200 ? 1 : 2], $players), 'team', 'id'),
+        'boundary_players' => [2376 => [101 => true]], 'raw_shifts' => [],
+        'report_sha256' => str_repeat('a', 64), 'roster_fingerprint' => 'fixture'];
+
+    return [$event, [$row, $row], $context];
+}
+
+it('confirms repeated same clock shots when both independent report rosters agree', function (): void {
+    [$event, $rows, $context] = sameClockRosterFixture();
+    $verifier = (new ReflectionClass(VerifyNhlHtmlPlayByPlay::class))->newInstanceWithoutConstructor();
+    $method = new ReflectionMethod($verifier, 'sameClockRosterAgrees');
+    expect($method->invoke($verifier, $event, $rows, 2, $context))->toBeTrue();
+});
+
+it('does not depend on player presentation order for equal same clock rosters', function (): void {
+    [$event, $rows, $context] = sameClockRosterFixture();
+    $rows[1]['on_ice_players'] = array_reverse($rows[1]['on_ice_players']);
+    $verifier = (new ReflectionClass(VerifyNhlHtmlPlayByPlay::class))->newInstanceWithoutConstructor();
+    expect((new ReflectionMethod($verifier, 'sameClockRosterAgrees'))->invoke($verifier, $event, $rows, 2, $context))->toBeTrue();
+});
+
+it('refuses incomplete conflicting or unrelated same clock roster evidence', function (string $mutation): void {
+    [$event, $rows, $context] = sameClockRosterFixture();
+    match ($mutation) {
+        'fewer report events' => array_pop($rows),
+        'extra report event' => $rows[] = $rows[0],
+        'other clock' => $rows[1]['time_in_period'] = '19:37',
+        'other period' => $rows[1]['period'] = 3,
+        'other type' => $rows[1]['type'] = 'missed-shot',
+        'unresolved player' => $rows[1]['on_ice_players'][0]['nhl_player_id'] = 999,
+        'duplicate player' => $rows[1]['on_ice_players'][0] = $rows[1]['on_ice_players'][1],
+        'wrong team' => $rows[1]['on_ice_players'][0]['team_abbrev'] = 'MTL',
+        'missing player' => array_pop($rows[1]['on_ice_players']),
+        'no boundary' => $context['boundary_players'] = [],
+        'wrong manpower' => $event->situation_code = '1551',
+        'penalty instead' => $event->type_desc_key = 'penalty',
+        'shootout' => $event->period_type = 'SO',
+    };
+    $verifier = (new ReflectionClass(VerifyNhlHtmlPlayByPlay::class))->newInstanceWithoutConstructor();
+    expect((new ReflectionMethod($verifier, 'sameClockRosterAgrees'))->invoke($verifier, $event, $rows, 2, $context))->toBeFalse();
+})->with(['fewer report events', 'extra report event', 'other clock', 'other period', 'other type',
+    'unresolved player', 'duplicate player', 'wrong team', 'missing player', 'no boundary', 'wrong manpower', 'penalty instead', 'shootout']);

@@ -295,3 +295,36 @@ it('does not alter canonical API event fields during batching', function (): voi
     expect(DB::table('play_by_plays')->where('id', $event)->first())->toEqual($before);
     Bus::assertNothingDispatched();
 });
+
+it('persists independent roster evidence for repeated same clock attempts only when all rows agree', function (bool $disagree): void {
+    foreach ([5 => 'TOR', 6 => 'MTL', 7 => 'MTL', 8 => 'MTL'] as $id => $team) {
+        $this->players[$id] = Player::create(['nhl_id' => 9000000 + $id, 'full_name' => 'Player '.$id,
+            'first_name' => 'Player', 'last_name' => (string) $id, 'position' => 'C', 'pos_type' => 'F', 'team_abbrev' => $team]);
+        DB::table('nhl_boxscores')->insert(['nhl_game_id' => 2026020001, 'nhl_player_id' => 9000000 + $id,
+            'nhl_team_id' => $team === 'TOR' ? 1 : 2, 'sweater_number' => 10 + $id]);
+    }
+    $this->htmlPlayers = DB::table('nhl_boxscores')->where('nhl_game_id', 2026020001)->get()
+        ->map(fn ($box) => ['nhl_player_id' => (int) $box->nhl_player_id,
+            'team_abbrev' => $box->nhl_team_id === 1 ? 'TOR' : 'MTL', 'sweater_number' => $box->sweater_number,
+            'position_code' => 'C'])->all();
+    $ending = ($this->shift)([1, 2, 3, 5], 0, 90);
+    $ids = [];
+    foreach ([31, 32] as $number) {
+        $ids[] = ($this->event)($number, api: ['seconds_in_game' => 90, 'time_in_period' => '1:30',
+            'situation_code' => '1331', 'event_owner_team_id' => 1], html: ['time_in_period' => '1:30'], shift: $ending);
+    }
+    if ($disagree) {
+        $this->htmlEvents[1]['on_ice_players'][0]['nhl_player_id'] = 9999999;
+    }
+    $this->verifier->verify(2026020001);
+    foreach ($ids as $id) {
+        $metadata = json_decode(DB::table('play_by_plays')->where('id', $id)->value('metadata') ?? '{}', true);
+        if ($disagree) {
+            expect($metadata)->not->toHaveKey('html_on_ice');
+        } else {
+            expect($metadata['html_on_ice']['players'])->toHaveCount(8)
+                ->and($metadata['html_on_ice']['event_id'])->toBe($id)
+                ->and($metadata['html_on_ice']['report_sha256'])->toBe(hash('sha256', 'fixture'));
+        }
+    }
+})->with(['unanimous roster' => false, 'conflicting roster' => true]);
