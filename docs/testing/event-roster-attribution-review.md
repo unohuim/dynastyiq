@@ -227,3 +227,34 @@ suite was run.
 The final full verifier file reports **24 passed / 2 existing failures /
 55 assertions**. Its touched file contains **24 literal declarations**; the
 touched source-roster unit file contains **28 literal declarations**.
+
+## Five-on-three goal release at a rounded expiry boundary
+
+The current NHL API for BUF/CGY game 2025020463 still records a five-on-three
+goal at second 802, a same-clock five-on-four faceoff and a following five-on-four
+play. One opposing named terminal minor's scheduled expiry is 801; another ends
+at 890. Blindly releasing the later minor on the goal produced EV and six
+unconfirmed following events, contradicting those recorded plays.
+
+The bounded correction identifies the just-expired minor through the complete
+source transition and leaves the later minor running. It retains provider
+clocks and durations and does not extend the expired penalty. Its invocation-
+local expiry history is pruned to the preceding second; no shared cache or new
+statistical storage is introduced. Persisted and read-only inspection evidence
+use the documented identity-bound marker.
+
+| Requirement | Coverage |
+| --- | --- |
+| Correct release while retaining later minor; home and away perspectives | `does not release the later minor when the goal and faceoff confirm a just expired five on three clock` (two cases) |
+| Refuse missing or conflicting evidence, majors, successive segments, ordinary five-on-four goals and penalty shots | `does not infer a just expired goal release without all five on three transition evidence` (19 mutations) |
+
+The touched timeline file has 76 literal test declarations. Two additions
+execute 21 cases. The focused feature and three source-unit suites pass
+**290 cases / 474 assertions**. Comparisons against e70a6b58 change zero
+previously passing strengths in both source corpora: 16,726 previously passing
+events in the original corpus and 8,643 in the overlapping current corpus. Six
+previously unconfirmed events in the current corpus become confirmed.
+Endpoint, auth/scope and frontend matrices remain unchanged. PHP syntax,
+architecture YAML parsing and whitespace checks passed. No schema change,
+migration, frontend build or production test suite is involved. The two
+previously reproduced verifier-fixture failures remain separately documented.

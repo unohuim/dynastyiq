@@ -295,7 +295,7 @@ class NhlTierTwoFactAudit
             }
             $metadata = is_string($play->metadata) ? (json_decode($play->metadata, true) ?: []) : ($play->metadata ?? []);
             $play->metadata = [...$metadata, 'penalty_state' => ['version' => NhlPenaltyTimeline::VERSION, 'quality' => 'pass',
-                ...array_intersect_key($state, array_flip(['expiry_endpoint', 'expiry_adjustment', 'assessment_expiry_endpoint']))]];
+                ...array_intersect_key($state, array_flip(['expiry_endpoint', 'expiry_adjustment', 'assessment_expiry_endpoint', 'goal_expiry_endpoint']))]];
         }
         [$records, $complete] = match ($type) {
             'shot_facts' => $this->shots($gameId, $plays, $issues),
