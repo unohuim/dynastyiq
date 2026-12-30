@@ -13,6 +13,9 @@ use Illuminate\Support\Facades\DB;
  */
 class SumNhlGameStrengthUnits
 {
+    /** @var array<int,string> Invocation-local event/shift exposure; never persisted or shared between runs. */
+    private array $eventExposurePayloads = [];
+
     /**
      * Create the strength summary service for one NHL game.
      */
@@ -35,6 +38,7 @@ class SumNhlGameStrengthUnits
     private function persist(): int
     {
         $gameId = (int) $this->gameId;
+        $this->eventExposurePayloads = [];
         $now = Carbon::now();
         $unitRows = $this->unitRows($gameId, $now);
 
@@ -74,7 +78,6 @@ class SumNhlGameStrengthUnits
         $shotAttemptPredicate = $normalizer->shotAttemptSqlPredicate('p');
         $unblockedShotAttemptPredicate = $normalizer->unblockedShotAttemptSqlPredicate('p');
         $penaltyMinutesExpression = $normalizer->penaltyMinutesSqlExpression('p');
-        $eventSecond = $normalizer->exposureSecondSql();
 
         $shiftAgg = DB::query()->fromSub($this->strengthShifts($gameId), 'us')
             ->join('nhl_units as u', 'u.id', '=', 'us.unit_id')
@@ -90,12 +93,12 @@ class SumNhlGameStrengthUnits
                 COUNT(DISTINCT us.id) as shifts
             SQL, [$gameId]);
 
-        $eventAgg = DB::table('event_unit_shifts as eus')
+        $eventAgg = DB::query()->fromSub($this->eventExposures($gameId), 'eus')
             ->joinSub($this->strengthShifts($gameId), 'us', 'us.id', '=', 'eus.unit_shift_id')
             ->join('nhl_units as u', 'u.id', '=', 'us.unit_id')
             ->join('play_by_plays as p', 'p.id', '=', 'eus.event_id')->whereNull('p.withdrawn_at')
             ->where('us.nhl_game_id', $gameId)
-            ->whereRaw("(u.unit_type <> 'G' OR {$eventSecond} BETWEEN us.start_game_seconds AND
+            ->whereRaw("(u.unit_type <> 'G' OR eus.exposure_second BETWEEN us.start_game_seconds AND
                 CASE WHEN us.end_game_seconds = us.last_second THEN us.end_game_seconds ELSE us.end_game_seconds - 1 END)")
             ->groupBy('us.unit_id', DB::raw($strengthExpression))
             ->selectRaw(<<<SQL
@@ -228,15 +231,14 @@ class SumNhlGameStrengthUnits
     {
         $points = [];
         $strength = $this->unitStrengthExpression();
-        $eventSecond = ($this->normalizer ?? app(NhlPbpEventNormalizer::class))->exposureSecondSql();
-        $events = DB::table('event_unit_shifts as eus')
+        $events = DB::query()->fromSub($this->eventExposures($gameId), 'eus')
             ->joinSub($this->strengthShifts($gameId), 'us', 'us.id', '=', 'eus.unit_shift_id')
             ->join('nhl_units as u', 'u.id', '=', 'us.unit_id')
             ->join('nhl_unit_players as up', 'up.unit_id', '=', 'u.id')
             ->join('players as player', 'player.id', '=', 'up.player_id')
             ->join('play_by_plays as p', 'p.id', '=', 'eus.event_id')->whereNull('p.withdrawn_at')
             ->where('us.nhl_game_id', $gameId)
-            ->whereRaw("(u.unit_type <> 'G' OR {$eventSecond} BETWEEN us.start_game_seconds AND
+            ->whereRaw("(u.unit_type <> 'G' OR eus.exposure_second BETWEEN us.start_game_seconds AND
                 CASE WHEN us.end_game_seconds = us.last_second THEN us.end_game_seconds ELSE us.end_game_seconds - 1 END)")
             ->where('p.nhl_game_id', $gameId)
             ->where('p.type_desc_key', 'goal')
@@ -313,6 +315,90 @@ class SumNhlGameStrengthUnits
         DB::table($table)->where('nhl_game_id', $gameId)
             ->whereNotIn(DB::raw("CAST({$identity} AS TEXT) || ':' || strength"),
                 $rows->map(fn (array $row): string => $row[$identity].':'.$row['strength'])->all())->delete();
+    }
+
+    /**
+     * Calculate the canonical clock once per original event/shift link, before goalie fragmentation.
+     * Reuse only this invocation's compact relation for unit totals and player goal participation.
+     */
+    private function eventExposures(int $gameId): \Illuminate\Database\Query\Builder
+    {
+        if (! isset($this->eventExposurePayloads[$gameId])) {
+            $originalShifts = DB::table('nhl_unit_shifts as s')
+                ->join('nhl_games as game', 'game.nhl_game_id', '=', 's.nhl_game_id')
+                ->where('s.nhl_game_id', $gameId)->where('s.seconds', '>', 0)
+                ->select(['s.*', 'game.home_team_id', 'game.away_team_id'])
+                ->selectRaw('s.start_game_seconds as original_start_game_seconds, s.end_game_seconds as original_end_game_seconds');
+            $normalizer = $this->normalizer ?? app(NhlPbpEventNormalizer::class);
+            $units = DB::table('nhl_unit_shifts as shift')->join('nhl_units as unit', 'unit.id', '=', 'shift.unit_id')
+                ->where('shift.nhl_game_id', $gameId)->whereNotNull('shift.team_id')->whereNotNull('unit.unit_type')
+                ->whereNotNull('shift.start_game_seconds')->whereNotNull('shift.end_game_seconds')
+                ->get(['shift.team_id', 'shift.start_game_seconds', 'shift.end_game_seconds', 'unit.unit_type']);
+            $links = DB::table('event_unit_shifts as eus')
+                ->joinSub($originalShifts, 'us', 'us.id', '=', 'eus.unit_shift_id')
+                ->join('nhl_units as u', 'u.id', '=', 'us.unit_id')
+                ->join('play_by_plays as p', 'p.id', '=', 'eus.event_id')->whereNull('p.withdrawn_at')
+                ->get(['eus.event_id', 'eus.unit_shift_id', 'us.team_id', 'u.unit_type', 'p.seconds_in_game']);
+            $states = [];
+            $contexts = $links->map(function ($link) use ($normalizer, $units, &$states): array {
+                $before = $current = null;
+                if ($link->unit_type === 'G' && $link->team_id !== null && $link->seconds_in_game !== null) {
+                    $team = (int) $link->team_id;
+                    $second = (int) $link->seconds_in_game;
+                    foreach ([$second - 1, $second] as $at) {
+                        if (! array_key_exists($at, $states[$team] ?? [])) {
+                            $states[$team][$at] = $normalizer->teamStrengthAt($units, $team, $at);
+                        }
+                    }
+                    $before = $states[$team][$second - 1];
+                    $current = $states[$team][$second];
+                }
+
+                return ['event_id' => (int) $link->event_id, 'unit_shift_id' => (int) $link->unit_shift_id,
+                    'before_strength' => $before, 'current_strength' => $current];
+            });
+            $context = $this->rowsRelation(json_encode($contexts->all(), JSON_THROW_ON_ERROR),
+                ['event_id' => 'bigint', 'unit_shift_id' => 'bigint', 'before_strength' => 'text', 'current_strength' => 'text']);
+            $clock = $normalizer->exposureSecondSql('eus.before_strength', 'eus.current_strength');
+            $links = DB::query()->fromSub($context, 'eus')
+                ->joinSub($originalShifts, 'us', 'us.id', '=', 'eus.unit_shift_id')
+                ->join('nhl_units as u', 'u.id', '=', 'us.unit_id')
+                ->join('play_by_plays as p', 'p.id', '=', 'eus.event_id')
+                ->select(['eus.event_id', 'eus.unit_shift_id'])
+                ->selectRaw("CASE WHEN u.unit_type = 'G' THEN {$clock} ELSE p.seconds_in_game END as exposure_second")
+                ->get()->map(fn ($row): array => ['event_id' => (int) $row->event_id,
+                    'unit_shift_id' => (int) $row->unit_shift_id,
+                    'exposure_second' => $row->exposure_second === null ? null : (int) $row->exposure_second]);
+            $this->eventExposurePayloads[$gameId] = json_encode($links->all(), JSON_THROW_ON_ERROR);
+        }
+        return $this->rowsRelation($this->eventExposurePayloads[$gameId],
+            ['event_id' => 'bigint', 'unit_shift_id' => 'bigint', 'exposure_second' => 'bigint']);
+    }
+
+    /**
+     * Bind an invocation-local relation; it is neither a temporary table nor durable source data.
+     *
+     * @param array<string,string> $columns Internal column names and SQL scalar types.
+     */
+    private function rowsRelation(string $payload, array $columns): \Illuminate\Database\Query\Builder
+    {
+        if (DB::getDriverName() === 'pgsql') {
+            $definition = collect($columns)->map(fn ($type, $column) => $column.' '.$type)->implode(', ');
+
+            return DB::query()->fromRaw('jsonb_to_recordset(CAST(? AS jsonb)) as exposed_events ('.$definition.')',
+                [$payload])->select('exposed_events.*');
+        }
+        if (in_array(DB::getDriverName(), ['mysql', 'mariadb'], true)) {
+            $definition = collect($columns)->map(fn ($type, $column) => $column.' '
+                .($type === 'text' ? 'VARCHAR(8)' : 'BIGINT')." PATH '$.".$column."'")->implode(', ');
+
+            return DB::query()->fromRaw("JSON_TABLE(?, '$[*]' COLUMNS (".$definition.')) as exposed_events',
+                [$payload])->select('exposed_events.*');
+        }
+        $selection = collect($columns)->map(fn ($type, $column) => "CAST(json_extract(exposed_events.value, '$.".$column
+            ."') AS ".($type === 'text' ? 'TEXT' : 'INTEGER').') as '.$column)->implode(', ');
+
+        return DB::query()->fromRaw('json_each(?) as exposed_events', [$payload])->selectRaw($selection);
     }
 
     /** Split goalie intervals at actual team manpower boundaries, retaining the original unit identity. */

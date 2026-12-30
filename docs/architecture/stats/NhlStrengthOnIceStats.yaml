@@ -21,6 +21,7 @@ when_not_to_use:
   - Storing cheap rate variants that can be derived from totals.
 rules:
   - Request-time stats must aggregate from persisted game-strength summaries, not raw play-by-play rows.
+  - Canonical per-game summarization prepares unique team/clock skater consensus once and calculates each original linked event/shift exposure before splitting goalie spans. Reuse that invocation-local result for unit totals and player scoring participation; never repeat correlated same-game shift scans for each fragment. Retain the canonical boundary expression, null clocks, source populations, duplicate semantics and IPP rules. The compact bound SQL relations are not durable source data, temporary tables or shared caches; every sum invocation rebuilds them under existing game ownership and transaction boundaries.
   - The line-combination report groups summaries by unit across selected games when Sum is checked, and by unit and game when unchecked; both modes combine all shifts within each unit-game.
   - Line-combination date filters use the stored NHL schedule date and combine with season, game type, team, unit type, and optional game constraints before aggregation.
   - Game choices must come from summaries in the selected scope; player choices must come from participating units within that scope and optional game, before applying the selected player or volume limits.

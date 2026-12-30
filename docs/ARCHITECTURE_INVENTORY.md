@@ -23,6 +23,9 @@ Source-confirmed exact minor-expiry attempts retain event-only ending strength;
 exposure still expires normally. Penalty HTML rosters require positive preceding
 raw exposure for every participant; mixed incoming rosters cannot certify it.
 Internal-boundary goalie shots share PHP/SQL preceding-skater consensus guards.
+Strength summarization prepares team/clock consensus and original event/shift
+exposure once per invocation, reusing compact bound relations for unit and player
+totals without new tables or cross-run caches.
 Linked attempts at a mid-period goalie endpoint also retain ending exposure when
 the event confirms that team's goalie presence; the next empty-net faceoff does not.
 `app/Services/NhlPenaltyTimeline.php` reconstructs one game's penalty clocks and

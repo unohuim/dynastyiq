@@ -241,3 +241,64 @@ linked event/unit-shift exposure once before joining split strength intervals,
 reuse that result for unit and player aggregation, and verify identical fixture
 outputs and read-only PostgreSQL performance. Preserve source interpretation,
 metrics, quality gates, game ownership and existing canonical repair paths.
+
+
+## Reused event exposure — approved optimization
+
+The human approved the calculation optimization and push. Changes are confined to
+SumNhlGameStrengthUnits, the additive SQL consensus parameters on
+NhlPbpEventNormalizer, the existing strength tests and canonical/derived docs.
+No migration, dependency, global PostgreSQL setting, scoring rule or source gate
+changed. Canonical defaults and public sum/constructor interfaces are preserved.
+
+The summary service first prepares each relevant team/clock consensus from the
+same raw shift population. The existing SQL exposure policy then evaluates each
+original event/shift link once. A compact invocation-local bound JSON relation
+is reused by unit aggregation and distinct player goal participation. Null clocks
+stay null. Results are discarded/reset for every sum invocation, including reuse
+of the same service instance after a correction. No persistent or temporary table
+and no shared cache is introduced. PostgreSQL and SQLite paths were executed;
+MySQL/MariaDB decoding is retained but was not exercised in this environment.
+
+| Minimum contract | Coverage |
+| --- | --- |
+| Reuse policy preparation across unit and player aggregation | COVERED — prepares event exposure once for both unit totals and player scoring participation |
+| Exact-boundary goalie attribution and split TOI preserved | COVERED — preserves the goalies split exposure and exact-boundary event populations |
+| Distinct goal participation and IPP preserved | COVERED — preserves skater goals and IPP without counting a split goalie fragment twice |
+| Fresh sources when one service instance is reused | COVERED — rebuilds invocation-local exposure after sources change on the same service instance |
+| Idempotent unchanged summaries | COVERED — retains identical saved summaries across repeated unchanged invocations |
+| Empty events retain exposure with zero counts | COVERED — retains exposure and zero event totals when the linked event population is empty |
+| Withdrawn events excluded | COVERED — does not revive withdrawn goal participation through a reused exposure relation |
+| Missing clock remains unavailable for goalie exposure | COVERED — keeps an unavailable event clock null rather than turning it into goalie exposure at zero |
+| No durable exposure store or unrelated-game mutation | COVERED — does not store event exposure in a persistent table or another games summaries |
+| Supplied consensus matches default SQL and PHP clocks | COVERED — twelve existing parameterized exposure cases now execute both SQL variants |
+| Production metric preservation | COVERED for four verified source games, not a full-season certification |
+| Production latency | MEASURED by read-only candidate evaluation; final worker throughput remains separately observed |
+
+Requirements checklist: (1) one invocation-local preparation SATISFIED;
+(2) reuse in both aggregates SATISFIED; (3) boundary/null/source/IPP preservation
+SATISFIED in fixtures and sampled verified data; (4) same-game atomic persistence
+retained SATISFIED; (5) no migration/shared state/source waiver SATISFIED.
+No endpoint, permission or surfaced response fields changed. Endpoint × verb
+authorization/scope and frontend component checklists are not applicable.
+Per-file test count: NhlStrengthOnIceStatsTest has 105 literal it declarations.
+
+Checks actually run:
+- Initial eight optimization cases against the old implementation: 5 passed,
+  3 expected preparation-reuse failures.
+- Final combined strength, coordination and prior strength/roster unit suites:
+  278 passed, 2 pre-existing failures, 625 assertions. Existing final-class mock
+  and missing-game FK fixture failures are unchanged from earlier baselines.
+- The first SQL-only candidate still exceeded the eight-second read-only probe
+  limit. It was replaced locally before deployment, rather than presented as a fix.
+- Final read-only candidate on four verified production games compared every
+  returned metric with saved, verified unit/player summaries under a repeatable-read
+  read-only snapshot. Row counts and all metric values matched: 965 unit rows and
+  371 player rows, 1,336 total, no differing fields.
+- Those four unit/player calculations took 1.920s (2023020090), 1.765s
+  (2023020166), 2.039s (2025020902), and 2.006s (2024020239). An earlier probe
+  also completed 2023020135 unit totals and player participation in 1.910s.
+- Prior production summary queries were observed active for over 202 seconds;
+  bounded original probes timed out. These are measured observations, not a
+  claim of a controlled full-season benchmark or total game-rebuild duration.
+- No production summary was persisted during candidate evaluation.

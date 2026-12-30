@@ -2492,12 +2492,17 @@ it('keeps SQL and PHP goalie exposure decisions aligned at an internal shot boun
     $eventSql = implode(', ', array_map(fn ($name) => '? AS '.$name, $eventColumns));
     $sql = 'WITH nhl_units AS ('.implode(' UNION ALL ', $unitRows).'), nhl_unit_shifts AS ('
         .implode(' UNION ALL ', $shiftRows).'), p AS (SELECT '.$eventSql.'), us AS (SELECT ? AS team_id, ? AS period, '
-        .'? AS original_start_game_seconds, ? AS original_end_game_seconds, 1 AS home_team_id, 2 AS away_team_id), '
-        ."u AS (SELECT 'G' AS unit_type) SELECT ".$normalizer->exposureSecondSql().' AS second FROM p CROSS JOIN us CROSS JOIN u';
+        .'? AS original_start_game_seconds, ? AS original_end_game_seconds, ? AS before_strength, ? AS current_strength, '
+        .'1 AS home_team_id, 2 AS away_team_id), '
+        ."u AS (SELECT 'G' AS unit_type) SELECT EXPRESSION AS second FROM p CROSS JOIN us CROSS JOIN u";
     array_push($bindings, ...[...array_values((array) $event), $goalie->team_id, $goalie->period,
-        $goalie->start_game_seconds, $goalie->end_game_seconds]);
-    expect($normalizer->exposureSecond($event, $goalie, $units, 1, 2))->toBe($expected)
-        ->and((int) DB::selectOne($sql, $bindings)->second)->toBe($expected);
+        $goalie->start_game_seconds, $goalie->end_game_seconds,
+        $normalizer->teamStrengthAt($units, $goalie->team_id, $event->seconds_in_game - 1),
+        $normalizer->teamStrengthAt($units, $goalie->team_id, $event->seconds_in_game)]);
+    expect($normalizer->exposureSecond($event, $goalie, $units, 1, 2))->toBe($expected);
+    foreach ([$normalizer->exposureSecondSql(), $normalizer->exposureSecondSql('us.before_strength', 'us.current_strength')] as $expression) {
+        expect((int) DB::selectOne(str_replace('EXPRESSION', $expression, $sql), $bindings)->second)->toBe($expected);
+    }
 })->with([
     'shot before penalty' => [[], [], false, 89],
     'miss before penalty' => [['type_desc_key' => 'missed-shot'], [], false, 89],
@@ -2512,3 +2517,130 @@ it('keeps SQL and PHP goalie exposure decisions aligned at an internal shot boun
     'ordinary interior event' => [['seconds_in_game' => 89], [], false, 89],
     'shootout excluded' => [['period_type' => 'SO'], [], false, 90],
 ]);
+
+describe('reused event exposure during strength summarization', function (): void {
+    beforeEach(function (): void {
+        Http::preventStrayRequests();
+        \Illuminate\Support\Facades\Bus::fake();
+        ($this->insertGame)();
+        $this->exposureSkater = Player::withoutEvents(fn () => ($this->makePlayer)(501));
+        $this->exposureGoalie = Player::withoutEvents(fn () => ($this->makePlayer)(502));
+        $this->exposureEv = app(ResolveNhlUnit::class)->resolve('F', [501], 'TOR');
+        $this->exposurePp = app(ResolveNhlUnit::class)->resolve('PP', [501], 'TOR');
+        $this->exposureG = app(ResolveNhlUnit::class)->resolve('G', [502], 'TOR');
+        $this->exposureFirst = ($this->insertUnitShift)($this->exposureEv->id, 'F', 0, 60);
+        $this->exposurePower = ($this->insertUnitShift)($this->exposurePp->id, 'PP', 60, 90);
+        $this->exposureAfter = ($this->insertUnitShift)($this->exposureEv->id, 'F', 90, 120);
+        $this->exposureGoalieShift = ($this->insertUnitShift)($this->exposureG->id, 'G', 0, 120);
+        $this->exposureShot = ($this->insertEvent)('shot-on-goal', 30, ['situation_code' => '1551']);
+        $this->exposureGoal = ($this->insertEvent)('goal', 90, ['strength' => 'PP', 'situation_code' => '1451',
+            'shot_type' => 'wrist', 'scoring_player_id' => 501]);
+        $this->exposureFaceoff = ($this->insertEvent)('faceoff', 90, ['situation_code' => '1551',
+            'fo_winning_player_id' => 501, 'fo_losing_player_id' => 601]);
+        foreach ([[$this->exposureShot, $this->exposureFirst], [$this->exposureGoal, $this->exposurePower],
+            [$this->exposureFaceoff, $this->exposureAfter]] as [$event, $shift]) {
+            DB::table('event_unit_shifts')->insert([['event_id' => $event, 'unit_shift_id' => $shift],
+                ['event_id' => $event, 'unit_shift_id' => $this->exposureGoalieShift]]);
+        }
+        $this->exposureNormalizer = new class extends \App\Services\NhlPbpEventNormalizer
+        {
+            public int $builds = 0;
+
+            /** Observe policy preparation without changing its expression or timing semantics. */
+            public function exposureSecondSql(?string $beforeStrengthSql = null, ?string $currentStrengthSql = null): string
+            {
+                $this->builds++;
+
+                return parent::exposureSecondSql($beforeStrengthSql, $currentStrengthSql);
+            }
+        };
+        $this->exposureSummary = new SumNhlGameStrengthUnits(2026020001, $this->exposureNormalizer);
+        $this->exposureUnitRow = fn (int $unit, string $strength) => DB::table('nhl_unit_game_strength_summaries')
+            ->where('nhl_game_id', 2026020001)->where('unit_id', $unit)->where('strength', $strength)->first();
+    });
+
+    it('prepares event exposure once for both unit totals and player scoring participation', function (): void {
+        $this->exposureSummary->sum();
+        expect($this->exposureNormalizer->builds)->toBe(1);
+        $this->assertDatabaseHas('nhl_player_game_strength_summaries', ['nhl_game_id' => 2026020001,
+            'nhl_player_id' => 501, 'strength' => 'PP', 'gf' => 1, 'individual_g' => 1, 'individual_pts' => 1, 'ipp' => 1]);
+    });
+
+    it('preserves the goalies split exposure and exact-boundary event populations', function (): void {
+        $this->exposureSummary->sum();
+        $ev = ($this->exposureUnitRow)($this->exposureG->id, 'EV');
+        $pp = ($this->exposureUnitRow)($this->exposureG->id, 'PP');
+        expect((int) $ev->toi)->toBe(90)->and((int) $pp->toi)->toBe(30)
+            ->and((int) $ev->sf)->toBe(1)->and((int) $pp->sf)->toBe(1)
+            ->and((int) $ev->gf)->toBe(0)->and((int) $pp->gf)->toBe(1)
+            ->and((int) $ev->fow)->toBe(1)->and((int) $pp->fow)->toBe(0);
+    });
+
+    it('preserves skater goals and IPP without counting a split goalie fragment twice', function (): void {
+        $this->exposureSummary->sum();
+        $this->assertDatabaseHas('nhl_player_game_strength_summaries', ['nhl_game_id' => 2026020001,
+            'nhl_player_id' => 502, 'strength' => 'PP', 'gf' => 1, 'individual_pts' => 0, 'ipp' => 0]);
+        expect((int) ($this->exposureUnitRow)($this->exposurePp->id, 'PP')->gf)->toBe(1)
+            ->and((int) ($this->exposureUnitRow)($this->exposureEv->id, 'EV')->gf)->toBe(0);
+    });
+
+    it('rebuilds invocation-local exposure after sources change on the same service instance', function (): void {
+        $this->exposureSummary->sum();
+        DB::table('play_by_plays')->where('id', $this->exposureGoal)->update([
+            'seconds_in_game' => 91, 'strength' => 'EV', 'situation_code' => '1551']);
+        DB::table('event_unit_shifts')->where('event_id', $this->exposureGoal)->delete();
+        DB::table('event_unit_shifts')->insert([
+            ['event_id' => $this->exposureGoal, 'unit_shift_id' => $this->exposureAfter],
+            ['event_id' => $this->exposureGoal, 'unit_shift_id' => $this->exposureGoalieShift],
+        ]);
+        $this->exposureSummary->sum();
+        expect($this->exposureNormalizer->builds)->toBe(2)
+            ->and((int) ($this->exposureUnitRow)($this->exposureG->id, 'EV')->gf)->toBe(1)
+            ->and((int) ($this->exposureUnitRow)($this->exposureG->id, 'PP')->gf)->toBe(0);
+        $this->assertDatabaseHas('nhl_player_game_strength_summaries', ['nhl_game_id' => 2026020001,
+            'nhl_player_id' => 501, 'strength' => 'EV', 'individual_g' => 1, 'gf' => 1]);
+    });
+
+    it('retains identical saved summaries across repeated unchanged invocations', function (): void {
+        $this->exposureSummary->sum();
+        $units = DB::table('nhl_unit_game_strength_summaries')->orderBy('id')->get()->toArray();
+        $players = DB::table('nhl_player_game_strength_summaries')->orderBy('id')->get()->toArray();
+        $this->exposureSummary->sum();
+        expect(DB::table('nhl_unit_game_strength_summaries')->orderBy('id')->get()->toArray())->toEqual($units)
+            ->and(DB::table('nhl_player_game_strength_summaries')->orderBy('id')->get()->toArray())->toEqual($players)
+            ->and($this->exposureNormalizer->builds)->toBe(2);
+    });
+
+    it('retains exposure and zero event totals when the linked event population is empty', function (): void {
+        DB::table('event_unit_shifts')->delete();
+        $this->exposureSummary->sum();
+        expect((int) ($this->exposureUnitRow)($this->exposureG->id, 'EV')->toi)->toBe(90)
+            ->and((int) ($this->exposureUnitRow)($this->exposureG->id, 'PP')->toi)->toBe(30)
+            ->and((int) ($this->exposureUnitRow)($this->exposureG->id, 'PP')->gf)->toBe(0)
+            ->and((int) ($this->exposureUnitRow)($this->exposureG->id, 'EV')->sf)->toBe(0);
+    });
+
+    it('does not revive withdrawn goal participation through a reused exposure relation', function (): void {
+        DB::table('play_by_plays')->where('id', $this->exposureGoal)->update(['withdrawn_at' => now()]);
+        $this->exposureSummary->sum();
+        expect((int) ($this->exposureUnitRow)($this->exposureG->id, 'PP')->gf)->toBe(0);
+        $this->assertDatabaseHas('nhl_player_game_strength_summaries', ['nhl_game_id' => 2026020001,
+            'nhl_player_id' => 501, 'strength' => 'PP', 'gf' => 0, 'individual_pts' => 0]);
+    });
+
+    it('does not store event exposure in a persistent table or another games summaries', function (): void {
+        ($this->insertGame)(2026020002);
+        $this->exposureSummary->sum();
+        expect(DB::table('nhl_unit_game_strength_summaries')->where('nhl_game_id', 2026020002)->count())->toBe(0)
+            ->and(DB::table('nhl_player_game_strength_summaries')->where('nhl_game_id', 2026020002)->count())->toBe(0)
+            ->and(DB::table('event_unit_shifts')->count())->toBe(6);
+    });
+
+    it('keeps an unavailable event clock null rather than turning it into goalie exposure at zero', function (): void {
+        DB::table('play_by_plays')->where('id', $this->exposureShot)->update(['seconds_in_game' => null]);
+        $this->exposureSummary->sum();
+        expect((int) ($this->exposureUnitRow)($this->exposureG->id, 'EV')->sf)->toBe(0)
+            ->and((int) ($this->exposureUnitRow)($this->exposureEv->id, 'EV')->sf)->toBe(1);
+    });
+
+});

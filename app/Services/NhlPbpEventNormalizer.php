@@ -125,7 +125,7 @@ class NhlPbpEventNormalizer
     }
 
     /** SQL counterpart for strength fragments; no event time or provider row is rewritten. */
-    public function exposureSecondSql(): string
+    public function exposureSecondSql(?string $beforeStrengthSql = null, ?string $currentStrengthSql = null): string
     {
         $state = static function (string $second): string {
             $strength = "CASE WHEN eu.unit_type IN ('PP','PK') THEN eu.unit_type ELSE 'EV' END";
@@ -135,8 +135,8 @@ class NhlPbpEventNormalizer
                 WHERE es.nhl_game_id = p.nhl_game_id AND es.team_id = us.team_id AND eu.unit_type <> 'G'
                 AND es.start_game_seconds <= {$second} AND es.end_game_seconds > {$second})";
         };
-        $before = $state('(p.seconds_in_game - 1)');
-        $current = $state('p.seconds_in_game');
+        $before = $beforeStrengthSql ?? $state('(p.seconds_in_game - 1)');
+        $current = $currentStrengthSql ?? $state('p.seconds_in_game');
         $stored = "(CASE WHEN p.event_owner_team_id = us.team_id THEN UPPER(p.strength)
             WHEN p.event_owner_team_id IS NOT NULL THEN CASE UPPER(p.strength) WHEN 'EV' THEN 'EV' WHEN 'PP' THEN 'PK' WHEN 'PK' THEN 'PP' END END)";
         $own = "CASE WHEN us.team_id = us.home_team_id THEN CAST(SUBSTR(p.situation_code,3,1) AS INTEGER) + CAST(SUBSTR(p.situation_code,4,1) AS INTEGER) ELSE CAST(SUBSTR(p.situation_code,2,1) AS INTEGER) + CAST(SUBSTR(p.situation_code,1,1) AS INTEGER) END";
