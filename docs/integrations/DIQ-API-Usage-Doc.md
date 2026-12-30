@@ -1,5 +1,171 @@
 # DynastyIQ API Usage Guide
 
+## Gner8 Props project status
+
+The [Gner8 Props living blueprint](../planning/diq-props.md) records the DIQ
+capability audit, shared PROP-001–PROP-010 identifiers and proposed D0–D5 work.
+Its shared draft fixtures are distinct from the implemented D1 SOG history
+contract below. That endpoint does not add player prop probabilities. Deployment
+and consumer acceptance are tracked separately in the blueprint.
+
+### SOG requested-line history · PROP-002 / PROP-009
+
+**GET `/api/nhl-prop-history`** · Bearer token with `nhl-stats:read` ·
+Response contract `nhl-prop-history.v1`.
+
+Use this for individual official results and line comparisons. The existing
+`/api/nhl-season-stats` provides aggregate statistics; `/api/nhl-game-predictions`
+provides saved forecasts. This history endpoint performs neither operation and
+returns no model probability. Historical hit rate is not a forecast probability.
+
+Pass the following structure as query parameters (arrays use the usual bracket
+notation). This is an illustrative request, not a production game/player claim:
+
+```json
+{
+  "nhl_game_id": 2026020900,
+  "as_of": "2026-12-10T12:00:00Z",
+  "windows": [5],
+  "selections": [{
+    "selection_id": "s1",
+    "subject_type": "player",
+    "nhl_player_id": 8499999,
+    "market_key": "player_shots_on_goal",
+    "unit": "shots_on_goal",
+    "selection_key": "over",
+    "line": 3.5,
+    "period_key": "full_game",
+    "includes_overtime": true,
+    "includes_shootout": false,
+    "participation_rule": "played"
+  }]
+}
+```
+
+Laravel consumers may pass this array to
+`Http::withToken($token)->get($baseUrl.'/api/nhl-prop-history', $parameters)`.
+Do not put the bearer token in the query string. Every selection must provide
+its complete supported terms. The selection ID correlates one request row with
+its response and must be unique within the batch. Multiple lines for the same
+player reuse the same stored history.
+
+| Input | Supported behavior |
+| --- | --- |
+| `nhl_game_id` | Required positive NHL ID for a stored regular-season target game. |
+| `as_of` | Optional timestamp with explicit timezone, no later than the request clock; default now. Clamped to target start when known. |
+| `windows` | Optional distinct subset of 5, 10, 20; defaults to all three; returned in ascending window order. |
+| `selections` | 1–20 selections for the one target game. |
+| `selection_id` | Unique 1–64 character ID using letters, digits, period, underscore, colon or hyphen. |
+| `nhl_player_id` | Canonical positive NHL player ID; unknown players return per-selection unavailability. |
+| `subject_type` / `unit` | Required `player` / `shots_on_goal`; no implicit conversion from attempts or another subject type. |
+| `line` | Numeric 0–1000, at most two decimal places; scientific notation is rejected. |
+| Market and scope | Skater SOG only, over/under, full game including overtime and excluding shootouts, conditional on playing. Unsupported terms return 422. |
+
+History uses current stored official boxscores across regular seasons, in prior
+final games only. Both the target calendar day and the effective cutoff's
+calendar day are excluded in `America/New_York`; this conservatively avoids
+using same-day results whose completion-at-cutoff cannot be proven. A future
+target cannot admit future results. Postponed, cancelled, live, preseason and
+playoff games are outside this initial history scope.
+
+`as_of` restricts eligible game dates. It **does not reconstruct facts as they
+were known historically**: later official corrections are reflected, and the
+response explicitly identifies its current-stored-facts source policy. This is
+not a frozen prediction revision or an archival backtest input snapshot.
+
+Example response with only two stored eligible appearances (fictional values):
+
+```json
+{
+  "contract_version": "nhl-prop-history.v1",
+  "nhl_game_id": 2026020900,
+  "generated_at": "2026-12-10T12:00:00+00:00",
+  "as_of": "2026-12-10T12:00:00+00:00",
+  "history_cutoff_date_exclusive": "2026-12-10",
+  "history_timezone": "America/New_York",
+  "history_scope": "cross_season_regular_season",
+  "source_policy": "current_stored_facts_with_saved_quality_checks",
+  "latest_included_game_date": "2026-12-09",
+  "results": [{
+    "selection": {
+      "selection_id": "s1", "subject_type": "player", "nhl_player_id": 8499999,
+      "market_key": "player_shots_on_goal", "unit": "shots_on_goal", "selection_key": "over", "line": 3.5,
+      "period_key": "full_game", "includes_overtime": true,
+      "includes_shootout": false, "participation_rule": "played"
+    },
+    "player_name": "Example Skater",
+    "status": "available",
+    "reason": null,
+    "history_basis": "requested_line",
+    "windows": [{
+      "window": 5, "eligible_games": 2, "window_shortfall": 3,
+      "games": [{
+        "nhl_game_id": 2026020801, "game_date": "2026-12-07", "season_id": "20262027",
+        "nhl_team_id": 2, "opponent_nhl_team_id": 1, "venue": "away",
+        "value": 2, "unit": "shots_on_goal", "grade": "miss", "reason": null,
+        "source_updated_at": "2026-12-08T03:00:00+00:00",
+        "source_checked_at": "2026-12-08T04:00:00+00:00"
+      }, {
+        "nhl_game_id": 2026020802, "game_date": "2026-12-09", "season_id": "20262027",
+        "nhl_team_id": 2, "opponent_nhl_team_id": 1, "venue": "away",
+        "value": 4, "unit": "shots_on_goal", "grade": "hit", "reason": null,
+        "source_updated_at": "2026-12-10T03:00:00+00:00",
+        "source_checked_at": "2026-12-10T04:00:00+00:00"
+      }],
+      "hits": 1, "misses": 1, "pushes": 0, "unavailable": 0, "voids": 0,
+      "graded": 2, "hit_rate": 0.5
+    }],
+    "streak": {"grade": "hit", "length": 1, "complete": true, "end_reason": "miss"},
+    "non_appearances_skipped": 0,
+    "history_truncated": false
+  }]
+}
+```
+
+Important interpretation:
+
+- `games` is oldest first within each recent window. Historical team/opponent
+  and venue belong to that game, not the player's current team.
+- A complete, passing prepared Tier 1 boxscore check must be at least as recent
+  as the stored official player row before its value is graded. Missing, failed,
+  unchecked or stale checks yield `value=null`, `grade=unavailable` and a reason.
+  This read does not run checkers or repairs. A correction awaits renewed source
+  confirmation rather than being silently treated as a verified zero.
+- Confirmed zero-TOI non-appearances are skipped, counted separately and do not
+  occupy windows or end streaks. Unknown exposure is unavailable. A known game
+  summary with a missing official row retains an unavailable slot. A completely
+  absent participant record cannot establish participation or a DNP; the API
+  does not certify missing historical participant coverage.
+- `eligible_games` counts selected appearance-evidence slots, including
+  unavailable slots; `window_shortfall` is the difference from the requested
+  count, not proof of missing ingestion. Inspect `graded` and `unavailable`.
+- Equality on a whole-number line is a push on either side. Hit rate is
+  `hits / (hits + misses)`; no graded results means null. Pushes and unknowns
+  stay distinct from misses. `voids=0` in this historical played-only scope;
+  personal wager settlement belongs to Gner8.
+- `streak` scans beyond L20. Pushes/unavailable appearances end the current
+  confirmed run. If every stored preceding result matches, `complete=false`
+  marks a lower bound at `stored_history_boundary`, not a certified career start.
+- The shared scan is capped at 10,000 participant rows per batch before DNP
+  exclusion. `history_truncated=true` signals this conservatively for the batch.
+  Split a batch if necessary; no response claims an exact streak beyond the cap.
+- `latest_included_game_date` is only the newest stored candidate date, including
+  potentially unavailable rows. It is not a complete-results-through certificate.
+- Result `status` describes the requested recent windows: available, partial or
+  unavailable. No history and unsupported subjects return empty windows with
+  reasons; they do not fail the otherwise valid batch. Missing history never
+  becomes a zero hit rate or a model probability.
+- HTTP 401/403 enforce the existing partner scope. Unknown target game is 404;
+  invalid terms/limits or unsupported target competition are 422. A successful
+  partial batch is 200. HTTP responses are private/no-store. Existing API-client
+  last-use telemetry remains in place; no research/prediction/source records
+  are written and no provider requests or jobs are dispatched.
+
+Other statistics, goalies, closing-line history, period/regulation-only scopes,
+player probabilities, discovery feeds and fact-change delivery remain separate
+work in the [living blueprint](../planning/diq-props.md). Do not assume the shared
+draft's broader D1–D5 checklist is delivered by this first SOG vertical.
+
 ## Admin engine evaluations
 
 All new game forecasts use the shared pregame EV/PP/PK engine, including the API,

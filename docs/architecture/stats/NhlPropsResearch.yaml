@@ -1,0 +1,34 @@
+name: NHL Props Research History
+type: Partner Read Model
+location:
+  - app/Services/NhlPropHistory.php
+  - app/Http/Controllers/Api/NhlPropHistoryController.php
+  - routes/api.php
+purpose: Expose source-backed per-appearance SOG history evaluated against exact partner-requested lines without invoking forecast preparation.
+when_to_use:
+  - Serving the first D1 SOG vertical for PROP-002 and bounded research batches for PROP-009.
+  - Comparing stored official SOG results against requested over/under lines.
+when_not_to_use:
+  - Forecasting individual outcome probabilities or changing the game winner engine.
+  - Grading a user's saved wager or obtaining sportsbook prices.
+  - Importing sources, checking source quality on demand, rebuilding pregame or preparing predictions.
+rules:
+  - Reuse scoped partner authentication. NHL sports evidence is global rather than organization-owned; no user, community or sportsbook account identity is accepted. Existing middleware token-use telemetry is unchanged.
+  - History reads accept bounded selections for one target game. Supported terms, response states, reasons and windows are canonical in docs/ENUMS.md. Unsupported market, competition or settlement scope is rejected rather than silently substituted.
+  - History reads current stored corrected facts across regular seasons, not archived knowledge as it existed at a past instant. Clamp the requested cutoff to the target start when known and conservatively exclude its entire NHL calendar date and the cutoff date. Include only stored final game states. Never include the target or later results.
+  - Build participant identity from the union of official boxscore and game-summary identities. A known summary appearance with a missing official row retains an unavailable slot; no default zero or summary SOG substitutes for the official result. Entirely absent participant evidence remains outside the observable history and must not be represented as certified career coverage.
+  - Only a complete passing saved Tier 1 boxscore check no older than the official player row may certify a grade or a non-appearance. Missing, failed, unchecked or stale evidence stays unavailable. Do not call checkers or schedule repairs from this read path.
+  - Preserve the historical game's subject team, opponent and venue; never relabel history with current player membership. Invalid team/position/count evidence is unavailable.
+  - Skip confirmed non-appearances when selecting windows and streaks. Unknown appearances retain their slots. Whole-number equality pushes. Hit rate excludes pushes and ungraded slots from its denominator and remains null with no graded results.
+  - Windows display oldest first; scan the shared stored history newest first for the current confirmed streak beyond visible windows. A push or unavailable appearance ends confirmation. An unbroken run reaching the stored boundary or scan cap is a lower bound with complete false, not a claimed full-career streak.
+  - Bound batch selections and the shared appearance scan. Fetch requested player identities and histories in batches and read each represented season assessment once. Return the scan-limit flag conservatively for affected batches; do not hide truncation or launch background work.
+  - Return current source update/check timestamps, generated time, effective cutoff and versioned terms. Source-check freshness does not imply historical knowledge-at-cutoff or complete source coverage. Preserve separate current stored-fact and saved prediction revision semantics.
+  - This vertical adds no persistent research tables, prediction fields, distribution model, personalized grading, delivery feed or per-request cache writes. D2-D5 remain separate implementation work.
+public_interface:
+  - GET /api/nhl-prop-history
+  - NhlPropHistory::build
+  - docs/integrations/DIQ-API-Usage-Doc.md
+example_usage: |
+  A statistics-scoped partner requests an NHL game, player, exact SOG line and
+  supported scope. DIQ returns L5/L10/L20 official results, grades, denominators,
+  current confirmed streak and explicit missing-source reasons without a model run.

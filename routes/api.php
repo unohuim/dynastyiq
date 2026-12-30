@@ -11,6 +11,7 @@ use App\Http\Controllers\Api\NhlStartingGoaliesController;
 use App\Http\Controllers\Api\NhlAnticipatedLineupsController;
 use App\Http\Controllers\Api\NhlReferenceController;
 use App\Http\Controllers\Api\NhlSeasonStatsController;
+use App\Http\Controllers\Api\NhlPropHistoryController;
 use App\Http\Controllers\StatsController;
 use App\Http\Controllers\PatreonWebhookController;
 
@@ -62,6 +63,8 @@ Route::middleware('api.client:nhl-stats:read')->group(function (): void {
         ->name('api.nhl-game-live.show');
     Route::get('/nhl-season-stats', NhlSeasonStatsController::class)
         ->name('api.nhl-season-stats.index');
+    Route::get('/nhl-prop-history', NhlPropHistoryController::class)
+        ->name('api.nhl-prop-history.index');
     Route::get('/nhl-game-predictions', NhlGamePredictionsController::class)
         ->name('api.nhl-game-predictions.show');
     Route::get('/nhl-starting-goalies', NhlStartingGoaliesController::class)

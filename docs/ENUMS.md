@@ -487,6 +487,44 @@ Page diagnostics identify the last admitted stage and its start/end timing;
 
 ## API Clients
 
+### NHL Prop History API
+
+**Storage location(s):** GET `/api/nhl-prop-history` request and response. These
+values describe the D1 research read model, not prediction-market values or
+persisted wagers.
+
+- `contract_version`: `nhl-prop-history.v1`.
+- `subject_type`: `player`.
+- `market_key`: `player_shots_on_goal`.
+- `selection_key`: `over`, `under`.
+- `period_key`: `full_game`; overtime must be included and shootouts excluded.
+- `participation_rule`: `played`.
+- `unit`: `shots_on_goal`.
+- Requested `windows[]`: `5`, `10`, `20`.
+- `history_basis`: `requested_line`.
+- `history_scope`: `cross_season_regular_season`.
+- `source_policy`: `current_stored_facts_with_saved_quality_checks`.
+- Result `status`: `available`, `partial`, `unavailable`. Partial means at least
+  one of the selected recent slots is ungraded. Fewer stored appearances are
+  separately reported through `window_shortfall`.
+- Appearance `grade`: `hit`, `miss`, `push`, `unavailable`, `did_not_play`.
+  Confirmed non-appearances are skipped and counted separately, not returned as
+  misses. Cancelled/non-final games are outside this history. `voids` is zero
+  for this supported historical appearance scope; no personal wager is graded.
+- Result `reason`: null, `player_not_found`, `goalie_not_supported`,
+  `no_eligible_history`, `history_scan_limit`.
+- Appearance `reason`: null, `missing_boxscore`, `participation_unknown`,
+  `invalid_source`, `source_unconfirmed`, `source_check_stale`.
+- Streak `end_reason`: `hit`, `miss`, `push`, `unavailable`,
+  `no_eligible_history`, `scan_limit`, `stored_history_boundary`.
+- Historical `venue`: `home`, `away`, or null when historical team evidence is invalid.
+
+The effective cutoff excludes its calendar day in `America/New_York` and is
+clamped to the target game start when available. It limits result membership,
+not the observation date of subsequent official corrections. History is current
+stored evidence, not a frozen historical forecast. A streak reaching an unknown
+storage boundary is a lower bound (`complete=false`).
+
 ### NHL Game Prediction Market Probability Values
 
 **Name:** NHL game prediction market probability values

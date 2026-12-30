@@ -5123,3 +5123,13 @@ Host-bound Linux consumers use dedicated app/Horizon queues through the
 Laravel admission and current actor/guild permissions; the bot never runs code.
 Existing bot controls and registered-command observations retain their ownership.
 Production migration and runner/bot activation are separate operations.
+
+### NHL Props research history
+
+Canonical authority: `architecture/stats/NhlPropsResearch.yaml`.
+`NhlPropHistory::build` serves the statistics-scoped
+`GET /api/nhl-prop-history` endpoint for bounded exact-line SOG history batches.
+It reuses official boxscores, participant summaries and prepared Tier 1 quality
+evidence for recent windows, hit rates and confirmed streaks. Reads do not
+dispatch imports or predictions. The living delivery plan is
+`planning/diq-props.md`; unsupported player probabilities remain separate work.
