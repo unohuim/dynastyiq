@@ -205,3 +205,39 @@ Final local follow-up checks: 149 tests passed, 236 assertions (22 coordination
 cases plus the 127 prior strength/roster unit cases). PHP syntax passed for both
 changed production files and the new test file; architecture YAML parsing and
 scoped diff whitespace checks passed. No frontend build was required.
+
+
+### Coordination deployment and remaining calculation bottleneck
+
+Commit a28ed341 was pushed to main and the scoped branch; both app and Horizon
+were observed on that revision. At 19:28:37 UTC, ten different games from the
+requested repair set were running concurrently (previously one); nineteen more
+were queued. Same-game guards were retained. No source verification was bypassed.
+
+Routine source/fact monitors were captured and paused again during the targeted
+observation, with restoration recorded in the local operation snapshot. Existing
+queued repair work was retained; no jobs or queries were cancelled in production.
+
+Read-only pg_stat_activity inspection showed no cross-job lock waits, but expensive
+SumNhlGameStrengthUnits aggregation queries remained active. One observed query
+had run for 202 seconds. The shared event-exposure expression contains correlated
+same-game skater lookups and is evaluated against expanded goalie fragments.
+This follow-up changed only coordination and did not optimize that calculation.
+
+Read-only probes with an eight-second statement timeout did not establish a speed
+fix: disabling JIT for one inspection session still timed out, as did adding an
+explicit PBP game filter to a candidate SELECT. EXPLAIN without ANALYZE reduced
+estimated cost from 29,834.67 to 14,779.97 for the filter, but that is an estimate,
+not elapsed-time proof. No global PostgreSQL setting or stored statistic changed.
+
+At 19:36:13 UTC, the original 47 repair parents showed 4 passed, 14 attention and
+29 waiting; 46 sources were pending and none of today's five finished engine-input
+bundles were published. This is not a claim that the original full daily build
+objective has been achieved. The separately repaired COL–NYI game remains outside
+those 47 parents.
+
+Next proposed calculation change, requiring approval: compute each original
+linked event/unit-shift exposure once before joining split strength intervals,
+reuse that result for unit and player aggregation, and verify identical fixture
+outputs and read-only PostgreSQL performance. Preserve source interpretation,
+metrics, quality gates, game ownership and existing canonical repair paths.
