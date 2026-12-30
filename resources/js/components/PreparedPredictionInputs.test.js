@@ -242,3 +242,26 @@ it('shows the saved comparison failure with its game and differing value', async
     await open(); expect(host.textContent).toContain('Game 123: missing history.');
     expect(host.textContent).toContain('away.EV.sat_per_60 · 12 → 11');
 });
+
+
+it('names source verification rather than a missing reference during repair waits', async () => {
+    mount({ builds: [build({ status: 'waiting', phase: 'sources', reference_id: null })] }); await open();
+    expect(host.textContent).toContain('Waiting for source verification');
+    expect(host.textContent).toContain('Verifying repaired source facts');
+    expect(host.textContent).not.toContain('reference #null');
+});
+
+it('shows superseded builds as outdated even when historical status was running', async () => {
+    mount({ builds: [build({ status: 'superseded', last_error: 'Source game 123 changed. Replaced by build #15.' })] }); await open();
+    expect(host.textContent).toContain('Outdated');
+    expect(host.textContent).toContain('Replaced by build #15');
+    expect(button('Retry Sep2026 failed preparation')).toBeNull();
+});
+
+it('keeps the retained phase count and source game visible while verification waits', async () => {
+    mount({ builds: [build({ status: 'waiting', phase: 'sources', cursor: 25, total: 100,
+        last_error: 'Waiting for verified source data: 123. Checkpoint retained.' })] }); await open();
+    expect(host.textContent).toContain('25 / 100');
+    expect(host.textContent).toContain('123. Checkpoint retained.');
+    expect(mocks.put).not.toHaveBeenCalled();
+});

@@ -5,20 +5,27 @@
 Authority: `docs/architecture/stats/NhlPreparedPredictionInputs.yaml`.
 `nhl_model_runs.run_config.prepared_prediction_inputs` contains `build_enabled`
 (boolean, absent means false), `mode` (`legacy`, `shadow`, `prepared`; absent
-means `legacy`) and `changed_at` (UTC microsecond ISO timestamp). These are
+means `legacy`), persistent `prepare_test` (boolean; an explicit historical request survives replacement builds), and `changed_at` (UTC microsecond ISO timestamp). These are
 explicit operational controls, not scoring settings. `legacy` retains the
 existing reader, `shadow` compares without replacing its result, and `prepared`
 selects the parity-gated durable reader.
 
 Prepared build `kind` is `reference` or `pregame`. Persisted `status` is `queued`,
-`running`, `waiting`, `paused`, `prepared` or `failed`. A separate `stale` boolean
-invalidates statistical compatibility; `Outdated` is presentation, not another
-persisted status. `running` records resumable progress, not an OS worker claim.
+`running`, `waiting`, `paused`, `prepared`, `failed` or `superseded`. A separate `stale` boolean
+invalidates statistical compatibility; `superseded` identifies replaced evidence and is presented as `Outdated`. Older stale records also display as outdated. `running` records resumable progress, not an OS worker claim.
 `waiting` children resume on reference publication rather than polling forever.
 Phase labels are `queued`, `reference`, `collect`, `fit`, `history`, `targets`,
-`complete`, `confidence`, `goalies` and `matchup`. Progress is local to the phase;
+`complete`, `confidence`, `goalies`, `matchup` and `sources`. Progress is local to the phase;
 unknown totals remain null. Published data may remain usable while an explicit
 Test-cutoff admission cursor queues its historical targets.
+
+Source `pending_token` identifies an unverified repair; null means no repair is pending,
+not a full quality certificate. `content_hash` and `fit_hash` are semantic SHA-256
+identities. The all-zero UUID revision represents an initial, uncorrected baseline
+and has the same admission meaning as an absent source row. Real verified changes
+publish a new revision. Build metadata may retain `waiting_source_game_ids`,
+`fit_complete`, `fit_signature`, `reused_fit_id` and the historical `test_admission`
+request. Reusing a fit does not permit reusing corrected chronological history.
 
 Component link `role` is `checkpoint`, `game_facts`, `appearance`, `player_history`,
 `global_part`, `history_global`, `game_allowance`, `team_form`, `goalies` or

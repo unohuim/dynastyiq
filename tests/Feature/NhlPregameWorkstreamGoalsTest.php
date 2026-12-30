@@ -77,6 +77,21 @@ beforeEach(function (): void {
         return $this->actingAs($this->admin)->withHeaders(['X-Inertia' => 'true',
             'X-Inertia-Partial-Component' => 'Admin/SatModels/Index', 'X-Inertia-Partial-Data' => 'pregame'])->get('/admin/nhl-sat-models');
     };
+    $this->priorityRun = function (bool $requested): NhlPregameContextRun {
+        ($this->game)(2025020001, '2025-10-10');
+        DB::table('nhl_games')->where('nhl_game_id', 2025020001)->update(['season_id' => '20252026']);
+        $run = ($this->recovery)();
+        DB::table('nhl_pregame_context_run_games')->where('run_id', $run->id)
+            ->update(['state' => 'pending', 'readiness' => '{}', 'last_error' => null]);
+        DB::table('nhl_pregame_workstream_tasks')->where('run_id', $run->id)->update(['state' => 'complete']);
+        DB::table('nhl_pregame_workstream_tasks')->where('run_id', $run->id)->where('kind', 'date')
+            ->update(['state' => 'pending', 'completed_units' => 17, 'total_units' => 100]);
+        DB::table('nhl_pregame_workstream_goals')->where('model_run_id', $this->model->id)->where('area', '<>', 'league')
+            ->update(['worker_limit' => 0]);
+        $this->model->update(['run_config' => ['prepared_prediction_inputs' => ['build_enabled' => true, 'prepare_test' => $requested]]]);
+
+        return $run;
+    };
     $this->missingSources = function (): NhlPregameContextRun {
         ($this->game)();
         DB::table('nhl_game_summaries')->delete();
@@ -2069,4 +2084,23 @@ it('prioritizes the pending date needed by repaired references over ordinary ear
         'kind' => 'date', 'run_day_id' => $date->id, 'state' => 'claimed']);
     $this->assertDatabaseHas('nhl_pregame_workstream_tasks', ['run_id' => $run->id,
         'kind' => 'reference', 'nhl_game_id' => 2022020001, 'state' => 'pending']);
+});
+
+
+it('prioritizes requested Test comparisons over unrelated unfinished Train dates', function (): void {
+    $run = ($this->priorityRun)(true);
+    $this->service->coordinate($this->model->id);
+    $claimed = DB::table('nhl_pregame_workstream_tasks as t')->join('nhl_pregame_context_run_days as d', 'd.id', '=', 't.run_day_id')
+        ->where('t.run_id', $run->id)->where('t.kind', 'date')->where('t.state', 'claimed')->first('d.game_date');
+    expect(substr((string) $claimed->game_date, 0, 10))->toBe('2025-10-10');
+    $this->assertDatabaseHas('nhl_pregame_workstream_tasks', ['run_id' => $run->id, 'kind' => 'date',
+        'state' => 'pending', 'completed_units' => 17, 'total_units' => 100]);
+});
+
+it('keeps ordinary chronological date admission without an explicit Test request', function (): void {
+    $run = ($this->priorityRun)(false);
+    $this->service->coordinate($this->model->id);
+    $claimed = DB::table('nhl_pregame_workstream_tasks as t')->join('nhl_pregame_context_run_days as d', 'd.id', '=', 't.run_day_id')
+        ->where('t.run_id', $run->id)->where('t.kind', 'date')->where('t.state', 'claimed')->first('d.game_date');
+    expect(substr((string) $claimed->game_date, 0, 10))->toBe('2022-10-10');
 });

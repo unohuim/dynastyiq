@@ -22,12 +22,12 @@ watch(() => props.models, values => {
 const number = value => value == null ? '—' : Number(value).toLocaleString();
 const working = id => props.fleet.available === true
     ? (props.fleet.workers ?? []).filter(worker => worker.state === 'busy' && worker.prepared_build_id === id) : null;
-const phase = value => ({ queued: 'Queued', reference: 'Train reference', collect: 'Reading Train facts', fit: 'Fitting defensive references',
+const phase = value => ({ sources: 'Verifying repaired source facts', queued: 'Queued', reference: 'Train reference', collect: 'Reading Train facts', fit: 'Fitting defensive references',
     history: 'Preparing bucket histories', targets: 'Finalizing histories', complete: 'Prepared', confidence: 'Preparing confidence evidence',
     goalies: 'Preparing goalie ratings', matchup: 'Preparing Matchup facts' }[value] ?? value);
-const status = build => build.stale ? 'Outdated' : build.status === 'prepared' ? 'Prepared'
+const status = build => build.stale || build.status === 'superseded' ? 'Outdated' : build.status === 'prepared' ? 'Prepared'
     : build.status === 'failed' ? 'Failed' : build.status === 'paused' ? 'Paused'
-        : build.status === 'waiting' ? `Waiting on reference #${build.reference_id}`
+        : build.status === 'waiting' ? (build.phase === 'sources' ? 'Waiting for source verification' : `Waiting on reference #${build.reference_id}`)
             : working(build.id)?.length ? 'Working' : 'Queued';
 async function save(row, changes = {}) {
     if (busy[row.model_id] || !row.available || !row.control_url) return;

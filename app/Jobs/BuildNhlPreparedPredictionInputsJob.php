@@ -51,6 +51,11 @@ final class BuildNhlPreparedPredictionInputsJob implements ShouldQueue, ShouldBe
     /** Yield after every committed page rather than holding one worker for a season. */
     public function handle(NhlPreparedPredictionInputs $inputs): void
     {
+        if (! app(NhlPreparedPredictionStorage::class)->available()) {
+            $this->release(30);
+
+            return;
+        }
         if (! $inputs->advance($this->buildId)) {
             $this->release(0);
         }

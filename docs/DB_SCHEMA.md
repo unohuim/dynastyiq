@@ -5493,7 +5493,12 @@ These empty global NHL tables are additive; no backfill or reader cutover is
 performed by migration.
 
 - `nhl_prepared_prediction_sources`: canonical NHL game primary key, durable
-  source revision and publication timestamp used to invalidate later evidence.
+  source revision and mutation timestamp. The additive migration
+  `2026_12_30_000001_add_prepared_source_publication_state.php` adds nullable
+  semantic `content_hash` and fitting-only `fit_hash`, indexed nullable
+  `pending_token`, and `published_at`. Repair notifications retain the published
+  revision; only verified changed content replaces it. No existing source rows
+  are backfilled or certified by the migration.
 - `nhl_prepared_prediction_builds`: nullable model reference (model deletion
   detaches it), optional target game/reference build, statistical/source identity,
   frozen cutoff/season, status/staleness, phase/cursor/optional total, transactional

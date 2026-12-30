@@ -417,6 +417,7 @@ class NhlTierTwoFactHealth
         }
         $this->cache()->put($key, [...$state, 'status' => 'running', 'updated_at' => now()->toIso8601String()], now()->addDays(2));
         if ($before['coverage'] !== 'complete' || $before['quality'] !== 'pass') {
+            app(NhlPreparedPredictionInputs::class)->sourcesChanged($gameId);
             if ($fact === 'shot_facts') {
                 app(BuildNhlShotAttemptFacts::class)->buildForGame($gameId);
             } else {

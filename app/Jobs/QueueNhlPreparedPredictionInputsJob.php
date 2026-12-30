@@ -47,7 +47,8 @@ final class QueueNhlPreparedPredictionInputsJob implements ShouldQueue, ShouldBe
     public function handle(NhlPreparedPredictionInputs $inputs): void
     {
         $model = NhlModelRun::query()->find($this->modelId);
-        if ($model !== null && $this->prepareTest) {
+        if ($model !== null && ($this->prepareTest
+            || ($this->gameId === null && $inputs->testSeasonRequested($model)))) {
             $inputs->requestTestSeason($model);
 
             return;

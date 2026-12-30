@@ -514,7 +514,7 @@ class NhlPregameWorkstreams
                 if ($run->status === 'running') {
                     foreach (DB::table(self::GOALS)->where('model_run_id', $modelId)->orderBy('id')->get() as $goal) {
                         $newestFirst = data_get($run->options, 'hygiene_pipeline') || data_get($pilot->run_config, 'pregame_hygiene.enabled');
-                        $deliveries = DB::transaction(function () use ($goal, $run, $newestFirst): array {
+                        $deliveries = DB::transaction(function () use ($goal, $run, $newestFirst, $pilot): array {
                             if (! NhlPregameContextRun::whereKey($run->id)->where('status', 'running')->exists()) {
                                 return [];
                             }
@@ -527,6 +527,14 @@ class NhlPregameWorkstreams
                             if ($goal->area === 'league') {
                                 $ready->orderByRaw("CASE WHEN t.kind = 'reference' THEN 0 WHEN t.kind = 'date' AND t.run_day_id IN
                                     (SELECT run_day_id FROM ".self::TASKS." WHERE run_id = ? AND kind = 'reference' AND state = 'pending') THEN 1 ELSE 2 END", [$run->id]);
+                            }
+                            if (data_get($pilot->run_config, 'prepared_prediction_inputs.build_enabled')
+                                && app(NhlPreparedPredictionInputs::class)->testSeasonRequested($pilot)
+                                && $pilot->target_season_id !== null && in_array($goal->area, ['league', 'rankings'], true)) {
+                                $ready->orderByRaw('CASE WHEN EXISTS (SELECT 1 FROM nhl_pregame_context_run_games AS pilot_game '
+                                    .'JOIN nhl_games AS target ON target.nhl_game_id = pilot_game.nhl_game_id '
+                                    .'WHERE pilot_game.run_id = t.run_id AND pilot_game.run_day_id = t.run_day_id '
+                                    .'AND target.season_id = ?) THEN 0 ELSE 1 END', [$pilot->target_season_id]);
                             }
                             if ($newestFirst) {
                                 $ready->orderByDesc(DB::table('nhl_pregame_context_run_days as priority_day')

@@ -119,3 +119,46 @@ operations or migration execution were authorized or performed in this work.
 
 See `docs/testing/prepared-prediction-inputs-review.md` for authored coverage and
 the precise distinction between inspected code and executed checks.
+
+
+## Pilot coordination correction — December 30, 2026
+
+The first production pilot exposed repair notifications invalidating in-progress
+Train collection before any comparison of usable facts. Replacements also lost
+full-Test admission intent. The existing single League allocation was processing
+an older Train date, leaving Test comparisons behind its backlog; it was not
+proof of a deadlocked worker.
+
+This correction records repair-pending state separately from verified content.
+Unchanged repairs resume existing checkpoints. Actual changes supersede affected
+builds, reuse unchanged source-game components, and reuse a fitted defense only
+when its separate fitting identity still matches. Changed accumulated histories
+are rebuilt from retained canonical components; they cannot borrow stale lineage.
+Older sources without a content baseline cannot be assumed unchanged.
+
+Complete-Test intent survives replacement, including older explicit admission
+metadata. Its ready Test comparison dates take priority after repaired-reference
+work, without increasing allocations or resetting any completed snapshots.
+Source waits name the game and preserve counts; outdated builds name their cause
+and an existing replacement when one is available. Reads do not dispatch work.
+
+**Migration required:**
+`database/migrations/2026_12_30_000001_add_prepared_source_publication_state.php`.
+Run during the separately authorized deployment before using preparation:
+
+```sh
+php artisan migrate --force
+```
+
+The migration adds nullable metadata only. It does not restart maintenance,
+backfill fingerprints, switch readers or start a season replay. Versioned
+preparation identities prevent old checkpoint definitions from being published
+by the corrected reader. Production operations are a separate approval.
+
+Focused regression coverage was authored, and PHP syntax/whitespace inspection
+was performed. Tests and the production build were not executed for this change;
+see `docs/testing/prepared-source-coordination-review.md`. After human review,
+deploy both servers, apply the migration and explicitly resume Sep2026 preparation
+with the existing reader. Only after preparation and committed comparisons finish
+should Compare both and the Test replay be started. No full-season parity or
+performance improvement is claimed here.

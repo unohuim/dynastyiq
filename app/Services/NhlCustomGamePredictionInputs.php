@@ -152,6 +152,20 @@ class NhlCustomGamePredictionInputs
         $this->preparedConfidence = $this->preparedGoalieConfidence = [];
     }
 
+    /** Reuse a matching fitted defense without carrying corrected accumulated player/team history. */
+    public function fitOnlyCheckpointState(): array
+    {
+        $state = (new self())->checkpointState();
+        foreach (['filter', 'bucketExpression', 'conversionReferences'] as $key) {
+            $state[$key] = $this->{$key};
+        }
+        $state['metadata'] = array_diff_key($this->metadata,
+            ['prepared_history_cursor' => true, 'latest_result_date' => true, 'source_quality_gaps' => true]);
+        $state['forecastWork'] = ['defense' => $this->forecastWork['defense']->checkpointState()];
+
+        return $state;
+    }
+
     /** Compact immutable player history at an actual appearance boundary, separate from frozen Train. */
     public function durablePlayerState(int $id): array
     {

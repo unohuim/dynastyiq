@@ -80,6 +80,22 @@ beforeEach(function (): void {
 
         return [$game, $reference, $population];
     };
+    $this->fact = function (object $game): int {
+        $play = DB::table('play_by_plays')->insertGetId(['nhl_game_id' => $game->nhl_game_id, 'nhl_event_id' => '75',
+            'period' => 1, 'type_desc_key' => 'shot-on-goal']);
+
+        return (int) DB::table('nhl_shot_attempts_facts')->insertGetId(['play_by_play_id' => $play,
+            'nhl_game_id' => $game->nhl_game_id, 'nhl_event_id' => '75', 'attempt_result' => 'shot',
+            'strength' => 'EV', 'strength_bucket' => 'EV', 'period' => 1, 'team_id' => 1, 'shooter_player_id' => 101]);
+    };
+    $this->baseline = function (object $game): int {
+        $id = ($this->build)();
+        $this->inputs->gameFacts($id, [$game], ['keys' => [], 'feature_config' => []],
+            fn (): array => [$game->nhl_game_id => ['valid' => true]]);
+
+        return $id;
+    };
+    $this->source = fn (int $id): object => DB::table(NhlPreparedPredictionStorage::SOURCES)->where('nhl_game_id', $id)->first();
     $this->historyWriter = function (array $recent): NhlCustomGamePredictionInputs {
         $reader = Mockery::mock(NhlCustomGamePredictionInputs::class);
         $reader->shouldReceive('durablePlayerState')->with(101)->andReturn(['seasons' => [], 'recent' => $recent]);
@@ -313,6 +329,7 @@ it('invalidates future populations after a source correction', function (): void
     $past = ($this->build)(['kind' => 'pregame', 'season_id' => '20252026', 'source_cutoff_at' => '2025-09-01 00:00:00']);
     $future = ($this->build)(['kind' => 'pregame', 'season_id' => '20252026', 'source_cutoff_at' => '2025-11-01 00:00:00']);
     $this->inputs->sourcesChanged((int) $game->nhl_game_id);
+    $this->inputs->sourceReady((int) $game->nhl_game_id, '20252026');
     expect((bool) DB::table(NhlPreparedPredictionStorage::BUILDS)->find($past)->stale)->toBeFalse()
         ->and((bool) DB::table(NhlPreparedPredictionStorage::BUILDS)->find($future)->stale)->toBeTrue();
     $this->assertDatabaseHas(NhlPreparedPredictionStorage::SOURCES, ['nhl_game_id' => $game->nhl_game_id]);
@@ -323,6 +340,7 @@ it('does not stale a frozen Train reference for a Test correction', function ():
     $reference = ($this->build)(['status' => 'prepared']);
     $game = ($this->game)();
     $this->inputs->sourcesChanged((int) $game->nhl_game_id);
+    $this->inputs->sourceReady((int) $game->nhl_game_id, '20252026');
     expect((bool) DB::table(NhlPreparedPredictionStorage::BUILDS)->find($reference)->stale)->toBeFalse();
 });
 
@@ -333,6 +351,7 @@ it('does not dispatch source maintenance for disabled models', function (): void
 
 it('dispatches admission after verified source publication for enabled models', function (): void {
     ($this->enable)();
+    ($this->game)();
     $this->inputs->sourceReady(2025020001, '20252026');
     Bus::assertDispatched(QueueNhlPreparedPredictionInputsJob::class, fn ($job): bool => $job->modelId === $this->model->id);
 });
@@ -821,6 +840,7 @@ it('publishes real resumable reader state and matches a fresh legacy calculation
     DB::table('nhl_games')->insert([...$nextAttributes, 'nhl_game_id' => 2025020004,
         'game_state' => 'FINAL', 'game_date' => '2025-10-02', 'start_time_utc' => '2025-10-02 23:00:00']);
     $this->inputs->sourcesChanged(2025020004);
+    $this->inputs->sourceReady(2025020004, '20252026');
     $replacement = $this->inputs->request($this->model, $game);
     expect($replacement)->not->toBe($population)
         ->and((int) DB::table(NhlPreparedPredictionStorage::BUILDS)->find($replacement)->reference_id)->toBe($reference);
@@ -831,4 +851,330 @@ it('publishes real resumable reader state and matches a fresh legacy calculation
     }
     $this->assertDatabaseHas(NhlPreparedPredictionStorage::BUILDS, ['id' => $replacement, 'status' => 'prepared']);
     expect($sourceReads->calls)->toBe($readsBeforePrediction + 1);
+});
+
+
+it('records a pending repair without invalidating a usable build', function (): void {
+    $game = ($this->game)();
+    ($this->baseline)($game);
+    $id = ($this->build)(['kind' => 'pregame', 'season_id' => '20252026', 'source_cutoff_at' => '2025-11-01']);
+    $this->inputs->sourcesChanged($game->nhl_game_id);
+    expect(($this->source)($game->nhl_game_id)->pending_token)->not->toBeNull();
+    $this->assertDatabaseHas(NhlPreparedPredictionStorage::BUILDS, ['id' => $id, 'stale' => false]);
+});
+
+it('preserves source revision when rebuilt facts are unchanged', function (): void {
+    $game = ($this->game)();
+    ($this->baseline)($game);
+    $before = ($this->source)($game->nhl_game_id)->revision;
+    $this->inputs->sourcesChanged($game->nhl_game_id);
+    $this->inputs->sourceReady($game->nhl_game_id, '20252026');
+    expect(($this->source)($game->nhl_game_id)->revision)->toBe($before)
+        ->and(($this->source)($game->nhl_game_id)->pending_token)->toBeNull();
+});
+
+it('publishes a different revision for corrected game results', function (): void {
+    $game = ($this->game)();
+    ($this->baseline)($game);
+    $before = ($this->source)($game->nhl_game_id)->revision;
+    $this->inputs->sourcesChanged($game->nhl_game_id);
+    DB::table('nhl_games')->where('nhl_game_id', $game->nhl_game_id)->update(['home_team_score' => 4]);
+    $this->inputs->sourceReady($game->nhl_game_id, '20252026');
+    expect(($this->source)($game->nhl_game_id)->revision)->not->toBe($before);
+});
+
+it('ignores audit timestamps when deciding if source content changed', function (): void {
+    $game = ($this->game)();
+    ($this->baseline)($game);
+    $before = ($this->source)($game->nhl_game_id)->content_hash;
+    DB::table('nhl_games')->where('nhl_game_id', $game->nhl_game_id)->update(['updated_at' => now()->subDay()]);
+    $this->inputs->sourcesChanged($game->nhl_game_id);
+    $this->inputs->sourceReady($game->nhl_game_id, '20252026');
+    expect(($this->source)($game->nhl_game_id)->content_hash)->toBe($before);
+});
+
+it('retains fitting identity when only final results are corrected', function (): void {
+    $game = ($this->game)();
+    ($this->baseline)($game);
+    $before = ($this->source)($game->nhl_game_id);
+    DB::table('nhl_games')->where('nhl_game_id', $game->nhl_game_id)->update(['home_team_score' => 4]);
+    $this->inputs->sourceReady($game->nhl_game_id, '20252026');
+    expect(($this->source)($game->nhl_game_id)->fit_hash)->toBe($before->fit_hash)
+        ->and(($this->source)($game->nhl_game_id)->content_hash)->not->toBe($before->content_hash);
+});
+
+it('does not admit another build for repeated identical verification', function (): void {
+    ($this->enable)();
+    $game = ($this->game)();
+    $this->inputs->sourceReady($game->nhl_game_id, '20252026');
+    $this->inputs->sourceReady($game->nhl_game_id, '20252026');
+    Bus::assertDispatchedTimes(QueueNhlPreparedPredictionInputsJob::class, 1);
+});
+
+it('leaves failed unverified repairs pending', function (): void {
+    $game = ($this->game)();
+    ($this->baseline)($game);
+    $this->inputs->sourcesChanged($game->nhl_game_id);
+    expect(($this->source)($game->nhl_game_id)->pending_token)->not->toBeNull();
+    Bus::assertNothingDispatched();
+});
+
+it('coalesces repeated notifications into the latest pending repair token', function (): void {
+    $game = ($this->game)();
+    ($this->baseline)($game);
+    $this->inputs->sourcesChanged($game->nhl_game_id);
+    $first = ($this->source)($game->nhl_game_id);
+    $this->inputs->sourcesChanged($game->nhl_game_id);
+    expect(($this->source)($game->nhl_game_id)->pending_token)->not->toBe($first->pending_token)
+        ->and(($this->source)($game->nhl_game_id)->revision)->toBe($first->revision);
+});
+
+it('waits on a relevant pending source without reading historical data', function (): void {
+    ($this->enable)();
+    $game = ($this->game)();
+    $this->inputs->sourcesChanged($game->nhl_game_id);
+    $id = ($this->build)(['kind' => 'pregame', 'season_id' => '20252026', 'source_cutoff_at' => '2025-11-01']);
+    $this->mock(NhlCustomGamePredictionInputs::class)->shouldNotReceive('advanceQueuedForecast');
+    expect($this->inputs->advance($id))->toBeTrue();
+    $this->assertDatabaseHas(NhlPreparedPredictionStorage::BUILDS, ['id' => $id, 'status' => 'waiting', 'phase' => 'sources']);
+});
+
+it('retains checkpoint identities while waiting for source verification', function (): void {
+    ($this->enable)();
+    $game = ($this->game)();
+    $this->inputs->sourcesChanged($game->nhl_game_id);
+    $id = ($this->build)(['kind' => 'pregame', 'season_id' => '20252026', 'source_cutoff_at' => '2025-11-01', 'checkpoint' => '[]', 'cursor' => 25]);
+    $this->inputs->advance($id);
+    $this->assertDatabaseHas(NhlPreparedPredictionStorage::BUILDS, ['id' => $id, 'checkpoint' => '[]', 'cursor' => 25, 'stale' => false]);
+});
+
+it('resumes the same waiting build after an unchanged repair', function (): void {
+    ($this->enable)();
+    $game = ($this->game)();
+    ($this->baseline)($game);
+    $id = ($this->build)(['kind' => 'pregame', 'season_id' => '20252026', 'source_cutoff_at' => '2025-11-01', 'checkpoint' => '[]', 'cursor' => 25]);
+    $this->inputs->sourcesChanged($game->nhl_game_id);
+    $this->inputs->advance($id);
+    $this->inputs->sourceReady($game->nhl_game_id, '20252026');
+    $this->assertDatabaseHas(NhlPreparedPredictionStorage::BUILDS, ['id' => $id, 'status' => 'queued', 'checkpoint' => '[]', 'cursor' => 25, 'stale' => false]);
+    Bus::assertDispatched(BuildNhlPreparedPredictionInputsJob::class, fn ($job): bool => $job->buildId === $id);
+});
+
+it('keeps a waiting build asleep until every relevant source is verified', function (): void {
+    ($this->enable)();
+    $first = ($this->game)();
+    $second = ($this->game)(2025020002, '2025-10-02');
+    ($this->baseline)($first);
+    ($this->baseline)($second);
+    $id = ($this->build)(['kind' => 'pregame', 'season_id' => '20252026', 'source_cutoff_at' => '2025-11-01']);
+    $this->inputs->sourcesChanged($first->nhl_game_id);
+    $this->inputs->sourcesChanged($second->nhl_game_id);
+    $this->inputs->advance($id);
+    $this->inputs->sourceReady($first->nhl_game_id, '20252026');
+    $this->assertDatabaseHas(NhlPreparedPredictionStorage::BUILDS, ['id' => $id, 'status' => 'waiting']);
+    Bus::assertNotDispatched(BuildNhlPreparedPredictionInputsJob::class, fn ($job): bool => $job->buildId === $id);
+});
+
+it('marks genuinely invalidated builds superseded instead of running', function (): void {
+    $game = ($this->game)();
+    $id = ($this->build)(['kind' => 'pregame', 'season_id' => '20252026', 'source_cutoff_at' => '2025-11-01']);
+    $this->inputs->sourceReady($game->nhl_game_id, '20252026');
+    $this->assertDatabaseHas(NhlPreparedPredictionStorage::BUILDS, ['id' => $id, 'status' => 'superseded', 'stale' => true, 'claim_token' => null]);
+});
+
+it('names the changed source game in superseded build diagnostics', function (): void {
+    $game = ($this->game)();
+    $id = ($this->build)(['kind' => 'pregame', 'season_id' => '20252026', 'source_cutoff_at' => '2025-11-01']);
+    $this->inputs->sourceReady($game->nhl_game_id, '20252026');
+    expect(DB::table(NhlPreparedPredictionStorage::BUILDS)->find($id)->last_error)->toContain((string) $game->nhl_game_id);
+});
+
+it('preserves completed populations before a corrected game', function (): void {
+    $game = ($this->game)();
+    $id = ($this->build)(['kind' => 'pregame', 'status' => 'prepared', 'season_id' => '20252026', 'source_cutoff_at' => '2025-09-01']);
+    $this->inputs->sourceReady($game->nhl_game_id, '20252026');
+    $this->assertDatabaseHas(NhlPreparedPredictionStorage::BUILDS, ['id' => $id, 'status' => 'prepared', 'stale' => false]);
+});
+
+it('preserves Test admission intent after a build is superseded', function (): void {
+    ($this->build)(['stale' => true, 'status' => 'superseded', 'metadata' => json_encode(['test_admission' => ['cursor' => 50]])]);
+    expect($this->inputs->testSeasonRequested($this->model))->toBeTrue();
+});
+
+it('does not invent a historical Test request for an ordinary build', function (): void {
+    ($this->build)();
+    expect($this->inputs->testSeasonRequested($this->model))->toBeFalse();
+});
+
+it('persists explicit Test preparation through later mode changes', function (): void {
+    $this->inputs->configure($this->model, true, 'legacy', false, true);
+    $this->inputs->configure($this->model->fresh(), true, 'shadow');
+    expect(data_get($this->model->fresh()->run_config, 'prepared_prediction_inputs.prepare_test'))->toBeTrue();
+});
+
+it('restores legacy explicit Test requests during verified source wakeups', function (): void {
+    ($this->enable)();
+    ($this->build)(['stale' => true, 'metadata' => json_encode(['test_admission' => ['cursor' => 25]])]);
+    $game = ($this->game)();
+    $this->inputs->sourceReady($game->nhl_game_id, '20252026');
+    Bus::assertDispatched(QueueNhlPreparedPredictionInputsJob::class, fn ($job): bool => $job->prepareTest);
+});
+
+it('leaves production model controls untouched by pilot configuration', function (): void {
+    $production = NhlModelRun::create(['run_key' => 'production-publication', 'name' => 'sat_v2', 'model_family' => 'sat',
+        'workflow_stage' => 'training', 'model_version' => 'sat_v2', 'status' => 'complete', 'train_season_ids' => ['20242025']]);
+    $before = $production->getRawOriginal('run_config');
+    $this->inputs->configure($this->model, true, 'legacy', false, true);
+    expect($production->fresh()->getRawOriginal('run_config'))->toBe($before);
+});
+
+it('removes corrected accumulated history when retaining only a matching fitted defense', function (): void {
+    $defense = new \App\Services\NhlCustomGameDefense();
+    $defense->beginFit();
+    $reader = new NhlCustomGamePredictionInputs();
+    $reader->restoreCheckpointState(['recent' => [101 => [['game_id' => 1]]], 'teamRecent' => [1 => [['game_id' => 1]]],
+        'metadata' => ['prepared_history_cursor' => ['2025-01-01', 1]],
+        'forecastWork' => ['defense' => $defense->checkpointState()]]);
+    $state = $reader->fitOnlyCheckpointState();
+    expect($state['recent'])->toBe([])->and($state['teamRecent'])->toBe([])
+        ->and($state['metadata'])->not->toHaveKey('prepared_history_cursor')
+        ->and($state['forecastWork']['defense'])->toBe($defense->checkpointState());
+});
+
+it('keeps shared canonical game facts after source supersession', function (): void {
+    $game = ($this->game)();
+    $id = ($this->baseline)($game);
+    $links = DB::table(NhlPreparedPredictionStorage::LINKS)->where('build_id', $id)->pluck('component_hash')->all();
+    $this->inputs->sourcesChanged($game->nhl_game_id);
+    $this->inputs->sourceReady($game->nhl_game_id, '20252026');
+    expect(DB::table(NhlPreparedPredictionStorage::LINKS)->where('build_id', $id)->pluck('component_hash')->all())->toBe($links);
+});
+
+
+it('returns superseded diagnostics through the existing protected configuration response', function (): void {
+    $game = ($this->game)();
+    $id = ($this->build)(['kind' => 'pregame', 'season_id' => '20252026', 'source_cutoff_at' => '2025-11-01']);
+    $this->inputs->sourceReady($game->nhl_game_id, '20252026');
+    $response = $this->actingAs(($this->admin)())->putJson(($this->url)(), ['build_enabled' => false, 'mode' => 'legacy'])->assertOk();
+    $row = collect($response->json('prepared_inputs.builds'))->firstWhere('id', $id);
+    expect($row['status'])->toBe('superseded')->and($row['last_error'])->toContain((string) $game->nhl_game_id);
+    $this->assertDatabaseHas(NhlPreparedPredictionStorage::BUILDS, ['id' => $id, 'stale' => true]);
+});
+
+it('identifies the replacement for an outdated build in its saved health response', function (): void {
+    $old = ($this->build)(['stale' => true, 'status' => 'running']);
+    $new = ($this->build)();
+    $response = $this->actingAs(($this->admin)())->putJson(($this->url)(), ['build_enabled' => false, 'mode' => 'legacy'])->assertOk();
+    $row = collect($response->json('prepared_inputs.builds'))->firstWhere('id', $old);
+    expect($row['status'])->toBe('superseded')->and($row['last_error'])->toContain('Replaced by build #'.$new);
+});
+
+
+it('does not replace an admission when its initial source baseline is materialized', function (): void {
+    ($this->enable)();
+    $game = ($this->game)();
+    $id = $this->inputs->request($this->model, $game);
+    ($this->baseline)($game);
+    expect($this->inputs->request($this->model, $game))->toBe($id);
+});
+
+it('ignores regenerated previous-play pointers in otherwise identical shot facts', function (): void {
+    $game = ($this->game)();
+    $id = ($this->fact)($game);
+    DB::table('nhl_shot_attempts_facts')->where('id', $id)->update(['facts_payload' => json_encode([
+        'previous_team_shot_play_by_play_id' => 100, 'rush_reason' => 'same_reason', 'previous_team_shot_seconds_delta' => 3])]);
+    ($this->baseline)($game);
+    $before = ($this->source)($game->nhl_game_id)->content_hash;
+    DB::table('nhl_shot_attempts_facts')->where('id', $id)->update(['facts_payload' => json_encode([
+        'rush_reason' => 'same_reason', 'previous_team_shot_seconds_delta' => 3, 'previous_team_shot_play_by_play_id' => 200]),
+        'updated_at' => now()->addMinute()]);
+    $this->inputs->sourcesChanged($game->nhl_game_id);
+    $this->inputs->sourceReady($game->nhl_game_id, '20252026');
+    expect(($this->source)($game->nhl_game_id)->content_hash)->toBe($before);
+});
+
+it('changes fitting identity when a shot changes strength', function (): void {
+    $game = ($this->game)();
+    $id = ($this->fact)($game);
+    ($this->baseline)($game);
+    $before = ($this->source)($game->nhl_game_id)->fit_hash;
+    DB::table('nhl_shot_attempts_facts')->where('id', $id)->update(['strength' => 'PP', 'strength_bucket' => 'PP']);
+    $this->inputs->sourcesChanged($game->nhl_game_id);
+    $this->inputs->sourceReady($game->nhl_game_id, '20252026');
+    expect(($this->source)($game->nhl_game_id)->fit_hash)->not->toBe($before);
+});
+
+it('retains content identity when identical exposure is split into rebuilt shift rows', function (): void {
+    $game = ($this->game)();
+    $unit = DB::table('nhl_units')->insertGetId(['unit_type' => 'F']);
+    $shift = ['nhl_game_id' => $game->nhl_game_id, 'unit_id' => $unit, 'team_id' => 1, 'period' => 1,
+        'start_time' => '00:00', 'end_time' => '00:10', 'start_game_seconds' => 0, 'end_game_seconds' => 10, 'seconds' => 10];
+    DB::table('nhl_unit_shifts')->insert($shift);
+    ($this->baseline)($game);
+    $before = ($this->source)($game->nhl_game_id)->content_hash;
+    DB::table('nhl_unit_shifts')->where('nhl_game_id', $game->nhl_game_id)->delete();
+    DB::table('nhl_unit_shifts')->insert([
+        [...$shift, 'end_time' => '00:05', 'end_game_seconds' => 5, 'seconds' => 5],
+        [...$shift, 'start_time' => '00:05', 'start_game_seconds' => 5, 'seconds' => 5],
+    ]);
+    $this->inputs->sourcesChanged($game->nhl_game_id);
+    $this->inputs->sourceReady($game->nhl_game_id, '20252026');
+    expect(($this->source)($game->nhl_game_id)->content_hash)->toBe($before);
+});
+
+
+it('fences preparation before a Tier 2 builder starts and keeps failed repairs pending', function (): void {
+    $game = ($this->game)();
+    ($this->baseline)($game);
+    $health = app(\App\Services\NhlTierTwoFactHealth::class);
+    $checked = now()->toIso8601String();
+    $health->cache()->forever($health->key('20252026', 2), ['rows' => [$game->nhl_game_id => ['shot_facts' => [
+        'checked_at' => $checked, 'repairable' => true,
+    ]]]]);
+    $repair = $health->admitRepair('20252026', 2, 'shot_facts', $game->nhl_game_id, $checked);
+    $this->mock(\App\Services\NhlTierTwoFactAudit::class)->shouldReceive('assess')->once()
+        ->with($game->nhl_game_id, 'shot_facts')->andReturn(['blocked' => false, 'coverage' => 'partial', 'quality' => 'fail']);
+    $this->mock(\App\Services\BuildNhlShotAttemptFacts::class)->shouldReceive('buildForGame')->once()
+        ->with($game->nhl_game_id)->andReturnUsing(function () use ($game): void {
+            expect(($this->source)($game->nhl_game_id)->pending_token)->not->toBeNull();
+            throw new \RuntimeException('Fixture builder stopped.');
+        });
+    expect(fn () => $health->performRepair('20252026', 2, $game->nhl_game_id, 'shot_facts', $repair['id']))
+        ->toThrow(\RuntimeException::class, 'Fixture builder stopped.');
+    expect(($this->source)($game->nhl_game_id)->pending_token)->not->toBeNull();
+});
+
+
+it('retains a full Test request when model publication queues generic preparation', function (): void {
+    ($this->enable)();
+    ($this->build)(['stale' => true, 'metadata' => json_encode(['test_admission' => ['cursor' => 25]])]);
+    $game = ($this->game)();
+    (new QueueNhlPreparedPredictionInputsJob($this->model->id))->handle($this->inputs);
+    $population = DB::table(NhlPreparedPredictionStorage::BUILDS)->where('kind', 'pregame')->first();
+    expect($population)->not->toBeNull();
+    expect(json_decode($population->metadata, true)['test_admission']['season'])->toBe('20252026');
+});
+
+
+it('retains the existing delivery when verification settles during page rollback', function (): void {
+    ($this->enable)();
+    $game = ($this->game)();
+    $id = ($this->build)(['kind' => 'pregame', 'season_id' => '20252026', 'checkpoint' => '[]', 'cursor' => 7]);
+    $reader = $this->mock(NhlCustomGamePredictionInputs::class);
+    $reader->shouldReceive('restoreCheckpointState')->once()->with([]);
+    $reader->shouldReceive('advanceQueuedForecast')->once()->andThrow(new \App\Exceptions\NhlPreparedSourcePending($game->nhl_game_id));
+    expect($this->inputs->advance($id))->toBeFalse();
+    $this->assertDatabaseHas(NhlPreparedPredictionStorage::BUILDS, ['id' => $id, 'status' => 'queued',
+        'checkpoint' => '[]', 'cursor' => 7, 'stale' => false, 'claim_token' => null]);
+});
+
+
+it('defers an existing preparation delivery until its deployment migration is installed', function (): void {
+    app()->forgetScopedInstances();
+    \Illuminate\Support\Facades\Schema::shouldReceive('hasTable')->with(NhlPreparedPredictionStorage::BUILDS)->andReturn(false);
+    $delivery = Mockery::mock(\Illuminate\Contracts\Queue\Job::class);
+    $delivery->shouldReceive('release')->once()->with(30);
+    $job = new BuildNhlPreparedPredictionInputsJob(123);
+    $job->setJob($delivery);
+    $job->handle($this->inputs);
 });

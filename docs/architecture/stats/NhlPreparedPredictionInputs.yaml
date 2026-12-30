@@ -2,6 +2,7 @@ name: NHL Prepared Prediction Inputs
 type: Durable Statistical Preparation And Gated Operational Reader
 location:
   - app/Services/NhlPreparedPredictionInputs.php
+  - app/Exceptions/NhlPreparedSourcePending.php
   - app/Services/NhlPreparedPredictionStorage.php
   - app/Services/NhlPreparedPredictionContract.php
   - app/Jobs/BuildNhlPreparedPredictionInputsJob.php
@@ -17,6 +18,11 @@ when_not_to_use:
   - Replacing imported sources, derived on-ice facts, scalar Pregame metrics or the research fact registry.
   - Automatically enabling a reader or launching a historical rebuild from a page visit or partner GET.
 rules:
+  - Repair notifications mark an exact source game pending without changing its published content revision. Verified publication compares semantic source content, excluding regenerated row IDs and audit timestamps. Unchanged content preserves revision and checkpoints; a missing legacy baseline is conservatively treated as unknown, not certified unchanged.
+  - Source publication and preparation acquire build locks before source locks. A page interrupted by pending verification rolls back to its committed checkpoint. Independent earlier Train collection may continue; fitting, final publication and operational reads require their relevant sources to be settled. Failed or paused source monitors are not bypassed or enabled.
+  - A corrected source supersedes affected future evidence with an explicit source-game reason. Immutable unaffected game facts remain reusable. Matching fitted defense may be retained independently, but corrected accumulated histories and their reference lineage must not be borrowed. First materialization of an unchanged source baseline cannot change admission identity.
+  - Explicit complete-Test preparation intent survives build replacement and legacy admission metadata. Verified publication coalesces replacement admission; source-waiting pages wake only when their remaining dependencies are settled. Repeated unchanged proof without a pending repair does not dispatch more work.
+  - An explicitly requested pilot Test season gives its dependency-ready league and ranking dates priority over unrelated Train backlog, after existing repaired-reference priority. Existing allocations, source readiness, leases and every completed checkpoint remain authoritative.
   - The new reader is opt-in per model; missing configuration preserves the existing reader. Configuration controls do not change the statistical definition or a model's historical update timestamp.
   - NhlCustomGamePrediction.yaml owns all scoring equations. Both readers call its same input/calculation helpers. Never replace missing confidence with a fabricated value or modify accepted statistical fallbacks during storage migration.
   - Statistical ownership remains explicit. Frozen Train fits and model-specific bucket vocabularies are model references; canonical retained game facts, individual appearances and unchanged team parts may share content without relabelling their original source/model provenance.
@@ -48,6 +54,7 @@ public_interface:
   - NhlPreparedPredictionInputs::evidence
   - NhlPreparedPredictionInputs::summary
   - NhlPreparedPredictionInputs::configure
+  - NhlPreparedPredictionInputs::testSeasonRequested
   - PUT /admin/nhl-sat-models/{model}/prepared-inputs
 example_usage: |
   Keep the reader on Existing while explicitly preparing Sep2026 Test inputs.

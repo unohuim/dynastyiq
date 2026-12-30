@@ -23,7 +23,8 @@ final class NhlPreparedPredictionStorage
     public function available(): bool
     {
         return $this->installed ??= Schema::hasTable(self::BUILDS) && Schema::hasTable(self::LINKS)
-            && Schema::hasTable(self::COMPONENTS) && Schema::hasTable(self::SOURCES);
+            && Schema::hasTable(self::COMPONENTS) && Schema::hasTable(self::SOURCES)
+            && Schema::hasColumn(self::SOURCES, 'pending_token');
     }
 
     /** Store ASCII JSON parts, sharing identical content across games and checkpoint deliveries. */

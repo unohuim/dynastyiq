@@ -8,7 +8,7 @@ projections jobs prepare frozen Train references, shared chronological evidence,
 goalie diagnostics and Matchup forms outside prediction requests. Tier 3 exposes
 explicit controls and observed workers. The existing reader remains default;
 shadow comparison and current-reference parity gate explicit reader cutover.
-Scoring, lineup authority and saved partner responses are unchanged.
+Source repair notifications wait for semantic-content verification before replacing prepared evidence; unchanged repairs retain checkpoints. Explicit Test admission survives replacement and prioritizes Test comparisons over unrelated Train backlog. Scoring, lineup authority and saved partner responses are unchanged.
 
 
 ## Penalty-based strength
