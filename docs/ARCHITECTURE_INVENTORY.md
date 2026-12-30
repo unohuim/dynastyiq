@@ -5135,3 +5135,14 @@ dispatch imports or predictions. The same response attaches the selected saved
 revision's audited regulation SOG estimate and frozen lineup/context metadata;
 missing estimates do not block history or trigger preparation. The living delivery plan is
 `planning/diq-props.md`; unsupported player probabilities remain separate work.
+
+### NHL research fact lifecycle
+
+Canonical authority: `architecture/stats/NhlResearchFacts.yaml`.
+`NhlResearchFacts::publish` commits an approved detector's game/producer scope
+with stable IDs, immutable revisions, generation fencing and ordered changes.
+Statistics-scoped partners read `/api/nhl-research-facts` and its `/changes`
+endpoint using fixed-watermark cursors. Reads never publish or calculate facts.
+The foundation requires its migration; no detectors, webhook notifications,
+backfill or production activation are included. Partial/failed evaluations cannot
+withdraw omitted facts. Full delivery scope remains in `planning/diq-props.md`.

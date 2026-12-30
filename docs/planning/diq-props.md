@@ -18,8 +18,10 @@ sequence decisions and verification record follow them in this document.
 The human approved adopting this document and the proposed sequencing changes,
 then approved implementation and push of the first D1 SOG history vertical and
 the D4 existing-projection attachment. Both are authored for review; see the delivery record below.
-Other endpoint, schema, calculation, worker and production changes require their
-own implementation approval. Deployment and consumer acceptance remain separate.
+The human subsequently approved implementation/push of the PROP-010 fact
+registry and changes feed, including its three-table migration. Other endpoint,
+schema, calculation, worker and production changes require their own approval.
+Deployment, migrations and consumer acceptance remain separate human operations.
 
 This document records plans and evidence; it does not supersede architecture
 YAML, migrations, enum definitions or the
@@ -48,7 +50,7 @@ This brief is self-contained. It can be copied into the DynastyIQ repository. Gn
 | PROP-007 | Team and head-to-head results by window | Partial | Prediction matchup context and moneyline/puckline/total markets | D4 · general team-prop logs and exact period/interval support |
 | PROP-008 | Quote history and book comparison | Gner8 only | — | No pricing feed required |
 | PROP-009 | Data for albums and player detail | Partial | First SOG history read supports a bounded selection batch; existing reference, season, prediction and live routes | D0/D1 · review/execution checks; compact slate/discovery facts remain missing |
-| PROP-010 | Fact IDs, revisions, correction and withdrawal signals | Partial | Prediction revision IDs and durable prediction webhook deliveries | D0/D5 · stable trend/milestone facts, withdrawals and reconciliation missing |
+| PROP-010 | Fact IDs, revisions, correction and withdrawal signals | Partial | Game/producer fact registry, current-facts and changes APIs authored; existing prediction webhooks unchanged | Migration and human review/execution checks outstanding; D2 producers and notifications not connected |
 
 Coverage is assessed against the complete shared requirement, not merely the
 presence of a table or similarly named output. Partial means reusable evidence
@@ -441,7 +443,7 @@ milestone is delivered.
 | 1 | D0 · PROP-001/009/010 | Adopt this blueprint, record coverage and fixtures, then agree exact supported terms and update policy | Documentation authored for human review; draft contract is not consumer-accepted |
 | 2 | D1 · PROP-002 | First SOG exact-line history with eligible logs, L5/L10/L20, full streaks and explicit missing data | Authored for review at GET `/api/nhl-prop-history`; tests not executed; broader D1 remains open |
 | 3 | D4, existing-output portion · PROP-006 | Attach correctly scoped saved projections and matchup context, tied to revision/lineup/cutoff | Saved SOG attachment authored for review, including frozen model/lineup/context; broader matchup data and new probabilities remain open |
-| 4 | D0/D5 lifecycle foundation, then D2 · PROP-003/010 | Stable fact identity, corrections/withdrawals, followed by descriptive trend and role facts | Proposed implementation; prediction revision/outbox patterns are reusable |
+| 4 | D0/D5 lifecycle foundation, then D2 · PROP-003/010 | Stable fact identity, corrections/withdrawals, followed by descriptive trend and role facts | Registry/feed authored for review with required migration; detector activation and D2 remain separate |
 | 5 | D3 · PROP-004 | Verified season/prior-season milestones first, then career/rank scopes after depth checks | Proposed implementation; all-time and franchise coverage unresolved |
 | 6 | D5 · PROP-005/010 | Complementary live stats and agreed sequence/finality/recovery/correction behavior | Proposed implementation; extend shared ingestion only for demonstrated gaps |
 | 7 | D4, new-model/team coverage · PROP-006/007 | Validated individual exact-term probabilities and additional supported team markets | Separate research and implementation approvals; existing means do not satisfy this milestone |
@@ -472,8 +474,28 @@ batch, with explicit truncation. No schema, new queue or model calculation is
 added. Canonical invariants are in
 [NhlPropsResearch.yaml](../architecture/stats/NhlPropsResearch.yaml); the
 [API guide](../integrations/DIQ-API-Usage-Doc.md) contains the request and response.
-A persistent fact ledger/change feed may need a separate minimal abstraction
-and migration; do not add tables merely to reproduce existing records.
+A separately approved fact ledger now has canonical rules in
+[NhlResearchFacts.yaml](../architecture/stats/NhlResearchFacts.yaml). It stores
+small public facts/provenance and immutable transitions, not copies of whole
+pregame histories. The current scope is one game and detector, so producer
+omissions cannot withdraw another detector's findings. Cross-game milestone
+identity/season scopes remain D3 design work, not a claim of this first registry.
+
+The registry has no active producers yet. New reads report unassessed until a
+future approved D2 detector publishes. GET `/api/nhl-research-facts` provides a
+fixed-watermark snapshot; `/changes` provides scoped ordered transitions.
+Generation fencing rejects stale workers; complete empty results, partial
+results and failed assessments are distinct. Existing prediction delivery is
+not generalized or activated by this phase.
+
+**Migration required before using the registry:**
+
+```sh
+php artisan migrate --path=database/migrations/2026_12_29_000001_create_nhl_research_fact_tables.php
+```
+
+This is a human-run command after deployment, not authorization for the agent
+to apply a production migration. See the [registry review](../testing/nhl-research-facts-review.md).
 
 The initial documentation and SOG history phases require no migration. Any later schema change must
 name its migration and required human-run command in its own approved plan and
@@ -519,3 +541,4 @@ this plan as architecture authority.
 | 2026-12-29 | Documentation | Incorporated draft 0.1 and added DIQ coverage, sample/unavailable case, source limits and phased delivery plan. | Awaiting human review; D0 checklists remain unchecked until their stated acceptance is established. |
 | 2026-12-29 | D1 SOG implementation | Added a scoped history read with exact terms, recent windows, source-confirmed grades, full confirmed streak scanning and lower-bound flags. Added deterministic Pest coverage, canonical architecture, enums and consumer examples. | Tests/builds not run; no production mutation, deployment or Gner8 edits. Broader D1 and all new player probabilities remain open. |
 | 2026-12-29 | D4 saved SOG attachment | Human approved implementation/push. Added frozen saved SOG estimate, revision/time/model, lineup/context metadata, scope mismatch and unavailable probability. Selected revisions respect the effective cutoff; reads do not prepare work or mix revisions. | 72 total authored history/projection test declarations, not executed. No migration, Gner8 edits, engine changes or production operations. Broader D4 remains open. |
+| 2026-12-29 | PROP-010 lifecycle | Human approved implementation/push after read-only inspection. Three-table game/producer registry, internal bounded publisher, generation fencing, stable fact revisions/withdrawals and watermark-based read APIs authored. | Migration not run; no detectors activated, webhook changes or Gner8 edits. Tests/builds and production concurrency remain unverified. D2 is next after review. |

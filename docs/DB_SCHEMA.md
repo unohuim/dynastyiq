@@ -5461,3 +5461,26 @@ job tables. The dedicated `automation` queue connection uses the existing jobs
 table with server-specific queues. Enum authority remains `docs/ENUMS.md`;
 authorization and recovery rules remain in
 `docs/architecture/application/AutomationControlCentre.yaml`.
+
+## NHL research fact registry
+
+Source of truth:
+`database/migrations/2026_12_29_000001_create_nhl_research_fact_tables.php`.
+These are global NHL sports tables, not tenant or partner-owned records.
+
+- `nhl_research_fact_scopes`: unique NHL game/producer, generation fence,
+  committed change sequence, latest assessment status/hash/time, last complete
+  assessment time, last accepted evidence cutoff/source/rule version and safe
+  error code. The game reference restricts deletion of a referenced game.
+- `nhl_research_facts`: unique scope/logical key and globally unique opaque fact
+  ID, immutable kind/canonical NHL subject identity and latest revision number.
+  Source/rule versions and changing values do not form its logical identity.
+- `nhl_research_fact_revisions`: append-only public evidence and provenance,
+  state/transition/reason and recorded timestamp. Unique fact/revision and
+  scope/change-sequence pairs support stable snapshots and ordered changes.
+  Foreign keys restrict accidental deletion of referenced scope/fact records.
+
+No existing prediction, pregame, webhook or user table is changed. There is no
+backfill, pruning or producer activation in this migration. Lifecycle authority
+is `docs/architecture/stats/NhlResearchFacts.yaml`; runtime vocabulary remains
+in `docs/ENUMS.md`.

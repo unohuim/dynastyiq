@@ -254,6 +254,139 @@ It does not call prediction restoration/preparation, import a source, refresh a
 lineup, backfill context or write a revision. Private coefficients, confidence
 breakdowns and bucket evidence are omitted. Missing data does not queue work.
 
+### Research facts and corrections · PROP-010
+
+**GET `/api/nhl-research-facts`** · current facts at a stable watermark.
+
+**GET `/api/nhl-research-facts/changes`** · ordered immutable changes.
+
+Both require a bearer token with `nhl-stats:read`. Contract version:
+`nhl-research-facts.v1`. These endpoints read a separate fact registry; they do
+not create trends from predictions or run detectors. **This foundation connects
+no live producers yet.** D2 will publish its approved findings later. An existing
+game with no published assessment returns `assessment.status=unassessed` and an
+empty list; it is not a queued job or a successfully evaluated empty result.
+
+**Migration required before using these endpoints:**
+
+```sh
+php artisan migrate --path=database/migrations/2026_12_29_000001_create_nhl_research_fact_tables.php
+```
+
+This migration creates only the research registry. Applying it, activating
+detectors and production operations are separate from publishing code. Missing
+storage returns HTTP 503 rather than an empty success. Existing history and
+prediction endpoints retain their behavior.
+
+| Parameter | Meaning |
+| --- | --- |
+| `nhl_game_id` | Required positive stored NHL game ID. Unknown game returns 404. |
+| `producer` | Required detector identifier, at most 64 lowercase letters/digits/periods/underscores/hyphens, beginning with a letter. Identifies the detector's entire declared scope within that game. |
+| `limit` | Optional 1–200, default 100. |
+| `cursor` | Opaque continuation/checkpoint returned by the same endpoint for the same game and producer, maximum 2,048 characters. Invalid, mismatched or future cursors return 422; they never silently reset. |
+
+Producer and kind catalogs are documented with each separately approved
+detector. The following `shot_volume` example is illustrative, not an active
+feed promise. Do not use one detector's cursor or an incomplete subset as proof
+of another detector's completeness.
+
+Illustrative current-facts response after a future detector publishes:
+
+```json
+{
+  "contract_version": "nhl-research-facts.v1",
+  "nhl_game_id": 2026020900,
+  "producer": "shot_volume",
+  "generated_at": "2026-12-10T12:00:00+00:00",
+  "through_sequence": 1,
+  "assessment": {
+    "status": "complete", "generation": 1,
+    "last_assessed_at": "2026-12-10T11:00:00+00:00",
+    "last_complete_at": "2026-12-10T11:00:00+00:00",
+    "error_code": null,
+    "data_cutoff_at": "2026-12-10T10:00:00+00:00",
+    "source_version": "source-v1", "rule_version": "rule-v1"
+  },
+  "items": [{
+    "fact_id": "rf_example_do_not_construct",
+    "revision": 1, "change_sequence": 1,
+    "kind": "shot_volume", "subject_type": "player", "nhl_subject_id": 8499999,
+    "state": "confirmed", "change_type": "created", "reason": null,
+    "data": {"recent": 3.2, "baseline": 2.5},
+    "data_cutoff_at": "2026-12-10T10:00:00+00:00",
+    "source_version": "source-v1", "rule_version": "rule-v1",
+    "recorded_at": "2026-12-10T11:00:00+00:00"
+  }],
+  "has_more": false,
+  "next_cursor": null,
+  "changes_cursor": "opaque_checkpoint_from_actual_response"
+}
+```
+
+The example fact ID/cursor are placeholders. Detector-specific `data` is a public
+evidence contract, not a forecast input or probability. No sportsbook price,
+personal tracker, raw provider payload or private engine coefficient belongs
+in that data. Fact IDs are opaque and stable across corrections/restoration;
+do not construct them or use revision numbers from other facts as a global order.
+
+Gner8 reconciliation:
+
+1. Request the current-facts endpoint for the game and producer without a cursor.
+   Build a replacement local snapshot. Follow `next_cursor` while `has_more=true`.
+2. All pages share `through_sequence`: a fixed view even if newer corrections
+   commit during pagination. A fact withdrawn after that watermark can still
+   appear in this older snapshot; its withdrawal will be in the changes feed.
+3. Only after successfully applying the final snapshot page, save its
+   `changes_cursor` and reconcile the complete local snapshot. Intermediate
+   pages do not provide a changes checkpoint.
+4. Poll `/changes` with that cursor. Apply every item in sequence, deduplicating
+   by `fact_id` plus `revision`. Higher revisions replace earlier versions of
+   that fact; withdrawn state removes its active display but retains history.
+5. Follow `next_cursor` until `has_more=false`. Persist the final returned
+   `next_cursor` only after applying that page, and use it on the next poll.
+   A fresh poll captures a new watermark. Changes inside a page chain remain
+   bounded to the original watermark, so later updates arrive on the next poll.
+
+Alternatively, read `/changes` without a cursor to replay all retained revisions
+from the beginning of this one game/producer stream. The changes response has
+the same envelope, `next_cursor` always present and `changes_cursor=null`.
+There is no cross-game global cursor. Pagination tokens are public position
+state, not signed data or authorization credentials; clients must treat them
+as opaque. No pruning/reset policy is introduced, and invalid positions require
+an explicit fresh snapshot rather than an implicit restart.
+
+`assessment` reports the latest committed scope observation when each page was
+read. It may be newer than that page's fixed fact watermark. `complete` means
+the producer successfully evaluated its entire declared scope; an empty list can
+then be a valid result. `partial` retains omitted facts, and `failed` adds no
+facts and preserves last usable source provenance. Inspect `error_code`,
+`last_complete_at` and the evidence cutoff; a recent failed attempt is not fresh
+confirmed data. An unchanged poll has no items and still reports assessment
+status, so it is distinguishable from failed or incomplete evaluation.
+
+Changes include creation, ordinary updates, corrections, withdrawal and
+restoration. Projected-to-confirmed is an update of the same fact. Partial or
+failed evaluations never withdraw omissions. Only an explicit successful full
+assessment can do that. Rules and enum values are canonical in
+[NhlResearchFacts.yaml](../architecture/stats/NhlResearchFacts.yaml) and
+[ENUMS](../ENUMS.md#nhl-research-fact-registry).
+
+No partner HTTP write route, webhook event, notification fanout, scheduler,
+backfill or detector activation is introduced. Existing prediction webhooks stay
+unchanged. All reads are private/no-store and make no research writes, provider
+requests or jobs; existing API-client last-use telemetry remains in effect.
+
+For future DIQ detector integration, the internal publisher accepts at most 500
+facts, 16 KiB public evidence per fact and 1 MiB for the complete fact list.
+Each game/producer scope also has at most 500 lifetime logical fact identities,
+including withdrawn ones; stable keys must not embed refresh times or values.
+Compute outside the publication transaction with the observed scope generation.
+Use stable source-content versions and evidence cutoffs, not refresh clocks.
+Replaying identical evidence is idempotent; a stale non-identical generation
+returns a conflict. The detector must then re-read evidence and recompute against
+a fresh generation, not simply retag its stale output. Internal publication does
+not grant a partner write capability.
+
 ## Admin engine evaluations
 
 All new game forecasts use the shared pregame EV/PP/PK engine, including the API,

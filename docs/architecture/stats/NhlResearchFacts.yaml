@@ -1,0 +1,38 @@
+name: NHL Research Fact Registry
+type: Scoped Fact Publication and Reconciliation
+location:
+  - app/Services/NhlResearchFacts.php
+  - app/Http/Controllers/Api/NhlResearchFactsController.php
+  - database/migrations/2026_12_29_000001_create_nhl_research_fact_tables.php
+purpose: Preserve stable sports facts, immutable revisions and ordered partner reconciliation independently of prediction runs and delivery transports.
+when_to_use:
+  - Publishing an approved detector's bounded public result for one NHL game and producer.
+  - Reading a stable snapshot or changes since a scoped partner cursor.
+when_not_to_use:
+  - Calculating trends, grading private wagers or modifying prediction scores.
+  - Partner publication, webhook delivery, source ingestion or on-demand research preparation.
+rules:
+  - All three registry tables contain global NHL sports evidence, not tenant, community, user or sportsbook account data. Partner reads require the existing statistics scope. Only trusted DIQ detector code may invoke the publisher; no HTTP write surface is provided.
+  - Publication scope is one game and producer. The producer owns its entire declared scope; a narrower/incomplete result must be partial, not complete. Stable logical fact keys identify the same kind, subject and occurrence across corrections; source/rule versions and changing metric values are not identity keys. Known canonical NHL IDs are required.
+  - Existing predictions, history rows and webhook delivery tables remain separate. The registry is empty until a separately approved detector publishes. Reads distinguish no assessment from a successfully assessed scope with no qualifying facts and never schedule work.
+  - Detectors compute outside publication transactions using an observed generation. Canonicalize and bound input before claiming the scope. A brief scope-row transaction validates generation, appends immutable revisions, advances current pointers and publishes its watermark atomically. Different games and producers share no publication lock.
+  - Stale computed results cannot overwrite newer evidence. A generation conflict requires fresh evidence and recomputation, never retagging old results with a newer generation. Identical assessment replay is harmless and does not create revisions or a fresh assessment timestamp; future generations are invalid. Data cutoffs cannot move backwards. A failed assessment preserves the last usable evidence and cannot publish facts.
+  - Partial assessments may add or revise proven facts but cannot withdraw omissions. Only a complete assessment may withdraw facts absent from that same producer scope. Explicit withdrawal requires a prior fact and a safe reason. Withdrawals retain history; restoration reuses the original fact identity.
+  - Semantic fact content and relevant provenance determine revisions. Producers must use stable source content/version identities and actual evidence cutoffs, not request clocks. Object key order and repeated reads must not manufacture changes. Revision numbers are per fact; change sequence is per scope and commit-ordered under its row lock.
+  - Public fact evidence is bounded finite JSON and comes from an approved detector's public contract, never raw provider payloads, private coefficients or personal data. Error and reason codes are bounded safe identifiers. Runtime vocabulary is canonical in ENUMS.md; schema is canonical in migrations.
+  - Bound each scope's lifetime logical fact catalog as well as each publication payload. Partial batches cannot accumulate an unbounded catalog. Count withdrawn identities toward the limit; stable keys must not embed changing values or refresh times. Reject over-limit publication atomically without dropping existing facts.
+  - Snapshot pagination reads the latest immutable revision at or before a captured watermark and excludes withdrawn facts there. Concurrent corrections and withdrawals cannot change an in-progress snapshot. Only after the final snapshot page is consumed may the consumer advance to its supplied changes cursor.
+  - Change pages retain every transition in scope order through a captured watermark, including withdrawals. A completed page chain returns a checkpoint for later polls. Scope/mode/future-position validation rejects invalid cursors instead of silently resetting. Cursor encoding is opaque public pagination state, not authentication, integrity evidence or a cross-game global order.
+  - Assessment metadata is the latest committed scope observation at each read, independently of the page's older fixed fact watermark. Preserve explicit status, last complete time and last usable source provenance. An unchanged poll and a failed refresh are distinguishable even when both return no changed facts.
+  - Readers make no domain writes, calculations or provider calls. Existing API-client last-use telemetry remains unchanged. Missing registry storage returns unavailable instead of an empty success; applying the migration and any production detector activation require separate human operations.
+  - No pruning, notification fanout, scheduler, worker provisioning or automated producer is introduced. Retain immutable transitions and stable identities until an explicit retention/reset contract is approved. Database constraints prevent deleting referenced registry evidence accidentally.
+public_interface:
+  - NhlResearchFacts::publish
+  - GET /api/nhl-research-facts
+  - GET /api/nhl-research-facts/changes
+  - docs/integrations/DIQ-API-Usage-Doc.md
+example_usage: |
+  A future approved shot-volume detector reads its game/producer generation,
+  calculates public facts, then commits a complete or partial assessment.
+  Gner8 reads the snapshot through all pages and saves the final changes cursor.
+  Later corrections revise the same fact ID; withdrawals arrive as ordered changes.

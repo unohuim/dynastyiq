@@ -550,6 +550,33 @@ Only saved `custom_ev_pp_pk_v6` is currently audited for the regulation SOG
 scope. Do not assign its scope to another algorithm version from current config.
 Model identity and line/context metadata come from the selected revision.
 
+### NHL Research Fact Registry
+
+**Storage location(s):** `nhl_research_fact_scopes`, `nhl_research_facts`,
+`nhl_research_fact_revisions`; GET `/api/nhl-research-facts` and `/changes`.
+
+- `contract_version`: `nhl-research-facts.v1`.
+- Assessment `status`: `unassessed`, `complete`, `partial`, `failed`.
+- Fact `state`: `projected`, `confirmed`, `withdrawn`.
+- Revision `change_type`: `created`, `updated`, `corrected`, `withdrawn`, `restored`.
+- `subject_type`: `game`, `team`, `player`; `nhl_subject_id` is the canonical
+  external NHL ID, not an internal player/team primary key.
+- Cursor mode: `snapshot`, `changes`; modes and game/producer scope must match.
+- Registry-generated withdrawal `reason`: `not_returned_by_complete_assessment`.
+
+`producer`, `kind`, logical `fact_key`, source/rule versions and detector reason
+codes are bounded identifier namespaces, not arbitrary human error messages.
+Each detector must document its public kind, evidence, logical key and reason
+codes before activation. The registry introduces no active detector names.
+Its internal publisher accepts approved detector facts; partner APIs cannot write.
+
+`complete` attests that the producer evaluated its entire declared game scope;
+only then may omitted facts be withdrawn. `partial` retains omissions, and
+`failed` publishes no facts and preserves last usable provenance. A repeated
+identical assessment creates no new revision or misleading fresh check time.
+`corrected` identifies an evidence correction; `updated` includes ordinary
+projected-to-confirmed transitions. Restoration retains the fact's stable ID.
+
 ### NHL Game Prediction Market Probability Values
 
 **Name:** NHL game prediction market probability values
