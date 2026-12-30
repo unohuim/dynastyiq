@@ -166,3 +166,28 @@ source-unit files pass **251 cases / 418 assertions**. Offline comparisons again
 (the corpora overlap). They resolve 13 and 180 previously unconfirmed events
 respectively. PHP syntax, architecture YAML parsing and whitespace were checked.
 No full CI, frontend build, migration or production test suite was run.
+
+## Quiet-interval confirmation follow-up
+
+Game 2024020707 contains two source-confirmed four-on-four attempts at the exact
+expiry of one opposing minor. The other independently named minor expires during
+the subsequent quiet interval before the next recorded hit. Endpoint proof now
+checks that later play against the deterministic remaining-clock state at its own
+time, instead of incorrectly requiring no other terminal clock to expire during
+that quiet interval. No event clocks or interval boundaries move. Queued,
+successive, unnamed and conflicting clocks remain unconfirmed.
+
+| Requirement | Test |
+| --- | --- |
+| Use independently known later expiry when checking the next recorded play | `confirms an exact expiry event after another independently known terminal clock expires` |
+| Reject unsupported evidence | `does not use a subsequent expiry to confirm an endpoint with successive unknown or conflicting evidence` (four mutations) |
+
+Two declarations add five cases; the touched unit file remains above the
+20-declaration minimum. The same focused feature and three source-unit files
+pass **256 cases / 428 assertions**. Comparing against 77915aee changes zero
+previously passing event strengths in both source corpora: 16,726 previously
+passing events in the original corpus and 8,632 in the overlapping current
+corpus. Eleven previously unconfirmed current-corpus events become confirmed.
+PHP syntax, architecture YAML parsing and whitespace checks passed. Endpoint,
+authorization, tenant and frontend matrices are unchanged; no schema change,
+migration, frontend build or production test suite is involved.

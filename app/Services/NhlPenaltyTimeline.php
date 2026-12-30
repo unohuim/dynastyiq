@@ -269,16 +269,27 @@ class NhlPenaltyTimeline
         $nextSecond = (int) ($next->seconds_in_game ?? -1);
         $penalty = $expiring[0]['penalty'];
         if (! $penalty['minor'] || $penalty['remaining'] !== [] || $nextSecond < $second
-            || $this->normalizer->manpowerStrength($play->situation_code, $this->homeId, $this->homeId, $this->awayId) !== $before[$this->homeId]
-            || $this->normalizer->manpowerStrength($next->situation_code, $this->homeId, $this->homeId, $this->awayId) !== $after[$this->homeId]) {
+            || $this->normalizer->manpowerStrength($play->situation_code, $this->homeId, $this->homeId, $this->awayId) !== $before[$this->homeId]) {
             return null;
         }
-        foreach ($this->active as $penalties) {
+        $remaining = [$this->homeId => count($this->active[$this->homeId] ?? []),
+            $this->awayId => count($this->active[$this->awayId] ?? [])];
+        foreach ($this->active as $team => $penalties) {
             foreach ($penalties as $active) {
                 if ($active['end'] <= $nextSecond) {
-                    return null;
+                    // No assessments or terminations were skipped. A separate terminal
+                    // named clock may expire before the next recorded ordinary play.
+                    if ($active['remaining'] !== [] || ! is_numeric($active['player']) || (int) $active['player'] <= 0) {
+                        return null;
+                    }
+                    $remaining[$team]--;
                 }
             }
+        }
+        $expected = $remaining[$this->homeId] === $remaining[$this->awayId] ? 'EV'
+            : ($remaining[$this->homeId] < $remaining[$this->awayId] ? 'PP' : 'PK');
+        if ($this->normalizer->manpowerStrength($next->situation_code, $this->homeId, $this->homeId, $this->awayId) !== $expected) {
+            return null;
         }
 
         return ['teams' => $before, 'quality' => 'pass', 'issues' => [], 'expiry_endpoint' => [

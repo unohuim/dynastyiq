@@ -578,3 +578,27 @@ it('keeps mixed assessments beside an existing clock unconfirmed without indepen
     };
     expect(($this->timeline)($plays)->forEvent(22)['quality'])->toBe('unknown');
 })->with(['same player', 'unnamed earlier player', 'unnamed faceoff winner', 'wrong faceoff population', 'later faceoff', 'successive earlier minor']);
+
+it('confirms an exact expiry event after another independently known terminal clock expires', function (): void {
+    $plays = [($this->penalty)(10, 843, 2), ($this->penalty)(11, 863, 1),
+        ($this->play)(20, 'missed-shot', 963, 2, ['situation_code' => '1441']),
+        ($this->play)(21, 'missed-shot', 963, 2, ['situation_code' => '1441']),
+        ($this->play)(30, 'hit', 1002, 1, ['situation_code' => '1551'])];
+    $timeline = ($this->timeline)($plays);
+    expect($timeline->forEvent(20)['quality'])->toBe('pass')->and($timeline->forEvent(21)['quality'])->toBe('pass')
+        ->and($timeline->forEvent(20)['teams'][1])->toBe('EV')->and($timeline->at(1, 963))->toBe('PK')
+        ->and($timeline->at(1, 983))->toBe('EV')->and($timeline->forEvent(30)['quality'])->toBe('pass');
+});
+
+it('does not use a subsequent expiry to confirm an endpoint with successive unknown or conflicting evidence', function (string $mutation): void {
+    $plays = [($this->penalty)(10, 843, 2), ($this->penalty)(11, 863, 1),
+        ($this->play)(20, 'missed-shot', 963, 2, ['situation_code' => '1441']),
+        ($this->play)(30, 'hit', 1002, 1, ['situation_code' => '1551'])];
+    match ($mutation) {
+        'successive segment' => $plays[1]->duration = 4,
+        'unnamed clock' => $plays[1]->committed_by_player_id = null,
+        'conflicting confirmation' => $plays[3]->situation_code = '1541',
+        'missing confirmation' => array_pop($plays),
+    };
+    expect(($this->timeline)($plays)->forEvent(20)['quality'])->toBe('unknown');
+})->with(['successive segment', 'unnamed clock', 'conflicting confirmation', 'missing confirmation']);
