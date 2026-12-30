@@ -1052,3 +1052,15 @@ describe('corroborated unused goalie appearances', function (): void {
         expect($service->gaps($run)[2026020001] ?? [])->toContain('Missing player strength/on-ice summaries for this historical game.');
     });
 });
+
+it('detects overlapping player source intervals without treating touching or other period rows as overlaps', function (int $start, int $period, bool $fail): void {
+    ($this->ready)();
+    DB::table('nhl_shifts')->insert(['nhl_game_id' => 2026020001, 'nhl_player_id' => 101,
+        'shift_number' => 2, 'period' => $period, 'start_time' => '00:05', 'end_time' => '00:20',
+        'shift_start_seconds' => $start, 'shift_end_seconds' => 20, 'team_abbrev' => 'T1',
+        'team_name' => 'Team', 'first_name' => 'Test', 'last_name' => 'Player', 'updated_at' => now()]);
+    $game = DB::table('nhl_games')->where('nhl_game_id', 2026020001)->first();
+    $finding = $this->health->assessGame($game, null, 'shifts')['sources']['shifts'];
+    expect(collect($finding['issues'])->contains(fn ($issue) => str_contains($issue, 'overlapping source shifts')))->toBe($fail);
+    expect($finding['quality'])->toBe($fail ? 'fail' : 'pass');
+})->with(['overlap' => [5, 1, true], 'touching intervals' => [10, 1, false], 'different periods' => [5, 2, false]]);

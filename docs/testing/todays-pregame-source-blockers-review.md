@@ -412,3 +412,32 @@ saved per-event proof and refusal for a conflicting report roster. Literal it
 counts: participant unit file 23, HTML batching feature file 23. Both exceed 20.
 Auth/scope and frontend are not applicable. No migration. Production verification
 and resulting fact checks are separate from these local regression results.
+
+
+### Shift alternative selection verified independently
+
+For EDM at BOS (2024020641), player 8477934, the current NHL shiftcharts contain
+23 rows: two overlapping versions of shift 19 plus a legitimate 36-second shift
+17. The old exact-total subset selected shift 17 for removal because it also
+lasts 36 seconds, leaving the overlapping alternate and no raw exposure at two
+PBP attempts. NHL TV TOI independently lists shift 17 and only the later version
+of shift 19. The revised existing importer prefers a uniquely identifiable
+same-number overlapping alternate only when removing it exactly reconciles the
+one-row official excess and leaves every retained interval non-overlapping.
+The otherwise unchanged reconciliation rules still handle other cases.
+
+A pure local probe using the actual provider rows produced 22 intervals, 1,207
+seconds, all interval tuples exactly equal to the independent TV report. The
+Tier One checker now reports same-player/same-period overlaps instead of treating
+matching totals as sufficient source quality. This routes recovery to the source
+importer, without weakening Tier Two raw coverage or changing provider clocks.
+
+Coverage additions: real importer regression preserves the unrelated equal-length
+interval and official totals; focused existing shiftchart/duplicate/reused-number
+regression set: 20 passed, 88 assertions. Source overlap, touching interval and
+cross-period controls plus existing missing/nonpositive tests: 5 passed, 16
+assertions. Full Tier One, game validation and HTML batching suites were also run:
+340 passed, 8 failed, 1,090 assertions; these broader fixture/request failures are
+recorded rather than represented as passing. New cases pass in that run. Literal
+it declarations: game validation 170, Tier One health 81. No route, permission,
+UI, schema or dependency change. No frontend build or migration is required.

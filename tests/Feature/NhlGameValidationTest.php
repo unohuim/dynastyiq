@@ -6908,3 +6908,30 @@ it('queues validation game rebuild setup without doing rebuild work in the reque
     Bus::assertNotDispatched(PreflightNhlGameImportRebuildJob::class);
     Bus::assertNotDispatched(ImportPbpNhlJob::class);
 });
+
+it('drops a uniquely overlapping numbered alternate before an unrelated equal duration shift', function (): void {
+    ($this->insertGame)();
+    ($this->makePlayer)(8477934);
+    ($this->insertBoxscore)(2026020001, 8477934, ['toi' => '01:21', 'toi_seconds' => 81, 'shifts' => 2]);
+    $importer = new class extends ImportNhlShifts {
+        public function getAPIDataFullUrl(string $url): array
+        {
+            $rows = [];
+            foreach ([[17, '02:47', '03:23', '00:36'], [19, '08:42', '09:18', '00:36'], [19, '08:43', '09:28', '00:45']] as $index => [$number, $start, $end, $duration]) {
+                $rows[] = ['playerId' => 8477934, 'shiftNumber' => $number, 'period' => 3,
+                    'startTime' => $start, 'endTime' => $end, 'duration' => $duration,
+                    'teamAbbrev' => 'TOR', 'teamName' => 'Toronto', 'firstName' => 'Test', 'lastName' => 'Player',
+                    'eventNumber' => $index + 1, 'typeCode' => 517];
+            }
+
+            return ['data' => $rows];
+        }
+    };
+    expect($importer->import('2026020001'))->toBe(2);
+    $this->assertDatabaseHas('nhl_shifts', ['nhl_game_id' => 2026020001, 'nhl_player_id' => 8477934,
+        'shift_start_seconds' => 2567, 'shift_end_seconds' => 2603]);
+    $this->assertDatabaseMissing('nhl_shifts', ['nhl_game_id' => 2026020001, 'nhl_player_id' => 8477934,
+        'shift_start_seconds' => 2922]);
+    $this->assertDatabaseHas('nhl_game_summaries', ['nhl_game_id' => 2026020001, 'nhl_player_id' => 8477934,
+        'toi' => 81, 'shifts' => 2]);
+});

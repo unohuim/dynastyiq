@@ -1499,6 +1499,31 @@ class ImportNhlShifts
             ->values()
             ->all();
 
+        // Prefer a uniquely proved alternate of the same numbered shift over an
+        // unrelated legitimate shift with the same duration. Totals alone cannot
+        // distinguish them; the retained graph must also be free of overlaps.
+        $overlappingAlternates = collect($shortRows)->filter(function (array $row) use ($playerShifts, $excessToi): bool {
+            if ((int) $row['shift_duration_seconds'] !== $excessToi || (int) $row['shift_number'] <= 0) {
+                return false;
+            }
+
+            return collect($playerShifts)->contains(fn (array $other): bool =>
+                $this->resolvedShiftIdentity($row) !== $this->resolvedShiftIdentity($other)
+                && (int) $row['player_id'] === (int) $other['player_id']
+                && (int) $row['shift_number'] === (int) $other['shift_number']
+                && (int) ($row['shift']['period'] ?? 0) === (int) ($other['shift']['period'] ?? 0)
+                && (int) $row['shift_start_seconds'] < (int) $other['shift_end_seconds']
+                && (int) $row['shift_end_seconds'] > (int) $other['shift_start_seconds']);
+        });
+        if ($excessShifts === 1 && $overlappingAlternates->count() === 1) {
+            $dropIdentity = $this->resolvedShiftIdentity($overlappingAlternates->first());
+            $retained = array_values(array_filter($playerShifts,
+                fn (array $row): bool => $this->resolvedShiftIdentity($row) !== $dropIdentity));
+            if (! collect($retained)->contains(fn (array $row): bool => $this->overlapsAnotherShift($row, $retained))) {
+                return $retained;
+            }
+        }
+
         $dropRows = $this->findExactDurationSubset($shortRows, $excessShifts, $excessToi);
 
         if ($dropRows === []) {
@@ -1743,7 +1768,7 @@ class ImportNhlShifts
     }
 
     /**
-     * Determine whether this row overlaps another row for the same goalie and period.
+     * Determine whether this row overlaps another row for the same player and period.
      *
      * @param array<string,mixed> $shift
      * @param array<int,array<string,mixed>> $playerShifts

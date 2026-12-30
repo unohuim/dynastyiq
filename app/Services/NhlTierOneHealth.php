@@ -545,6 +545,17 @@ class NhlTierOneHealth
                 $shiftIncomplete = true;
             }
         }
+        foreach ($shifts->groupBy(fn ($shift) => $shift->nhl_player_id.':'.$shift->period) as $playerShifts) {
+            $end = null;
+            foreach ($playerShifts->sortBy([['shift_start_seconds', 'asc'], ['shift_end_seconds', 'asc']]) as $shift) {
+                if ($end !== null && (int) $shift->shift_start_seconds < $end
+                    && (int) $shift->shift_end_seconds > (int) $shift->shift_start_seconds) {
+                    $shiftIssues[] = 'Player '.$shift->nhl_player_id.' has overlapping source shifts in period '.$shift->period.'.';
+                    break;
+                }
+                $end = max($end ?? 0, (int) $shift->shift_end_seconds);
+            }
+        }
         $shiftDetails = json_decode($provider->get('shifts')->details ?? '{}', true);
         $unusedGoalies = is_array($shiftDetails) ? ($shiftDetails['unused_goalie_appearances'] ?? []) : [];
         $reconciledGoalies = [];
