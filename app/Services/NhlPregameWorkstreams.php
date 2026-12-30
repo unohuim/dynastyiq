@@ -876,6 +876,11 @@ class NhlPregameWorkstreams
                     DB::table('nhl_pregame_context_run_games')->where('run_id', $run->id)->where('nhl_game_id', $task->nhl_game_id)
                         ->update(['state' => 'complete', 'snapshot_completed_at' => now(), 'comparisons_completed_at' => now(),
                             'completed_at' => now(), 'last_error' => null, 'readiness' => json_encode($readiness, JSON_THROW_ON_ERROR), 'updated_at' => now()]);
+                    if (data_get(NhlModelRun::query()->find($run->model_run_id)?->run_config, 'prepared_prediction_inputs.build_enabled', false)) {
+                        $cutoff = DB::table('nhl_team_game_pregame_contexts')->where('model_run_id', $run->model_run_id)
+                            ->where('nhl_game_id', $task->nhl_game_id)->where('context_version', NhlPregameContextBuilder::VERSION)->value('source_cutoff_at');
+                        \App\Jobs\QueueNhlPreparedPredictionInputsJob::dispatch((int) $run->model_run_id, (int) $task->nhl_game_id, $cutoff)->afterCommit();
+                    }
                     if (! $this->tasks($run)->where('run_day_id', $task->run_day_id)->where('kind', 'game')->where('state', '<>', 'complete')->exists()) {
                         $this->tasks($run)->where('run_day_id', $task->run_day_id)->where('kind', 'cleanup')->where('state', 'blocked')
                             ->update(['state' => 'pending', 'last_error' => null, 'updated_at' => now()]);

@@ -4,6 +4,13 @@
 
 ## Document ownership and current scope
 
+The approved durable prediction-input foundation is tracked in
+[prepared-prediction-inputs.md](prepared-prediction-inputs.md). It adds opt-in
+model/Pregame maintenance, shared historical components and numerical comparison
+before reader cutover. Its migration, full Test parity, storage and performance
+validation remain pending human execution/review. It preserves PROP-001–PROP-010
+identifiers and does not activate D2 detectors or change the partner contract.
+
 This is DynastyIQ's maintained project document for the sports intelligence behind
 Gner8 Props. It incorporates the shared DIQ handoff dated 2026-12-29 from
 `/Users/robc/code/gner8/docs/planning/diq-props.md`. Consumer context was reviewed
@@ -246,6 +253,8 @@ Each milestone can reuse an existing service or response. Record deviations from
 | Calendar and returns | Identify available verified birthday, anniversary, injury return, hometown and home-country data. Distinguish scheduled, expected, confirmed, withdrawn and corrected. Flag editorial gaps such as legends and verified hometown connections. Gner8 schedules local day-before and day-of reminders. |
 
 - [ ] Provide filters or identifiers for game, team, subject, category and date. Include evidence and time for every fact. Missing results interrupt a confirmed run. A non-appearance is skipped.
+- [ ] D2 shot-volume serving consumes the canonical saved pregame SOG count, actual appearance sample and per-game rate for L3/L5/L10 (L20 also retained). Builder and Tier 3 Shots on goal support is authored for review; execution and historical population are not verified. Do not create a second rolling-history calculator or treat filtered evaluation SOG as official full-game results. Require matching cutoff, participant/source ownership and relevant dependency confirmation before publishing verified research facts. Detection thresholds, registry publication and partner serving remain subsequent D2 work.
+- [ ] Daily scheduled pregame maintenance owns full current-day preparation through that same builder, including non-final anticipated participants. SAT HQ Pregame maintenance owns historical gaps and rebuilding; a daily job does not scan or repair the entire database.
 - [ ] Verify a career SOG average of 2.8 qualifies with 4, 3, 5 and fails with 4, 2, 5. Verify withdrawal of an expected return after a scratch. Identify how authorized lineup corrections supersede projected information.
 
 ### D3 · Milestones | PROP-004

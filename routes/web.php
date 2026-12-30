@@ -561,6 +561,8 @@ Route::middleware(GlobalFreshInstallGuard::class)->group(function () {
                     ->name('admin.nhl-sat-models.workspace.activity');
                 Route::get('/nhl-sat-models/pregame/inspect', [\App\Http\Controllers\Admin\NhlSatWorkspaceController::class, 'inspect'])
                     ->name('admin.nhl-sat-models.workspace.inspect');
+                Route::put('/nhl-sat-models/{model}/prepared-inputs', [\App\Http\Controllers\Admin\NhlSatWorkspaceController::class, 'preparedInputs'])
+                    ->whereNumber('model')->name('admin.nhl-sat-models.prepared-inputs');
                 Route::get('/nhl-sat-models/{model}/season-games', [\App\Http\Controllers\Admin\NhlSeasonGameEvaluationController::class, 'index'])
                     ->whereNumber('model')->name('admin.nhl-sat-models.season-games');
                 Route::post('/nhl-sat-models/{model}/season-games/runs', [\App\Http\Controllers\Admin\NhlSeasonGameEvaluationController::class, 'store'])

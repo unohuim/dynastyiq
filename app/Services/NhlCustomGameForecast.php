@@ -55,6 +55,18 @@ class NhlCustomGameForecast
         $game = DB::table('nhl_games')->where('nhl_game_id', $gameId)->first();
         abort_if($game === null, 404);
         $model = $this->model($modelId, (string) $game->season_id);
+        if (app(NhlPreparedPredictionInputs::class)->enabled($model)) {
+            $forecast = app(NhlPreparedPredictionInputs::class)->forecast($model, $game, $storedBoxscore, $rosterOverrides);
+            if (! $storedBoxscore && $rosterOverrides === []) {
+                $lineups = [];
+                foreach ($forecast['input']['teams'] as $team) {
+                    $lineups[(int) $team['id']] = $team['lineup'];
+                }
+                app(NhlAnticipatedLineupImporter::class)->publishGeneratedLineups($game, ['lineups' => $lineups]);
+            }
+
+            return $forecast;
+        }
         [$key, $fingerprint] = $this->preparationIdentity($game, $model, $storedBoxscore, $rosterOverrides);
         $cached = Cache::get($key);
         $storedInput = Cache::get($key.':input:'.$gameId);
@@ -101,9 +113,14 @@ class NhlCustomGameForecast
             app(NhlAnticipatedLineupImporter::class)->publishGeneratedLineups($game, ['lineups' => $lineups]);
         }
 
-        return ['game' => $game, 'model' => $model, 'input' => $input,
+        $forecast = ['game' => $game, 'model' => $model, 'input' => $input,
             'metadata' => $cached['metadata'], 'source_fingerprint' => $fingerprint,
             'prediction' => app(NhlCustomGamePredictionEngine::class)->predict($input)];
+        if (data_get($model->run_config, 'prepared_prediction_inputs.mode') === 'shadow') {
+            app(NhlPreparedPredictionInputs::class)->compare($model, $game, $forecast, $storedBoxscore, $rosterOverrides);
+        }
+
+        return $forecast;
     }
 
     /** Retain historical preparation across target changes; only changed historical sources invalidate it. */
@@ -115,6 +132,10 @@ class NhlCustomGameForecast
             throw new DomainException('The prediction game no longer exists.');
         }
         $model = $this->model($modelId, (string) $game->season_id);
+        if (app(NhlPreparedPredictionInputs::class)->enabled($model)) {
+            // Durable inputs are read during calculation; no historical preparation job is admitted.
+            return true;
+        }
         $key = $this->preparationKey($game, $model, $storedBoxscore, $rosterOverrides);
         $lock = Cache::lock($key.':lock', 180);
         if (! $lock->get()) {
@@ -674,6 +695,9 @@ class NhlCustomGameForecast
      */
     public function resultEvidence(NhlModelRun $model, object $game, ?CarbonImmutable $cutoff = null, bool $bounded = false): array
     {
+        if (app(NhlPreparedPredictionInputs::class)->enabled($model)) {
+            return app(NhlPreparedPredictionInputs::class)->evidence($model, $game, $cutoff);
+        }
         if ((string) $game->game_date > now('America/Toronto')->toDateString()) {
             $cutoff ??= CarbonImmutable::now('UTC');
         }

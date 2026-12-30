@@ -16,6 +16,7 @@ when_not_to_use:
   - Migrating production prediction sources or changing statistical formulas.
   - Provisioning or killing Horizon processes, treating queued claims as executing workers or automatically resuming stopped work.
 rules:
+  - Opted-in rankings/context completion admits durable prediction input work under NhlPreparedPredictionInputs.yaml. Its published references and actual observed build workers are presented separately from legacy workstream assignments and health findings.
   - Existing NhlPregameContextEvidence owns statistical chronology and legacy run/day processing. Its whole-game leases cannot express independently allocated area tasks; this abstraction adds only goal/task ownership and uses the same canonical calculations and statistical tables.
   - Only the uniquely resolved historical workspace pilot may enrol goals. Reads never enrol, dispatch or repair. Schema migrations create empty operational storage and perform no data backfill. Production models retain their existing paths.
   - A confirmed outdated manual-repair replacement binds to the exact current predecessor. Stop fencing commits before child cleanup and new repair admission. Admission rechecks the predecessor under its existing shared lock; duplicate accepted requests return the same replacement. Completed snapshots and old run history remain intact. Current autonomous maintenance is not classified as an outdated manual repair. A failure to enqueue a replacement must leave the old stopped run safely stopped, with normal repair available after authoritative refresh.

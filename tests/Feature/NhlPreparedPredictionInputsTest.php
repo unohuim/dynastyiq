@@ -1,0 +1,694 @@
+<?php
+
+declare(strict_types=1);
+
+use App\Jobs\BuildNhlPreparedPredictionInputsJob;
+use App\Jobs\QueueNhlPreparedPredictionInputsJob;
+use App\Models\NhlModelRun;
+use App\Models\Role;
+use App\Models\User;
+use App\Services\NhlCustomGamePredictionEngine;
+use App\Services\NhlCustomGamePredictionInputs;
+use App\Services\NhlPreparedPredictionContract;
+use App\Services\NhlPreparedPredictionInputs;
+use App\Services\NhlPreparedPredictionStorage;
+use Carbon\CarbonImmutable;
+use Illuminate\Support\Facades\Bus;
+use Illuminate\Support\Facades\Cache;
+use Illuminate\Support\Facades\DB;
+use Illuminate\Support\Facades\Http;
+
+beforeEach(function (): void {
+    $this->travelTo(CarbonImmutable::parse('2026-12-29 12:00:00 UTC'));
+    Bus::fake();
+    Http::preventStrayRequests();
+    config(['cache.default' => 'array', 'cache.stores.redis.driver' => 'array']);
+    Cache::flush();
+    $this->withoutVite();
+    $this->mock(\App\Services\PlatformState::class)->shouldReceive('seeded')->andReturn(true);
+    $this->model = NhlModelRun::create(['run_key' => 'prepared-fixture', 'name' => 'Sep2026',
+        'model_family' => 'sat', 'workflow_stage' => 'training', 'model_version' => 'sat_v1',
+        'status' => 'complete', 'train_season_ids' => ['20242025'], 'target_season_id' => '20252026']);
+    $this->storage = app(NhlPreparedPredictionStorage::class);
+    $this->inputs = app(NhlPreparedPredictionInputs::class);
+    $this->contract = new NhlPreparedPredictionContract();
+    $this->sequence = 0;
+    $this->build = function (array $extra = []): int {
+        $number = ++$this->sequence;
+
+        return (int) DB::table(NhlPreparedPredictionStorage::BUILDS)->insertGetId([
+            'model_run_id' => $this->model->id, 'kind' => 'reference',
+            'scope_key' => hash('sha256', 'scope:'.$number), 'definition_hash' => $this->inputs->definition($this->model),
+            'source_signature' => hash('sha256', '[]'), 'source_cutoff_at' => '2025-09-01 00:00:00',
+            'season_id' => '20242025', 'status' => 'queued', 'phase' => 'queued',
+            'created_at' => now(), 'updated_at' => now(), ...$extra,
+        ]);
+    };
+    $this->game = function (int $id = 2025020001, string $date = '2025-10-01'): object {
+        DB::table('nhl_games')->insert(['nhl_game_id' => $id, 'season_id' => '20252026',
+            'game_type' => 2, 'game_state' => 'OFF', 'game_date' => $date,
+            'start_time_utc' => $date.' 23:00:00', 'game_dow' => 'Wed', 'game_month' => 'Oct',
+            'away_team_id' => 1, 'home_team_id' => 2, 'away_team_abbrev' => 'BUF', 'home_team_abbrev' => 'COL',
+            'away_team_score' => 2, 'home_team_score' => 3]);
+
+        return DB::table('nhl_games')->where('nhl_game_id', $id)->first();
+    };
+    $this->enable = function (string $mode = 'legacy'): void {
+        $this->model->update(['run_config' => ['prepared_prediction_inputs' => ['build_enabled' => true, 'mode' => $mode]]]);
+    };
+    $this->admin = function (): User {
+        $user = User::factory()->create();
+        $role = Role::firstOrCreate(['slug' => 'super-admin'], ['name' => 'Super Admin', 'level' => 99]);
+        $user->roles()->attach($role->id, ['organization_id' => null]);
+
+        return $user;
+    };
+    $this->url = fn (): string => '/admin/nhl-sat-models/'.$this->model->id.'/prepared-inputs';
+    $this->shadow = function (array $candidate): array {
+        $game = ($this->game)();
+        $reference = ($this->build)(['status' => 'prepared', 'checkpoint' => '[]']);
+        $population = ($this->build)(['kind' => 'pregame', 'reference_id' => $reference, 'status' => 'prepared',
+            'season_id' => '20252026', 'source_cutoff_at' => '2025-10-01 00:00:00', 'checkpoint' => '[]']);
+        $reader = $this->mock(NhlCustomGamePredictionInputs::class);
+        $reader->shouldReceive('anticipatedParticipants')->andReturn(['players' => [100 => [], 101 => [], 200 => [], 201 => []],
+            'starters' => [1 => 801, 2 => 802]]);
+        $reader->shouldReceive('preparedContextBoundary')->andReturn('2025-10-01 23:00:00');
+        $reader->shouldReceive('restoreCheckpointState');
+        $reader->shouldReceive('preparedPredictionInput')->andReturn($candidate)->byDefault();
+        $reader->shouldReceive('metadata')->andReturn([]);
+        $reader->shouldNotReceive('advanceQueuedForecast');
+
+        return [$game, $reference, $population];
+    };
+    $this->historyWriter = function (array $recent): NhlCustomGamePredictionInputs {
+        $reader = Mockery::mock(NhlCustomGamePredictionInputs::class);
+        $reader->shouldReceive('durablePlayerState')->with(101)->andReturn(['seasons' => [], 'recent' => $recent]);
+        $reader->shouldReceive('durableAllowance')->andReturn(['values' => [], 'sources' => []]);
+        $reader->shouldReceive('durableGlobalState')->andReturn(['teamSeason' => ['20252026' => [1 => ['own_opps' => 5]]],
+            'teamRecent' => [1 => [['opponent' => 2]]], 'pkDefenseSeasons' => [], 'metadata' => ['latest_result_date' => '2025-10-01']]);
+
+        return $reader;
+    };
+    $this->fixture = ['game_id' => 2025020001, 'source_cutoff_at' => '2025-10-01 23:00:00',
+        'retained_bucket_keys' => ['B'], 'league_usage_seconds' => ['EV' => 600.0, 'PP' => 60.0, 'PK' => 60.0],
+        'league_pk_probability' => 0.8, 'teams' => []];
+    foreach (['away' => 1, 'home' => 2] as $venue => $team) {
+        $side = ['id' => $team, 'abbrev' => $venue === 'away' ? 'BUF' : 'COL',
+            'starting_goalie_id' => $team + 800, 'goalie_confidence_buckets' => [], 'team_metrics' => [],
+            'train_opportunity_share' => 0.5, 'pk_opportunities_l10' => 3.0, 'pp_offense_l20' => 0.8,
+            'pp_allowed_l5' => 0.6, 'pk_probability' => 0.8,
+            'schedule' => ['back_to_back' => false, 'games_including_target_last_7_days' => 3], 'players' => []];
+        foreach (['F', 'D'] as $index => $role) {
+            $player = ['name' => 'Fixture '.($team * 100 + $index), 'role' => $role, 'confidence_score' => 55,
+                'usage' => ['EV' => 600.0, 'PP' => 60.0, 'PK' => 60.0],
+                'complete' => ['EV' => true, 'PP' => true, 'PK' => true], 'buckets' => [], 'history' => []];
+            foreach (['EV' => 12.0, 'PP' => 24.0, 'PK' => 5.0] as $strength => $rate) {
+                $player['buckets'][$strength]['B'] = ['sat_per_60' => $rate, 'defense_allowance' => 1.0,
+                    'defense_reference' => 1.0, 'sog_probability' => 0.5, 'goal_probability' => 0.1];
+            }
+            $side['players'][$team * 100 + $index] = $player;
+        }
+        $this->fixture['teams'][$venue] = $side;
+    }
+});
+
+it('keeps operational preparation disabled by default', function (): void {
+    expect($this->inputs->enabled($this->model))->toBeFalse();
+    expect($this->inputs->request($this->model, ($this->game)()))->toBeNull();
+    Bus::assertNothingDispatched();
+});
+
+it('does not interpret shadow mode as operational cutover', function (): void {
+    ($this->enable)('shadow');
+    expect($this->inputs->enabled($this->model))->toBeFalse();
+});
+
+it('does not invalidate statistical identity when controls change', function (): void {
+    $before = $this->inputs->definition($this->model);
+    ($this->enable)('shadow');
+    expect($this->inputs->definition($this->model))->toBe($before);
+});
+
+it('invalidates statistical identity after Train membership changes', function (): void {
+    $before = $this->inputs->definition($this->model);
+    $this->model->update(['train_season_ids' => ['20232024', '20242025']]);
+    expect($this->inputs->definition($this->model))->not->toBe($before);
+});
+
+it('admits the same frozen sources only once', function (): void {
+    ($this->enable)();
+    $game = ($this->game)();
+    $first = $this->inputs->request($this->model, $game);
+    expect($this->inputs->request($this->model, $game))->toBe($first);
+    expect(DB::table(NhlPreparedPredictionStorage::BUILDS)->count())->toBe(2);
+    expect(DB::table(NhlPreparedPredictionStorage::LINKS)->where('role', 'game_manifest')->count())->toBe(1);
+    Bus::assertDispatched(BuildNhlPreparedPredictionInputsJob::class);
+});
+
+it('refuses a target inside the Train season', function (): void {
+    ($this->enable)();
+    $game = ($this->game)();
+    $game->season_id = '20242025';
+    expect($this->inputs->request($this->model, $game))->toBeNull();
+    Bus::assertNothingDispatched();
+});
+
+it('freezes a past target before its own result', function (): void {
+    ($this->enable)();
+    $game = ($this->game)();
+    $id = $this->inputs->request($this->model, $game);
+    expect(CarbonImmutable::parse(DB::table(NhlPreparedPredictionStorage::BUILDS)->find($id)->source_cutoff_at)
+        ->equalTo(CarbonImmutable::parse($game->start_time_utc)))->toBeTrue();
+});
+
+it('coalesces unchanged future game populations', function (): void {
+    ($this->enable)();
+    $first = ($this->game)(2025020001, '2026-12-30');
+    $second = ($this->game)(2025020002, '2026-12-31');
+    expect($this->inputs->request($this->model, $first))->toBe($this->inputs->request($this->model, $second));
+});
+
+it('does not alias a later frozen cutoff onto an earlier historical target', function (): void {
+    ($this->enable)();
+    $game = ($this->game)();
+    $later = $this->inputs->request($this->model, $game, '2025-10-01 20:00:00');
+    $earlier = $this->inputs->request($this->model, $game, '2025-10-01 18:00:00');
+    expect($earlier)->not->toBe($later);
+    expect(CarbonImmutable::parse(DB::table(NhlPreparedPredictionStorage::BUILDS)->find($earlier)->source_cutoff_at)
+        ->equalTo(CarbonImmutable::parse('2025-10-01 18:00:00')))->toBeTrue();
+});
+
+it('stores and restores nullable zero and floating inputs without cache', function (): void {
+    $id = ($this->build)();
+    $value = ['none' => null, 'zero' => 0, 'float' => 0.0, 'name' => 'Alexis Lafrenière'];
+    $this->storage->put($id, 'game_facts', 'fixture', $value);
+    Cache::flush();
+    expect($this->storage->get($id, 'game_facts', 'fixture'))->toBe($value);
+});
+
+it('shares identical components across independent games', function (): void {
+    $first = ($this->build)();
+    $second = ($this->build)();
+    $this->storage->put($first, 'game_facts', 'one', ['sat' => 15]);
+    $this->storage->put($second, 'game_facts', 'two', ['sat' => 15]);
+    expect(DB::table(NhlPreparedPredictionStorage::COMPONENTS)->count())->toBe(1)
+        ->and(DB::table(NhlPreparedPredictionStorage::LINKS)->count())->toBe(2);
+});
+
+it('restores multi part histories in order', function (): void {
+    $id = ($this->build)();
+    $value = ['history' => str_repeat('bucket', 50000)];
+    $this->storage->put($id, 'game_facts', 'large', $value);
+    expect(DB::table(NhlPreparedPredictionStorage::LINKS)->count())->toBeGreaterThan(1)
+        ->and($this->storage->get($id, 'game_facts', 'large'))->toBe($value);
+});
+
+it('rejects corrupt content instead of supplying zeros', function (): void {
+    $id = ($this->build)();
+    $this->storage->put($id, 'game_facts', 'bad', ['sat' => 5]);
+    DB::table(NhlPreparedPredictionStorage::COMPONENTS)->update(['payload' => '{"sat":0}']);
+    expect(fn () => $this->storage->get($id, 'game_facts', 'bad'))->toThrow(DomainException::class);
+});
+
+it('rejects missing components explicitly', function (): void {
+    expect(fn () => $this->storage->get(($this->build)(), 'game_facts', 'absent'))->toThrow(DomainException::class);
+});
+
+it('rejects a history whose first part disappeared', function (): void {
+    $id = ($this->build)();
+    $this->storage->put($id, 'game_facts', 'large', str_repeat('x', 300000));
+    DB::table(NhlPreparedPredictionStorage::LINKS)->where('part', 0)->delete();
+    expect(fn () => $this->storage->get($id, 'game_facts', 'large'))->toThrow(DomainException::class);
+});
+
+it('restores only selected player components plus global references', function (): void {
+    $id = ($this->build)();
+    $paths = $this->storage->checkpoint($id, ['train' => [101 => ['sat' => 15], 102 => ['sat' => 20]],
+        'league' => ['EV' => ['seconds' => 3600]], 'seasons' => ['20252026' => [101 => ['games' => 2], 102 => ['games' => 4]]]]);
+    $state = $this->storage->state($id, $paths, [101]);
+    expect($state['train'])->toBe([101 => ['sat' => 15]])
+        ->and($state['seasons']['20252026'])->toBe([101 => ['games' => 2]])
+        ->and($state['league']['EV']['seconds'])->toBe(3600);
+});
+
+it('does not duplicate unchanged checkpoint content', function (): void {
+    $id = ($this->build)();
+    $state = ['train' => [101 => ['sat' => 15]], 'recent' => []];
+    $this->storage->checkpoint($id, $state);
+    $hashes = DB::table(NhlPreparedPredictionStorage::COMPONENTS)->pluck('hash')->all();
+    $paths = $this->storage->checkpoint($id, $state);
+    expect(DB::table(NhlPreparedPredictionStorage::COMPONENTS)->pluck('hash')->all())->toBe($hashes)
+        ->and($this->storage->state($id, $paths))->toBe($state);
+});
+
+it('omits replay lists and unrelated team windows from operational reads', function (): void {
+    $id = ($this->build)();
+    $paths = $this->storage->checkpoint($id, ['forecastWork' => ['history' => [['nhl_game_id' => 1]], 'defense' => ['rates' => []]],
+        'teamRecent' => [1 => [['opponent' => 2]], 3 => [['opponent' => 4]]], 'pastAllowances' => [1 => ['unused']]]);
+    $state = $this->storage->state($id, $paths, [101], [1, 2]);
+    expect($state['forecastWork'])->toBe(['defense' => ['rates' => []]])
+        ->and($state['teamRecent'])->toBe([1 => [['opponent' => 2]]])->and($state)->not->toHaveKey('pastAllowances');
+});
+
+it('retains content still owned by another checkpoint', function (): void {
+    $first = ($this->build)();
+    $second = ($this->build)();
+    $this->storage->checkpoint($first, ['train' => [101 => ['sat' => 15]]]);
+    $paths = $this->storage->checkpoint($second, ['train' => [101 => ['sat' => 15]]]);
+    $this->storage->checkpoint($first, ['train' => [101 => ['sat' => 16]]]);
+    expect($this->storage->state($second, $paths)['train'][101]['sat'])->toBe(15);
+});
+
+it('removes obsolete checkpoint pieces without deleting published history', function (): void {
+    $id = ($this->build)();
+    $this->storage->put($id, 'player_history', 'player:101', ['sat' => 15]);
+    $this->storage->checkpoint($id, ['train' => [101 => ['sat' => 15], 102 => ['sat' => 20]]]);
+    $paths = $this->storage->checkpoint($id, ['train' => [101 => ['sat' => 16]]]);
+    expect($this->storage->state($id, $paths)['train'])->toBe([101 => ['sat' => 16]])
+        ->and($this->storage->get($id, 'player_history', 'player:101'))->toBe(['sat' => 15]);
+});
+
+it('does not expose unpublished player boundaries', function (): void {
+    $reference = ($this->build)(['status' => 'prepared']);
+    $pending = ($this->build)(['kind' => 'pregame', 'reference_id' => $reference]);
+    $this->storage->put($pending, 'player_history', 'p', ['recent' => ['unpublished']], 101, '2025-10-01 00:00:00');
+    expect($this->inputs->playerHistory($reference, 101, '2025-10-02 00:00:00'))->toBeNull();
+});
+
+it('chooses the latest personal history strictly before cutoff', function (): void {
+    $reference = ($this->build)(['status' => 'prepared']);
+    $owner = ($this->build)(['kind' => 'pregame', 'reference_id' => $reference, 'status' => 'prepared']);
+    $this->storage->put($owner, 'player_history', 'prior', ['recent' => [1]], 101, '2025-10-01 00:00:00', 1);
+    $this->storage->put($owner, 'player_history', 'target', ['recent' => [2]], 101, '2025-10-02 00:00:00', 2);
+    $this->inputs->primePlayerHistories($reference, [101 => '2025-10-02 00:00:00']);
+    expect($this->inputs->playerHistory($reference, 101, '2025-10-02 00:00:00'))->toBe(['recent' => [1]]);
+});
+
+it('rejects later same timestamp games when restoring a shared prefix', function (): void {
+    $reference = ($this->build)(['status' => 'prepared']);
+    $owner = ($this->build)(['kind' => 'pregame', 'reference_id' => $reference, 'status' => 'prepared']);
+    $this->storage->put($owner, 'player_history', 'one', ['recent' => [1]], 101, '2025-10-01 00:00:00', 1);
+    $this->storage->put($owner, 'player_history', 'two', ['recent' => [2]], 101, '2025-10-01 00:00:00', 2);
+    $at = '2025-10-01 00:00:00.000001';
+    $this->inputs->primePlayerHistories($reference, [101 => $at], 1);
+    expect($this->inputs->playerHistory($reference, 101, $at))->toBe(['recent' => [1]]);
+});
+
+it('excludes stale personal histories', function (): void {
+    $reference = ($this->build)(['status' => 'prepared', 'stale' => true]);
+    $this->storage->put($reference, 'player_history', 'prior', ['recent' => [1]], 101, '2025-01-01 00:00:00');
+    expect($this->inputs->playerHistory($reference, 101, '2025-10-01 00:00:00'))->toBeNull();
+});
+
+it('does not borrow personal histories from another model reference', function (): void {
+    $first = ($this->build)(['status' => 'prepared']);
+    $second = ($this->build)(['status' => 'prepared']);
+    $this->storage->put($first, 'player_history', 'prior', ['recent' => [1]], 101, '2025-01-01 00:00:00');
+    expect($this->inputs->playerHistory($second, 101, '2025-10-01 00:00:00'))->toBeNull();
+});
+
+it('invalidates future populations after a source correction', function (): void {
+    $game = ($this->game)();
+    $past = ($this->build)(['kind' => 'pregame', 'season_id' => '20252026', 'source_cutoff_at' => '2025-09-01 00:00:00']);
+    $future = ($this->build)(['kind' => 'pregame', 'season_id' => '20252026', 'source_cutoff_at' => '2025-11-01 00:00:00']);
+    $this->inputs->sourcesChanged((int) $game->nhl_game_id);
+    expect((bool) DB::table(NhlPreparedPredictionStorage::BUILDS)->find($past)->stale)->toBeFalse()
+        ->and((bool) DB::table(NhlPreparedPredictionStorage::BUILDS)->find($future)->stale)->toBeTrue();
+    $this->assertDatabaseHas(NhlPreparedPredictionStorage::SOURCES, ['nhl_game_id' => $game->nhl_game_id]);
+    Bus::assertNothingDispatched();
+});
+
+it('does not stale a frozen Train reference for a Test correction', function (): void {
+    $reference = ($this->build)(['status' => 'prepared']);
+    $game = ($this->game)();
+    $this->inputs->sourcesChanged((int) $game->nhl_game_id);
+    expect((bool) DB::table(NhlPreparedPredictionStorage::BUILDS)->find($reference)->stale)->toBeFalse();
+});
+
+it('does not dispatch source maintenance for disabled models', function (): void {
+    $this->inputs->sourceReady(2025020001, '20252026');
+    Bus::assertNothingDispatched();
+});
+
+it('dispatches admission after verified source publication for enabled models', function (): void {
+    ($this->enable)();
+    $this->inputs->sourceReady(2025020001, '20252026');
+    Bus::assertDispatched(QueueNhlPreparedPredictionInputsJob::class, fn ($job): bool => $job->modelId === $this->model->id);
+});
+
+it('finishes stale deliveries without reading history', function (): void {
+    ($this->enable)();
+    $id = ($this->build)(['stale' => true]);
+    $this->mock(NhlCustomGamePredictionInputs::class)->shouldNotReceive('advanceQueuedForecast');
+    expect($this->inputs->advance($id))->toBeTrue();
+});
+
+it('parks a population until its reference publishes without polling it', function (): void {
+    ($this->enable)();
+    $reference = ($this->build)();
+    $id = ($this->build)(['kind' => 'pregame', 'reference_id' => $reference,
+        'source_cutoff_at' => '2025-10-01 00:00:00', 'season_id' => '20252026']);
+    expect($this->inputs->advance($id))->toBeTrue();
+    $this->assertDatabaseHas(NhlPreparedPredictionStorage::BUILDS, ['id' => $id, 'status' => 'waiting']);
+    Bus::assertNothingDispatched();
+});
+
+it('records a failed prerequisite rather than repeatedly delivering the child', function (): void {
+    ($this->enable)();
+    $reference = ($this->build)(['status' => 'failed']);
+    $id = ($this->build)(['kind' => 'pregame', 'reference_id' => $reference,
+        'source_cutoff_at' => '2025-10-01 00:00:00', 'season_id' => '20252026']);
+    expect($this->inputs->advance($id))->toBeTrue();
+    $this->assertDatabaseHas(NhlPreparedPredictionStorage::BUILDS, ['id' => $id, 'status' => 'failed']);
+});
+
+it('fails clearly when a model reference is unavailable without starting historical work', function (): void {
+    expect(fn () => $this->inputs->forecast($this->model, ($this->game)()))->toThrow(DomainException::class, 'no compatible prepared Train reference');
+    Bus::assertNothingDispatched();
+});
+
+it('keeps preparation locks local to separate build identities', function (): void {
+    $one = new BuildNhlPreparedPredictionInputsJob(1);
+    $two = new BuildNhlPreparedPredictionInputsJob(2);
+    expect($one->uniqueId())->not->toBe($two->uniqueId())
+        ->and($one->middleware()[0]->key)->not->toBe($two->middleware()[0]->key)
+        ->and($one->queue)->toBe('projections');
+});
+
+it('blocks guests from prepared input controls', function (): void {
+    $this->putJson(($this->url)(), ['build_enabled' => true, 'mode' => 'legacy'])->assertUnauthorized();
+});
+
+it('blocks ordinary users from prepared input controls', function (): void {
+    $this->actingAs(User::factory()->create())->putJson(($this->url)(), ['build_enabled' => true, 'mode' => 'legacy'])->assertForbidden();
+});
+
+it('persists admin controls and exposes them through the health read without starting work on GET', function (): void {
+    $this->actingAs(($this->admin)())->putJson(($this->url)(), ['build_enabled' => true, 'mode' => 'shadow'])
+        ->assertOk()->assertJsonPath('prepared_inputs.mode', 'shadow')->assertJsonPath('prepared_inputs.build_enabled', true);
+    expect(data_get($this->model->fresh()->run_config, 'prepared_prediction_inputs.mode'))->toBe('shadow');
+    $this->getJson('/admin/nhl-sat-models/pregame/health')->assertOk()
+        ->assertJsonPath('prepared_inputs.0.mode', 'shadow')->assertJsonPath('prepared_inputs.0.build_enabled', true);
+    Bus::assertNothingDispatched();
+});
+
+it('requires an explicit mode on control writes', function (): void {
+    $this->actingAs(($this->admin)())->putJson(($this->url)(), ['build_enabled' => true])->assertUnprocessable()->assertJsonValidationErrors('mode');
+});
+
+it('rejects invented reader modes', function (): void {
+    $this->actingAs(($this->admin)())->putJson(($this->url)(), ['build_enabled' => true, 'mode' => 'automatic'])->assertUnprocessable();
+});
+
+it('rejects a missing model without changing another model', function (): void {
+    $this->actingAs(($this->admin)())->putJson('/admin/nhl-sat-models/999999/prepared-inputs', ['build_enabled' => true, 'mode' => 'legacy'])->assertNotFound();
+    expect(data_get($this->model->fresh()->run_config, 'prepared_prediction_inputs'))->toBeNull();
+});
+
+it('rejects controls for another model family', function (): void {
+    $this->model->update(['model_family' => 'goalie']);
+    $this->actingAs(($this->admin)())->putJson(($this->url)(), ['build_enabled' => true, 'mode' => 'legacy'])->assertNotFound();
+});
+
+it('refuses prepared cutover without numerical proof', function (): void {
+    $this->actingAs(($this->admin)())->putJson(($this->url)(), ['build_enabled' => true, 'mode' => 'prepared'])
+        ->assertUnprocessable()->assertJsonValidationErrors('mode');
+    expect($this->inputs->enabled($this->model->fresh()))->toBeFalse();
+});
+
+it('pauses unfinished preparation without clearing saved content', function (): void {
+    ($this->enable)();
+    $id = ($this->build)(['status' => 'running']);
+    $this->storage->put($id, 'game_facts', 'prior', ['sat' => 5]);
+    $this->actingAs(($this->admin)())->putJson(($this->url)(), ['build_enabled' => false, 'mode' => 'legacy'])->assertOk();
+    $this->assertDatabaseHas(NhlPreparedPredictionStorage::BUILDS, ['id' => $id, 'status' => 'paused']);
+    expect($this->storage->get($id, 'game_facts', 'prior'))->toBe(['sat' => 5]);
+});
+
+it('resumes paused work but does not silently retry terminal failures', function (): void {
+    $paused = ($this->build)(['status' => 'paused']);
+    $failed = ($this->build)(['status' => 'failed']);
+    $this->actingAs(($this->admin)())->putJson(($this->url)(), ['build_enabled' => true, 'mode' => 'legacy'])->assertOk();
+    $this->assertDatabaseHas(NhlPreparedPredictionStorage::BUILDS, ['id' => $paused, 'status' => 'queued']);
+    $this->assertDatabaseHas(NhlPreparedPredictionStorage::BUILDS, ['id' => $failed, 'status' => 'failed']);
+    Bus::assertDispatched(BuildNhlPreparedPredictionInputsJob::class, fn ($job): bool => $job->buildId === $paused);
+    Bus::assertNotDispatched(BuildNhlPreparedPredictionInputsJob::class, fn ($job): bool => $job->buildId === $failed);
+});
+
+it('retries failed current builds only on explicit retry', function (): void {
+    $id = ($this->build)(['status' => 'failed', 'last_error' => 'interrupted']);
+    $this->actingAs(($this->admin)())->putJson(($this->url)(), ['build_enabled' => true, 'mode' => 'legacy', 'retry' => true])->assertOk();
+    $this->assertDatabaseHas(NhlPreparedPredictionStorage::BUILDS, ['id' => $id, 'status' => 'queued', 'last_error' => null]);
+});
+
+it('does not resume outdated failed work', function (): void {
+    $id = ($this->build)(['status' => 'failed', 'stale' => true]);
+    $this->actingAs(($this->admin)())->putJson(($this->url)(), ['build_enabled' => true, 'mode' => 'legacy', 'retry' => true])->assertOk();
+    $this->assertDatabaseHas(NhlPreparedPredictionStorage::BUILDS, ['id' => $id, 'status' => 'failed']);
+    Bus::assertNothingDispatched();
+});
+
+it('reports unknown counts rather than zero when the schema is unavailable', function (): void {
+    app()->forgetScopedInstances();
+    \Illuminate\Support\Facades\Schema::shouldReceive('hasTable')->with(NhlPreparedPredictionStorage::BUILDS)->andReturn(false);
+    $summary = app(NhlPreparedPredictionInputs::class)->summary($this->model);
+    expect($summary['available'])->toBeFalse()->and($summary['complete_games'])->toBeNull();
+});
+
+it('preserves all forecast outcomes across a durable round trip and cache clear', function (): void {
+    $before = app(NhlCustomGamePredictionEngine::class)->predict($this->fixture);
+    $id = ($this->build)();
+    $this->storage->put($id, 'game_facts', 'input', $this->fixture);
+    Cache::flush();
+    $after = app(NhlCustomGamePredictionEngine::class)->predict($this->storage->get($id, 'game_facts', 'input'));
+    expect($after)->toBe($before);
+});
+
+it('includes goalie identity and each strength conversion in numerical comparison', function (): void {
+    $contract = $this->contract->values($this->fixture);
+    expect($contract['teams']['away']['starting_goalie_id'])->toBe(801)
+        ->and($contract['teams']['away']['players'][100]['buckets'])->toHaveKeys(['EV', 'PP', 'PK']);
+});
+
+it('detects a changed penalty kill goal probability before outcome rounding', function (): void {
+    $other = $this->fixture;
+    $other['teams']['away']['players'][100]['buckets']['PK']['B']['goal_probability'] += 0.000001;
+    $result = $this->contract->compare($this->contract->values($this->fixture), $this->contract->values($other));
+    expect($result['matches'])->toBeFalse()->and($result['mismatch_count'])->toBe(1);
+});
+
+it('distinguishes missing personal inputs from a legitimate zero', function (): void {
+    expect($this->contract->compare(['value' => 0], [])['matches'])->toBeFalse()
+        ->and($this->contract->compare(['value' => null], ['value' => 0])['matches'])->toBeFalse();
+});
+
+it('accepts only floating representation noise in comparisons', function (): void {
+    expect($this->contract->compare(['value' => 0.3], ['value' => 0.1 + 0.2])['matches'])->toBeTrue()
+        ->and($this->contract->compare(['value' => 0.3], ['value' => 0.30001])['matches'])->toBeFalse();
+});
+
+it('bounds mismatch examples without hiding the total', function (): void {
+    $result = $this->contract->compare(array_fill(0, 40, 1), array_fill(0, 40, 2));
+    expect($result['mismatch_count'])->toBe(40)->and($result['examples'])->toHaveCount(30);
+});
+
+it('compares public probability and confidence as well as expected goals', function (): void {
+    $before = app(NhlCustomGamePredictionEngine::class)->predict($this->fixture);
+    $after = $before;
+    $after['home_win_probability'] = 0.99;
+    expect($this->contract->compare($this->contract->outcomes($before), $this->contract->outcomes($after))['matches'])->toBeFalse();
+});
+
+it('ignores only context provenance during outcome comparison', function (): void {
+    $a = ['teams' => ['away' => ['context_id' => 1, 'source_cutoff_at' => 'prior', 'goals' => 2.1]]];
+    $b = ['teams' => ['away' => ['context_id' => 2, 'source_cutoff_at' => 'prepared', 'goals' => 2.1]]];
+    expect($this->contract->outcomes($a))->toBe($this->contract->outcomes($b));
+});
+
+it('records matched numerical proof without altering the original forecast', function (): void {
+    [$game, $reference, $population] = ($this->shadow)($this->fixture);
+    $baseline = ['input' => $this->fixture, 'prediction' => app(NhlCustomGamePredictionEngine::class)->predict($this->fixture)];
+    $original = $baseline;
+    $this->inputs->compare($this->model, $game, $baseline, true);
+    $proof = json_decode(DB::table(NhlPreparedPredictionStorage::BUILDS)->find($reference)->metadata, true)['parity'];
+    expect($baseline)->toBe($original)->and($proof['games'])->toBe([(int) $game->nhl_game_id])
+        ->and($proof['failures'])->toBe(0)->and($proof['evidence'][$game->nhl_game_id]['population_id'])->toBe($population);
+    Bus::assertNothingDispatched();
+});
+
+it('does not count repeat comparisons of one game as additional validation games', function (): void {
+    [$game, $reference] = ($this->shadow)($this->fixture);
+    $baseline = ['input' => $this->fixture, 'prediction' => app(NhlCustomGamePredictionEngine::class)->predict($this->fixture)];
+    $this->inputs->compare($this->model, $game, $baseline, true);
+    $this->inputs->compare($this->model, $game, $baseline, true);
+    $proof = json_decode(DB::table(NhlPreparedPredictionStorage::BUILDS)->find($reference)->metadata, true)['parity'];
+    expect($proof['games'])->toHaveCount(1);
+});
+
+it('records changed inputs even if the displayed score would round the same', function (): void {
+    $candidate = $this->fixture;
+    $candidate['teams']['away']['players'][100]['buckets']['EV']['B']['sat_per_60'] += 0.00001;
+    [$game, $reference] = ($this->shadow)($candidate);
+    $this->inputs->compare($this->model, $game, ['input' => $this->fixture,
+        'prediction' => app(NhlCustomGamePredictionEngine::class)->predict($this->fixture)], true);
+    $proof = json_decode(DB::table(NhlPreparedPredictionStorage::BUILDS)->find($reference)->metadata, true)['parity'];
+    expect($proof['games'])->toBe([])->and($proof['failures'])->toBe(1)
+        ->and($proof['examples'][0]['input']['matches'])->toBeFalse();
+});
+
+it('invalidates measured proof when its population becomes stale', function (): void {
+    [$game, $reference, $population] = ($this->shadow)($this->fixture);
+    $this->inputs->compare($this->model, $game, ['input' => $this->fixture,
+        'prediction' => app(NhlCustomGamePredictionEngine::class)->predict($this->fixture)], true);
+    DB::table(NhlPreparedPredictionStorage::BUILDS)->where('id', $population)->update(['stale' => true]);
+    expect($this->inputs->summary($this->model)['parity']['games'])->toBe([]);
+    expect(fn () => $this->inputs->configure($this->model, true, 'prepared'))
+        ->toThrow(\Illuminate\Validation\ValidationException::class);
+});
+
+it('allows pilot cutover only after every imported completed Test game has matching proof', function (): void {
+    [$game] = ($this->shadow)($this->fixture);
+    $this->inputs->compare($this->model, $game, ['input' => $this->fixture,
+        'prediction' => app(NhlCustomGamePredictionEngine::class)->predict($this->fixture)], true);
+    $this->inputs->configure($this->model, true, 'prepared');
+    expect($this->inputs->enabled($this->model->fresh()))->toBeTrue();
+});
+
+it('does not accept a partial Test season comparison as full parity', function (): void {
+    [$game] = ($this->shadow)($this->fixture);
+    ($this->game)(2025020002, '2025-10-02');
+    $this->inputs->compare($this->model, $game, ['input' => $this->fixture,
+        'prediction' => app(NhlCustomGamePredictionEngine::class)->predict($this->fixture)], true);
+    expect(fn () => $this->inputs->configure($this->model, true, 'prepared'))
+        ->toThrow(\Illuminate\Validation\ValidationException::class);
+});
+
+it('does not count a fully published population as complete without required team forms', function (): void {
+    $game = ($this->game)();
+    $id = ($this->build)(['kind' => 'pregame', 'season_id' => '20252026', 'status' => 'prepared']);
+    $this->storage->put($id, 'game_manifest', 'game:'.$game->nhl_game_id, ['game_id' => $game->nhl_game_id], (int) $game->nhl_game_id);
+    expect($this->inputs->summary($this->model)['complete_games'])->toBe(0);
+});
+
+it('blocks guests from the prepared health read', function (): void {
+    $this->getJson('/admin/nhl-sat-models/pregame/health')->assertUnauthorized();
+});
+
+it('blocks ordinary users from the prepared health read', function (): void {
+    $this->actingAs(User::factory()->create())->getJson('/admin/nhl-sat-models/pregame/health')->assertForbidden();
+});
+
+it('fingerprints durable publications without scanning historical summary or shot tables', function (): void {
+    ($this->enable)('prepared');
+    $game = ($this->game)();
+    DB::enableQueryLog();
+    try {
+        $evidence = app(\App\Services\NhlCustomGameForecast::class)->resultEvidence($this->model, $game, bounded: true);
+        $queries = implode('\n', array_column(DB::getQueryLog(), 'query'));
+    } finally {
+        DB::disableQueryLog();
+        DB::flushQueryLog();
+    }
+    expect($evidence['version'])->toBe('prepared_publications_v1')->and($evidence['reference'])->toBeNull()
+        ->and($queries)->not->toContain('nhl_game_summaries')->not->toContain('nhl_shot_attempts_facts')
+        ->not->toContain('nhl_unit_shifts');
+    Bus::assertNothingDispatched();
+});
+
+it('archives rolling windows as shared appearance identities', function (): void {
+    $id = ($this->build)(['status' => 'prepared']);
+    $game = ($this->game)();
+    $appearance = ['game_id' => 1, 'counts' => ['EV' => ['B' => ['sat' => 15]]]];
+    $this->inputs->saveHistoryBoundary($id, ($this->historyWriter)([$appearance]), $game, [101]);
+    $saved = $this->storage->get($id, 'player_history', 'player:101:'.$game->nhl_game_id);
+    expect($saved)->toHaveKey('recent_components')->not->toHaveKey('recent')
+        ->and($saved['recent_components'][0])->toHaveKeys(['build_id', 'role', 'slot']);
+});
+
+it('does not copy a prior appearances bucket maps into the next rolling window', function (): void {
+    $id = ($this->build)(['status' => 'prepared']);
+    $first = ($this->game)();
+    $second = ($this->game)(2025020002, '2025-10-02');
+    $one = ['game_id' => 1, 'counts' => ['EV' => ['B' => ['sat' => 15]]]];
+    $two = ['game_id' => 2, 'counts' => ['EV' => ['B' => ['sat' => 12]]]];
+    $this->inputs->saveHistoryBoundary($id, ($this->historyWriter)([$one]), $first, [101]);
+    $this->inputs->saveHistoryBoundary($id, ($this->historyWriter)([$one, $two]), $second, [101]);
+    expect(DB::table(NhlPreparedPredictionStorage::LINKS)->where('role', 'appearance')->count())->toBe(2);
+});
+
+it('reconstructs the original rolling window from shared appearance records', function (): void {
+    $id = ($this->build)(['status' => 'prepared']);
+    $game = ($this->game)();
+    $recent = [['game_id' => 1, 'counts' => ['EV' => ['B' => ['sat' => 15]]]], ['game_id' => 2, 'seconds' => ['EV' => 900.0]]];
+    $this->inputs->saveHistoryBoundary($id, ($this->historyWriter)($recent), $game, [101]);
+    Cache::flush();
+    expect($this->inputs->playerHistory($id, 101, '2025-10-02 00:00:00')['recent'])->toBe($recent);
+});
+
+it('shares unchanged team parts across chronological global boundaries', function (): void {
+    $id = ($this->build)(['status' => 'prepared']);
+    $first = ($this->game)();
+    $second = ($this->game)(2025020002, '2025-10-02');
+    $this->inputs->saveHistoryBoundary($id, ($this->historyWriter)([]), $first, [101]);
+    $before = DB::table(NhlPreparedPredictionStorage::LINKS)->where('role', 'global_part')->count();
+    $this->inputs->saveHistoryBoundary($id, ($this->historyWriter)([]), $second, [101]);
+    expect(DB::table(NhlPreparedPredictionStorage::LINKS)->where('role', 'global_part')->count())->toBe($before);
+});
+
+it('queues explicit full Test preparation through a worker rather than doing it in HTTP', function (): void {
+    $this->actingAs(($this->admin)())->putJson(($this->url)(), ['build_enabled' => true, 'mode' => 'legacy', 'prepare_test' => true])->assertOk();
+    Bus::assertDispatched(QueueNhlPreparedPredictionInputsJob::class, fn ($job): bool => $job->prepareTest && $job->modelId === $this->model->id);
+    expect(DB::table(NhlPreparedPredictionStorage::BUILDS)->count())->toBe(0);
+});
+
+it('rejects full Test preparation while preparation is paused', function (): void {
+    $this->actingAs(($this->admin)())->putJson(($this->url)(), ['build_enabled' => false, 'mode' => 'legacy', 'prepare_test' => true])
+        ->assertUnprocessable()->assertJsonValidationErrors('prepare_test');
+    Bus::assertNothingDispatched();
+});
+
+it('rejects full Test preparation on a prediction season only model', function (): void {
+    $this->model->update(['target_season_id' => null]);
+    $this->actingAs(($this->admin)())->putJson(($this->url)(), ['build_enabled' => true, 'mode' => 'legacy', 'prepare_test' => true])
+        ->assertUnprocessable()->assertJsonValidationErrors('prepare_test');
+});
+
+it('defers Test target admission until the shared prefix has published', function (): void {
+    ($this->enable)();
+    ($this->game)();
+    $this->inputs->requestTestSeason($this->model);
+    $population = DB::table(NhlPreparedPredictionStorage::BUILDS)->where('kind', 'pregame')->first();
+    expect(json_decode($population->metadata, true)['test_admission']['cursor'])->toBe(0)
+        ->and($population->status)->toBe('queued');
+    expect(DB::table(NhlPreparedPredictionStorage::BUILDS)->count())->toBe(2);
+});
+
+it('exposes worker admission progress through the health read after an explicit Test request', function (): void {
+    ($this->game)();
+    $this->actingAs(($this->admin)())->putJson(($this->url)(), ['build_enabled' => true, 'mode' => 'legacy', 'prepare_test' => true])->assertOk();
+    (new QueueNhlPreparedPredictionInputsJob((int) $this->model->id, null, null, true))->handle($this->inputs);
+    expect(DB::table(NhlPreparedPredictionStorage::BUILDS)->where('kind', 'pregame')->count())->toBe(1);
+    $this->getJson('/admin/nhl-sat-models/pregame/health')->assertOk()
+        ->assertJsonPath('prepared_inputs.0.test_admission.complete', false)
+        ->assertJsonPath('prepared_inputs.0.test_admission.status', 'queued')
+        ->assertJsonPath('prepared_inputs.0.requested_games', 1);
+});
+
+it('keeps same day results outside the season oracle comparison boundary', function (): void {
+    [$game] = ($this->shadow)($this->fixture);
+    app(NhlCustomGamePredictionInputs::class)->shouldReceive('preparedPredictionInput')
+        ->withArgs(fn ($target, $record, $at, $reference, $prepared, $historical): bool => $historical === '2025-10-01 04:00:00')
+        ->once()->andReturn($this->fixture);
+    $this->inputs->forecast($this->model, $game, true, [], true);
+});
+
+it('records candidate calculation failures without failing the established forecast', function (): void {
+    [$game, $reference] = ($this->shadow)($this->fixture);
+    app(NhlCustomGamePredictionInputs::class)->shouldReceive('preparedPredictionInput')->once()
+        ->andThrow(new DomainException('Missing compatible historical component.'));
+    $baseline = ['input' => $this->fixture, 'prediction' => app(NhlCustomGamePredictionEngine::class)->predict($this->fixture)];
+    $this->inputs->compare($this->model, $game, $baseline, true);
+    $proof = json_decode(DB::table(NhlPreparedPredictionStorage::BUILDS)->find($reference)->metadata, true)['parity'];
+    expect($proof['failures'])->toBe(1)->and($proof['last_error'])->toContain('Missing compatible historical component.')
+        ->and($proof['games'])->toBe([]);
+});

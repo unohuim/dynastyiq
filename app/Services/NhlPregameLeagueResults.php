@@ -76,7 +76,9 @@ class NhlPregameLeagueResults
             $schedule = DB::table('nhl_games')->where('season_id', $game->season_id)->where('game_type', 2)
                 ->where('start_time_utc', '>=', $game->start_time_utc)->orderBy('start_time_utc')->orderBy('nhl_game_id')
                 ->get(['nhl_game_id', 'season_id', 'game_date', 'start_time_utc', 'home_team_id', 'away_team_id']);
-            return hash('sha256', json_encode(['version' => 1, 'model_id' => $run->model_run_id,
+            return hash('sha256', json_encode(['version' => 1,
+                'player_shot_metrics_version' => NhlPregameContextBuilder::PLAYER_SHOT_METRICS_VERSION,
+                'model_id' => $run->model_run_id,
                 'cutoff' => (string) $game->start_time_utc,
                 'seasons' => $seasons, 'schedule' => $schedule->all(),
                 'history' => \Illuminate\Support\Arr::except($evidence['history_identity'], ['game']),

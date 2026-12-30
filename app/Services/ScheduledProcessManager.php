@@ -307,7 +307,8 @@ class ScheduledProcessManager
             $build = app(NhlPregameContextOrchestrator::class)->queueModelUpdate(
                 $model,
                 null,
-                ['trigger' => 'auto_sync', 'scheduled_process_key' => $process->key, 'only_missing' => true],
+                ['trigger' => 'auto_sync', 'scheduled_process_key' => $process->key, 'only_missing' => true,
+                    'target_date' => $now->setTimezone('America/Toronto')->toDateString()],
                 false,
             );
             if ($build === null) {

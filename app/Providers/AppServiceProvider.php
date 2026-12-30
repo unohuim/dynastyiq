@@ -28,6 +28,8 @@ class AppServiceProvider extends ServiceProvider
         $this->app->scoped(\App\Services\NhlHistoricalPredictionService::class);
         $this->app->scoped(\App\Services\NhlSatModelPredictionService::class);
         $this->app->scoped(\App\Services\NhlPredictionInputContext::class);
+        $this->app->scoped(\App\Services\NhlPreparedPredictionStorage::class);
+        $this->app->scoped(\App\Services\NhlPreparedPredictionInputs::class);
         $this->app->scoped(\App\Services\NhlPregameWorkerActivity::class);
     }
 
@@ -130,6 +132,18 @@ class AppServiceProvider extends ServiceProvider
             Event::listen($event, [\App\Services\NhlPregameWorkerActivity::class, 'finished']);
         }
         Player::observe(PlayerNhlIdentityObserver::class);
+        Event::listen('eloquent.updated: '.\App\Models\NhlModelRun::class, function ($model): void {
+            if (! data_get($model->run_config, 'prepared_prediction_inputs.build_enabled', false) || $model->status !== 'complete') {
+                return;
+            }
+            $before = $model->getOriginal('metrics') ?? [];
+            $after = $model->metrics ?? [];
+            $keys = ['profiles_completed_at', 'rate_projections_completed_at', 'toi_projections_completed_at', 'profile_freshness'];
+            if ($model->wasChanged(['train_season_ids', 'model_version', 'status'])
+                || array_intersect_key($before, array_flip($keys)) !== array_intersect_key($after, array_flip($keys))) {
+                \App\Jobs\QueueNhlPreparedPredictionInputsJob::dispatch((int) $model->id)->afterCommit();
+            }
+        });
 
 
 

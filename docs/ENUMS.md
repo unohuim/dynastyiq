@@ -1,5 +1,42 @@
 # ENUMS - Canonical Enum Authority
 
+## Durable prediction preparation
+
+Authority: `docs/architecture/stats/NhlPreparedPredictionInputs.yaml`.
+`nhl_model_runs.run_config.prepared_prediction_inputs` contains `build_enabled`
+(boolean, absent means false), `mode` (`legacy`, `shadow`, `prepared`; absent
+means `legacy`) and `changed_at` (UTC microsecond ISO timestamp). These are
+explicit operational controls, not scoring settings. `legacy` retains the
+existing reader, `shadow` compares without replacing its result, and `prepared`
+selects the parity-gated durable reader.
+
+Prepared build `kind` is `reference` or `pregame`. Persisted `status` is `queued`,
+`running`, `waiting`, `paused`, `prepared` or `failed`. A separate `stale` boolean
+invalidates statistical compatibility; `Outdated` is presentation, not another
+persisted status. `running` records resumable progress, not an OS worker claim.
+`waiting` children resume on reference publication rather than polling forever.
+Phase labels are `queued`, `reference`, `collect`, `fit`, `history`, `targets`,
+`complete`, `confidence`, `goalies` and `matchup`. Progress is local to the phase;
+unknown totals remain null. Published data may remain usable while an explicit
+Test-cutoff admission cursor queues its historical targets.
+
+Component link `role` is `checkpoint`, `game_facts`, `appearance`, `player_history`,
+`global_part`, `history_global`, `game_allowance`, `team_form`, `goalies` or
+`game_manifest`. `verified` on game manifests means required prepared team forms
+are present, not that every upstream source passed its quality audit. Cutoffs
+and component boundaries are UTC timestamps; entity/source game IDs are canonical
+NHL IDs. `bytes` counts encoded ASCII JSON bytes, not disk allocation.
+
+The protected control accepts `build_enabled`, `mode` and optional boolean
+`retry`/`prepare_test`. Retry resumes current failed work explicitly;
+`prepare_test` queues historical admission on a worker and requires an enabled
+model with a Test season. Build/component/reference IDs are internal evidence,
+not replacements for public prediction revision IDs. Private engine input keys
+`prepared_reference_id` and `prepared_population_id` stay inside archived input
+evidence. Source fingerprints use `prepared_publications_v1` only in the opt-in
+reader; they never appear as new partner prediction fields.
+
+
 ## Shared roster player groups
 
 The public roster page and `shared.rosters.players-payload` expose
@@ -3551,6 +3588,19 @@ game type. They do not add public `/stats?view=` values.
 
 
 ### Incremental NHL pregame updates
+
+Canonical player history additionally supports `last_3` in snapshot JSON and `l3`
+in normalized metric rows and dependency windows. It follows the same strictly
+prior appearance rules as `last_5` / `l5`, `last_10` / `l10` and `last_20` / `l20`.
+`sog_per_game` is numeric shots divided by actual appearance games, rounded to four
+decimal places, or null for empty/unavailable history. It is a rate, not a
+probability. `ALL` uses unfiltered full-game summary SOG; `EV`, `PP` and `PK` use
+their matching shot facts and exposure. Filtered evaluation totals retain their
+evaluation scope. Hygiene groups this metric under existing `shots`.
+Scheduled `auto_sync` options now carry `target_date`, the frozen Toronto calendar
+date being prepared; this is independent of the run's historical Train inputs.
+The admin Pregame inspector's optional `metric` filter accepts `sog`,
+`sog_per_game`, or `sog_per_60`; absent/null preserves its all-metrics read.
 
 Existing `nhl_pregame_context_runs.options.trigger` additionally accepts
 `manual_update` for the model-row Update Pregame action; `auto_sync` retains its

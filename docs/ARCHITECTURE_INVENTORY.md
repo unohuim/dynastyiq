@@ -1,5 +1,16 @@
 # Architecture Inventory
 
+## Durable prediction preparation
+
+Authority: `docs/architecture/stats/NhlPreparedPredictionInputs.yaml`.
+`NhlPreparedPredictionInputs`, its integrity-checked component storage and two
+projections jobs prepare frozen Train references, shared chronological evidence,
+goalie diagnostics and Matchup forms outside prediction requests. Tier 3 exposes
+explicit controls and observed workers. The existing reader remains default;
+shadow comparison and current-reference parity gate explicit reader cutover.
+Scoring, lineup authority and saved partner responses are unchanged.
+
+
 ## Penalty-based strength
 
 Canonical authority: `docs/architecture/imports/NhlPenaltyTimeline.yaml`.
@@ -19,6 +30,10 @@ Example: a penalized team pulling its goalie retains PK at five skaters versus f
 ## Pregame Hygiene
 
 Canonical authority: `docs/architecture/stats/NhlPregameHygiene.yaml`.
+Rolling player SOG rates and L3 use the canonical pregame builder and the existing
+Shots on goal family. Scheduled updates prepare only their frozen Toronto date;
+admin maintenance retains historical coverage. See the context-evidence and
+scheduled-process authorities for source scope and admission rules.
 Tier 3 unites prepared metric/window/strength health and explicit Sep2026 goal
 controls using existing context, goal and task storage. It exposes bounded error
 examples, unsupported dimensions, newest-first admission and protected retries.

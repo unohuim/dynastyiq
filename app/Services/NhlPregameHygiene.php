@@ -7,7 +7,7 @@ namespace App\Services;
 /** Prepared metric/window/strength health over the existing canonical pregame rows. */
 class NhlPregameHygiene
 {
-    public const VERSION = 2;
+    public const VERSION = 3;
 
     private array $metricFamilies = [];
 
@@ -26,7 +26,7 @@ class NhlPregameHygiene
     {
         return [
             'attempts' => ['name' => 'Shot attempts', 'keys' => ['sat', 'sat_per_60', 'sat_for', 'sat_against', 'sat_for_per_game', 'sat_against_per_game']],
-            'shots' => ['name' => 'Shots on goal', 'keys' => ['sog', 'sog_per_60', 'sog_for', 'sog_against']],
+            'shots' => ['name' => 'Shots on goal', 'keys' => ['sog', 'sog_per_game', 'sog_per_60', 'sog_for', 'sog_against']],
             'scoring' => ['name' => 'Goals & points', 'keys' => ['goals', 'assists', 'points', 'goals_per_60', 'goals_for', 'goals_against', 'goals_for_per_game', 'goals_against_per_game']],
             'conversion' => ['name' => 'Shooting & saves', 'keys' => ['shooting_pct', 'sog_per_sat_pct', 'save_pct', 'on_ice_shooting_pct', 'on_ice_save_pct', 'pdo']],
             'possession' => ['name' => 'On-ice possession', 'keys' => ['corsi_for', 'corsi_against', 'corsi_pct', 'corsi_for_per_60', 'corsi_against_per_60']],
@@ -106,6 +106,7 @@ class NhlPregameHygiene
                 'sat_per_60', 'sog_per_60', 'goals_per_60', 'corsi_for_per_60', 'corsi_against_per_60' => 'toi_seconds',
                 'shooting_pct' => array_key_exists('sog', $data) ? 'sog' : 'sog_for',
                 'sog_per_sat_pct' => 'sat_for',
+                'sog_per_game' => 'games',
                 default => null,
             };
             if ($denominator !== null && isset($data[$denominator]) && (float) $data[$denominator] === 0.0) {
@@ -124,6 +125,7 @@ class NhlPregameHygiene
         }
         $ratios = [
             'sat_per_60' => ['sat', 'toi_seconds', 3600], 'sog_per_60' => ['sog', 'toi_seconds', 3600],
+            'sog_per_game' => ['sog', 'games', 1],
             'goals_per_60' => ['goals', 'toi_seconds', 3600], 'corsi_for_per_60' => ['corsi_for', 'toi_seconds', 3600],
             'corsi_against_per_60' => ['corsi_against', 'toi_seconds', 3600], 'shooting_pct' => [isset($data['goals']) ? 'goals' : 'goals_for', isset($data['sog']) ? 'sog' : 'sog_for', 100],
             'sog_per_sat_pct' => ['sog_for', 'sat_for', 100], 'goals_for_per_game' => ['goals_for', 'games', 1],

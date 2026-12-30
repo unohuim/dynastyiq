@@ -258,6 +258,12 @@ class NhlSeasonGameEvaluation
                     if ($event['error'] === null) {
                         $this->validateEventContext((int) $model->id, $event);
                         $event['goalies'] = $this->goalieDetails((int) $model->id, $event);
+                        if (data_get($model->run_config, 'prepared_prediction_inputs.mode') === 'shadow') {
+                            app(NhlPreparedPredictionInputs::class)->compare($model, $event['game'], [
+                                'input' => $event['input'],
+                                'prediction' => app(NhlCustomGamePredictionEngine::class)->predict($event['input']),
+                            ], true, [], true);
+                        }
                     }
                     app(NhlCustomGamePredictionReplay::class)->saveSeasonEvent($id, $event);
                 });

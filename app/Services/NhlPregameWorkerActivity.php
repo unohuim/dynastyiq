@@ -96,16 +96,20 @@ class NhlPregameWorkerActivity
             $job = $payload['data']['commandName'] ?? null;
             $job = is_string($job) && strlen($job) <= 240 && preg_match('/^[A-Za-z_][A-Za-z0-9_\\\\]*$/D', $job) ? $job : null;
             $taskId = null;
-            if ($job === \App\Jobs\WorkNhlPregameWorkstreamTaskJob::class
+            $buildId = null;
+            if (in_array($job, [\App\Jobs\WorkNhlPregameWorkstreamTaskJob::class, \App\Jobs\BuildNhlPreparedPredictionInputsJob::class], true)
                 && is_string($payload['data']['command'] ?? null) && strlen($payload['data']['command']) <= 262144) {
                 $decoded = @unserialize($payload['data']['command'], ['allowed_classes' => false, 'max_depth' => 32]);
                 $properties = (array) $decoded;
                 $taskId = ($properties['__PHP_Incomplete_Class_Name'] ?? null) === $job
                     && is_int($properties['taskId'] ?? null) && $properties['taskId'] > 0 ? $properties['taskId'] : null;
+                $buildId = ($properties['__PHP_Incomplete_Class_Name'] ?? null) === $job
+                    && is_int($properties['buildId'] ?? null) && $properties['buildId'] > 0 ? $properties['buildId'] : null;
             }
             $record = ['id' => $id, ...$identity, 'connection' => $connection, 'queues' => $queues,
                 'queue' => $queue, 'state' => $state, 'job' => is_string($job) ? class_basename($job) : null,
                 'job_id' => $payload['uuid'] ?? null, 'task_id' => $taskId,
+                ...($buildId === null ? [] : ['prepared_build_id' => $buildId]),
                 'started_at' => $state === 'busy' ? now()->toIso8601String() : null,
                 'observed_at' => now()->toIso8601String(), 'expires_at' => now()->addSeconds($seconds)->toIso8601String()];
             $redis->setex($key, $seconds, json_encode($record, JSON_THROW_ON_ERROR));
@@ -425,7 +429,8 @@ class NhlPregameWorkerActivity
                             'ImportBoxscoreNhlJob', 'ImportPbpNhlJob', 'ImportShiftsNhlJob'], true) => 1,
                         in_array($worker['job'], ['CheckNhlTierTwoFactsJob', 'RepairNhlTierTwoFactsJob', 'BuildNhlShotAttemptFactsJob',
                             'RebuildNhlOnIceStatsJob', 'MakeShiftUnitsNhlJob', 'ConnectEventsShiftUnitsNhlJob', 'SumNhlGameUnitsJob', 'SummarizePbpNhlJob'], true) => 2,
-                        $detail !== null || in_array($worker['job'], ['WorkNhlPregameWorkstreamTaskJob', 'CoordinateNhlPregameWorkstreamsJob'], true) => 3,
+                        $detail !== null || in_array($worker['job'], ['WorkNhlPregameWorkstreamTaskJob', 'CoordinateNhlPregameWorkstreamsJob',
+                            'BuildNhlPreparedPredictionInputsJob', 'QueueNhlPreparedPredictionInputsJob'], true) => 3,
                         default => null,
                     },
                     'game_id' => $detail['game_id'] ?? null, 'game_date' => $detail['game_date'] ?? null,

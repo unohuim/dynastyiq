@@ -104,7 +104,9 @@ class NhlGamePredictionPayload
         $forecast = $service->predict($gameId, isset($overrides['sat_model_run_id']) ? (int) $overrides['sat_model_run_id'] : null,
             (bool) ($overrides['use_stored_boxscore'] ?? false));
         $game = $forecast['game'];
-        $pregameMatchup = app(NhlPublicGamePage::class)->predictionMatchup($gameId, $forecast['source_fingerprint']);
+        $pregameMatchup = isset($forecast['input']['prepared_population_id'])
+            ? app(NhlPreparedPredictionInputs::class)->matchup((int) $forecast['input']['prepared_population_id'], $forecast['game'])
+            : app(NhlPublicGamePage::class)->predictionMatchup($gameId, $forecast['source_fingerprint']);
         $custom = $forecast['prediction'];
         $model = $forecast['model'];
         $matchup = $service->matchup($forecast);

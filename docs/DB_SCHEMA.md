@@ -5484,3 +5484,32 @@ No existing prediction, pregame, webhook or user table is changed. There is no
 backfill, pruning or producer activation in this migration. Lifecycle authority
 is `docs/architecture/stats/NhlResearchFacts.yaml`; runtime vocabulary remains
 in `docs/ENUMS.md`.
+
+## Durable prediction inputs
+
+Migration authority:
+`database/migrations/2026_12_29_000002_add_prepared_prediction_inputs.php`.
+These empty global NHL tables are additive; no backfill or reader cutover is
+performed by migration.
+
+- `nhl_prepared_prediction_sources`: canonical NHL game primary key, durable
+  source revision and publication timestamp used to invalidate later evidence.
+- `nhl_prepared_prediction_builds`: nullable model reference (model deletion
+  detaches it), optional target game/reference build, statistical/source identity,
+  frozen cutoff/season, status/staleness, phase/cursor/optional total, transactional
+  claim/lease fields, checkpoint path manifest, metadata/error and publication
+  timestamps. Scope/source identity is unique. Self-reference restricts accidental
+  deletion of a reference still used by another build.
+- `nhl_prepared_prediction_components`: content hash primary key, JSON part,
+  encoded byte count and creation timestamp. No TTL or cache dependency.
+- `nhl_prepared_prediction_links`: build ownership, logical role/hashed slot,
+  optional canonical entity and source-game IDs, historical boundary, ordered
+  part number, readiness flag and restricted component reference. Build/role/
+  slot/part is unique. Published manifests also retain immutable link identities;
+  there is no general build/component retention or deletion job.
+
+Checkpoint replacement may delete only obsolete unreferenced temporary parts.
+Immutable source/history references survive cache clears and model detachment.
+Architecture authority is `docs/architecture/stats/NhlPreparedPredictionInputs.yaml`;
+runtime vocabulary belongs in `docs/ENUMS.md`. Migration execution is required
+before using the new controls; existing readers remain the default.

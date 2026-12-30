@@ -66,6 +66,14 @@ class NhlCustomGamePredictionInputs
     /** Batched latest committed source rows for an operational slate cutoff. */
     private array $futureSnapshots = [];
 
+    private ?int $durableBuildId = null;
+
+    private bool $preparedReading = false;
+
+    private array $preparedConfidence = [];
+
+    private array $preparedGoalieConfidence = [];
+
     /** Export existing accumulators as partitionable data, never one serialized reader object.
      * @return array<string,mixed>
      */
@@ -84,6 +92,11 @@ class NhlCustomGamePredictionInputs
      */
     public function restoreCheckpointState(array $state): void
     {
+        foreach (['history', 'training', 'targets', 'historical_games'] as $key) {
+            if (isset($state['forecastWork'][$key])) {
+                $state['forecastWork'][$key] = array_map(fn ($row): object => (object) $row, $state['forecastWork'][$key]);
+            }
+        }
         if (is_array($state['forecastWork']['defense'] ?? null)) {
             $defense = new NhlCustomGameDefense();
             $defense->restoreCheckpointState($state['forecastWork']['defense']);
@@ -94,6 +107,176 @@ class NhlCustomGamePredictionInputs
         }
         foreach (array_intersect_key($state, get_class_vars(self::class)) as $field => $value) {
             $this->{$field} = $value;
+        }
+    }
+
+    /** Begin worker-only preparation using the existing equations and an optional committed predecessor. */
+    public function beginDurablePreparation(int $buildId, int $modelId, string $season, string $cutoff, ?array $state = null): void
+    {
+        if ($state === null) {
+            $this->prepare($modelId, $season);
+            $defense = new NhlCustomGameDefense();
+            $defense->beginFit();
+        } else {
+            $this->restoreCheckpointState($state);
+            $defense = $this->forecastWork['defense'];
+        }
+        $this->durableBuildId = $buildId;
+        $this->preparedReading = false;
+        $this->useSavedPlayerAggregates = false;
+        $this->forecastPlayerIds = null;
+        $this->forecastPlayerCutoffs = $this->forecastRawPlayers = $this->futureSnapshots = [];
+        $this->metadata['as_of'] = $cutoff;
+        $this->metadata['prediction_season'] = $season;
+        $after = $state['metadata']['prepared_history_cursor'] ?? null;
+        $history = DB::table('nhl_games')->where('game_type', 2)->whereIn('game_state', ['OFF', 'FINAL'])
+            ->where('season_id', '>=', min($this->metadata['train_seasons']))->where('season_id', '<=', $season)
+            ->where('start_time_utc', '<', $cutoff)
+            ->when($after !== null, fn ($query) => $query->where(fn ($cursor) => $cursor
+                ->where('start_time_utc', '>', $after[0])->orWhere(fn ($tie) => $tie
+                    ->where('start_time_utc', $after[0])->where('nhl_game_id', '>', $after[1]))))
+            ->orderBy('start_time_utc')->orderBy('nhl_game_id')->get()->all();
+        $this->forecastWork = ['phase' => $state === null ? 'collect' : 'history', 'cursor' => 0,
+            'defense' => $defense, 'history' => $history, 'historical_games' => [],
+            'training' => $state === null ? array_values(array_filter($history,
+                fn ($game): bool => in_array((string) $game->season_id, $this->metadata['train_seasons'], true))) : [],
+            'targets' => [], 'lineups' => [], 'contexts' => [], 'inputs' => [], 'errors' => []];
+    }
+
+    /** Refresh conversion/confidence provenance while retaining a separately matched Train fit. */
+    public function refreshDurableReference(int $modelId, string $season): void
+    {
+        $previous = $this->metadata;
+        $this->prepare($modelId, $season);
+        $this->metadata = array_replace($previous, $this->metadata);
+        $this->preparedConfidence = $this->preparedGoalieConfidence = [];
+    }
+
+    /** Compact immutable player history at an actual appearance boundary, separate from frozen Train. */
+    public function durablePlayerState(int $id): array
+    {
+        $seasons = [];
+        foreach ($this->seasons as $season => $players) {
+            if (! in_array((string) $season, $this->metadata['train_seasons'], true) && isset($players[$id])) {
+                $seasons[$season] = $players[$id];
+            }
+        }
+
+        return ['seasons' => $seasons, 'recent' => $this->recent[$id] ?? []];
+    }
+
+    /** Expose saved past-opponent values to the durable writer without recalculating them. */
+    public function durableAllowance(int $gameId): array
+    {
+        return ['values' => $this->pastAllowances[$gameId], 'sources' => $this->allowanceSources[$gameId] ?? []];
+    }
+
+    /** Share chronological team/league state at an actual source boundary, never a later target outcome. */
+    public function durableGlobalState(): array
+    {
+        return ['teamSeason' => $this->teamSeason, 'teamRecent' => $this->teamRecent,
+            'pkDefenseSeasons' => $this->pkDefenseSeasons,
+            'metadata' => array_intersect_key($this->metadata, array_flip(['prepared_history_cursor', 'latest_result_date']))];
+    }
+
+    /** Resolve a current lineup from committed history; this method never advances historical games. */
+    public function preparedPredictionInput(
+        object $game,
+        array $record,
+        string $cutoff,
+        int $referenceId,
+        NhlPreparedPredictionInputs $prepared,
+        ?string $historicalCutoff = null
+    ): array {
+        $this->durableBuildId = null;
+        $this->preparedReading = true;
+        $this->useSavedPlayerAggregates = true;
+        $this->forecastPlayerCutoffs = $this->forecastRawPlayers = [];
+        $asOf = CarbonImmutable::parse($cutoff, 'UTC');
+        $this->loadFutureSnapshots((int) $this->metadata['model_id'], [$game], [$game->nhl_game_id => $record], $asOf);
+        try {
+            $contexts = $this->storedPredictionContexts($game, $record, $asOf);
+            $fallback = false;
+        } catch (DomainException) {
+            $contexts = $this->futurePredictionContexts($game, $record, $asOf);
+            $fallback = true;
+        }
+        $game->future_context_fallback = $fallback;
+        $game->prediction_cutoff_at = $fallback ? $asOf->format('Y-m-d H:i:s')
+            : (string) $contexts['teams'][$game->nhl_game_id][$game->away_team_id]->source_cutoff_at;
+        $cutoffs = [];
+        foreach (array_keys($record['players']) as $id) {
+            $cutoffs[$id] = isset($this->forecastPlayerCutoffs[$id])
+                ? CarbonImmutable::createFromTimestampUTC($this->forecastPlayerCutoffs[$id])->toDateTimeString()
+                : ($historicalCutoff ?? $cutoff);
+            if ($historicalCutoff !== null) {
+                $cutoffs[$id] = min($cutoffs[$id], $historicalCutoff);
+            }
+        }
+        $prepared->primePlayerHistories($referenceId, $cutoffs);
+        $referenceGames = [];
+        foreach ($record['players'] as $id => $player) {
+            $history = $prepared->playerHistory($referenceId, (int) $id, $cutoffs[$id]);
+            if ($history !== null) {
+                foreach (array_keys($this->seasons) as $season) {
+                    if (! in_array((string) $season, $this->metadata['train_seasons'], true)) {
+                        unset($this->seasons[$season][$id]);
+                    }
+                }
+                foreach ($history['seasons'] as $season => $values) {
+                    $this->seasons[$season][$id] = $values;
+                }
+                $this->recent[$id] = $history['recent'];
+            } else {
+                $this->forecastRawPlayers[$id] = true;
+            }
+            foreach (array_slice($this->recent[$id] ?? [], -10) as $appearance) {
+                $referenceGames[(int) $appearance['game_id']] = true;
+            }
+        }
+        $prepared->primeHistoricalAllowances($referenceId, array_keys($referenceGames));
+        foreach (array_keys($referenceGames) as $id) {
+            $allowance = $prepared->historicalAllowance($referenceId, $id);
+            if ($allowance !== null) {
+                $this->pastAllowances[$id] = $allowance['values'];
+                $this->allowanceSources[$id] = $allowance['sources'];
+            }
+        }
+        $this->metadata['context_mode'] = $fallback ? 'latest_available' : 'exact_game';
+        $this->metadata['as_of'] = $cutoff;
+        $this->metadata['context_run_ids'] = collect($contexts['teams'][$game->nhl_game_id])->pluck('run_id')->filter()->unique()->values()->all();
+
+        return $this->input($game, $record, $contexts, $this->allowances($game, $this->forecastWork['defense']),
+            $this->forecastWork['defense'], true);
+    }
+
+    /** Build individual confidence evidence once beside the matching frozen reference revision. */
+    public function prepareConfidenceEvidence(int $afterId = 0, int $limit = 25): array
+    {
+        $limit = max(1, min(50, $limit));
+        $rows = DB::table('players')->where('nhl_id', '>', $afterId)->orderBy('nhl_id')->limit($limit + 1)
+            ->get(['nhl_id', 'is_goalie', 'position', 'pos_type']);
+        $ids = $rows->take($limit);
+        $confidence = app(NhlSatModelPredictionService::class);
+        $isGoalie = fn ($row): bool => $row->is_goalie || $row->position === 'G' || $row->pos_type === 'G';
+        $this->preparedConfidence += $confidence->confidenceScores($this->metadata['model_id'],
+            $ids->reject($isGoalie)->pluck('nhl_id')->map('intval')->all())->all();
+        $this->preparedGoalieConfidence += $confidence->goalieConfidenceBuckets($this->metadata['model_id'],
+            $ids->filter($isGoalie)->pluck('nhl_id')->map('intval')->all(), $this->filter['keys']);
+
+        return ['cursor' => (int) ($ids->last()->nhl_id ?? $afterId), 'processed' => $ids->count(), 'complete' => $rows->count() <= $limit];
+    }
+
+    /** Resolve an existing common cutoff before selecting a durable population, without hashing history. */
+    public function preparedContextBoundary(int $modelId, object $game, array $record, CarbonImmutable $asOf): string
+    {
+        $this->metadata['model_id'] = $modelId;
+        try {
+            $contexts = $this->storedPredictionContexts($game, $record, $asOf);
+
+            return (string) $contexts['teams'][$game->nhl_game_id][$game->away_team_id]->source_cutoff_at;
+        } catch (DomainException) {
+            return $asOf->toDateTimeString();
         }
     }
 
@@ -704,6 +887,9 @@ class NhlCustomGamePredictionInputs
         $work = &$this->forecastWork;
         $defense = $work['defense'];
         $size = max(1, (int) config('nhl-custom-prediction.batch_games', 25));
+        if ($this->durableBuildId !== null && $work['phase'] === 'history') {
+            $size = 1;
+        }
         if ($work['phase'] === 'player_history') {
             $page = array_slice($work['added_player_games'], $work['cursor'], $size);
             if ($page !== []) {
@@ -750,8 +936,16 @@ class NhlCustomGamePredictionInputs
                 foreach ($page as $game) {
                     $this->pastAllowances[$game->nhl_game_id] = $this->allowances($game, $defense);
                     $this->advance($game, $records[$game->nhl_game_id], in_array((string) $game->season_id, $this->metadata['train_seasons'], true));
+                    if ($this->durableBuildId !== null) {
+                        $this->metadata['prepared_history_cursor'] = [(string) $game->start_time_utc, (int) $game->nhl_game_id];
+                        $this->metadata['latest_result_date'] = (string) $game->game_date;
+                        app(NhlPreparedPredictionInputs::class)->saveHistoryBoundary($this->durableBuildId, $this, $game,
+                            array_map('intval', array_keys($records[$game->nhl_game_id]['players'])));
+                    }
                 }
-                $this->saveHistoricalAllowances(array_column($page, 'nhl_game_id'));
+                if ($this->durableBuildId === null) {
+                    $this->saveHistoricalAllowances(array_column($page, 'nhl_game_id'));
+                }
                 $this->pruneForecastReferences();
             }
             $work['cursor'] += count($page);
@@ -1278,6 +1472,27 @@ class NhlCustomGamePredictionInputs
     /** Read a bounded game batch, with separate actual regulation counts and full-history exposure. */
     protected function records(array $games): array
     {
+        $records = $this->durableBuildId === null ? $this->rawRecords($games)
+            : app(NhlPreparedPredictionInputs::class)->gameFacts($this->durableBuildId, $games, $this->filter,
+                fn (array $missing): array => $this->rawRecords($missing), $this->bucketExpression);
+        if ($this->durableBuildId !== null) {
+            foreach ($records as $id => $record) {
+                if (! $record['valid']) {
+                    $this->metadata['source_quality_gaps'][(int) $id] = ! $record['source']
+                        ? ['dataset' => 'shot_facts', 'reason' => 'Historical shot-attempt facts are missing.']
+                        : (($record['unclassified'] ?? false) || ($record['missing_period'] ?? false)
+                            ? ['dataset' => 'shot_facts', 'reason' => 'Historical attempts have missing period or strength classification.']
+                            : ['dataset' => 'on_ice', 'reason' => 'Historical EV/PP/PK regulation clocks do not cover the game.']);
+                }
+            }
+        }
+
+        return $records;
+    }
+
+    /** Canonical source aggregation, called only by legacy replay or explicit preparation workers. */
+    protected function rawRecords(array $games): array
+    {
         $ids = array_map(fn (object $game): int => (int) $game->nhl_game_id, $games);
         $records = array_fill_keys($ids, ['players' => [], 'counts' => [], 'clocks' => [],
             'reg_clocks' => [], 'actual' => [], 'source' => false, 'valid' => false,
@@ -1448,9 +1663,11 @@ class NhlCustomGamePredictionInputs
             throw new DomainException('Target source facts, regulation clocks or shooter identities are incomplete.');
         }
         $confidence = app(NhlSatModelPredictionService::class);
-        $skaterConfidence = $confidence->confidenceScores($this->metadata['model_id'], array_keys($record['players']));
+        $skaterConfidence = $this->preparedReading ? collect($this->preparedConfidence)
+            : $confidence->confidenceScores($this->metadata['model_id'], array_keys($record['players']));
         $goalieIds = array_values(array_unique(array_map('intval', array_filter($record['starters'] ?? []))));
-        $goalieConfidence = $confidence->goalieConfidenceBuckets($this->metadata['model_id'], $goalieIds, $this->filter['keys']);
+        $goalieConfidence = $this->preparedReading ? $this->preparedGoalieConfidence
+            : $confidence->goalieConfidenceBuckets($this->metadata['model_id'], $goalieIds, $this->filter['keys']);
         $input = ['game_id' => (int) $game->nhl_game_id, 'source_cutoff_at' => $game->prediction_cutoff_at ?? $game->start_time_utc,
             'retained_bucket_keys' => $this->filter['keys'],
             'conversion_profile_sources' => $this->conversionReferences['provenance'] ?? null,

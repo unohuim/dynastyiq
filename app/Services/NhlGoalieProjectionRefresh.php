@@ -61,6 +61,9 @@ class NhlGoalieProjectionRefresh
      */
     public function snapshot(NhlModelRun $model, array $keys, bool $force = false): ?array
     {
+        if (! $force && app(NhlPreparedPredictionInputs::class)->enabled($model)) {
+            return app(NhlPreparedPredictionInputs::class)->goalieRatings($model);
+        }
         $keys = array_values(array_unique($keys));
         sort($keys);
         $cacheKey = 'nhl:sat-goalie-ratings:v1:'.$model->id.':'.hash('sha256', json_encode($keys, JSON_THROW_ON_ERROR));

@@ -970,9 +970,10 @@ final class NhlPublicGamePage
     /** Summarize this season's completed games strictly before the selected matchup.
      * @return array<string,mixed>
      */
-    private function form(NhlGame $game, int $teamId): array
+    private function form(NhlGame $game, int $teamId, ?array $allowedGames = null): array
     {
         $rows = NhlGame::query()->where('season_id', $game->season_id)->where('game_type', $game->game_type)
+            ->when($allowedGames !== null, fn ($query) => $query->whereIn('nhl_game_id', $allowedGames))
             ->where('game_date', '<', $game->game_date->toDateString())->whereIn('game_state', ['OFF', 'FINAL'])
             ->whereNotNull('home_team_score')->whereNotNull('away_team_score')
             ->where(fn ($q) => $q->where('home_team_id', $teamId)->orWhere('away_team_id', $teamId))
@@ -1004,6 +1005,7 @@ final class NhlPublicGamePage
             'otl' => $window->where('otl', true)->count(),
         ];
         $h2h = NhlGame::query()->where('game_type', $game->game_type)
+            ->when($allowedGames !== null, fn ($query) => $query->whereIn('nhl_game_id', $allowedGames))
             ->where('game_date', '<', $game->game_date->toDateString())->whereIn('game_state', ['OFF', 'FINAL'])
             ->whereNotNull('home_team_score')->whereNotNull('away_team_score')
             ->whereIn('home_team_id', [$game->home_team_id, $game->away_team_id])
@@ -1019,10 +1021,10 @@ final class NhlPublicGamePage
         $oppsComplete = $records->isNotEmpty() && $records->every(fn (array $row): bool => $row['pp_opps'] !== null);
         $pkComplete = $records->isNotEmpty() && $records->every(fn (array $row): bool => $row['pk_ga'] !== null && $row['pk_opps'] !== null);
 
-        return [...$this->recentSpecialTeams($game, $teamId, $rows),
+        return [...$this->recentSpecialTeams($game, $teamId, $rows, $allowedGames),
             'venue_records' => ['venue' => $venue, 'season_to_date' => $venueRecord($venueHistory),
                 'last_10' => $venueRecord($venueHistory->take(10)), 'last_5' => $venueRecord($venueHistory->take(5))],
-            'scoring_trend' => $this->scoringTrend($game, $teamId, $rows), 'gp' => $records->count(), 'wins' => $wins, 'losses' => $records->count() - $wins - $otl, 'otl' => $otl,
+            'scoring_trend' => $this->scoringTrend($game, $teamId, $rows, $allowedGames), 'gp' => $records->count(), 'wins' => $wins, 'losses' => $records->count() - $wins - $otl, 'otl' => $otl,
             'gf_gp' => $records->isEmpty() ? null : $records->sum('gf') / $records->count(),
             'ga_gp' => $records->isEmpty() ? null : $records->sum('ga') / $records->count(),
             'pp_pct' => $ppComplete && $records->sum('pp_opps') > 0 ? 100 * $records->sum('pp_goals') / $records->sum('pp_opps') : null,
@@ -1041,11 +1043,12 @@ final class NhlPublicGamePage
     /** Pool special-team goals and opportunities over exact prior L5/L10 team games, crossing one season if needed.
      * @return array<string,float|null>
      */
-    private function recentSpecialTeams(NhlGame $game, int $teamId, Collection $season): array
+    private function recentSpecialTeams(NhlGame $game, int $teamId, Collection $season, ?array $allowedGames = null): array
     {
         $history = $season->take(10)->values();
         if ($history->count() < 10) {
             $previous = NhlGame::query()->where('season_id', (string) ((int) $game->season_id - 10001))
+                ->when($allowedGames !== null, fn ($query) => $query->whereIn('nhl_game_id', $allowedGames))
                 ->where('game_type', $game->game_type)->whereDate('game_date', '<', $game->game_date->toDateString())
                 ->whereIn('game_state', ['OFF', 'FINAL'])->whereNotNull('home_team_score')->whereNotNull('away_team_score')
                 ->where(fn ($query) => $query->where('home_team_id', $teamId)->orWhere('away_team_id', $teamId))
@@ -1081,9 +1084,10 @@ final class NhlPublicGamePage
     /** Keep L5 and its ten-game season/last-season norm on the same prior-date result boundary.
      * @return array<string,mixed>
      */
-    private function scoringWindows(NhlGame $game, int $teamId, ?Collection $season = null): array
+    private function scoringWindows(NhlGame $game, int $teamId, ?Collection $season = null, ?array $allowedGames = null): array
     {
         $query = fn (string $seasonId) => NhlGame::query()->where('season_id', $seasonId)->where('game_type', $game->game_type)
+            ->when($allowedGames !== null, fn ($query) => $query->whereIn('nhl_game_id', $allowedGames))
             ->whereDate('game_date', '<', $game->game_date->toDateString())->whereIn('game_state', ['OFF', 'FINAL'])
             ->whereNotNull('home_team_score')->whereNotNull('away_team_score')
             ->where(fn ($q) => $q->where('home_team_id', $teamId)->orWhere('away_team_id', $teamId))
@@ -1099,9 +1103,9 @@ final class NhlPublicGamePage
     /** Read personal model-owned team context when present, with lightweight stored-result compatibility.
      * @return array<string,mixed>
      */
-    private function scoringTrend(NhlGame $game, int $teamId, Collection $season): array
+    private function scoringTrend(NhlGame $game, int $teamId, Collection $season, ?array $allowedGames = null): array
     {
-        $windows = $this->scoringWindows($game, $teamId, $season);
+        $windows = $this->scoringWindows($game, $teamId, $season, $allowedGames);
         $trend = ['games' => $windows['recent']->count(), 'season_games' => $season->count(),
             'norm_period' => $windows['norm_period'], 'norm_games' => $windows['norm']->count()];
         $modelId = DB::table('nhl_game_prediction_revisions')->where('nhl_game_id', $game->nhl_game_id)
@@ -1150,11 +1154,11 @@ final class NhlPublicGamePage
     /** Cache per-game xG once per season, then aggregate exact L5/norm memberships without public shot scans.
      * @return array<string,array<string,mixed>>
      */
-    private function prepareMatchupExpectations(NhlGame $game): array
+    private function prepareMatchupExpectations(NhlGame $game, bool $publishCache = true, ?array $allowedGames = null): array
     {
         $sources = [];
         foreach (['away', 'home'] as $side) {
-            $sources[$side] = $this->scoringWindows($game, (int) $game->{$side.'_team_id'});
+            $sources[$side] = $this->scoringWindows($game, (int) $game->{$side.'_team_id'}, null, $allowedGames);
         }
         $games = collect($sources)->flatMap(fn (array $windows) => $windows['season']->concat($windows['recent'])->concat($windows['norm']))
             ->unique('nhl_game_id');
@@ -1185,9 +1189,53 @@ final class NhlPublicGamePage
             }
             $result[$side]['scoring_trend'] = $trend;
         }
-        Cache::put($this->cacheKey($game).':matchup-expectations:v2', $result, 300);
+        if ($publishCache) {
+            Cache::put($this->cacheKey($game).':matchup-expectations:v2', $result, 300);
+        }
 
         return $result;
+    }
+
+    /** Prepare reusable team views with the existing descriptive rules, without changing the public-game cache. */
+    public function prepareTeamForms(NhlGame $reference, int $teamId, string $cutoff): array
+    {
+        $game = clone $reference;
+        $allowedGames = NhlGame::query()->whereIn('game_state', ['OFF', 'FINAL'])
+            ->where('start_time_utc', '<', $cutoff)->pluck('nhl_game_id')->all();
+        $other = DB::table('nhl_games')->where('season_id', $reference->season_id)->where('home_team_id', '<>', $teamId)
+            ->orderBy('nhl_game_id')->value('home_team_id');
+        if ($other === null) {
+            throw new \DomainException('A second scheduled team is required for prepared Matchup facts.');
+        }
+        $game->home_team_id = $teamId;
+        $game->away_team_id = (int) $other;
+        $expected = $this->prepareMatchupExpectations($game, false, $allowedGames);
+        $home = $this->form($game, $teamId, $allowedGames);
+        foreach (['xgf_gp', 'xga_gp'] as $key) {
+            $home[$key] = $expected['home'][$key] ?? null;
+            $home['scoring_trend'][$key] = $expected['home']['scoring_trend'][$key] ?? null;
+        }
+        $game->home_team_id = (int) $other;
+        $game->away_team_id = $teamId;
+        $away = $home;
+        $away['venue_records'] = $this->form($game, $teamId, $allowedGames)['venue_records'];
+        $meetings = [];
+        foreach (NhlGame::query()->where('game_type', $reference->game_type)
+            ->whereIn('nhl_game_id', $allowedGames)
+            ->whereDate('game_date', '<', $reference->game_date)->whereIn('game_state', ['OFF', 'FINAL'])
+            ->whereNotNull('home_team_score')->whereNotNull('away_team_score')
+            ->where(fn ($query) => $query->where('home_team_id', $teamId)->orWhere('away_team_id', $teamId))
+            ->orderByDesc('game_date')->orderByDesc('nhl_game_id')->get() as $past) {
+            $atHome = (int) $past->home_team_id === $teamId;
+            $opponent = (int) ($atHome ? $past->away_team_id : $past->home_team_id);
+            if (count($meetings[$opponent] ?? []) >= 10) {
+                continue;
+            }
+            $won = ($atHome ? $past->home_team_score : $past->away_team_score) > ($atHome ? $past->away_team_score : $past->home_team_score);
+            $meetings[$opponent][] = ['win' => $won, 'otl' => ! $won && in_array($this->finalPeriodType($past), ['OT', 'SO'], true)];
+        }
+
+        return ['home' => $home, 'away' => $away, 'meetings' => $meetings];
     }
 
     /** Read the five previous completed meetings without leaking the selected result.

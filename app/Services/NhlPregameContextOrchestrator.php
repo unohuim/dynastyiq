@@ -462,16 +462,29 @@ class NhlPregameContextOrchestrator
             : app(NhlPregameSourceRepairs::class)->gaps($run);
         $explicitGames = data_get($options, 'game_ids');
         $today = now('America/Toronto')->toDateString();
+        $targetDate = data_get($options, 'target_date');
         $futureNeeded = $futureReady = [];
         if ($explicitGames === null && (bool) data_get($options, 'only_missing', false) && $run->model_run_id !== null) {
             $model = NhlModelRun::query()->findOrFail($run->model_run_id);
             $asOf = \Carbon\CarbonImmutable::now('UTC');
             foreach (DB::table('nhl_games')->whereIn('season_id', $run->season_ids)->where('game_type', 2)
-                ->whereDate('game_date', $today)->whereNotIn('game_state', ['OFF', 'FINAL'])->get() as $game) {
+                ->whereDate('game_date', $targetDate ?? $today)->whereNotIn('game_state', ['OFF', 'FINAL'])->get() as $game) {
                 try {
                     $service = app(NhlCustomGameForecast::class);
                     $evidence = $service->contextEvidence($model, $game, null, $asOf);
-                    if ($service->contextReady((int) $model->id, (int) $game->nhl_game_id, $evidence)) {
+                    $playerIds = array_values(array_unique(array_merge(array_keys($evidence['players']),
+                        array_filter($evidence['starters'] ?? []))));
+                    $shotCoverage = DB::table('nhl_player_game_pregame_contexts as shot_context')
+                        ->where('shot_context.model_run_id', $model->id)->where('shot_context.nhl_game_id', $game->nhl_game_id)
+                        ->where('shot_context.context_version', NhlPregameContextBuilder::VERSION)
+                        ->where('shot_context.source_cutoff_at', $evidence['cutoff_at'])
+                        ->whereIn('shot_context.nhl_player_id', $playerIds)
+                        ->whereIn('shot_context.nhl_team_id', $evidence['team_ids'])
+                        ->tap(fn ($query) => app(NhlPregameContextBuilder::class)
+                            ->wherePlayerShotMetricsPresent($query, 'shot_context.id'))
+                        ->distinct()->count('shot_context.nhl_player_id');
+                    if ($service->contextReady((int) $model->id, (int) $game->nhl_game_id, $evidence)
+                        && $playerIds !== [] && $shotCoverage === count($playerIds)) {
                         $futureReady[] = $game->nhl_game_id;
                         continue;
                     }
@@ -487,8 +500,9 @@ class NhlPregameContextOrchestrator
             ->whereIn('season_id', $run->season_ids)
             ->when($explicitGames !== null, fn ($query) => $query->whereIn('nhl_game_id', $explicitGames),
                 fn ($query) => $query->where(fn ($state) => $state->whereIn('game_state', ['OFF', 'FINAL'])
-                    ->when((bool) data_get($options, 'only_missing', false), fn ($current) => $current->orWhereDate('game_date', $today))))
+                    ->when((bool) data_get($options, 'only_missing', false), fn ($current) => $current->orWhereDate('game_date', $targetDate ?? $today))))
             ->when($futureReady !== [], fn ($query) => $query->whereNotIn('nhl_game_id', $futureReady))
+            ->when($targetDate !== null, fn ($query) => $query->whereDate('game_date', $targetDate))
             ->when($run->start_date !== null, fn ($query) => $query->whereDate('game_date', '>=', $run->start_date))
             ->when($run->end_date !== null, fn ($query) => $query->whereDate('game_date', '<=', $run->end_date));
 
@@ -538,6 +552,8 @@ class NhlPregameContextOrchestrator
                                 ->whereColumn('player_context.nhl_team_id', 'game_summary.nhl_team_id')
                                 ->where('player_context.context_version', $contextVersion)
                                 ->where('player_context.model_run_id', $modelRunId)
+                                ->tap(fn ($query) => app(NhlPregameContextBuilder::class)
+                                    ->wherePlayerShotMetricsPresent($query, 'player_context.id'))
                                 ->whereExists(function ($metric): void {
                                     $metric->selectRaw('1')->from('nhl_player_game_pregame_context_metrics as stored_metric')
                                         ->whereColumn('stored_metric.player_context_id', 'player_context.id');

@@ -277,6 +277,33 @@ it('preserves the open worker panel during incoming prop updates', async () => {
 it('opens the context inspector without starting any jobs', async () => {
     mount(); await click('Context inspector'); expect(host.querySelector('[aria-label="NHL game ID"]')).not.toBeNull(); expect(mocks.post).not.toHaveBeenCalled();
 });
+
+it('filters saved SOG rates before the bounded inspector read', async () => {
+    mount(); await click('Context inspector');
+    await fill('[aria-label="NHL game ID"]', '2025020020');
+    const metric = host.querySelector('[aria-label="Context metric"]');
+    metric.value = 'sog_per_game'; metric.dispatchEvent(new Event('change', { bubbles: true }));
+    const entity = host.querySelector('[aria-label="Context entity"]');
+    entity.value = 'player'; entity.dispatchEvent(new Event('change', { bubbles: true }));
+    await nextTick();
+    mocks.get.mockResolvedValueOnce({ data: { contexts: [], metrics: [], source_models: [], truncated: false } });
+    await submit();
+    expect(mocks.get).toHaveBeenCalledWith(`${base}/pregame/inspect`, expect.objectContaining({
+        params: { game_id: 2025020020, entity: 'player', metric: 'sog_per_game' },
+    }));
+    expect(mocks.post).not.toHaveBeenCalled();
+});
+
+it('keeps the unfiltered inspector request compatible when all metrics are selected', async () => {
+    mount(); await click('Context inspector');
+    await fill('[aria-label="NHL game ID"]', '2025020020');
+    expect(host.querySelector('[aria-label="Context metric"]').value).toBe('');
+    mocks.get.mockResolvedValueOnce({ data: { contexts: [], metrics: [], source_models: [], truncated: false } });
+    await submit();
+    expect(mocks.get).toHaveBeenCalledWith(`${base}/pregame/inspect`, expect.objectContaining({
+        params: { game_id: 2025020020, entity: 'team' },
+    }));
+});
 it('renders backend errors as text rather than executable markup', async () => {
     mount({ pregame: pregame({ issues: [{ title: 'Error', detail: '<script>bad()</script>' }] }) });
     expect(host.querySelector('script')).toBeNull(); expect(host.textContent).toContain('<script>bad()</script>');

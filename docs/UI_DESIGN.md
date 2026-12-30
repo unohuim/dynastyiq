@@ -1,5 +1,15 @@
 # UI_DESIGN.md - Canonical UI Direction & Constraints
 
+Tier 3's Prediction inputs disclosure remains inside the existing Pregame card
+and mobile accordion. Use compact model rows, explicit play/pause/retry/Test
+actions, the shared toast provider and quiet existing polling. Reader mode
+changes are deliberate controls, never automatic effects of loading or completing
+work. Show unknown counts as unavailable; distinguish prepared presence, source
+gaps and parity. Display executing workers only when Horizon observes the same
+prepared build identity. Details use the existing reduced-motion disclosure
+pattern and navigate source findings into the corresponding Tier 2 game.
+
+
 The shared-roster page renders the selected team's saved roster and draft picks
 immediately when owned picks exist. Normal visits do not call Fantrax or dispatch
 refresh jobs; automated queue workers maintain the saved data. Keep

@@ -23,6 +23,22 @@ class NhlPregameContextBuilder
 
     public const EVALUATION_BUCKET_VERSION = 1;
 
+    public const PLAYER_SHOT_METRICS_VERSION = 1;
+
+    /** Require every rolling shot count, appearance denominator and rate, allowing explicit null values. */
+    public function wherePlayerShotMetricsPresent(\Illuminate\Database\Query\Builder $query, string $contextIdColumn): void
+    {
+        $query->whereExists(function ($metrics) use ($contextIdColumn): void {
+            $metrics->selectRaw('1')->from('nhl_player_game_pregame_context_metrics as shot_metric')
+                ->whereColumn('shot_metric.player_context_id', $contextIdColumn)
+                ->whereIn('shot_metric.window_key', ['l3', 'l5', 'l10', 'l20'])
+                ->whereIn('shot_metric.strength', ['ALL', 'EV', 'PP', 'PK'])
+                ->whereIn('shot_metric.metric_key', ['games', 'sog', 'sog_per_game'])
+                ->where('shot_metric.measure_key', 'value')
+                ->groupBy('shot_metric.player_context_id')->havingRaw('COUNT(*) = 48');
+        });
+    }
+
     private array $playerDependencyWindows = [];
 
     private array $teamDependencyWindows = [];
@@ -777,6 +793,7 @@ class NhlPregameContextBuilder
                 ->where('context.model_run_id', $modelRunId)->where('context.nhl_game_id', $gameId)
                 ->where('context.context_version', self::VERSION)->where('context.source_cutoff_at', $cutoff)
                 ->whereIn('context.team_context_id', array_values($teamContextIds))
+                ->tap(fn ($query) => $this->wherePlayerShotMetricsPresent($query, 'context.id'))
                 ->whereExists(fn ($query) => $query->selectRaw('1')->from('nhl_pregame_context_run_games as work')
                     ->whereColumn('work.run_id', 'context.run_id')->where('work.nhl_game_id', $gameId)
                     ->where('work.state', 'complete')->whereNotNull('work.comparisons_completed_at'))
@@ -845,6 +862,10 @@ class NhlPregameContextBuilder
         $this->assertRunNotStopped($isStopped);
         if ($pendingPlayers !== []) {
             $this->storePlayerContextBatch($modelRunId, $gameId, $pendingPlayers, $metricWriteBuffer);
+        }
+        if ($modelRunId !== null && (bool) data_get(\App\Models\NhlModelRun::query()->find($modelRunId)?->run_config,
+            'prepared_prediction_inputs.build_enabled', false)) {
+            \App\Jobs\QueueNhlPreparedPredictionInputsJob::dispatch((int) $modelRunId, $gameId, (string) $cutoff)->afterCommit();
         }
 
         return ['team_context_count' => count($teamContextIds), 'player_context_count' => $playerCount];
@@ -1235,6 +1256,7 @@ class NhlPregameContextBuilder
             'last_season' => $lastSeason,
             'venue_last_season' => $lastSeason->filter($isVenue),
             'opponent_last_season' => $lastSeason->filter($isOpponent),
+            'last_3' => $history->take(3),
             'last_5' => $history->take(5),
             'last_10' => $history->take(10),
             'last_20' => $history->take(20),
@@ -1276,6 +1298,8 @@ class NhlPregameContextBuilder
             'assists' => (int) $totals['a'], 'points' => (int) $totals['pts'],
             'sat_per_60' => $toi > 0 ? round($sat * 3600 / $toi, 4) : null,
             'sog_per_60' => $toi > 0 ? round($sog * 3600 / $toi, 4) : null,
+            'sog_per_game' => $games > 0 && $rows->every(fn (object $row): bool => isset($row->sog)
+                && is_numeric($row->sog) && (float) $row->sog >= 0) ? round($sog / $games, 4) : null,
             'goals_per_60' => $toi > 0 ? round($goals * 3600 / $toi, 4) : null,
             'shooting_pct' => $sog > 0 ? round(100 * $goals / $sog, 4) : null,
         ];
@@ -1505,6 +1529,7 @@ class NhlPregameContextBuilder
             'individual_missing_games' => $missing,
             ...($completeGamesOnly ? ['usable_games' => $rows->count()] : []),
             'sat' => $sat, 'sog' => $sog, 'goals' => $goals,
+            'sog_per_game' => $available ? round($sog / $rows->count(), 4) : null,
             'sat_per_60' => $available && $toi > 0 ? round($sat * 3600 / $toi, 4) : null,
             'sog_per_60' => $available && $toi > 0 ? round($sog * 3600 / $toi, 4) : null,
             'goals_per_60' => $available && $toi > 0 ? round($goals * 3600 / $toi, 4) : null,

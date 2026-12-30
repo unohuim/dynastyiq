@@ -66,10 +66,17 @@ beforeEach(function (): void {
             'participant_source' => 'boxscore', 'context_version' => \App\Services\NhlPregameContextBuilder::VERSION,
             'metrics' => '{}',
         ]);
-        $db::table('nhl_player_game_pregame_context_metrics')->insert([
-            'player_context_id' => $player, 'metric_key' => 'games', 'window_key' => 'last_5',
-            'strength' => 'All', 'measure_key' => 'value', 'value' => 5, 'league_average' => null,
-        ]);
+        $shotMetrics = [];
+        foreach (['l3', 'l5', 'l10', 'l20'] as $window) {
+            foreach (['ALL', 'EV', 'PP', 'PK'] as $strength) {
+                foreach (['games' => 0, 'sog' => 0, 'sog_per_game' => null] as $metric => $value) {
+                    $shotMetrics[] = ['player_context_id' => $player, 'metric_key' => $metric,
+                        'window_key' => $window, 'strength' => $strength, 'measure_key' => 'value',
+                        'value' => $value, 'league_average' => null];
+                }
+            }
+        }
+        $db::table('nhl_player_game_pregame_context_metrics')->insert($shotMetrics);
 
         return ['run' => $owner, 'teams' => $contexts, 'player' => $player];
     };
@@ -1424,8 +1431,10 @@ it('includes todays unfinished games in Update Pregame using anticipated evidenc
 it('skips fresh unfinished context instead of rebuilding every automatic update', function (): void {
     $this->model->update(['target_season_id' => '20262027']);
     ($this->updateGame)(2026020001, '2026-10-09', '20262027', 'LIVE');
+    ($this->savedUpdateContext)(2026020001, '2026-10-09');
     $service = Mockery::mock(\App\Services\NhlCustomGameForecast::class)->makePartial();
-    $service->shouldReceive('contextEvidence')->once()->andReturn(['fingerprint' => 'current']);
+    $service->shouldReceive('contextEvidence')->once()->andReturn(['fingerprint' => 'current',
+        'cutoff_at' => '2026-10-09 23:00:00', 'players' => [101 => ['team' => 1]], 'team_ids' => [1, 2]]);
     $service->shouldReceive('contextReady')->once()->andReturnTrue();
     app()->instance(\App\Services\NhlCustomGameForecast::class, $service);
     $run = app(NhlPregameContextOrchestrator::class)->queueModelUpdate($this->model);

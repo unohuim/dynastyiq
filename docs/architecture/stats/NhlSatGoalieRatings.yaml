@@ -15,6 +15,7 @@ when_not_to_use:
   - Rebuilding training profiles, fitting models or publishing legacy goalie season projections.
   - Replacing saved prediction revisions or selecting different starters for display.
 rules:
+  - In the explicitly enabled prepared operational reader, matching ratings are read from the durable model reference under NhlPreparedPredictionInputs.yaml. Worker publication calls this same rating builder explicitly; a prediction does not aggregate ratings on a cache miss. Existing cache/season-sync behavior below remains the default reader's path.
   - Production refreshes select only the configured production SAT model name with Train seasons preceding the synced season. Experimental models are not automatic substitutes. An explicitly requested forecast still uses its own selected model for diagnostics.
   - Ratings use the selected model's regular-season all-strength goalie_faced Train profiles and its retained Train-confidence-at-least-fifty-percent bucket keys. Strength splits must not be added to the all-strength rows. Historical team labels must not constrain identity lookup.
   - Calculate xGA and GA from summed retained bucket totals, and GSAx from their difference. Divide by the single shared goalie exposure and multiply by 3600. Repeated per-bucket exposure is not summed. Missing or inconsistent exposure and absent meaningful personal evidence remain unavailable; observed zero GSAx is valid evidence.

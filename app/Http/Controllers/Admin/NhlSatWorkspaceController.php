@@ -25,6 +25,18 @@ class NhlSatWorkspaceController extends Controller
         return response()->json($workspace->payload());
     }
 
+    /** Explicit, model-scoped preparation controls; reader cutover remains parity-gated. */
+    public function preparedInputs(Request $request, NhlModelRun $model, \App\Services\NhlPreparedPredictionInputs $inputs): JsonResponse
+    {
+        abort_unless($model->model_family === NhlModelRun::FAMILY_SAT && $model->workflow_stage === NhlModelRun::STAGE_TRAINING, 404);
+        $values = $request->validate(['build_enabled' => ['required', 'boolean'],
+            'mode' => ['required', Rule::in(['legacy', 'shadow', 'prepared'])], 'retry' => ['sometimes', 'boolean'],
+            'prepare_test' => ['sometimes', 'boolean']]);
+        $inputs->configure($model, (bool) $values['build_enabled'], $values['mode'], $request->boolean('retry'), $request->boolean('prepare_test'));
+
+        return response()->json(['message' => 'Prediction input settings updated.', 'prepared_inputs' => $inputs->summary($model->fresh())]);
+    }
+
     /** Read worker and task activity independently of the historical health audit. */
     public function activity(NhlSatPregameWorkspace $workspace): JsonResponse
     {
@@ -191,8 +203,10 @@ class NhlSatWorkspaceController extends Controller
     public function inspect(Request $request, NhlSatPregameWorkspace $workspace): JsonResponse
     {
         $input = $request->validate(['game_id' => ['required', 'integer', 'min:1'],
-            'entity' => ['required', Rule::in(['team', 'player'])]]);
+            'entity' => ['required', Rule::in(['team', 'player'])],
+            'metric' => ['nullable', 'string', Rule::in(['sog', 'sog_per_game', 'sog_per_60'])]]);
 
-        return response()->json($workspace->inspect((int) $input['game_id'], $input['entity']))->header('Cache-Control', 'no-store');
+        return response()->json($workspace->inspect((int) $input['game_id'], $input['entity'], $input['metric'] ?? null))
+            ->header('Cache-Control', 'no-store');
     }
 }

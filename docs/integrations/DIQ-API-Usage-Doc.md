@@ -1,5 +1,16 @@
 # DynastyIQ API Usage Guide
 
+## Prepared prediction inputs: internal rollout
+
+Durable model/Pregame preparation is an opt-in internal reader transition under
+`docs/architecture/stats/NhlPreparedPredictionInputs.yaml`. It introduces no new
+partner request parameters, permissions or response fields. Existing successful
+saved predictions still return immediately, with their original revision ID,
+prediction timestamp, public confidence and frozen analysis. Preparation controls,
+build IDs and numerical comparison evidence are admin-only. Changing a reader
+does not rewrite saved predictions or activate Props detectors.
+
+
 ## Gner8 Props project status
 
 The [Gner8 Props living blueprint](../planning/diq-props.md) records the DIQ

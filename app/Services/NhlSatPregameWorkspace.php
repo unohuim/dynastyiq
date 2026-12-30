@@ -380,6 +380,7 @@ class NhlSatPregameWorkspace
             $payload['tier_two'] = ['available' => false, 'message' => 'Tier 2 health is temporarily unavailable. Existing Pregame figures remain available.'];
         }
         unset($payload['tier_one_inventory']);
+        $payload['prepared_inputs'] = array_map(fn ($source): array => app(NhlPreparedPredictionInputs::class)->summary($source), $this->sources($pilot));
 
         return $payload;
     }
@@ -471,6 +472,7 @@ class NhlSatPregameWorkspace
             ->get(['id', 'status', 'start_date', 'queued_jobs', 'last_error', 'updated_at', 'payload->pregame_repair_game_id as game_id'])->all();
 
         return ['source_id' => (int) $pilot->id, 'inventory_activity' => $activities, 'layer_activity' => $layerActivity, 'source_imports' => $sourceImports,
+            'prepared_inputs' => array_map(fn ($source): array => app(NhlPreparedPredictionInputs::class)->summary($source), $this->sources($pilot)),
             'run' => $progress, 'workers' => $workers, 'workstreams' => $streams,
             'limits' => self::limits($pilot), 'goals_url' => route('admin.nhl-sat-models.workspace.goals'),
             'workers_url' => route('admin.nhl-sat-models.workspace.workers'), 'inspector_url' => route('admin.nhl-sat-models.workspace.inspect'),
@@ -1606,7 +1608,7 @@ class NhlSatPregameWorkspace
     }
 
     /** Read a bounded per-game fact union, retaining source parents and explicit window definitions. */
-    public function inspect(int $gameId, string $entity): array
+    public function inspect(int $gameId, string $entity, ?string $metric = null): array
     {
         $pilot = $this->pilot();
         abort_if($pilot === null, 409, 'Sep2026 base source is unavailable.');
@@ -1631,6 +1633,7 @@ class NhlSatPregameWorkspace
         $case .= " ELSE 'unknown' END";
         $base = DB::table($player ? 'nhl_player_game_pregame_context_metrics as metric' : 'nhl_team_game_pregame_context_metrics as metric')
             ->join($table.' as context', 'context.id', '=', 'metric.'.$foreign)->whereIn('context.id', $contexts->pluck('id'))
+            ->when($metric !== null, fn ($query) => $query->where('metric.metric_key', $metric))
             ->select(['metric.*', 'context.model_run_id as source_model_id', 'context.nhl_game_id', 'context.nhl_team_id',
                 'context.source_cutoff_at', ...($player ? ['context.nhl_player_id'] : [])])
             ->selectRaw("CASE WHEN metric.window_key IN ('train','venue_train','opponent_train') THEN ".$case." ELSE 'rolling' END AS window_definition_key", $bindings)

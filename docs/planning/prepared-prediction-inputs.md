@@ -1,0 +1,118 @@
+# Prepared prediction inputs
+
+Approved scope: one DynastyIQ change set moving historical preparation into
+durable model/Pregame work, preserving the adopted calculator. This supports
+the existing Gner8 Props blueprint without changing its shared feature IDs.
+It does not supersede the unrelated PR18 plan in `docs/pr-plans/current_pr.md`.
+
+Architecture authority: `docs/architecture/stats/NhlPreparedPredictionInputs.yaml`.
+Status: implementation and regression assertions authored for human review;
+execution and numerical/performance validation have not been performed.
+
+## What the previous approach missed
+
+Expiring per-game preparation checkpoints still repeat expensive work after
+expiry. Moving a call into another job does not make its output reusable.
+Duplicating a multi-season reader for every game would also turn a speed fix
+into another disk-space problem. A finished preparation job cannot prove that
+source data, saved values and prediction parity all pass.
+
+The approved replacement separates canonical source-game facts, frozen model
+references, chronological player/team history, target lineup selection and
+the final calculator. Published data has a durable identity and cutoff; its
+availability does not depend on whether an old queue job is still running.
+
+## Implemented ownership
+
+| Data/work | Owner and reuse boundary |
+| --- | --- |
+| Retained source-game attempts and unioned strength clocks | Worker materialization from the existing canonical derived facts; reusable by vocabulary and source-game revision |
+| Train collection and defensive fit | Frozen model reference; fit reuse additionally checks source signature and fitting definition |
+| Train team/league conversions and player confidence | The matching reference; preserve existing profile/raw fallback math |
+| Goalie diagnostic ratings | Reference publication using the existing rating builder; no goalie score multiplier change |
+| Personal recent bucket counts and exposures | Immutable appearance components plus compact chronological player windows |
+| Opponent references | Shared per-game allowance components and chronological team state |
+| Team special teams and recent defense | Shared team parts, never copied as a complete league history per target |
+| Matchup forms, xGF/xGA and comparison memberships | Pregame worker pages using the public-page rules and a frozen set of eligible games |
+| Lineup/injury/starter selection and target schedule | Existing authoritative resolver and bounded target-specific reads |
+| Player/team totals, Poisson, travel adjustment, confidence, markets | Existing calculator and payload presentation; formulas unchanged |
+
+Source corrections publish a durable revision, mark affected data stale and
+admit replacements after verified source publication. New model/profile/rate
+publication requests compatible preparation. Existing participant and source
+ownership is retained; this is not the full model-independent Pregame migration.
+
+## Installation and deliberate rollout
+
+**Migration required:**
+`database/migrations/2026_12_29_000002_add_prepared_prediction_inputs.php`.
+The human must run:
+
+```sh
+php artisan migrate --path=database/migrations/2026_12_29_000002_add_prepared_prediction_inputs.php
+```
+
+The migration creates empty tables. It does not run a backfill, queue work or
+switch a reader. Existing modes default to the established reader. No production
+operations or migration execution were authorized or performed in this work.
+
+1. Review the code and run the targeted tests/build listed in the test report.
+2. In SAT Models → Pregame → Tier 3 → Prediction inputs, expand Sep2026.
+   Keep **Reader: Existing** and explicitly choose **Prepare Test season inputs**.
+   This turns preparation on and queues worker admission. It prepares a reusable
+   chronological prefix, then admits Test-game cutoffs in pages. These are input
+   builds, not saved prediction runs or an accuracy experiment.
+3. Play/Pause controls admission and resumable computation, not Horizon worker
+   process counts. A claimed page finishes before pause takes effect. Retry is
+   explicit for current failed builds; outdated builds cannot become current
+   merely by retrying them. The existing model deletion path detaches evidence.
+4. Inspect prepared game counts, source gaps, Matchup failures, build phases and
+   actual observed workers. Source quality and numerical equivalence remain
+   separate from presence/readiness. New dates are subsequently admitted by
+   the existing daily Pregame scope and source/model publications.
+5. Once preparation has published, select **Compare both** and use the existing
+   Sep2026 **Run Season Games** action. Its established replay remains the
+   result oracle. Shadow comparison returns it unchanged and records matching
+   inputs and outcomes, or bounded mismatch examples. Full Test parity is not
+   yet measured and is not claimed by this PR.
+6. Investigate every discrepancy, including chronology, raw-vs-saved aggregate
+   semantics, missing evidence, historical lineup identities and denominators.
+   Do not adjust scoring coefficients to conceal a reader discrepancy.
+7. Measure fresh/cache-cleared query counts, query plans, peak memory, worker
+   page duration, independent-game concurrency and stored/shared byte counts.
+   Content sharing reduces duplication by design; actual capacity is unmeasured.
+8. The administrator must explicitly select **Prepared** after the gate passes.
+   A research model needs all completed Test games with matching current proof;
+   every other model also waits for Sep2026 validation. Production-only models
+   need their own twenty distinct matching games. No setting is switched by
+   deployment, a completed build or shadow comparison.
+9. Returning to **Existing** is an explicit rollback of the reader only. Retain
+   published components and historical evidence. The existing path remains
+   available as an oracle until a separately approved removal.
+
+## Boundaries and practical limits
+
+- Prepared prediction fingerprints use published identities, not repeated
+  multi-season summary hashing. Selected-player component reads are batched.
+- No compatible model reference produces an explicit error. Required missing
+  Matchup xG also produces an explicit error. Neither starts raw historical
+  replay inside a prediction. Ordinary missing personal/exact context retains
+  the existing statistical fallback and post-publication targeted repair.
+- The prepared payload still requires valid authoritative lineups. Manual
+  precedence, current team membership, injuries, goalie selection and active-run
+  lineup exclusion are unchanged.
+- Existing successful partner API reads still return immediately. New private
+  preparation IDs do not become partner API fields or replace revision IDs.
+- Historical model-specific bucket definitions remain distinct. Shared content
+  cannot make mismatched Train/profile definitions interchangeable.
+- Archived manifests reference immutable component links. No general deletion
+  or retention job is introduced; deleting referenced builds/links requires a
+  separately reviewed reference-aware retention design.
+- One worker page can still be expensive, particularly canonical Matchup xG
+  and goalie rating construction. Time, RAM and disk improvements require
+  measurement. No twenty-minute completion promise is supported yet.
+- This change does not activate Props detectors or publish new research facts.
+  D2 remains separate from this foundational Pregame preparation work.
+
+See `docs/testing/prepared-prediction-inputs-review.md` for authored coverage and
+the precise distinction between inspected code and executed checks.

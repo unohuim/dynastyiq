@@ -468,6 +468,7 @@ class NhlPregameDependencies
     /** Persist an import generation before rechecks; invalidation is exact, not an entire season rebuild. */
     public function changed(int $gameId): void
     {
+        app(NhlPreparedPredictionInputs::class)->sourcesChanged($gameId);
         $cache = app(NhlTierOneHealth::class)->cache();
         $cache->forever('pregame-dependency-change:'.$gameId, now()->toIso8601String());
         $cache->add('pregame-dependency-generation', 0, now()->addYears(10));
@@ -540,6 +541,11 @@ class NhlPregameDependencies
                     $signature = hash('sha256', serialize([array_map($proof, $sources), array_map($proof, $facts)]));
                     $key = 'pregame-health-proof:'.$gameId;
                     if ($one->cache()->get($key) !== $signature) {
+                        if (count($sources) === 6 && count($facts) === 4
+                            && collect([...array_values($sources), ...array_values($facts)])
+                                ->every(fn ($row): bool => $proof($row) === ['complete', 'pass', true])) {
+                            app(NhlPreparedPredictionInputs::class)->sourceReady($gameId, (string) $season);
+                        }
                         $one->cache()->put($key, $signature, now()->addDays(14));
                         $this->invalidateHealthConsumers($gameId);
                     }
