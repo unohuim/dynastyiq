@@ -7,6 +7,7 @@ use App\Services\NhlTierTwoFactAudit;
 use App\Services\VerifyNhlHtmlPlayByPlay;
 
 beforeEach(function (): void {
+    \Carbon\CarbonImmutable::setTestNow(\Carbon\CarbonImmutable::parse('2026-12-30T12:00:00Z'));
     $this->event = (object) ['id' => 1, 'nhl_game_id' => 2023020090, 'nhl_event_id' => 568,
         'type_desc_key' => 'penalty', 'period' => 2, 'seconds_in_game' => 1321,
         'time_in_period' => '02:01', 'period_type' => 'REG', 'event_owner_team_id' => 1,
@@ -34,6 +35,10 @@ beforeEach(function (): void {
         [$method, $source, $game, $teams] = ($this->proof)();
         return $method->invoke(new NhlTierTwoFactAudit(), $this->event, $source, 'jerseys', $teams, $game, $this->shifts);
     };
+});
+
+afterEach(function (): void {
+    \Carbon\CarbonImmutable::setTestNow();
 });
 
 it('accepts the existing pre-stoppage participants ending at the penalty clock', function (): void {
@@ -203,3 +208,15 @@ it('refuses incomplete conflicting or unrelated same clock roster evidence', fun
     expect((new ReflectionMethod($verifier, 'sameClockRosterAgrees'))->invoke($verifier, $event, $rows, 2, $context))->toBeFalse();
 })->with(['fewer report events', 'extra report event', 'other clock', 'other period', 'other type',
     'unresolved player', 'duplicate player', 'wrong team', 'missing player', 'no boundary', 'wrong manpower', 'penalty instead', 'shootout']);
+
+it('rejects a penalty report that omits an outgoing player still exposed before the whistle', function (): void {
+    $this->shifts[] = (object) ['nhl_player_id' => 105, 'period' => 2,
+        'shift_start_seconds' => 1309, 'shift_end_seconds' => 1321];
+    expect(($this->accept)())->toBeFalse()->and(($this->auditProof)())->toBeNull();
+});
+
+it('does not require a player whose shift only begins after the penalty whistle', function (): void {
+    $this->shifts[] = (object) ['nhl_player_id' => 105, 'period' => 2,
+        'shift_start_seconds' => 1321, 'shift_end_seconds' => 1340];
+    expect(($this->accept)())->toBeTrue();
+});

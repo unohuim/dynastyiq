@@ -441,3 +441,21 @@ assertions. Full Tier One, game validation and HTML batching suites were also ru
 recorded rather than represented as passing. New cases pass in that run. Literal
 it declarations: game validation 170, Tier One health 81. No route, permission,
 UI, schema or dependency change. No frontend build or migration is required.
+
+
+### Complete preceding penalty roster
+
+Four pending games (2022020192, 2022020531, 2022020617, 2022020362)
+had a saved penalty HTML roster omitting a player with positive exposure through
+the whistle. The report's post-assessment team size admitted an incomplete
+pre-whistle roster. The shared penalty admission guard now requires equality
+with the complete preceding raw roster, retaining its earlier incoming-player
+rejection. This affects penalty evidence only. It neither invents new participants
+nor rewrites saved intervals, events or counts. Linker, verifier and auditor share
+the same guard, so obsolete proof cannot continue to demand a post-whistle roster.
+
+Pure candidate audits of all four current production games returned complete/pass
+with zero issues and zero unknowns against unchanged rows. No findings were
+published during those read-only probes. Participant unit suite: 37 passed, 40
+assertions, including missing-outgoing and incoming-only controls. The suite has
+25 literal it declarations and a fixed clock. No schema, prediction or API change.

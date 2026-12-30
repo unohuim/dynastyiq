@@ -53,7 +53,10 @@ class NhlHtmlPbpReportParser
             }
         }
 
-        return array_diff(array_map('intval', $playerIds), array_keys($ending)) === [];
+        $reported = array_map('intval', $playerIds);
+
+        return array_diff($reported, array_keys($ending)) === []
+            && array_diff(array_keys($ending), $reported) === [];
     }
 
     /**
