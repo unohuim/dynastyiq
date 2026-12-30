@@ -1,0 +1,123 @@
+# December 30 Pregame source blockers — review
+
+## Scope and observed state
+
+The human authorized fixing the blockers that prevent today's full Pregame inputs,
+while preserving existing source interpretations. Changes are local to DynastyIQ.
+No production mutation, queue operation, deployment, commit or push was performed.
+No migration is required. The unrelated active PR18 plan and existing dirty files
+are retained.
+
+Today's target NHL game IDs are 2026020637 (WSH–NYI), 2026020638 (BUF–FLA),
+2026020639 (EDM–BOS), 2026020640 (SEA–VAN) and 2026020641 (TOR–LAK).
+Their scalar context exists; finished engine input readiness is a separate check.
+At 18:46 UTC, latest shared reference #708 was waiting at 75 / 3,936 Train
+games on 2023020090. Earlier #276 was superseded. Background repairs changed
+historical statistical evidence, replacing dependent input builds; this patch
+does not change that invalidation policy or pretend it is repaired.
+
+A subsequent read of pending sources listed 45 historical/current games. That
+inventory is live, not a frozen count or a claim that all 45 are fixed. All read-only
+remote probes used PostgreSQL default_transaction_read_only=on and a statement
+timeout; candidate code was evaluated in an ephemeral process without writing
+server files or publishing audit results.
+
+## Corrections
+
+- Penalty HTML participant proof must have positive preceding, same-period raw
+  exposure for every participant. Mixed incoming/outgoing post-whistle rosters
+  cannot demand incoming players on an ending penalty event. Linking, verification
+  and saved-proof auditing apply one shared admission rule. Ordinary event HTML/TOI
+  arbitration, source fingerprints and player/team identity checks are preserved.
+- At an internal strength boundary, a linked goalie shot may use the preceding
+  second only when confirmed event strength agrees with unique same-team skater
+  exposure there. Keep the following shot in its already matching current state.
+  SQL aggregation and PHP audit decisions use equivalent guards.
+- A tightly proved exact terminal-minor expiry can retain its preceding strength
+  for a single faceoff/attempt. Exposure still expires normally. Confirmation is
+  bounded, same-period and nonterminal; neutral whistles can be skipped, but goals,
+  assessments and period boundaries cannot. Missing/ambiguous proof stays unknown.
+- Recognize the existing ps-* penalty-assessment descriptor as a penalty shot
+  assessment rather than starting a normal manpower clock. This corrects a
+  pre-existing failing test; penalty shots remain separate from ordinary attempts.
+
+No prediction formula, coefficient, model, lineup precedence or public payload
+changed. No existing failed source is marked passed by this patch's deployment.
+
+## Coverage matrix and requirements
+
+| Requirement | Evidence |
+| --- | --- |
+| Accept verified ending penalty participants | NhlPenaltyRosterExposureTest ending/interior/continuous fixtures |
+| Reject mixed/incoming, zero exposure, wrong period and missing raw evidence | Same suite, including independently bound saved-audit proof |
+| Preserve ordinary shot/goal/faceoff arbitration | Same suite non-penalty cases plus existing HTML batching tests |
+| Preserve goalie boundaries, replacements and consensus | NhlEventExposureClockTest and existing strength tests |
+| Match PHP/SQL decisions | Twelve parameterized internal-boundary cases in NhlStrengthOnIceStatsTest |
+| Exact minor endpoint, exposure unchanged, next play unchanged | NhlPenaltyTimelineTest endpoint and same-clock continuation cases |
+| Refuse unsupported endpoint inference | Major, successive/multiple penalties, absent/late/conflicting confirmation, empty net, wrong period, penalty shot, intervening state changes and bounded-lookahead tests |
+| Preserve existing penalty interpretations | Read-only old/new comparison: 63 games, 20,217 events, zero previously confirmed events changed strength or became unknown |
+| Real first source blocker | Candidate read-only audit of 2023020090: units, on_ice and shot_facts all complete/pass against unchanged production rows |
+| All remaining source blockers and today's final inputs | NOT CERTIFIED; pending production repairs and further evidence review |
+
+All fixtures are fixed and local; tests do not call providers or dispatch real
+background jobs. No endpoint, permission, membership, tenant or UI change:
+endpoint/auth/scope matrix and frontend checklist are not applicable. Existing
+identity, game and period restrictions remain in the production services.
+
+Per-file literal it declarations: NhlPenaltyRosterExposureTest 20;
+NhlEventExposureClockTest 28; NhlPenaltyTimelineTest 53;
+NhlStrengthOnIceStatsTest 87. Each touched test file meets the required minimum.
+
+## Checks actually executed
+
+- Focused three unit files: 127 passed, 188 assertions.
+- New PHP/SQL comparison cases alone: 12 passed, 24 assertions.
+- Those unit files plus NhlStrengthOnIceStatsTest and NhlHtmlPbpBatchingTest:
+  267 passed, 4 failed, 575 assertions. The four failures also occur against
+  unmodified HEAD service implementations: final-class mock at strength test
+  line 2157, missing game FK in a goalie fixture, cached provider-failure result,
+  and unexpected RefreshNhlPlayerLandingJob in the HTML batching suite.
+- Same feature files against HEAD services: 137 passed, 7 failed, 384 assertions.
+  Three failures are the new boundary regression cases (expected red against the
+  old implementation); the other four match the final current failures above.
+- Initial broader Tier Two health baseline: fixture setup fails because its
+  DB::partialMock leaves the database manager application uninitialized. These
+  failures predate this patch and were not presented as successful audit coverage.
+- Production read-only comparison resolved several expiry disagreements but
+  deliberately left other missing/conflicting penalty or roster evidence unknown.
+  A second real-game audit still requires canonical derived-fact rebuilding;
+  passing a pure timeline probe does not certify its stored summaries.
+- No frontend build was needed or run for this PHP-only patch. No production tests,
+  imports, rebuilds or cache publications were run.
+
+## Proposed production actions — separate approval required
+
+1. Review and authorize committing/pushing this scoped patch through the normal
+   deployment path to app and Horizon. Verify both revisions before any repair.
+2. Temporarily pause routine historical Tier One/Two monitor admissions, allowing
+   already claimed work to finish, so unrelated historical repairs stop repeatedly
+   replacing the shared reference. Leave live imports and today's urgent queue
+   enabled. Record existing monitor settings for restoration; cancel no jobs.
+3. Recheck the first blocker 2023020090 through canonical Tier One/Two publishers.
+   The candidate passes without changing raw records, so do not reimport it just
+   to remove an obsolete saved finding. Canonical verification owns pending-source
+   publication; never clear tokens or mark checks passed manually.
+4. For the remaining pending sources required by today's reference/populations,
+   admit bounded game-specific repairs through the existing repair controller/
+   service and games-processing jobs. Recheck after each repair. Use source refresh
+   only when its evidence requires it; otherwise rebuild derived facts. Retain
+   stopped/error details and do not retry unchanged failures indefinitely. Any
+   newly discovered interpretation correction needs its own fixture and review.
+5. Submit coalesced urgent requests via NhlPregameEngineInputs.requestUrgent for
+   the five listed games using sat_v2. Preserve manual lineups, completed work and
+   saved prediction revisions. Do not rebuild an entire season or run calculations
+   inside prediction workers. Follow the canonical replacement/checkpoint path.
+6. Verify each game's final engine input is prepared, non-stale, tied to the
+   authoritative lineup/current cutoff and has no unresolved prerequisite. Check
+   scalar participant coverage, bucket/fit inputs and context lag separately;
+   days_away=0 must follow actual included results, never a forced override.
+7. Restore the recorded monitor settings and report readiness per game plus any
+   remaining genuine blocker. Do not claim fully built based on scalar snapshots,
+   job completion or a passing subset of source checks.
+
+This is a staged repair plan, not evidence that today's five games are fully built.

@@ -28,6 +28,35 @@ class NhlHtmlPbpReportParser
     }
 
     /**
+     * A penalty report's post-whistle substitutions cannot replace pre-stoppage exposure.
+     * Ordinary events retain their independent starting/ending roster arbitration.
+     *
+     * @param array<int,int> $playerIds Canonical NHL identities from the independent report.
+     * @param iterable<object> $shifts Same-game raw shifts, never derived event links.
+     */
+    public static function penaltyRosterMatchesExposure(object $event, array $playerIds, iterable $shifts): bool
+    {
+        if (($event->type_desc_key ?? null) !== 'penalty') {
+            return true;
+        }
+        $period = (int) ($event->period ?? 0);
+        $second = $event->seconds_in_game ?? null;
+        if ($period <= 0 || $second === null || $playerIds === []) {
+            return false;
+        }
+        $ending = [];
+        foreach ($shifts as $shift) {
+            if ((int) $shift->period === $period && (int) $shift->shift_start_seconds < (int) $second
+                && (int) $shift->shift_end_seconds >= (int) $second
+                && (int) $shift->shift_end_seconds > (int) $shift->shift_start_seconds) {
+                $ending[(int) $shift->nhl_player_id] = true;
+            }
+        }
+
+        return array_diff(array_map('intval', $playerIds), array_keys($ending)) === [];
+    }
+
+    /**
      * Compare penalty identity using game-time jersey ownership, independently of report row order.
      *
      * @param array<string,mixed> $row

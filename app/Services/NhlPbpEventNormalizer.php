@@ -58,6 +58,18 @@ class NhlPbpEventNormalizer
             && $this->isShotAttempt($event)) {
             return $second - 1;
         }
+        // The provider can record a shot immediately before a same-clock penalty,
+        // expiry or goal termination. Use the matching skater state for this goalie
+        // without moving a following shot that already matches the new state.
+        $expected = $unit->unit_type === 'G' && isset($unit->team_id)
+            ? $this->teamEventStrength($event, (int) $unit->team_id, $homeTeamId, $awayTeamId) : null;
+        if ($unit->unit_type === 'G' && $second > 0 && $this->isShotAttempt($event)
+            && (int) ($event->period ?? 0) > 0 && (int) $event->period === (int) ($unit->period ?? 0)
+            && (int) $unit->start_game_seconds < $second && (int) $unit->end_game_seconds >= $second
+            && $expected !== null && $this->teamStrengthAt($units, (int) $unit->team_id, $second - 1) === $expected
+            && $this->teamStrengthAt($units, (int) $unit->team_id, $second) !== $expected) {
+            return $second - 1;
+        }
         if (! in_array($event->type_desc_key, self::END_EVENTS, true) || $second <= 0) {
             return $second;
         }
@@ -152,6 +164,12 @@ class NhlPbpEventNormalizer
             AND p.seconds_in_game = us.original_end_game_seconds
             AND us.original_start_game_seconds < p.seconds_in_game
             AND (p.time_remaining = '00:00' OR p.seconds_in_game = p.period * 1200 OR {$goaliePresent})
+            THEN p.seconds_in_game - 1
+            WHEN u.unit_type = 'G' AND {$linkedAttempt} AND p.period > 0 AND p.period = us.period
+            AND p.seconds_in_game > 0 AND us.original_start_game_seconds < p.seconds_in_game
+            AND us.original_end_game_seconds >= p.seconds_in_game
+            AND {$expected} IN ('EV','PP','PK') AND {$before} = {$expected}
+            AND COALESCE({$current}, '') <> {$expected}
             THEN p.seconds_in_game - 1
             WHEN p.type_desc_key IN ({$endEvents}) AND p.seconds_in_game > 0 AND
             ((p.seconds_in_game = us.original_end_game_seconds AND us.original_start_game_seconds < p.seconds_in_game)

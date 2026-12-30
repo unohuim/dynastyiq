@@ -582,7 +582,7 @@ class NhlTierTwoFactAudit
                     $expected[$player] = true;
                 }
             }
-            $htmlRoster = $this->confirmedParticipantRoster($event, $htmlSource, $rosterFingerprint, $participantTeams, $game);
+            $htmlRoster = $this->confirmedParticipantRoster($event, $htmlSource, $rosterFingerprint, $participantTeams, $game, $shifts);
             if ($htmlRoster !== null) {
                 foreach (array_diff_key($interior, $htmlRoster) as $player => $_) {
                     $issues[] = 'Player '.$player.' raw shift participation disagrees with the NHL event roster at event '.$event->nhl_event_id.'.';
@@ -735,9 +735,10 @@ class NhlTierTwoFactAudit
      * Use independent saved HTML evidence only while its source, event and identity mapping still match.
      *
      * @param array<int,int> $participantTeams
+     * @param iterable<object> $rawShifts Same-game raw exposure for penalty-roster admission.
      * @return array<int,bool>|null
      */
-    private function confirmedParticipantRoster(object $event, ?object $source, string $rosterFingerprint, array $participantTeams, object $game): ?array
+    private function confirmedParticipantRoster(object $event, ?object $source, string $rosterFingerprint, array $participantTeams, object $game, iterable $rawShifts): ?array
     {
         $metadata = is_string($event->metadata) ? (json_decode($event->metadata, true) ?: []) : ($event->metadata ?? []);
         $evidence = $metadata['html_on_ice'] ?? null;
@@ -774,7 +775,8 @@ class NhlTierTwoFactAudit
             return null;
         }
 
-        return $players;
+        return NhlHtmlPbpReportParser::penaltyRosterMatchesExposure($event, array_keys($players), $rawShifts)
+            ? $players : null;
     }
 
     /** Classify a goalie span using team manpower intervals, not the goalie's unit type. */

@@ -295,10 +295,12 @@ class ConnectEventsToUnitShifts
         $players = $this->nhlPlayerIdsByTeamSweater();
         $teams = $this->teamIdsByAbbrev();
         $matches = $this->matchedHtmlRows($events, $htmlEvents, $players, $teams);
+        $rawShifts = DB::table('nhl_shifts')->where('nhl_game_id', $this->gameId)
+            ->get(['nhl_player_id', 'period', 'shift_start_seconds', 'shift_end_seconds']);
         foreach ($events as $event) {
             $key = $this->eventKey($event);
             if ($event->type_desc_key === 'penalty' && isset($matches[$key])
-                && ! $this->penaltyRosterAdmissible($event, $matches[$key], $players, $teams)) {
+                && ! $this->penaltyRosterAdmissible($event, $matches[$key], $players, $teams, $rawShifts)) {
                 unset($matches[$key]);
             }
         }
@@ -317,8 +319,9 @@ class ConnectEventsToUnitShifts
      * @param array<string,mixed> $row
      * @param array<string,array<int,int>> $players
      * @param array<string,int> $teams Home team first, then away, as returned by teamIdsByAbbrev.
+     * @param iterable<object> $rawShifts Same-game raw exposure, independent of event links.
      */
-    private function penaltyRosterAdmissible(PlayByPlay $event, array $row, array $players, array $teams): bool
+    private function penaltyRosterAdmissible(PlayByPlay $event, array $row, array $players, array $teams, iterable $rawShifts): bool
     {
         if (count($teams) !== 2) {
             return false;
@@ -337,7 +340,8 @@ class ConnectEventsToUnitShifts
         }
         [$homeId, $awayId] = array_values($teams);
 
-        return NhlHtmlPbpReportParser::rosterCountsMatchSituation($event, $counts, $homeId, $awayId);
+        return NhlHtmlPbpReportParser::rosterCountsMatchSituation($event, $counts, $homeId, $awayId)
+            && NhlHtmlPbpReportParser::penaltyRosterMatchesExposure($event, array_keys($seen), $rawShifts);
     }
 
     /**

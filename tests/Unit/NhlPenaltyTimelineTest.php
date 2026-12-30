@@ -280,3 +280,89 @@ it('does not impose a normal clock for a penalty shot assessment', function (): 
     $timeline = ($this->timeline)([($this->penalty)(10, 60, 2, 2, ['desc_key' => 'ps-hooking'])]);
     expect($timeline->at(1, 61))->toBe('EV');
 });
+
+beforeEach(function (): void {
+    $this->exactExpiry = fn (): array => [
+        ($this->penalty)(10, 60, 2),
+        ($this->play)(20, 'shot-on-goal', 180, 1, ['situation_code' => '1451']),
+        ($this->play)(21, 'shot-on-goal', 184, 1, ['situation_code' => '1551']),
+    ];
+});
+
+it('retains the recorded power play shot at the exact terminal minor expiry', function (): void {
+    $timeline = ($this->timeline)(($this->exactExpiry)());
+    expect($timeline->forEvent(20)['quality'])->toBe('pass')
+        ->and($timeline->forEvent(20)['teams'][1])->toBe('PP')
+        ->and($timeline->forEvent(20)['expiry_endpoint']['scheduled_expiry_second'])->toBe(180);
+});
+
+it('does not extend exposure or change the following play for an expiry endpoint', function (): void {
+    $timeline = ($this->timeline)(($this->exactExpiry)());
+    expect($timeline->at(1, 179))->toBe('PP')->and($timeline->at(1, 180))->toBe('EV')
+        ->and($timeline->forEvent(21)['quality'])->toBe('pass')->and($timeline->forEvent(21)['teams'][1])->toBe('EV');
+});
+
+it('does not infer an expiry endpoint without a confirming subsequent play', function (): void {
+    $plays = ($this->exactExpiry)();
+    array_pop($plays);
+    expect(($this->timeline)($plays)->forEvent(20)['quality'])->toBe('unknown');
+});
+
+it('does not invent an expiry endpoint outside its supported proof', function (string $mutation): void {
+    $plays = ($this->exactExpiry)();
+    match ($mutation) {
+        'early' => $plays[1]->seconds_in_game = 179,
+        'late' => $plays[1]->seconds_in_game = 181,
+        'major' => [$plays[0]->duration = 5, $plays[1]->seconds_in_game = 360, $plays[2]->seconds_in_game = 364, $plays[0]->penalty_type_code = 'MAJ'],
+        'successive' => $plays[0]->duration = 4,
+        'empty net' => $plays[1]->situation_code = '0451',
+        'confirmation conflicts' => $plays[2]->situation_code = '1451',
+        'confirmation late' => $plays[2]->seconds_in_game = 241,
+        'confirmation wrong period' => $plays[2]->period = 2,
+        'confirmation goal' => $plays[2]->type_desc_key = 'goal',
+        'confirmation penalty' => $plays[2]->type_desc_key = 'penalty',
+        'invalid owner' => $plays[1]->event_owner_team_id = 999,
+        'penalty shot' => $plays[1]->metadata = ['is_penalty_shot_attempt' => true],
+    };
+    expect(($this->timeline)($plays)->forEvent(20))->not->toHaveKey('expiry_endpoint');
+})->with(['early', 'late', 'major', 'successive', 'empty net', 'confirmation conflicts', 'confirmation late',
+    'confirmation wrong period', 'confirmation goal', 'confirmation penalty', 'invalid owner', 'penalty shot']);
+
+
+it('allows neutral stoppages between an expiry endpoint and its confirming play', function (): void {
+    $plays = ($this->exactExpiry)();
+    $plays[] = ($this->play)(22, 'stoppage', 181);
+    $timeline = ($this->timeline)($plays);
+    expect($timeline->forEvent(20)['quality'])->toBe('pass')
+        ->and($timeline->forEvent(20)['expiry_endpoint']['confirmation_event_id'])->toBe(21);
+});
+
+it('does not skip a state-changing event to justify an expiry endpoint', function (string $type): void {
+    $plays = ($this->exactExpiry)();
+    $plays[] = ($this->play)(22, $type, 181, 2, ['duration' => 2, 'penalty_type_code' => 'MIN']);
+    expect(($this->timeline)($plays)->forEvent(20))->not->toHaveKey('expiry_endpoint');
+})->with(['goal', 'penalty', 'period-end']);
+
+it('bounds neutral-stoppage lookahead rather than searching the rest of the game', function (): void {
+    $plays = ($this->exactExpiry)();
+    foreach ([1, 2, 3, 4] as $offset) {
+        $plays[] = ($this->play)(30 + $offset, 'stoppage', 180 + $offset, 1, ['sort_order' => $offset]);
+    }
+    $plays[2]->seconds_in_game = 185;
+    expect(($this->timeline)($plays)->forEvent(20))->not->toHaveKey('expiry_endpoint');
+});
+
+it('leaves simultaneous terminal expiries unconfirmed at a conflicting event', function (): void {
+    $plays = ($this->exactExpiry)();
+    $plays[] = ($this->penalty)(11, 60, 2);
+    expect(($this->timeline)($plays)->forEvent(20))->not->toHaveKey('expiry_endpoint');
+});
+
+it('does not reuse an expired clock for a later event with the same timestamp', function (): void {
+    $plays = ($this->exactExpiry)();
+    $plays[] = ($this->play)(22, 'shot-on-goal', 180, 1, ['situation_code' => '1551']);
+    $timeline = ($this->timeline)($plays);
+    expect($timeline->forEvent(20)['quality'])->toBe('pass')
+        ->and($timeline->forEvent(22)['teams'][1])->toBe('EV')
+        ->and($timeline->forEvent(22))->not->toHaveKey('expiry_endpoint');
+});

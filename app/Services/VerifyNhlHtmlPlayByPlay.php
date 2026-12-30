@@ -267,6 +267,9 @@ class VerifyNhlHtmlPlayByPlay
         )) {
             return null;
         }
+        if (! NhlHtmlPbpReportParser::penaltyRosterMatchesExposure($event, array_keys($roster), $context['raw_shifts'] ?? [])) {
+            return null;
+        }
         ksort($roster, SORT_NUMERIC);
 
         return ['version' => self::PARTICIPANT_EVIDENCE_VERSION, 'game_id' => (int) $event->nhl_game_id,
@@ -815,7 +818,9 @@ class VerifyNhlHtmlPlayByPlay
             'roster_fingerprint' => self::participantRosterFingerprint($boxscores),
             'participant_teams' => $boxscores->mapWithKeys(fn ($row) => [(int) $row->nhl_player_id => (int) $row->nhl_team_id])->all(),
             'player_ids' => $playerIds, 'event_players' => $eventPlayers, 'position_shifts' => $positionShifts,
-            'boundary_players' => $boundaries];
+            'boundary_players' => $boundaries,
+            'raw_shifts' => DB::table('nhl_shifts')->where('nhl_game_id', $gameId)
+                ->get(['nhl_player_id', 'period', 'shift_start_seconds', 'shift_end_seconds'])];
     }
 
     /**

@@ -19,6 +19,10 @@ Canonical authority: `docs/architecture/imports/NhlPenaltyTimeline.yaml`.
 Stoppage participation retains verified ending exposure across same-clock penalty
 changes. Same-period horn attempts retain the ending goalie in both PHP audits
 and SQL strength summaries; provider clocks and penalty-state rules are preserved.
+Source-confirmed exact minor-expiry attempts retain event-only ending strength;
+exposure still expires normally. Penalty HTML rosters require positive preceding
+raw exposure for every participant; mixed incoming rosters cannot certify it.
+Internal-boundary goalie shots share PHP/SQL preceding-skater consensus guards.
 Linked attempts at a mid-period goalie endpoint also retain ending exposure when
 the event confirms that team's goalie presence; the next empty-net faceoff does not.
 `app/Services/NhlPenaltyTimeline.php` reconstructs one game's penalty clocks and

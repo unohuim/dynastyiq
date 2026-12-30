@@ -43,10 +43,27 @@ class NhlPenaltyTimeline
                 continue;
             }
             $second = (int) $play->seconds_in_game;
+            $this->advance(max(0, $second - 1));
+            $beforeExpiry = $this->state();
+            $expiring = [];
+            foreach ($this->active as $team => $penalties) {
+                foreach ($penalties as $penalty) {
+                    if ($penalty['end'] === $second) {
+                        $expiring[] = ['team' => (int) $team, 'penalty' => $penalty];
+                    }
+                }
+            }
             $this->advance($second);
             $adjustment = $this->reconcileRoundedMinorExpiry($play, $ordered->get($index + 1));
             $state = $this->state();
-            $this->events[(int) $play->id] = $this->eventState($play, $state);
+            $confirmation = $ordered->get($index + 1);
+            if ($expiring !== []) {
+                // A neutral whistle carries no new assessment or goal termination.
+                // Keep the look-ahead bounded, and never skip either of those state changes.
+                $confirmation = $ordered->slice($index + 1, 4)->first(fn ($candidate) => $candidate->type_desc_key !== 'stoppage');
+            }
+            $endpoint = $this->minorExpiryEndpoint($play, $confirmation, $beforeExpiry, $state, $expiring);
+            $this->events[(int) $play->id] = $endpoint ?? $this->eventState($play, $state);
             if ($adjustment !== null) {
                 $this->events[(int) $play->id]['expiry_adjustment'] = $adjustment;
             }
@@ -111,6 +128,9 @@ class NhlPenaltyTimeline
             $strength = $state['quality'] === 'pass' ? ($state['teams'][(int) $play->event_owner_team_id] ?? 'EV') : $play->strength;
             $metadata = $this->metadata($play);
             $marker = ['version' => self::VERSION, 'quality' => $state['quality'], 'issues' => $state['issues']];
+            if (isset($state['expiry_endpoint'])) {
+                $marker['expiry_endpoint'] = $state['expiry_endpoint'];
+            }
             if (isset($state['expiry_adjustment'])) {
                 $marker['expiry_adjustment'] = $state['expiry_adjustment'];
             }
@@ -178,6 +198,51 @@ class NhlPenaltyTimeline
         return ['team_id' => $candidate['team'], 'penalty_player_id' => (int) $candidate['penalty']['player'],
             'scheduled_expiry_second' => $second + 1, 'effective_expiry_second' => $second,
             'faceoff_event_id' => (int) $play->id, 'confirmation_event_id' => (int) $next->id];
+    }
+
+    /**
+     * Preserve a source-confirmed play at a terminal minor's rounded expiry clock.
+     * This changes that event only: exposure and the following play keep the expired state.
+     *
+     * @param array<int,string> $before Strength immediately before the scheduled expiry.
+     * @param array<int,string> $after Strength after expiring the recorded clocks.
+     * @param array<int,array{team:int,penalty:array}> $expiring Exact-clock expirations.
+     * @return array<string,mixed>|null
+     */
+    private function minorExpiryEndpoint(object $play, ?object $next, array $before, array $after, array $expiring): ?array
+    {
+        if ($this->issues !== [] || count($expiring) !== 1 || $before === $after || $next === null
+            || ! empty($this->waiting[$this->homeId]) || ! empty($this->waiting[$this->awayId])
+            || ! in_array($play->type_desc_key, ['faceoff', 'shot-on-goal', 'missed-shot', 'blocked-shot'], true)
+            || ! in_array($next->type_desc_key, ['faceoff', 'shot-on-goal', 'missed-shot', 'blocked-shot', 'hit', 'giveaway', 'takeaway'], true)
+            || $this->normalizer->isPenaltyShotAttempt($play)
+            || (int) ($play->period ?? 0) <= 0 || (int) ($next->period ?? 0) !== (int) $play->period
+            || ! in_array((int) ($play->event_owner_team_id ?? 0), [$this->homeId, $this->awayId], true)
+            || ! in_array((int) ($next->event_owner_team_id ?? 0), [$this->homeId, $this->awayId], true)
+            || ! preg_match('/^1[3-5][3-5]1$/', (string) ($play->situation_code ?? ''))
+            || ! preg_match('/^1[3-5][3-5]1$/', (string) ($next->situation_code ?? ''))) {
+            return null;
+        }
+        $second = (int) $play->seconds_in_game;
+        $nextSecond = (int) ($next->seconds_in_game ?? -1);
+        $penalty = $expiring[0]['penalty'];
+        if (! $penalty['minor'] || $penalty['remaining'] !== [] || $nextSecond < $second || $nextSecond > $second + 60
+            || $this->normalizer->manpowerStrength($play->situation_code, $this->homeId, $this->homeId, $this->awayId) !== $before[$this->homeId]
+            || $this->normalizer->manpowerStrength($next->situation_code, $this->homeId, $this->homeId, $this->awayId) !== $after[$this->homeId]) {
+            return null;
+        }
+        foreach ($this->active as $penalties) {
+            foreach ($penalties as $active) {
+                if ($active['end'] <= $nextSecond) {
+                    return null;
+                }
+            }
+        }
+
+        return ['teams' => $before, 'quality' => 'pass', 'issues' => [], 'expiry_endpoint' => [
+            'team_id' => $expiring[0]['team'], 'scheduled_expiry_second' => $second,
+            'event_id' => (int) $play->id, 'confirmation_event_id' => (int) $next->id,
+        ]];
     }
 
     /** Return event-before-termination evidence; unknown inputs never become a fabricated EV decision. */
@@ -272,7 +337,8 @@ class NhlPenaltyTimeline
             $team = (int) $play->event_owner_team_id;
             $minutes = (int) ($play->duration ?? 0);
             $type = strtoupper((string) ($play->penalty_type_code ?? ''));
-            if (in_array($type, ['MIS', 'GAM', 'GM', 'PS'], true) || $minutes === 0 || $this->normalizer->isPenaltyShotAttempt($play)) {
+            if (in_array($type, ['MIS', 'GAM', 'GM', 'PS'], true) || $minutes === 0 || $this->normalizer->isPenaltyShotAttempt($play)
+                || str_starts_with(strtolower((string) ($play->desc_key ?? '')), 'ps-')) {
                 continue;
             }
             if (! in_array($team, [$this->homeId, $this->awayId], true) || ! in_array($minutes, [2, 4, 5], true)) {

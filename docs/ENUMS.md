@@ -114,6 +114,8 @@ and route shapes, not new permission or lifecycle values.
 
 - Derived PBP `metadata.penalty_state` uses `version=penalty_state_v1`, `quality` (`pass`, `unknown`) and `issues`. Stable issue keys are `missing_event_clock`, `unsupported_penalty_assessment`, `complex_coincidental_penalties`, `penalty_start_order_unconfirmed`, `penalty_state_manpower_disagreement`, and `penalty_history_unconfirmed`. These qualify reconstructed strength, not source-wide confirmation. Known reconstruction updates the existing derived `strength`; unknown reconstruction retains its previous value. Raw metadata and `situation_code` remain intact. Shot `facts_payload.penalty_state` retains that evidence alongside independent empty-net fields.
 - Internal event evidence adds nullable `penalty_state` with team-ID-keyed `teams` (`EV`, `PP`, `PK`), `quality` and `issues`. It describes current read-only reconstruction; displayed recorded event strength and skater/goalie counts remain separate. No public partner API, schema or prediction status changes.
+- A supported exact terminal-minor expiry endpoint adds optional `expiry_endpoint` to derived `metadata.penalty_state` and internal event evidence. Integer fields are `team_id`, `scheduled_expiry_second` (elapsed game seconds), `event_id` and `confirmation_event_id` (internal `play_by_plays.id` values). It classifies that single source-confirmed event using preceding strength without moving the penalty's exposure boundary. Missing endpoint is omitted; no lifecycle or issue enum is added.
+
 - A supported one-second minor expiry adjustment adds optional `expiry_adjustment` to that faceoff's derived `metadata.penalty_state` and internal reconstruction evidence. Integer fields are `team_id`, `penalty_player_id` (canonical NHL ID), `scheduled_expiry_second`, `effective_expiry_second` (elapsed game seconds), `faceoff_event_id` and `confirmation_event_id` (internal `play_by_plays.id` values). Missing adjustment is omitted. This records the narrowly source-supported derived correction without changing raw event clocks or adding a new issue/status value.
 - Source strength diagnoses add `penalty_strength` for the reconstructed reference while retaining `stored_strength` and separate numerical `manpower_strength` evidence. Unconfirmed penalty history reports its issue keys instead of claiming a skater-count-derived correction.
 
@@ -3773,7 +3775,10 @@ is a boolean identifying whole-lineup league usage imputation.
   the fetched HTML report. It adds no source lifecycle state.
 - Only fully resolved, unique event matches are captured. Stale report, event
   or jersey mapping evidence is unusable. Absence means no independent boundary
-  confirmation, rather than an empty on-ice roster. Existing source-status and
+  confirmation, rather than an empty on-ice roster. Penalty-stoppage proof also
+  requires positive same-period raw exposure immediately before and through its
+  clock for every participant; post-whistle substitutions cannot certify ending
+  participation. Ordinary-event arbitration is unchanged. Existing source-status and
   quality enums remain unchanged.
 
 ### Profile snapshot retry metadata

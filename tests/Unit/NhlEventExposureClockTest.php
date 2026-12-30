@@ -122,3 +122,31 @@ it('validates numerical manpower separately from a pulled goalie', function (): 
     $event = ($this->event)(['situation_code' => '0451']);
     expect($this->normalizer->exposureSecond($event, $this->goalie, $this->units, 1, 2))->toBe(89);
 });
+
+it('keeps a confirmed EV shot before a same clock penalty in the goalies EV interval', function (): void {
+    $goalie = (object) [...(array) $this->goalie, 'period' => 1];
+    $units = [($this->unit)('F', 0, 90), ($this->unit)('PK', 90, 1200)];
+    $event = ($this->event)(['type_desc_key' => 'shot-on-goal', 'period' => 1, 'strength' => 'EV', 'situation_code' => '1551']);
+    expect($this->normalizer->exposureSecond($event, $goalie, $units, 1, 2))->toBe(89);
+});
+
+it('keeps the following confirmed PK shot at the current second', function (): void {
+    $goalie = (object) [...(array) $this->goalie, 'period' => 1];
+    $units = [($this->unit)('F', 0, 90), ($this->unit)('PK', 90, 1200)];
+    $event = ($this->event)(['type_desc_key' => 'shot-on-goal', 'period' => 1, 'strength' => 'PK',
+        'metadata' => ['penalty_state' => ['version' => \App\Services\NhlPenaltyTimeline::VERSION, 'quality' => 'pass']]]);
+    expect($this->normalizer->exposureSecond($event, $goalie, $units, 1, 2))->toBe(90);
+});
+
+it('does not borrow a nonterminal shot boundary from a different period', function (): void {
+    $goalie = (object) [...(array) $this->goalie, 'period' => 2];
+    $event = ($this->event)(['type_desc_key' => 'shot-on-goal', 'period' => 1, 'situation_code' => '1451']);
+    expect($this->normalizer->exposureSecond($event, $goalie, $this->units, 1, 2))->toBe(90);
+});
+
+it('does not choose a previous nonterminal strength when skater evidence conflicts', function (): void {
+    $goalie = (object) [...(array) $this->goalie, 'period' => 1];
+    $units = [...$this->units, ($this->unit)('PK', 30, 90)];
+    $event = ($this->event)(['type_desc_key' => 'shot-on-goal', 'period' => 1, 'situation_code' => '1451']);
+    expect($this->normalizer->exposureSecond($event, $goalie, $units, 1, 2))->toBe(90);
+});

@@ -2464,3 +2464,51 @@ it('does not extend a goalie endpoint without matching source presence', functio
     'shootout' => [['period_type' => 'SO'], []],
     'zero exposure' => [[], ['start_game_seconds' => 3514]],
 ]);
+
+
+it('keeps SQL and PHP goalie exposure decisions aligned at an internal shot boundary', function (array $eventChanges, array $goalieChanges, bool $conflict, int $expected): void {
+    $normalizer = new \App\Services\NhlPbpEventNormalizer();
+    $event = (object) [...['nhl_game_id' => 2026020001, 'seconds_in_game' => 90, 'period' => 1,
+        'period_type' => 'REG', 'type_desc_key' => 'shot-on-goal', 'strength' => 'EV',
+        'event_owner_team_id' => 1, 'situation_code' => '1551', 'time_remaining' => '18:30',
+        'shot_type' => null, 'metadata' => '{}'], ...$eventChanges];
+    $goalie = (object) [...['unit_type' => 'G', 'team_id' => 1, 'period' => 1,
+        'start_game_seconds' => 0, 'end_game_seconds' => 1200], ...$goalieChanges];
+    $units = [(object) ['unit_type' => 'F', 'team_id' => 1, 'start_game_seconds' => 0, 'end_game_seconds' => 90],
+        (object) ['unit_type' => 'PK', 'team_id' => 1, 'start_game_seconds' => 90, 'end_game_seconds' => 1200]];
+    if ($conflict) {
+        $units[] = (object) ['unit_type' => 'PP', 'team_id' => 1, 'start_game_seconds' => 0, 'end_game_seconds' => 90];
+    }
+    $unitRows = $shiftRows = $bindings = [];
+    foreach ($units as $index => $unit) {
+        $unitRows[] = 'SELECT ? AS id, ? AS unit_type';
+        array_push($bindings, $index + 1, $unit->unit_type);
+    }
+    foreach ($units as $index => $unit) {
+        $shiftRows[] = 'SELECT ? AS unit_id, ? AS nhl_game_id, ? AS team_id, ? AS start_game_seconds, ? AS end_game_seconds';
+        array_push($bindings, $index + 1, $event->nhl_game_id, $unit->team_id, $unit->start_game_seconds, $unit->end_game_seconds);
+    }
+    $eventColumns = array_keys((array) $event);
+    $eventSql = implode(', ', array_map(fn ($name) => '? AS '.$name, $eventColumns));
+    $sql = 'WITH nhl_units AS ('.implode(' UNION ALL ', $unitRows).'), nhl_unit_shifts AS ('
+        .implode(' UNION ALL ', $shiftRows).'), p AS (SELECT '.$eventSql.'), us AS (SELECT ? AS team_id, ? AS period, '
+        .'? AS original_start_game_seconds, ? AS original_end_game_seconds, 1 AS home_team_id, 2 AS away_team_id), '
+        ."u AS (SELECT 'G' AS unit_type) SELECT ".$normalizer->exposureSecondSql().' AS second FROM p CROSS JOIN us CROSS JOIN u';
+    array_push($bindings, ...[...array_values((array) $event), $goalie->team_id, $goalie->period,
+        $goalie->start_game_seconds, $goalie->end_game_seconds]);
+    expect($normalizer->exposureSecond($event, $goalie, $units, 1, 2))->toBe($expected)
+        ->and((int) DB::selectOne($sql, $bindings)->second)->toBe($expected);
+})->with([
+    'shot before penalty' => [[], [], false, 89],
+    'miss before penalty' => [['type_desc_key' => 'missed-shot'], [], false, 89],
+    'block before penalty' => [['type_desc_key' => 'blocked-shot'], [], false, 89],
+    'following PK shot' => [['strength' => 'PK', 'situation_code' => '1541'], [], false, 90],
+    'faceoff uses current exposure' => [['type_desc_key' => 'faceoff'], [], false, 90],
+    'wrong period' => [[], ['period' => 2], false, 90],
+    'incoming goalie' => [[], ['start_game_seconds' => 90], false, 90],
+    'unknown owner' => [['event_owner_team_id' => null], [], false, 90],
+    'unknown strength' => [['strength' => null], [], false, 90],
+    'conflicting skater exposure' => [[], [], true, 90],
+    'ordinary interior event' => [['seconds_in_game' => 89], [], false, 89],
+    'shootout excluded' => [['period_type' => 'SO'], [], false, 90],
+]);
