@@ -520,3 +520,61 @@ it('does not infer a same clock assessment expiry sequence without its complete 
     'intervening assessment', 'intervening goal', 'preexisting uncertainty', 'other active clock',
     'multiple expiries', 'multiple assessments', 'invalid faceoff owner', 'invalid confirmation owner',
     'confirmation penalty shot', 'overtime sequence']);
+
+it('supports ordinary nonterminal plays at an exact minor expiry without moving exposure', function (string $type): void {
+    $plays = [($this->penalty)(10, 60, 2),
+        ($this->play)(20, $type, 180, 1, ['situation_code' => '1451']),
+        ($this->play)(30, 'shot-on-goal', 185, 1, ['situation_code' => '1551'])];
+    $timeline = ($this->timeline)($plays);
+    expect($timeline->forEvent(20)['quality'])->toBe('pass')->and($timeline->forEvent(20)['teams'][1])->toBe('PP')
+        ->and($timeline->at(1, 180))->toBe('EV');
+})->with(['giveaway', 'takeaway', 'hit']);
+
+it('confirms a same second chain of ordinary plays at a minor expiry', function (string $type): void {
+    $plays = [($this->penalty)(10, 60, 2),
+        ($this->play)(20, $type, 180, 1, ['situation_code' => '1451']),
+        ($this->play)(21, 'stoppage', 180, 1, ['situation_code' => '1451']),
+        ($this->play)(22, 'faceoff', 180, 1, ['situation_code' => '1451']),
+        ($this->play)(30, 'shot-on-goal', 185, 1, ['situation_code' => '1551'])];
+    $timeline = ($this->timeline)($plays);
+    expect($timeline->forEvent(20)['quality'])->toBe('pass')->and($timeline->forEvent(22)['quality'])->toBe('pass')
+        ->and($timeline->forEvent(20)['expiry_endpoint']['confirmation_event_id'])->toBe(30)
+        ->and($timeline->at(1, 180))->toBe('EV');
+})->with(['shot-on-goal', 'missed-shot', 'blocked-shot']);
+
+it('does not skip a conflicting same second play to prove an expiry endpoint', function (): void {
+    $plays = [($this->penalty)(10, 60, 2),
+        ($this->play)(20, 'shot-on-goal', 180, 1, ['situation_code' => '1451']),
+        ($this->play)(21, 'faceoff', 180, 1, ['situation_code' => '1541']),
+        ($this->play)(30, 'shot-on-goal', 185, 1, ['situation_code' => '1551'])];
+    expect(($this->timeline)($plays)->forEvent(20)['quality'])->toBe('unknown');
+});
+
+it('serves a named minor and opposing major alongside a separate earlier minor', function (): void {
+    $plays = [($this->penalty)(10, 1599, 1, 2, ['committed_by_player_id' => 100]),
+        ($this->penalty)(20, 1713, 2, 2, ['committed_by_player_id' => 200, 'situation_code' => '1541']),
+        ($this->penalty)(21, 1713, 1, 5, ['committed_by_player_id' => 101, 'situation_code' => '1541']),
+        ($this->play)(22, 'faceoff', 1713, 2, ['situation_code' => '1431', 'fo_winning_player_id' => 5001, 'fo_losing_player_id' => 5002]),
+        ($this->play)(30, 'goal', 1744, 2, ['situation_code' => '1441']),
+        ($this->play)(31, 'faceoff', 1744, 1, ['situation_code' => '1441'])];
+    $timeline = ($this->timeline)($plays);
+    expect($timeline->forEvent(22)['quality'])->toBe('pass')->and($timeline->at(1, 1713))->toBe('PK')
+        ->and($timeline->at(1, 1719))->toBe('EV')->and($timeline->forEvent(30)['quality'])->toBe('pass')
+        ->and($timeline->at(1, 1833))->toBe('PK')->and($timeline->at(1, 2013))->toBe('EV');
+});
+
+it('keeps mixed assessments beside an existing clock unconfirmed without independent proof', function (string $mutation): void {
+    $plays = [($this->penalty)(10, 1599, 1, 2, ['committed_by_player_id' => 100]),
+        ($this->penalty)(20, 1713, 2, 2, ['committed_by_player_id' => 200, 'situation_code' => '1541']),
+        ($this->penalty)(21, 1713, 1, 5, ['committed_by_player_id' => 101, 'situation_code' => '1541']),
+        ($this->play)(22, 'faceoff', 1713, 2, ['situation_code' => '1431', 'fo_winning_player_id' => 5001, 'fo_losing_player_id' => 5002])];
+    match ($mutation) {
+        'same player' => $plays[2]->committed_by_player_id = 100,
+        'unnamed earlier player' => $plays[0]->committed_by_player_id = null,
+        'unnamed faceoff winner' => $plays[3]->fo_winning_player_id = null,
+        'wrong faceoff population' => $plays[3]->situation_code = '1441',
+        'later faceoff' => $plays[3]->seconds_in_game = 1714,
+        'successive earlier minor' => $plays[0]->duration = 4,
+    };
+    expect(($this->timeline)($plays)->forEvent(22)['quality'])->toBe('unknown');
+})->with(['same player', 'unnamed earlier player', 'unnamed faceoff winner', 'wrong faceoff population', 'later faceoff', 'successive earlier minor']);

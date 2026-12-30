@@ -71,7 +71,20 @@ class NhlPenaltyTimeline
             if ($expiring !== []) {
                 // A neutral whistle carries no new assessment or goal termination.
                 // Keep the look-ahead bounded, and never skip either of those state changes.
-                $confirmation = $ordered->slice($index + 1, 4)->first(fn ($candidate) => $candidate->type_desc_key !== 'stoppage');
+                $confirmation = $ordered->slice($index + 1, 4)->first(function ($candidate) use ($play, $beforeExpiry, $state, $second): bool {
+                    if ($candidate->type_desc_key === 'stoppage') {
+                        return false;
+                    }
+                    // Several ordinary plays may share the rounded expiry clock.
+                    // Skip only those independently agreeing with the same preceding state.
+                    return ! ($beforeExpiry !== $state
+                        && (int) $candidate->seconds_in_game === $second && (int) $candidate->period === (int) $play->period
+                        && in_array($candidate->type_desc_key, ['faceoff', 'shot-on-goal', 'missed-shot', 'blocked-shot', 'hit', 'giveaway', 'takeaway'], true)
+                        && ! $this->normalizer->isPenaltyShotAttempt($candidate)
+                        && in_array((int) $candidate->event_owner_team_id, [$this->homeId, $this->awayId], true)
+                        && preg_match('/^1[3-5][3-5]1$/', (string) ($candidate->situation_code ?? ''))
+                        && $this->normalizer->manpowerStrength($candidate->situation_code, $this->homeId, $this->homeId, $this->awayId) === $beforeExpiry[$this->homeId]);
+                });
             }
             $transition = $this->assessmentExpiryEndpoint($play, $ordered, $index, $beforeExpiry, $expiring,
                 $groups->get(($play->period ?? 0).':'.$second, collect()));
@@ -237,7 +250,7 @@ class NhlPenaltyTimeline
     {
         if ($this->issues !== [] || count($expiring) !== 1 || $before === $after || $next === null
             || ! empty($this->waiting[$this->homeId]) || ! empty($this->waiting[$this->awayId])
-            || ! in_array($play->type_desc_key, ['faceoff', 'shot-on-goal', 'missed-shot', 'blocked-shot', 'goal'], true)
+            || ! in_array($play->type_desc_key, ['faceoff', 'shot-on-goal', 'missed-shot', 'blocked-shot', 'goal', 'hit', 'giveaway', 'takeaway'], true)
             || ! in_array($next->type_desc_key, ['faceoff', 'shot-on-goal', 'missed-shot', 'blocked-shot', 'hit', 'giveaway', 'takeaway', 'goal', 'penalty'], true)
             || $this->normalizer->isPenaltyShotAttempt($play) || $this->normalizer->isPenaltyShotAttempt($next)
             || (int) ($play->period ?? 0) <= 0 || (int) ($next->period ?? 0) !== (int) $play->period
@@ -474,7 +487,8 @@ class NhlPenaltyTimeline
             $homePlayers = collect($home)->pluck('player')->unique();
             $awayPlayers = collect($away)->pluck('player')->unique();
             // Empty per-team arrays are retained after clocks finish.
-            $simple = empty($this->active[$this->homeId]) && empty($this->active[$this->awayId])
+            $independent = $this->independentMixedAssessment($group, $homePlayers->all(), $awayPlayers->all(), $next, $second);
+            $simple = ((empty($this->active[$this->homeId]) && empty($this->active[$this->awayId])) || $independent)
                 && empty($this->waiting[$this->homeId]) && empty($this->waiting[$this->awayId])
                 && $homePlayers->count() === 1 && $awayPlayers->count() === 1
                 && collect($home)->pluck('minor')->unique()->count() === 1
@@ -510,6 +524,38 @@ class NhlPenaltyTimeline
             }
             $this->startWaiting((int) $team, $second);
         }
+    }
+
+    /** Verify independent named clocks and the resulting recorded faceoff before the late-game differential rule. */
+    private function independentMixedAssessment(Collection $group, array $homePlayers, array $awayPlayers, ?object $next, int $second): bool
+    {
+        if ($this->issues !== [] || $second >= 3300 || (int) ($group->first()->period ?? 0) > 3
+            || $next === null || $next->type_desc_key !== 'faceoff' || (int) $next->seconds_in_game !== $second
+            || (int) $next->period !== (int) $group->first()->period
+            || (int) ($next->fo_winning_player_id ?? 0) <= 0 || (int) ($next->fo_losing_player_id ?? 0) <= 0
+            || $next->fo_winning_player_id === $next->fo_losing_player_id
+            || ! in_array((int) $next->event_owner_team_id, [$this->homeId, $this->awayId], true)
+            || ! preg_match('/^1[3-5][3-5]1$/', (string) ($next->situation_code ?? ''))) {
+            return false;
+        }
+        foreach ([$this->homeId => $homePlayers, $this->awayId => $awayPlayers] as $team => $newPlayers) {
+            if (count($newPlayers) !== 1 || ! is_numeric($newPlayers[0]) || (int) $newPlayers[0] <= 0
+                || ! empty($this->waiting[$team]) || count($this->active[$team] ?? []) > 1) {
+                return false;
+            }
+            foreach ($this->active[$team] ?? [] as $penalty) {
+                if ($penalty['remaining'] !== [] || ! is_numeric($penalty['player']) || (int) $penalty['player'] <= 0
+                    || (int) $penalty['player'] === (int) $newPlayers[0]) {
+                    return false;
+                }
+            }
+            $recordedSkaters = (int) $next->situation_code[$team === $this->homeId ? 2 : 1];
+            if ($recordedSkaters !== 4 - count($this->active[$team] ?? [])) {
+                return false;
+            }
+        }
+
+        return true;
     }
 
     /**

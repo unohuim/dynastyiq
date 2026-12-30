@@ -133,3 +133,36 @@ and three source-unit files pass **237 cases / 384 assertions**. PHP syntax,
 architecture YAML parsing and whitespace checks were also run. No production
 test suite, migration or frontend build was run. Production input readiness
 is verified separately, never inferred from the test result.
+
+## Additional source-supported endpoint cases
+
+The next bounded correction extends the existing expiry proof to giveaways,
+takeaways and hits, and to multiple ordinary plays sharing the expiry second.
+Every skipped same-second play must independently confirm the preceding strength;
+a conflict or state-changing event stops the look-ahead. Existing exposure
+boundaries, penalty durations and provider clocks are retained.
+
+A simple opposing minor/major pair can now coexist with an earlier independently
+named clock before the final-five-minute rule, provided the immediate named
+faceoff confirms both resulting skater populations. Existing queued/successive
+clocks, shared player identities, missing names and population disagreements
+remain unconfirmed. This follows the existing separate-clock interpretation of
+NHL Rule 19 rather than changing the offset or late-game differential rules.
+
+| Requirement | Test |
+| --- | --- |
+| Nonterminal exact-expiry attribution | `supports ordinary nonterminal plays at an exact minor expiry without moving exposure` (three event types) |
+| Same-second source agreement | `confirms a same second chain of ordinary plays at a minor expiry` (three attempt types) |
+| Conflicting source evidence remains blocked | `does not skip a conflicting same second play to prove an expiry endpoint` |
+| Independent earlier clock survives mixed assessments | `serves a named minor and opposing major alongside a separate earlier minor` |
+| Unsupported mixed assessments remain blocked | `keeps mixed assessments beside an existing clock unconfirmed without independent proof` (six adverse mutations) |
+
+All matrices remain unchanged: no new endpoint, permission, UI, schema or
+dependency. The touched Pest unit file retains more than 20 literal declarations;
+these five declarations add 14 executed cases. The focused feature and three
+source-unit files pass **251 cases / 418 assertions**. Offline comparisons against
+0deb599f found **zero changed previously passing strengths**, across the original
+53-game / 17,113-event corpus and the current pending 28-game / 8,668-event corpus
+(the corpora overlap). They resolve 13 and 180 previously unconfirmed events
+respectively. PHP syntax, architecture YAML parsing and whitespace were checked.
+No full CI, frontend build, migration or production test suite was run.
