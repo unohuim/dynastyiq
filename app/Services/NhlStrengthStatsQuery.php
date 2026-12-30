@@ -146,6 +146,9 @@ class NhlStrengthStatsQuery
         return $rows->map(function (object $row) use ($slice, $includeIpp): object {
             $gamesPlayed = (int) $row->gp;
             $toi = (int) $row->toi;
+            $eventWithoutExposure = $toi <= 0 && collect(self::TOTAL_FIELDS)
+                ->reject(fn ($field) => in_array($field, ['toi', 'shifts'], true))
+                ->contains(fn ($field) => (float) ($row->{$field} ?? 0) > 0);
 
             if ($includeIpp) {
                 $points = (float) ($row->individual_pts ?? 0);
@@ -163,7 +166,8 @@ class NhlStrengthStatsQuery
                     (float) $row->{$field},
                     $gamesPlayed,
                     $toi,
-                    $slice
+                    $slice,
+                    $eventWithoutExposure
                 );
             }
 
@@ -171,7 +175,7 @@ class NhlStrengthStatsQuery
         });
     }
 
-    private function sliceValue(string $field, float $total, int $gamesPlayed, int $toi, string $slice): float|int
+    private function sliceValue(string $field, float $total, int $gamesPlayed, int $toi, string $slice, bool $eventWithoutExposure = false): float|int|null
     {
         if ($field === 'toi' && $slice === 'p60') {
             return (int) $total;
@@ -182,6 +186,10 @@ class NhlStrengthStatsQuery
         }
 
         if ($slice === 'p60') {
+            if ($eventWithoutExposure) {
+                return null;
+            }
+
             return $toi > 0 ? round($total / ($toi / 3600), 3) : 0;
         }
 

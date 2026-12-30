@@ -1,0 +1,107 @@
+# Verified event-roster attribution review
+
+Approved scope: use existing independent NHL event rosters for statistical
+attribution while retaining interval-based TOI, then push the scoped changes.
+This extends existing evidence consumption. It adds no table, migration, provider
+request, queue, permission, prediction coefficient or lineup-precedence change.
+The unrelated active PR18 plan and unrelated working-tree changes are retained.
+
+## Files
+
+- `app/Services/NhlEventRosterAttribution.php`: shared read-only proof validation,
+  game-local participant/group selection and canonical event counters. Only the
+  explicit summarization path resolves missing canonical combinations.
+- `app/Services/SumNhlGameStrengthUnits.php`: replaces overridden event
+  contributions once, retains physical exposure, shares the same goal population
+  for GF and participation, and aligns retained legacy summaries.
+- `app/Services/SumNhlGameUnits.php`: publishes both populations atomically and
+  removes obsolete event-only legacy rows.
+- `app/Services/NhlTierTwoFactAudit.php`: independently reconstructs witnessed
+  counters while retaining structural and raw-exposure checks.
+- `app/Services/NhlStrengthStatsQuery.php`: unavailable per-sixty event rates when
+  counted events have no measured exposure; totals/per-game counts remain usable.
+- `tests/Feature/NhlEventRosterAttributionTest.php`: deterministic producer,
+  persistence, read-contract, rejection and integrity coverage.
+- `docs/architecture/stats/NhlEventRosterAttribution.yaml`: canonical consumption
+  rules. Existing strength/import/Tier Two YAML, ENUMS and inventory link this
+  authority without introducing a new evidence shape or lifecycle.
+
+A verified combination can have event counts and zero shared TOI/shifts in the
+existing summary tables. No zero-duration shift is created. Existing actual
+intervals retain their durations and membership. Invalid/missing proof retains
+ordinary attribution and existing source-quality findings. Interior raw conflicts,
+unknown penalty histories and unsupported participant exposure are not waived.
+Official individual scoring and plus/minus retain their existing reconciliation.
+
+## Finalized minimum coverage matrix
+
+| Category / behavior | Coverage | Test evidence |
+| --- | --- | --- |
+| A: HTTP input validation | N/A | No new/modified request endpoint or input |
+| B: Valid roster selection and conservative rejection | COVERED | Mixed incoming/outgoing, stale version/report/URL/event/game/jersey mapping, duplicate/wrong-team/missing identities, missing raw exposure, interior conflict, invalid owner, neutral/withdrawn/shootout/PS cases |
+| C: Count/exposure persistence | COVERED | Outgoing/incoming credit; complete unchanged TOI; opponent SA; zero-TOI combination without a new shift; legacy parity; obsolete cleanup; idempotence; cross-game legacy payload rejection |
+| C: Atomic persistence | COVERED | Rolls back both populations and newly resolved combinations after a shared update failure |
+| C: EV/PP/PK and goal participation | COVERED | Verified extra attacker EV; whole PP and PK units; GF/participation/IPP same population; official individual scoring preserved |
+| D/E: Existing persisted stats read | COVERED | Actual canonical sum, DB assertions, authenticated `stats.units.index` read of calculated combination and counts |
+| F: Asynchronous contract | N/A | No dispatch, queue or event contract changed; tests fake unrelated background work |
+| G: Frontend component contract | N/A | No frontend code changed |
+| Independent verification | COVERED | Tier Two passes witnessed event-only combinations; still detects corrupt counters and cross-period graph links |
+| Source/metadata preservation | COVERED | Raw rows, physical unit shifts and provider metadata unchanged; read-only loader creates no combination |
+| Undefined rate denominator | COVERED | Event-only per-sixty SF/GF unavailable; TOI zero and per-game count remain truthful |
+
+## Requirements checklist
+
+1. SATISFIED — Existing verified event rosters own counted participation.
+2. SATISFIED — Physical interval TOI and shift counts remain unchanged.
+3. SATISFIED — No fabricated timed unit or invented second of exposure.
+4. SATISFIED — Current source/event/identity/manpower guards are retained.
+5. SATISFIED — Unknown history/interior conflicts are not silently certified.
+6. SATISFIED — EV, whole PP/PK, goalie presence and penalty-shot separation remain.
+7. SATISFIED — Legacy and strength counters agree; individual GF and IPP share one population.
+8. SATISFIED — Audit is read-only and retains graph/raw-integrity failures.
+9. SATISFIED — Repeated builds and invalidated proof cannot leave obsolete counters.
+10. SATISFIED — Production migrations, dependency changes and frontend changes are unnecessary.
+
+## Endpoint × verb authorization/scope matrix
+
+Only the existing GET `stats.units.index` is exercised as a read contract:
+
+| Scope | Test |
+| --- | --- |
+| Guest remains blocked | `retains guest authentication on the existing stats read` |
+| Authenticated ordinary user retains access | `reads the calculated event combination through the existing authenticated stats page` |
+| Specialized permission | N/A — no new permission; existing authenticated stats policy remains |
+| Organization/owner scope | N/A — global NHL facts; no tenant-owned endpoint changed |
+| Internal cross-game scope | `rejects legacy payloads belonging to another game`; `rejects evidence for another NHL game` |
+
+There is no new HTTP write action. The changed producer is the existing internal
+canonical summary service. The read test executes that real action before DB and
+HTTP assertions rather than seeding calculated output for GET to echo.
+
+## Frontend checklist
+
+Not applicable: no Vue, JavaScript, Blade, CSS, navigation, animation or component
+contract was changed. No frontend build was needed or executed.
+
+## Checks actually run
+
+- Focused new feature suite plus three source unit suites: **208 passed, 347
+  assertions**. New feature file contains **42 literal `it(...)` declarations /
+  43 executed cases**, meeting the minimum 20. It uses a fixed clock, local
+  fixtures, fake background dispatch and denied stray HTTP requests.
+- Current new feature + strength + three source unit regression: **339 passed,
+  2 failed, 742 assertions**. The two failures are the previously recorded final
+  class mock and missing game foreign-key fixtures in the strength suite.
+- Broader run additionally including game validation, before the last one-case
+  cross-game guard: **522 passed, 6 failed, 1,348 assertions**.
+- The two affected existing feature files were independently rerun with their
+  unchanged HEAD service implementations loaded from a temporary bootstrap:
+  **315 passed, the same 6 failed, 1,003 assertions**. This confirms the broader
+  failures also occur without this change. They include the two strength fixtures,
+  three game-import exception fixtures and an unsupported-type request fixture.
+- PHP syntax checks, YAML parsing of the touched architecture files and
+  `git diff --check` were run. No full CI script or production tests were run.
+
+Production source repair/publication and today's finished Pregame bundles require
+separate operational verification; passing these local tests does not certify
+production readiness or rewrite already saved predictions.

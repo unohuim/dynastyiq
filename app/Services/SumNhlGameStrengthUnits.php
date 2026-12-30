@@ -16,6 +16,9 @@ class SumNhlGameStrengthUnits
     /** @var array<int,string> Invocation-local event/shift exposure; never persisted or shared between runs. */
     private array $eventExposurePayloads = [];
 
+    /** @var array<int,array> Independent source rosters for this invocation only. */
+    private array $eventRosters = [];
+
     /**
      * Create the strength summary service for one NHL game.
      */
@@ -39,6 +42,9 @@ class SumNhlGameStrengthUnits
     {
         $gameId = (int) $this->gameId;
         $this->eventExposurePayloads = [];
+        $this->eventRosters = app(NhlEventRosterAttribution::class)->load(
+            $gameId, DB::table('play_by_plays')->where('nhl_game_id', $gameId)->get(), createUnits: true
+        );
         $now = Carbon::now();
         $unitRows = $this->unitRows($gameId, $now);
 
@@ -65,6 +71,67 @@ class SumNhlGameStrengthUnits
         }
 
         return $unitRows->count() + $playerRows->count();
+    }
+
+    /** Align the retained all-strength summary with the same verified event participants. */
+    public function legacyRows(Collection $rows): Collection
+    {
+        if ($rows->contains(fn ($row) => (int) $row['nhl_game_id'] !== (int) $this->gameId)) {
+            throw new \InvalidArgumentException('Legacy summary rows must belong to the attribution game.');
+        }
+        if ($this->eventRosters === []) {
+            return $rows;
+        }
+        $payloads = $rows->keyBy('unit_id')->all();
+        $template = $rows->first();
+        $old = DB::table('event_unit_shifts as e')->join('nhl_unit_shifts as s', 's.id', '=', 'e.unit_shift_id')
+            ->where('s.nhl_game_id', (int) $this->gameId)->whereIn('e.event_id', array_keys($this->eventRosters))
+            ->get(['e.event_id', 's.unit_id', 's.team_id']);
+        foreach ($old as $link) {
+            foreach ($this->legacyCounts($this->eventRosters[$link->event_id]['event'], (int) $link->team_id) as $field => $count) {
+                $payloads[$link->unit_id][$field] -= $count;
+            }
+        }
+        foreach ($this->eventRosters as $roster) {
+            foreach ($roster['groups'] as $group) {
+                $id = $group['unit_id'];
+                if (! isset($payloads[$id])) {
+                    $payloads[$id] = $template;
+                    foreach (array_keys($template) as $field) {
+                        if (! in_array($field, ['nhl_game_id', 'unit_id', 'team_id', 'team_abbrev', 'created_at', 'updated_at'], true)) {
+                            $payloads[$id][$field] = 0;
+                        }
+                    }
+                    $payloads[$id]['unit_id'] = $id;
+                    $payloads[$id]['team_id'] = $group['team_id'];
+                    $payloads[$id]['team_abbrev'] = $group['team_abbrev'];
+                }
+                foreach ($this->legacyCounts($roster['event'], $group['team_id']) as $field => $count) {
+                    $payloads[$id][$field] += $count;
+                }
+            }
+        }
+        foreach ($payloads as &$payload) {
+            $payload['fot'] = $payload['fow'] + $payload['fol'];
+        }
+        unset($payload);
+
+        return collect(array_values($payloads));
+    }
+
+    /** Preserve the legacy owner-strength split while changing only event membership. */
+    private function legacyCounts(object $event, int $team): array
+    {
+        $counts = app(NhlEventRosterAttribution::class)->counts($event, $team);
+        $counts['f'] = (int) ($event->type_desc_key === 'penalty' && ($event->desc_key ?? null) === 'fighting'
+            && (int) $event->event_owner_team_id === $team);
+        foreach (['EV', 'PP', 'PK'] as $strength) {
+            foreach (['gf', 'ga', 'sf', 'sa'] as $field) {
+                $counts[strtolower($strength).'_'.$field] = ($event->strength ?? null) === $strength ? $counts[$field] : 0;
+            }
+        }
+
+        return $counts;
     }
 
     /**
@@ -133,7 +200,7 @@ class SumNhlGameStrengthUnits
                 SUM(CASE WHEN p.type_desc_key = 'penalty' AND p.event_owner_team_id <> us.team_id THEN 1 ELSE 0 END) as penalties_a
             SQL);
 
-        return DB::query()
+        $rows = DB::query()
             ->fromSub($shiftAgg, 's')
             ->leftJoinSub($eventAgg, 'e', function ($join): void {
                 $join->on('e.unit_id', '=', 's.unit_id')
@@ -154,6 +221,49 @@ class SumNhlGameStrengthUnits
             SQL)
             ->get()
             ->map(fn ($row): array => $this->summaryPayload($row, $now));
+
+        return $this->applyEventRosters($gameId, $rows, $now);
+    }
+
+    /** Replace event contributions only; timed unit exposure and shift counts remain untouched. */
+    private function applyEventRosters(int $gameId, Collection $rows, Carbon $now): Collection
+    {
+        if ($this->eventRosters === []) {
+            return $rows;
+        }
+        $payloads = $rows->keyBy(fn ($row) => $row['unit_id'].':'.$row['strength'])->all();
+        $old = DB::query()->fromSub($this->eventExposures($gameId), 'eus')
+            ->joinSub($this->strengthShifts($gameId), 'us', 'us.id', '=', 'eus.unit_shift_id')
+            ->join('nhl_units as u', 'u.id', '=', 'us.unit_id')
+            ->whereIn('eus.event_id', array_keys($this->eventRosters))
+            ->whereRaw("(u.unit_type <> 'G' OR eus.exposure_second BETWEEN us.start_game_seconds AND
+                CASE WHEN us.end_game_seconds = us.last_second THEN us.end_game_seconds ELSE us.end_game_seconds - 1 END)")
+            ->get(['eus.event_id', 'us.unit_id', 'us.team_id', 'us.summary_strength']);
+        $attribution = app(NhlEventRosterAttribution::class);
+        foreach ($old as $link) {
+            $key = $link->unit_id.':'.$link->summary_strength;
+            foreach ($attribution->counts($this->eventRosters[$link->event_id]['event'], (int) $link->team_id) as $field => $count) {
+                $payloads[$key][$field] -= $count;
+            }
+        }
+        foreach ($this->eventRosters as $roster) {
+            foreach ($roster['groups'] as $group) {
+                $key = $group['unit_id'].':'.$group['strength'];
+                $payloads[$key] ??= $this->summaryPayload((object) [
+                    'nhl_game_id' => $gameId, 'unit_id' => $group['unit_id'], 'strength' => $group['strength'],
+                    'team_id' => $group['team_id'], 'team_abbrev' => $group['team_abbrev'], 'toi' => 0, 'shifts' => 0,
+                ], $now);
+                foreach ($attribution->counts($roster['event'], $group['team_id']) as $field => $count) {
+                    $payloads[$key][$field] += $count;
+                }
+            }
+        }
+        foreach ($payloads as &$payload) {
+            $payload['fot'] = $payload['fow'] + $payload['fol'];
+        }
+        unset($payload);
+
+        return collect(array_values($payloads));
     }
 
     /**
@@ -242,6 +352,7 @@ class SumNhlGameStrengthUnits
                 CASE WHEN us.end_game_seconds = us.last_second THEN us.end_game_seconds ELSE us.end_game_seconds - 1 END)")
             ->where('p.nhl_game_id', $gameId)
             ->where('p.type_desc_key', 'goal')
+            ->whereNotIn('p.id', array_keys($this->eventRosters))
             ->whereNotNull('player.nhl_id')
             ->where('player.nhl_id', '>', 0)
             ->whereColumn('p.event_owner_team_id', 'us.team_id')
@@ -263,6 +374,28 @@ class SumNhlGameStrengthUnits
             } elseif (in_array($playerId, [(int) $event->assist1_player_id, (int) $event->assist2_player_id], true)) {
                 $points[$key]['a']++;
                 $points[$key]['pts']++;
+            }
+        }
+
+        foreach ($this->eventRosters as $roster) {
+            $event = $roster['event'];
+            if ($event->type_desc_key !== 'goal') {
+                continue;
+            }
+            foreach ($roster['players'] as $id => $player) {
+                if ($player['team_id'] !== (int) $event->event_owner_team_id) {
+                    continue;
+                }
+                $key = $id.':'.$player['strength'];
+                $points[$key] ??= ['g' => 0, 'a' => 0, 'pts' => 0, 'gf' => 0];
+                $points[$key]['gf']++;
+                if ($id === (int) ($event->scoring_player_id ?? 0)) {
+                    $points[$key]['g']++;
+                    $points[$key]['pts']++;
+                } elseif (in_array($id, [(int) ($event->assist1_player_id ?? 0), (int) ($event->assist2_player_id ?? 0)], true)) {
+                    $points[$key]['a']++;
+                    $points[$key]['pts']++;
+                }
             }
         }
 

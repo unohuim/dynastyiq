@@ -421,10 +421,12 @@ class NhlTierTwoFactAudit
     private function onIce(int $gameId, string $type, Collection $plays, array &$issues, array &$unknown, object $game): array
     {
         $shifts = DB::table('nhl_shifts')->where('nhl_game_id', $gameId)->get();
+        $eventRosters = app(NhlEventRosterAttribution::class)->load($gameId, $plays, $game, $shifts);
+        $eventUnitIds = collect($eventRosters)->flatMap(fn ($row) => array_column($row['groups'], 'unit_id'))->filter()->unique();
         $units = DB::table('nhl_unit_shifts as us')->join('nhl_units as u', 'u.id', '=', 'us.unit_id')
             ->where('us.nhl_game_id', $gameId)->get(['us.*', 'u.unit_type'])->keyBy('id');
         $members = DB::table('nhl_unit_players as up')->join('players as p', 'p.id', '=', 'up.player_id')
-            ->whereIn('up.unit_id', $units->pluck('unit_id')->unique())->get(['up.unit_id', 'p.nhl_id'])->groupBy('unit_id');
+            ->whereIn('up.unit_id', $units->pluck('unit_id')->merge($eventUnitIds)->unique())->get(['up.unit_id', 'p.nhl_id'])->groupBy('unit_id');
         $links = DB::table('event_unit_shifts as link')->join('play_by_plays as p', 'p.id', '=', 'link.event_id')
             ->where('p.nhl_game_id', $gameId)->get(['link.event_id', 'link.unit_shift_id']);
         $raw = $shifts->groupBy('nhl_player_id');
@@ -516,6 +518,9 @@ class NhlTierTwoFactAudit
                 $issues[] = 'Event '.$event->nhl_event_id.' is outside unit shift '.$unit->id.'.';
                 continue;
             }
+            if (isset($eventRosters[$event->id])) {
+                continue; // This valid link is interval evidence; the independent event roster owns its counters.
+            }
             $comparisonSecond = $normalizer->exposureSecond($event, $unit, $units,
                 (int) $game->home_team_id, (int) $game->away_team_id);
             $strength = $this->strength($unit, $comparisonSecond, $units);
@@ -553,7 +558,31 @@ class NhlTierTwoFactAudit
                     array_flip(['individual_g', 'individual_a', 'individual_pts']));
             }
         }
+        foreach ($eventRosters as $eventId => $roster) {
+            $event = $roster['event'];
+            foreach ($roster['players'] as $id => $player) {
+                $participants[$eventId][$id] = true;
+                $counts[$id.':'.$player['strength'].':'.$eventId] = $this->eventCounts(
+                    $event, $player['team_id'] === (int) $event->event_owner_team_id, $id, $normalizer
+                );
+            }
+            foreach ($roster['groups'] as $group) {
+                $id = $group['unit_id'];
+                $actual = collect($members[$id] ?? [])->pluck('nhl_id')->map(fn ($value) => (int) $value)->sort()->values()->all();
+                if ($id === null || $actual !== $group['player_ids']) {
+                    $issues[] = 'Event '.$event->nhl_event_id.' has no matching canonical event-roster combination.';
+                    $complete = false;
+                    continue;
+                }
+                $unitCounts[$id.':'.$group['strength'].':'.$eventId] = array_diff_key($this->eventCounts(
+                    $event, $group['team_id'] === (int) $event->event_owner_team_id, 0, $normalizer
+                ), array_flip(['individual_g', 'individual_a', 'individual_pts']));
+            }
+        }
         foreach ($plays as $event) {
+            if (isset($eventRosters[$event->id])) {
+                continue;
+            }
             if ($normalizer->isPenaltyShotAttempt($event) || ! in_array($event->type_desc_key,
                 ['goal', 'shot-on-goal', 'missed-shot', 'blocked-shot', 'hit', 'faceoff', 'penalty'], true)) {
                 continue;
@@ -650,7 +679,9 @@ class NhlTierTwoFactAudit
                 $totals[$key][$field] = ($totals[$key][$field] ?? 0) + $value;
             }
         }
-        foreach ($spans as $key => $intervals) {
+        $playerKeys = array_unique([...array_keys($spans), ...array_keys($totals)]);
+        foreach ($playerKeys as $key) {
+            $intervals = $spans[$key] ?? [];
             $row = $rows[$key] ?? null;
             if ($row === null) {
                 $issues[] = 'Player/strength '.$key.' has no on-ice summary.';
@@ -669,7 +700,7 @@ class NhlTierTwoFactAudit
                 $issues[] = 'Player/strength '.$key.' has incorrect stored IPP.';
             }
         }
-        if ($rows->keys()->diff(array_keys($spans))->isNotEmpty()) {
+        if ($rows->keys()->diff($playerKeys)->isNotEmpty()) {
             $issues[] = 'On-ice summaries contain player/strength rows without unit exposure.';
         }
         $unitRows = DB::table('nhl_unit_game_strength_summaries')->where('nhl_game_id', $gameId)->get()
@@ -691,6 +722,9 @@ class NhlTierTwoFactAudit
                 $expectedUnits[$key] = ($expectedUnits[$key] ?? 0) + $to - $from;
             }
         }
+        foreach (array_keys($unitTotals) as $key) {
+            $expectedUnits[$key] ??= 0;
+        }
         foreach ($expectedUnits as $key => $toi) {
             if (! isset($unitRows[$key])) {
                 $issues[] = 'Unit/strength '.$key.' has no summary.';
@@ -710,7 +744,13 @@ class NhlTierTwoFactAudit
             $issues[] = 'Unit strength summaries include obsolete rows without interval exposure.';
         }
         $legacy = DB::table('nhl_unit_game_summaries')->where('nhl_game_id', $gameId)->get()->keyBy('unit_id');
-        foreach ($units->groupBy('unit_id') as $unitId => $intervals) {
+        $legacyUnits = $units->groupBy('unit_id');
+        foreach ($eventUnitIds as $unitId) {
+            if (! $legacyUnits->has($unitId)) {
+                $legacyUnits[$unitId] = collect();
+            }
+        }
+        foreach ($legacyUnits as $unitId => $intervals) {
             if (! isset($legacy[$unitId])) {
                 $issues[] = 'Unit '.$unitId.' has no all-strength game summary.';
                 $complete = false;
@@ -725,7 +765,7 @@ class NhlTierTwoFactAudit
                 }
             }
         }
-        if ($legacy->keys()->diff($units->pluck('unit_id'))->isNotEmpty()) {
+        if ($legacy->keys()->diff($legacyUnits->keys())->isNotEmpty()) {
             $issues[] = 'All-strength unit summaries include obsolete rows without interval exposure.';
         }
 
@@ -741,43 +781,9 @@ class NhlTierTwoFactAudit
      */
     private function confirmedParticipantRoster(object $event, ?object $source, string $rosterFingerprint, array $participantTeams, object $game, iterable $rawShifts): ?array
     {
-        $metadata = is_string($event->metadata) ? (json_decode($event->metadata, true) ?: []) : ($event->metadata ?? []);
-        $evidence = $metadata['html_on_ice'] ?? null;
-        $details = is_string($source->details ?? null) ? (json_decode($source->details, true) ?: []) : ($source->details ?? []);
-        if (! is_array($evidence) || ($evidence['version'] ?? null) !== VerifyNhlHtmlPlayByPlay::PARTICIPANT_EVIDENCE_VERSION
-            || ($source->status ?? null) !== 'available' || empty($source->url)
-            || ($evidence['source_url'] ?? null) !== $source->url
-            || ! is_string($evidence['report_sha256'] ?? null) || ! preg_match('/^[a-f0-9]{64}$/', $evidence['report_sha256'])
-            || $evidence['report_sha256'] !== ($details['report_sha256'] ?? null)
-            || ($evidence['game_id'] ?? null) !== (int) $event->nhl_game_id
-            || ($evidence['event_id'] ?? null) !== (int) $event->id
-            || ($evidence['fingerprint'] ?? null) !== VerifyNhlHtmlPlayByPlay::participantFingerprint($event)
-            || ($evidence['roster_fingerprint'] ?? null) !== $rosterFingerprint
-            || ! is_array($evidence['players'] ?? null) || $evidence['players'] === []) {
-            return null;
-        }
-        $players = $counts = [];
-        foreach ($evidence['players'] as $player) {
-            if (! is_array($player) || ! is_int($player['nhl_player_id'] ?? null) || ! is_int($player['team_id'] ?? null)) {
-                return null;
-            }
-            $id = $player['nhl_player_id'];
-            $team = $player['team_id'];
-            if ($id <= 0 || isset($players[$id]) || ! in_array($team, [(int) $game->home_team_id, (int) $game->away_team_id], true)
-                || ($participantTeams[$id] ?? null) !== $team) {
-                return null;
-            }
-            $players[$id] = true;
-            $counts[$team] = ($counts[$team] ?? 0) + 1;
-        }
-        if (! NhlHtmlPbpReportParser::rosterCountsMatchSituation(
-            $event, $counts, (int) $game->home_team_id, (int) $game->away_team_id
-        )) {
-            return null;
-        }
-
-        return NhlHtmlPbpReportParser::penaltyRosterMatchesExposure($event, array_keys($players), $rawShifts)
-            ? $players : null;
+        return app(NhlEventRosterAttribution::class)->confirmed(
+            $event, $source, $rosterFingerprint, $participantTeams, $game, $rawShifts
+        );
     }
 
     /** Classify a goalie span using team manpower intervals, not the goalie's unit type. */

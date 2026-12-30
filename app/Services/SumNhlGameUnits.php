@@ -24,7 +24,14 @@ class SumNhlGameUnits
         $this->gameId = (int) $gameId;
     }
 
+    /** Persist legacy and strength summaries as one coherent game update. */
     public function sum(): int
+    {
+        return DB::transaction(fn (): int => $this->persist());
+    }
+
+    /** Preserve the caller's game ownership while keeping both summary populations atomic. */
+    private function persist(): int
     {
         $now = Carbon::now();
         $normalizer = $this->normalizer ?? app(NhlPbpEventNormalizer::class);
@@ -214,16 +221,18 @@ class SumNhlGameUnits
             ];
         });
 
+        $strengthService = $this->strengthUnits ?? app()->make(SumNhlGameStrengthUnits::class, ['gameId' => $this->gameId]);
+        $strengthCount = $strengthService->sum();
+        $payload = $strengthService->legacyRows($payload);
+
         DB::table('nhl_unit_game_summaries')->upsert(
             $payload->all(),
             ['nhl_game_id', 'unit_id'],
             array_diff(array_keys($payload->first()), ['nhl_game_id', 'unit_id', 'created_at'])
         );
 
-        $strengthCount = ($this->strengthUnits ?? app()->make(
-            SumNhlGameStrengthUnits::class,
-            ['gameId' => $this->gameId]
-        ))->sum();
+        DB::table('nhl_unit_game_summaries')->where('nhl_game_id', $this->gameId)
+            ->whereNotIn('unit_id', $payload->pluck('unit_id')->all())->delete();
 
         $plusMinusCount = ($this->plusMinusCalculator ?? app(NhlPlusMinusCalculator::class))
             ->calculate($this->gameId);

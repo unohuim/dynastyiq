@@ -3771,6 +3771,7 @@ is a boolean identifying whole-lineup league usage imputation.
   event/provider `fingerprint`, `source_url`, `report_sha256`,
   `roster_fingerprint`, `checked_at`, and canonical `players` entries with
   `nhl_player_id` and game-time `team_id`.
+- The same existing block can authorize counted participation under `stats/NhlEventRosterAttribution.yaml`; no new evidence version, source lifecycle or field shape is added. Existing unit/player strength summaries may retain source-witnessed event counts with `toi=0` and `shifts=0` when that combination has no measured shared interval. Those values do not imply fabricated exposure. Per-sixty event rates are null when event counts lack exposure; totals and per-game counts remain numeric.
 - The matching `nhl_game_source_statuses.details.report_sha256` is the digest of
   the fetched HTML report. It adds no source lifecycle state.
 - Only fully resolved, unique event matches are captured. Stale report, event

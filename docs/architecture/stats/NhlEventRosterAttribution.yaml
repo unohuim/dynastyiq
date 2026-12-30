@@ -1,0 +1,33 @@
+name: NHL Event Roster Attribution
+type: Source Verified Event Counting
+location:
+  - app/Services/NhlEventRosterAttribution.php
+  - app/Services/SumNhlGameStrengthUnits.php
+  - app/Services/SumNhlGameUnits.php
+  - app/Services/NhlTierTwoFactAudit.php
+  - app/Services/NhlStrengthStatsQuery.php
+purpose: Extend existing independent event-roster evidence into statistical attribution while preserving interval-based exposure.
+when_to_use:
+  - Summarizing or verifying events at rounded shift boundaries where the source roster mixes incoming and outgoing players.
+  - Maintaining identical participant populations for on-ice goals and individual goal participation.
+when_not_to_use:
+  - Overriding unknown penalty history, missing source exposure or conflicting interior participants.
+  - Replacing official individual scoring, raw shifts, prediction formulas or lineup authority.
+rules:
+  - Reuse existing html_on_ice evidence and its canonical capture contract in NhlGameDataImportServices.yaml. Require the current report URL and digest, event/provider fingerprint, game-time jersey mapping, unique complete team membership and recorded on-ice totals. Evidence absence or invalidity retains ordinary linked attribution and independent quality findings.
+  - A counted override requires a supported active non-shootout, non-penalty-shot event owned by a game team, a known penalty-timeline state and a raw boundary in the same period. Every reported player must have positive raw exposure touching the event clock. A conflicting interior raw participant prevents the override. Penalty rosters retain their stricter complete preceding-exposure rule. Goalie membership must agree with recorded goalie presence. Unknown identities or positional groups cannot become invented combinations.
+  - The verified event roster determines event participants and the confirmed event-specific strength. Positive-duration unit intervals continue to determine TOI and shifts. Never move provider clocks, create a synthetic shift or invent shared seconds to fit an event roster.
+  - Use existing canonical unit resolution for the verified positional combinations in EV and whole skater combinations in PP or PK; goalies remain separate. A combination present only at an event may have counts with zero TOI and zero shifts in existing summary tables. This does not assert measured positive exposure. Read-only inspection cannot create missing combinations.
+  - Remove overridden event contributions from interval-linked populations before adding the verified combinations once. Preserve ordinary event populations and canonical SOG, SAT, penalty, empty-net and shootout rules. Both legacy and strength summaries use the same selected participants. Aggregate player counters from disjoint event combinations, with distinct goal participation and on-ice GF sharing the same source roster. Off-ice assists do not become on-ice points.
+  - Canonical combined summation publishes both summary populations atomically and removes obsolete event-only rows when proof no longer applies. Repeated summation is idempotent. Official game-summary scoring and plus/minus reconciliation retain their existing ownership.
+  - Tier Two independently reconstructs counters and exposure under this authority. A verified event roster does not require fabricated links to a timed combination. Keep structural graph checks, cross-game/period rejection, duplicate detection, raw interval coverage, actual exposure checks and counter/IPP verification. Permit zero-exposure summary keys only when independently witnessed event counts require them; unsupported or corrupted rows remain findings.
+  - A per-sixty rate with event counts but no measured exposure is unavailable, never an invented zero or infinity. Total and per-game counts remain available. Empty zero-exposure histories retain their existing semantics.
+  - Prepare game-local evidence once per summation invocation and resolve unique missing combinations through the existing resolver. No new statistical table, persisted event copy, shared mutable cache, request-time provider call or new worker is introduced.
+public_interface:
+  - NhlEventRosterAttribution.confirmed
+  - NhlEventRosterAttribution.load
+  - NhlEventRosterAttribution.counts
+  - SumNhlGameStrengthUnits.legacyRows
+example_usage: |
+  A shot occurs during a rounded line-change second. Its verified report roster
+  receives the event counters, while the saved intervals retain their original TOI.

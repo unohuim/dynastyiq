@@ -1,0 +1,406 @@
+<?php
+
+declare(strict_types=1);
+
+use App\Models\Player;
+use App\Models\User;
+use App\Services\NhlEventRosterAttribution;
+use App\Services\NhlTierOneHealth;
+use App\Services\NhlTierTwoFactAudit;
+use App\Services\ResolveNhlUnit;
+use App\Services\SumNhlGameStrengthUnits;
+use App\Services\SumNhlGameUnits;
+use App\Services\VerifyNhlHtmlPlayByPlay;
+use Illuminate\Support\Facades\Bus;
+use Illuminate\Support\Facades\DB;
+use Illuminate\Support\Facades\Http;
+
+beforeEach(function (): void {
+    $this->travelTo(\Carbon\CarbonImmutable::parse('2026-12-30T12:00:00Z'));
+    Bus::fake();
+    Http::preventStrayRequests();
+    config(['cache.default' => 'array']);
+    $this->gameId = 2026020001;
+    DB::table('nhl_games')->insert(['nhl_game_id' => $this->gameId, 'season_id' => '20262027', 'game_type' => 2,
+        'game_date' => '2026-12-29', 'game_dow' => 'Tue', 'game_month' => 'Dec', 'game_state' => 'FINAL',
+        'home_team_id' => 1, 'away_team_id' => 2, 'home_team_abbrev' => 'TOR', 'away_team_abbrev' => 'MTL']);
+    $this->players = [];
+    foreach ([101, 102, 103, 104, 105, 106, 107, 108, 201, 202, 203, 204, 205, 206] as $id) {
+        $home = $id < 200;
+        $position = in_array($id, [108, 206], true) ? 'G' : (in_array($id, [106, 107, 204, 205], true) ? 'D' : 'C');
+        $this->players[$id] = Player::withoutEvents(fn () => Player::create(['nhl_id' => $id,
+            'full_name' => 'Test Player'.$id, 'first_name' => 'Test', 'last_name' => 'Player'.$id,
+            'position' => $position, 'pos_type' => $position === 'C' ? 'F' : $position, 'nhl_team_id' => $home ? 1 : 2]));
+        DB::table('nhl_boxscores')->insert(['nhl_game_id' => $this->gameId, 'nhl_player_id' => $id,
+            'nhl_team_id' => $home ? 1 : 2, 'sweater_number' => $id % 100, 'position' => $position]);
+        [$from, $to] = in_array($id, [101, 103], true) ? [0, 90] : (in_array($id, [104, 105], true) ? [90, 120] : [0, 120]);
+        DB::table('nhl_shifts')->insert(['nhl_game_id' => $this->gameId, 'nhl_player_id' => $id,
+            'shift_number' => 1, 'period' => 1, 'shift_start_seconds' => $from, 'shift_end_seconds' => $to,
+            'shift_duration_seconds' => $to - $from, 'start_time' => '00:00', 'end_time' => '02:00',
+            'team_abbrev' => $home ? 'TOR' : 'MTL', 'team_name' => $home ? 'Toronto' : 'Montreal',
+            'first_name' => 'Test', 'last_name' => 'Player'.$id]);
+    }
+    $this->shift = function (string $type, array $ids, int $from, int $to, string $team): int {
+        $unit = app(ResolveNhlUnit::class)->resolve($type, $ids, $team);
+
+        return DB::table('nhl_unit_shifts')->insertGetId(['nhl_game_id' => $this->gameId, 'unit_id' => $unit->id,
+            'team_id' => $team === 'TOR' ? 1 : 2, 'team_abbrev' => $team, 'period' => 1,
+            'start_time' => '00:00', 'end_time' => '02:00', 'start_game_seconds' => $from,
+            'end_game_seconds' => $to, 'seconds' => $to - $from]);
+    };
+    $this->before = ($this->shift)('F', [101, 102, 103], 0, 90, 'TOR');
+    $this->after = ($this->shift)('F', [102, 104, 105], 90, 120, 'TOR');
+    $this->otherShifts = [($this->shift)('D', [106, 107], 0, 120, 'TOR'), ($this->shift)('G', [108], 0, 120, 'TOR'),
+        ($this->shift)('F', [201, 202, 203], 0, 120, 'MTL'), ($this->shift)('D', [204, 205], 0, 120, 'MTL'),
+        ($this->shift)('G', [206], 0, 120, 'MTL')];
+    DB::table('play_by_plays')->insert(['nhl_game_id' => $this->gameId, 'nhl_event_id' => '0', 'period' => 1,
+        'period_type' => 'REG', 'seconds_in_game' => 0, 'sort_order' => 0, 'type_desc_key' => 'period-start']);
+    $this->eventId = DB::table('play_by_plays')->insertGetId(['nhl_game_id' => $this->gameId, 'nhl_event_id' => '1',
+        'period' => 1, 'period_type' => 'REG', 'seconds_in_game' => 90, 'time_in_period' => '01:30', 'sort_order' => 1,
+        'type_desc_key' => 'shot-on-goal', 'strength' => 'EV', 'situation_code' => '1551', 'event_owner_team_id' => 1,
+        'shooting_player_id' => 104, 'goalie_in_net_player_id' => 206]);
+    foreach ([$this->after, ...$this->otherShifts] as $shift) {
+        DB::table('event_unit_shifts')->insert(['event_id' => $this->eventId, 'unit_shift_id' => $shift]);
+    }
+    $this->reportUrl = 'https://example.test/PL020001.HTM';
+    $this->reportHash = str_repeat('a', 64);
+    DB::table('nhl_game_source_statuses')->insert(['nhl_game_id' => $this->gameId, 'source' => 'html-pbp',
+        'status' => 'available', 'url' => $this->reportUrl, 'details' => json_encode(['report_sha256' => $this->reportHash])]);
+    $this->proof = function (array $changes = []): void {
+        if ($changes !== []) {
+            DB::table('play_by_plays')->where('id', $this->eventId)->update($changes);
+        }
+        $event = DB::table('play_by_plays')->find($this->eventId);
+        $roster = array_map(fn ($id) => ['nhl_player_id' => $id, 'team_id' => $id < 200 ? 1 : 2],
+            [101, 102, 104, 106, 107, 108, 201, 202, 203, 204, 205, 206]);
+        $metadata = ['provider_marker' => 'preserved', 'html_on_ice' => [
+            'version' => VerifyNhlHtmlPlayByPlay::PARTICIPANT_EVIDENCE_VERSION, 'game_id' => $this->gameId,
+            'event_id' => $this->eventId, 'fingerprint' => VerifyNhlHtmlPlayByPlay::participantFingerprint($event),
+            'source_url' => $this->reportUrl, 'report_sha256' => $this->reportHash,
+            'roster_fingerprint' => VerifyNhlHtmlPlayByPlay::participantRosterFingerprint(
+                DB::table('nhl_boxscores')->where('nhl_game_id', $this->gameId)->get()),
+            'players' => $roster, 'checked_at' => now()->toIso8601String(),
+        ]];
+        DB::table('play_by_plays')->where('id', $this->eventId)->update(['metadata' => json_encode($metadata)]);
+    };
+    ($this->proof)();
+    $this->load = fn () => app(NhlEventRosterAttribution::class)->load($this->gameId,
+        DB::table('play_by_plays')->where('nhl_game_id', $this->gameId)->get());
+    $this->sum = fn () => app()->make(SumNhlGameUnits::class, ['gameId' => $this->gameId])->sum();
+    $this->row = fn ($id, $strength = 'EV') => DB::table('nhl_player_game_strength_summaries')
+        ->where('nhl_game_id', $this->gameId)->where('nhl_player_id', $id)->where('strength', $strength)->first();
+    $this->changeProof = function (Closure $change): void {
+        $metadata = json_decode(DB::table('play_by_plays')->where('id', $this->eventId)->value('metadata'), true);
+        $change($metadata['html_on_ice']);
+        DB::table('play_by_plays')->where('id', $this->eventId)->update(['metadata' => json_encode($metadata)]);
+    };
+});
+
+afterEach(function (): void {
+    $this->travelBack();
+});
+
+it('accepts independently verified mixed incoming and outgoing participants', function (): void {
+    $row = ($this->load)()[$this->eventId];
+    expect(array_keys($row['players']))->toContain(101, 104)->not->toContain(103, 105);
+});
+
+it('keeps roster inspection read only when its combination does not exist', function (): void {
+    $before = DB::table('nhl_units')->count();
+    $row = ($this->load)()[$this->eventId];
+    expect($row['groups'][0]['unit_id'])->toBeNull()->and(DB::table('nhl_units')->count())->toBe($before);
+});
+
+it('credits the outgoing participant instead of the linked incoming replacement', function (): void {
+    ($this->sum)();
+    expect(($this->row)(101)->sf)->toBe(1)->and(($this->row)(105)->sf)->toBe(0)->and(($this->row)(104)->sf)->toBe(1);
+});
+
+it('keeps all physical player ice time unchanged', function (): void {
+    ($this->sum)();
+    expect(($this->row)(101)->toi)->toBe(90)->and(($this->row)(103)->toi)->toBe(90)
+        ->and(($this->row)(104)->toi)->toBe(30)->and(($this->row)(105)->toi)->toBe(30)
+        ->and(($this->row)(102)->toi)->toBe(120);
+});
+
+it('persists an event combination with zero shared time without creating a shift', function (): void {
+    $before = DB::table('nhl_unit_shifts')->get()->toArray();
+    ($this->sum)();
+    $unit = app(ResolveNhlUnit::class)->resolve('F', [101, 102, 104], 'TOR');
+    $this->assertDatabaseHas('nhl_unit_game_strength_summaries', ['unit_id' => $unit->id, 'toi' => 0, 'shifts' => 0, 'sf' => 1]);
+    expect(DB::table('nhl_unit_shifts')->get()->toArray())->toEqual($before);
+});
+
+it('keeps legacy combination totals aligned with strength totals', function (): void {
+    ($this->sum)();
+    $unit = app(ResolveNhlUnit::class)->resolve('F', [101, 102, 104], 'TOR');
+    $this->assertDatabaseHas('nhl_unit_game_summaries', ['unit_id' => $unit->id, 'toi' => 0, 'sf' => 1, 'ev_sf' => 1]);
+});
+
+it('counts opponent shots against once for every verified opponent', function (): void {
+    ($this->sum)();
+    expect(($this->row)(201)->sa)->toBe(1)->and(($this->row)(206)->sa)->toBe(1);
+});
+
+it('keeps goal participation and its IPP denominator on the same roster', function (): void {
+    ($this->proof)(['type_desc_key' => 'goal', 'scoring_player_id' => 104, 'assist1_player_id' => 101, 'assist2_player_id' => 105]);
+    ($this->sum)();
+    expect(($this->row)(101)->gf)->toBe(1)->and(($this->row)(101)->individual_a)->toBe(1)
+        ->and((float) ($this->row)(101)->ipp)->toBe(1.0)->and(($this->row)(105)->gf)->toBe(0)
+        ->and(($this->row)(105)->individual_a)->toBe(0)->and(($this->row)(104)->individual_g)->toBe(1);
+});
+
+it('keeps official individual scoring separate from on ice participation', function (): void {
+    DB::table('nhl_game_summaries')->insert(['nhl_game_id' => $this->gameId, 'nhl_player_id' => 105,
+        'nhl_team_id' => 1, 'g' => 2, 'a' => 1, 'pts' => 3]);
+    ($this->proof)(['type_desc_key' => 'goal', 'scoring_player_id' => 104, 'assist1_player_id' => 105]);
+    ($this->sum)();
+    $this->assertDatabaseHas('nhl_game_summaries', ['nhl_game_id' => $this->gameId,
+        'nhl_player_id' => 105, 'g' => 2, 'a' => 1, 'pts' => 3]);
+    expect(($this->row)(105)->individual_pts)->toBe(0);
+});
+
+it('retains the existing linked attribution when independent evidence is absent', function (): void {
+    DB::table('play_by_plays')->where('id', $this->eventId)->update(['metadata' => null]);
+    ($this->sum)();
+    expect(($this->row)(101)->sf)->toBe(0)->and(($this->row)(105)->sf)->toBe(1);
+});
+
+it('rejects an obsolete evidence version', function (): void {
+    ($this->changeProof)(fn (&$proof) => $proof['version'] = 'old');
+    expect(($this->load)())->toBeEmpty();
+});
+
+it('rejects a report digest changed since verification', function (): void {
+    DB::table('nhl_game_source_statuses')->update(['details' => json_encode(['report_sha256' => str_repeat('b', 64)])]);
+    expect(($this->load)())->toBeEmpty();
+});
+
+it('rejects evidence from another source url', function (): void {
+    ($this->changeProof)(fn (&$proof) => $proof['source_url'] = 'https://example.test/other');
+    expect(($this->load)())->toBeEmpty();
+});
+
+it('rejects evidence for another NHL game', function (): void {
+    ($this->changeProof)(fn (&$proof) => $proof['game_id'] = 2026020002);
+    expect(($this->load)())->toBeEmpty();
+});
+
+it('rejects evidence for another internal event', function (): void {
+    ($this->changeProof)(fn (&$proof) => $proof['event_id'] = 99999);
+    expect(($this->load)())->toBeEmpty();
+});
+
+it('rejects provider identity changed after verification', function (): void {
+    DB::table('play_by_plays')->where('id', $this->eventId)->update(['sort_order' => 99]);
+    expect(($this->load)())->toBeEmpty();
+});
+
+it('rejects game jersey mapping changed after verification', function (): void {
+    DB::table('nhl_boxscores')->where('nhl_player_id', 101)->update(['sweater_number' => 99]);
+    expect(($this->load)())->toBeEmpty();
+});
+
+it('rejects duplicate roster identities', function (): void {
+    ($this->changeProof)(fn (&$proof) => $proof['players'][0] = $proof['players'][1]);
+    expect(($this->load)())->toBeEmpty();
+});
+
+it('rejects players assigned to the wrong game team', function (): void {
+    ($this->changeProof)(fn (&$proof) => $proof['players'][0]['team_id'] = 2);
+    expect(($this->load)())->toBeEmpty();
+});
+
+it('rejects a roster lacking a required participant', function (): void {
+    ($this->changeProof)(fn (&$proof) => array_pop($proof['players']));
+    expect(($this->load)())->toBeEmpty();
+});
+
+it('rejects source participants without touching raw exposure', function (): void {
+    DB::table('nhl_shifts')->where('nhl_player_id', 101)->update(['shift_end_seconds' => 89]);
+    expect(($this->load)())->toBeEmpty();
+});
+
+it('does not hide a conflicting interior raw participant', function (): void {
+    DB::table('nhl_shifts')->where('nhl_player_id', 103)->update(['shift_end_seconds' => 91]);
+    expect(($this->load)())->toBeEmpty();
+});
+
+it('does not override penalty shot participation', function (): void {
+    $metadata = json_decode(DB::table('play_by_plays')->where('id', $this->eventId)->value('metadata'), true);
+    $metadata['is_penalty_shot_attempt'] = true;
+    DB::table('play_by_plays')->where('id', $this->eventId)->update(['metadata' => json_encode($metadata)]);
+    expect(($this->load)())->toBeEmpty();
+});
+
+it('excludes withdrawn source events', function (): void {
+    DB::table('play_by_plays')->where('id', $this->eventId)->update(['withdrawn_at' => now()]);
+    expect(($this->load)())->toBeEmpty();
+});
+
+it('is idempotent across repeated canonical sums', function (): void {
+    ($this->sum)();
+    $before = DB::table('nhl_player_game_strength_summaries')->orderBy('id')->get()->toArray();
+    ($this->sum)();
+    expect(DB::table('nhl_player_game_strength_summaries')->orderBy('id')->get()->toArray())->toEqual($before);
+});
+
+it('reads the calculated event combination through the existing authenticated stats page', function (): void {
+    ($this->sum)();
+    $unit = app(ResolveNhlUnit::class)->resolve('F', [101, 102, 104], 'TOR');
+    $this->actingAs(User::factory()->create())->get(route('stats.units.index', ['season' => '20262027', 'game_type' => 2,
+        'nhl_game_id' => $this->gameId, 'gp_min' => 0, 'toi_min' => 0, 'shifts_min' => 0, 'pos' => ['F']]))
+        ->assertOk()->assertViewHas('units', fn ($rows) => $rows->getCollection()->contains(
+            fn ($row) => (int) $row->unit_id === $unit->id && (int) $row->sf === 1 && (int) $row->toi === 0));
+});
+
+it('retains guest authentication on the existing stats read', function (): void {
+    $this->get(route('stats.units.index'))->assertRedirect();
+});
+
+it('verifies event only combinations against the independent roster without requiring fake shift links', function (): void {
+    ($this->sum)();
+    $this->mock(NhlTierOneHealth::class)->shouldReceive('assessGame')->andReturnUsing(fn ($game, $ignoreRepairId = null, $onlySource = null) =>
+        ['sources' => [$onlySource => ['coverage' => 'complete', 'quality' => 'pass', 'issues' => [], 'unchecked' => []]]]);
+    foreach (['units', 'on_ice'] as $type) {
+        $finding = app(NhlTierTwoFactAudit::class)->assess($this->gameId, $type);
+        expect($finding['quality'])->toBe('pass')->and($finding['coverage'])->toBe('complete')->and($finding['issues'])->toBeEmpty();
+    }
+});
+
+it('still detects corrupted event counters in a summary after roster attribution', function (): void {
+    ($this->sum)();
+    DB::table('nhl_player_game_strength_summaries')->where('nhl_player_id', 101)->update(['sf' => 7]);
+    $this->mock(NhlTierOneHealth::class)->shouldReceive('assessGame')->andReturnUsing(fn ($game, $ignoreRepairId = null, $onlySource = null) =>
+        ['sources' => [$onlySource => ['coverage' => 'complete', 'quality' => 'pass', 'issues' => [], 'unchecked' => []]]]);
+    $finding = app(NhlTierTwoFactAudit::class)->assess($this->gameId, 'on_ice');
+    expect($finding['quality'])->toBe('fail')
+        ->and(collect($finding['issues'])->contains(fn ($issue) => str_contains($issue, 'sf stored 7')))->toBeTrue();
+});
+
+it('keeps cross period graph links as findings even when event participants are verified', function (): void {
+    ($this->sum)();
+    $foreignPeriod = ($this->shift)('F', [101, 102, 104], 90, 120, 'TOR');
+    DB::table('nhl_unit_shifts')->where('id', $foreignPeriod)->update(['period' => 2]);
+    DB::table('event_unit_shifts')->insert(['event_id' => $this->eventId, 'unit_shift_id' => $foreignPeriod]);
+    $this->mock(NhlTierOneHealth::class)->shouldReceive('assessGame')->andReturnUsing(fn ($game, $ignoreRepairId = null, $onlySource = null) =>
+        ['sources' => [$onlySource => ['coverage' => 'complete', 'quality' => 'pass', 'issues' => [], 'unchecked' => []]]]);
+    $finding = app(NhlTierTwoFactAudit::class)->assess($this->gameId, 'units');
+    expect($finding['quality'])->toBe('fail')
+        ->and(collect($finding['issues'])->contains(fn ($issue) => str_contains($issue, 'from period 2')))->toBeTrue();
+});
+
+it('removes obsolete event only summaries when their evidence becomes invalid', function (): void {
+    ($this->sum)();
+    $unit = app(ResolveNhlUnit::class)->resolve('F', [101, 102, 104], 'TOR');
+    ($this->changeProof)(fn (&$proof) => $proof['version'] = 'old');
+    ($this->sum)();
+    $this->assertDatabaseMissing('nhl_unit_game_strength_summaries', ['unit_id' => $unit->id, 'nhl_game_id' => $this->gameId]);
+    $this->assertDatabaseMissing('nhl_unit_game_summaries', ['unit_id' => $unit->id, 'nhl_game_id' => $this->gameId]);
+    expect(($this->row)(101)->sf)->toBe(0)->and(($this->row)(105)->sf)->toBe(1);
+});
+
+it('uses historical game membership when a canonical player has since moved teams', function (): void {
+    DB::table('players')->where('nhl_id', 101)->update(['nhl_team_id' => 99]);
+    expect(($this->load)()[$this->eventId]['players'][101]['team_id'])->toBe(1);
+});
+
+it('does not change raw provider metadata or stored exposure while summing', function (): void {
+    $event = DB::table('play_by_plays')->find($this->eventId);
+    $raw = DB::table('nhl_shifts')->orderBy('id')->get()->toArray();
+    ($this->sum)();
+    expect(DB::table('play_by_plays')->find($this->eventId)->metadata)->toBe($event->metadata)
+        ->and(DB::table('nhl_shifts')->orderBy('id')->get()->toArray())->toEqual($raw);
+});
+
+it('retains the EV interpretation of a verified extra attacker roster', function (): void {
+    ($this->proof)(['situation_code' => '1560', 'goalie_in_net_player_id' => 206]);
+    ($this->changeProof)(function (&$proof): void {
+        $proof['players'] = array_values(array_filter($proof['players'], fn ($player) => $player['nhl_player_id'] !== 108));
+        $proof['players'][] = ['nhl_player_id' => 105, 'team_id' => 1];
+    });
+    DB::table('nhl_shifts')->where('nhl_player_id', 108)->update(['shift_end_seconds' => 90, 'shift_duration_seconds' => 90]);
+    $goalie = app(ResolveNhlUnit::class)->resolve('G', [108], 'TOR');
+    DB::table('nhl_unit_shifts')->where('unit_id', $goalie->id)->update(['end_game_seconds' => 90, 'seconds' => 90]);
+    ($this->sum)();
+    expect(($this->row)(101)->sf)->toBe(1)->and(($this->row)(105)->sf)->toBe(1)
+        ->and(($this->row)(108)->sf)->toBe(0)->and(($this->row)(108)->toi)->toBe(90);
+});
+
+it('keeps an unknown penalty history unconfirmed instead of using a roster as a strength override', function (): void {
+    ($this->proof)(['situation_code' => '1451', 'strength' => 'PP']);
+    ($this->changeProof)(fn (&$proof) => $proof['players'] = array_values(array_filter($proof['players'], fn ($player) => $player['nhl_player_id'] !== 201)));
+    expect(($this->load)())->toBeEmpty();
+});
+
+it('excludes shootout events even when their saved identity matches', function (): void {
+    ($this->proof)(['period_type' => 'SO']);
+    expect(($this->load)())->toBeEmpty();
+});
+
+it('attributes special team events to the verified whole unit while retaining real strength exposure', function (bool $homePenalty): void {
+    $penalized = $homePenalty ? 102 : 201;
+    $strength = $homePenalty ? 'PK' : 'PP';
+    DB::table('nhl_shifts')->where('nhl_player_id', $penalized)->update(['shift_end_seconds' => 60, 'shift_duration_seconds' => 60]);
+    DB::table('play_by_plays')->insert(['nhl_game_id' => $this->gameId, 'nhl_event_id' => '2', 'period' => 1,
+        'period_type' => 'REG', 'seconds_in_game' => 60, 'time_in_period' => '01:00', 'sort_order' => 1,
+        'type_desc_key' => 'penalty', 'strength' => 'EV', 'event_owner_team_id' => $homePenalty ? 1 : 2,
+        'committed_by_player_id' => $penalized, 'duration' => 2, 'penalty_type_code' => 'MIN']);
+    ($this->proof)(['situation_code' => $homePenalty ? '1541' : '1451', 'strength' => $strength]);
+    ($this->changeProof)(fn (&$proof) => $proof['players'] = array_values(array_filter($proof['players'], fn ($player) => $player['nhl_player_id'] !== $penalized)));
+    DB::table('event_unit_shifts')->delete();
+    DB::table('nhl_unit_shifts')->where('nhl_game_id', $this->gameId)->delete();
+    app(\App\Services\MakeNhlGameShiftUnits::class)->make($this->gameId);
+    foreach (DB::table('play_by_plays')->where('nhl_game_id', $this->gameId)->get() as $event) {
+        $ending = app(\App\Services\NhlPbpEventNormalizer::class)->usesEndingExposure($event);
+        $shifts = DB::table('nhl_unit_shifts')->where('nhl_game_id', $this->gameId)
+            ->where('start_game_seconds', $ending ? '<' : '<=', $event->seconds_in_game)
+            ->where('end_game_seconds', $ending ? '>=' : '>', $event->seconds_in_game)->pluck('id');
+        foreach ($shifts as $id) {
+            DB::table('event_unit_shifts')->insert(['event_id' => $event->id, 'unit_shift_id' => $id]);
+        }
+    }
+    ($this->sum)();
+    expect(($this->row)(101, $strength)->sf)->toBe(1)->and(($this->row)(101, $strength)->toi)->toBe(30)
+        ->and(($this->row)(104, $strength)->sf)->toBe(1)->and(($this->row)(105, $strength)->sf)->toBe(0);
+    $members = $homePenalty ? [101, 104, 106, 107] : [101, 102, 104, 106, 107];
+    $unit = app(ResolveNhlUnit::class)->resolve($strength, $members, 'TOR');
+    $this->assertDatabaseHas('nhl_unit_game_strength_summaries', ['unit_id' => $unit->id, 'strength' => $strength, 'toi' => 0, 'sf' => 1]);
+})->with(['power play' => false, 'penalty kill' => true]);
+
+it('returns unavailable per sixty rates for event combinations without measured exposure', function (): void {
+    ($this->sum)();
+    $unit = app(ResolveNhlUnit::class)->resolve('F', [101, 102, 104], 'TOR');
+    $rates = app(\App\Services\NhlStrengthStatsQuery::class)->units(['strength' => 'EV'], 'p60')->firstWhere('unit_id', $unit->id);
+    $averages = app(\App\Services\NhlStrengthStatsQuery::class)->units(['strength' => 'EV'], 'pgp')->firstWhere('unit_id', $unit->id);
+    expect($rates->sf)->toBeNull()->and($rates->gf)->toBeNull()->and($rates->toi)->toBe(0)
+        ->and($averages->sf)->toBe(1.0);
+});
+
+it('does not turn a neutral stoppage roster into a counted combination', function (): void {
+    ($this->proof)(['type_desc_key' => 'stoppage', 'event_owner_team_id' => null]);
+    expect(($this->load)())->toBeEmpty();
+});
+
+it('refuses counter attribution when event ownership is not one of the game teams', function (): void {
+    ($this->proof)(['event_owner_team_id' => 99]);
+    expect(($this->load)())->toBeEmpty();
+});
+
+it('rolls back both summary populations and new combinations if the shared update fails', function (): void {
+    $unitsBefore = DB::table('nhl_units')->count();
+    $strength = Mockery::mock(SumNhlGameStrengthUnits::class, [$this->gameId])->makePartial();
+    $strength->shouldReceive('legacyRows')->once()->andThrow(new \DomainException('Fixture write failure'));
+    $sum = new SumNhlGameUnits($this->gameId, $strength);
+    expect(fn () => $sum->sum())->toThrow(\DomainException::class, 'Fixture write failure');
+    expect(DB::table('nhl_unit_game_strength_summaries')->count())->toBe(0)
+        ->and(DB::table('nhl_player_game_strength_summaries')->count())->toBe(0)
+        ->and(DB::table('nhl_unit_game_summaries')->count())->toBe(0)
+        ->and(DB::table('nhl_units')->count())->toBe($unitsBefore);
+});
+
+it('rejects legacy payloads belonging to another game', function (): void {
+    $sum = app()->make(SumNhlGameStrengthUnits::class, ['gameId' => $this->gameId]);
+    expect(fn () => $sum->legacyRows(collect([['nhl_game_id' => 2026020002, 'unit_id' => 1]])))
+        ->toThrow(\InvalidArgumentException::class, 'attribution game');
+});

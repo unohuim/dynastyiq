@@ -13,6 +13,14 @@ and observed workers. Research comparison modes cannot restore runtime preparati
 Source repair notifications wait for semantic-content verification before replacing prepared evidence; unchanged repairs retain checkpoints. Explicit Test admission survives replacement and prioritizes Test comparisons over unrelated Train backlog. Scoring, lineup authority and saved partner responses are unchanged.
 
 
+## Verified event participation
+
+Authority: `docs/architecture/stats/NhlEventRosterAttribution.yaml`.
+Existing independent event rosters can own counters at rounded line changes;
+positive-duration intervals retain TOI and shift ownership. Existing summaries
+may contain event-only combinations with zero shared TOI, without synthetic shifts.
+Tier Two verifies source membership and event counters independently of exposure.
+
 ## Penalty-based strength
 
 Canonical authority: `docs/architecture/imports/NhlPenaltyTimeline.yaml`.
