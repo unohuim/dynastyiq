@@ -302,3 +302,40 @@ Checks actually run:
   bounded original probes timed out. These are measured observations, not a
   claim of a controlled full-season benchmark or total game-rebuild duration.
 - No production summary was persisted during candidate evaluation.
+
+
+### Optimization deployment and targeted repair outcomes
+
+Commit a2ab80ce was pushed to main and the scoped branch and observed on both app
+and Horizon. Routine monitor settings were captured and paused during this
+repair phase, with no cancellation of existing source/fact jobs.
+
+Following deployment, the original 47 repair runs advanced to 17 passed and
+30 attention. Ten additional targeted verification/recovery runs, 731–740,
+covered newly pending sources and five interrupted admission cases. At 19:58:18
+UTC, the combined 57 parent runs showed 21 passed, 34 attention and 2 waiting;
+passed parents represented 22 distinct source games including the separately
+verified COL–NYI game. Thirty-one source publications remained pending and none
+of today's five finished engine-input bundles was yet published.
+
+The matching Train reference #1253 advanced to 150 / 3,936 games and then waited
+on 2023020152. Its current finding is a missing player/event link. Remaining
+findings include penalty-clock versus recorded-manpower conflicts, HTML/raw-shift
+participant conflicts, missing links and a few reconstructed-summary discrepancies.
+The optimization deliberately does not certify these as passing or alter their
+interpretation. No failed source marker or prediction status was manually cleared.
+
+All 50 captured routine monitor settings were restored after this observation.
+Queued targeted repairs remain available through their canonical jobs. The full
+objective of today's finished Pregame inputs is still outstanding.
+
+Proposed remaining source-correctness pass, subject to approval: trace all
+remaining blocked games against stored NHL PBP, shifts and independent official
+HTML/TOI evidence; correct proven penalty-clock, participant/link and derived
+summary discrepancies with regression fixtures; preserve already verified
+interpretations and statistical formulas. Also repair the known historical
+maintenance date lookup against the actual run-day/game-date schema. Recheck only
+affected sources/facts and submit today's five urgent input builds through the
+existing pathways. No data may be declared complete merely because its job ran;
+unresolvable provider conflicts stay explicit. Any schema expansion would require
+a separate migration plan and approval; existing evidence fields are the default.
