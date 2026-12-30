@@ -476,3 +476,34 @@ same-clock roster evidence was retained. At the subsequent observation, pending
 source publications were down to 20 and reference #1647 was collecting at
 250 / 3,936 historical games. Today's finished bundles were still waiting; these
 are intermediate operational observations, not a claim of full readiness.
+
+
+### Operational handoff and remaining representation findings
+
+The later bounded publication pass assessed current Tier One and all four fact
+checks for each pending source. Sixteen games still had unresolved on-ice/unit
+findings in that snapshot; all had passing Tier One checks. The source-corrected
+EDM–BOS game was among them because its previous derived graph still reflected
+the old intervals. Its canonical RebuildNhlOnIceStatsJob was admitted at 20:43 UTC
+and observed executing at 20:45; source intervals were already corrected. Passing
+of its final graph has not been asserted.
+
+The remaining population includes same-clock events whose independent NHL roster
+mixes starting and ending players without a matching complete positive-duration
+unit. Example: 2026020377 event 1006 reports one player whose raw shift ends at
+3560 and another whose shift starts at 3560, while other members end at 3561.
+Linking an entire before/after unit cannot reproduce that event roster. Do not
+manufacture one second of shared TOI or waive the roster check. Event-specific
+participation and interval exposure need distinct representation/consumption.
+Separately, 2025021076 has a same-clock terminal minor expiry, new opposing minor
+and transient four-on-four faceoff before the next recorded advantage. Its
+uncertainty remains explicit; a generic skater-count override is not approved.
+These findings identify required further design; they do not certify all remaining
+failures as having a single cause or authorize a new abstraction/schema.
+
+All 50 temporarily paused routine monitor settings captured for this pass were
+restored through their canonical services at 20:45:41 UTC. Live imports, saved
+predictions and unrelated settings were not cancelled or rewritten. Today's five
+urgent requests were re-admitted through NhlPregameEngineInputs; no final bundle
+was claimed as published. Existing source and build statuses were never manually
+forced to passing/ready and no pending source token was manually cleared.
