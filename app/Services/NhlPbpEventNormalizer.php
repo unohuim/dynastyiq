@@ -26,6 +26,27 @@ class NhlPbpEventNormalizer
         return $own === $other ? 'EV' : ($own > $other ? 'PP' : 'PK');
     }
 
+    /** Recognize ending events and identity-bound proof of a scheduled minor expiry endpoint. */
+    public function usesEndingExposure(mixed $event, ?array $freshEvidence = null): bool
+    {
+        if (in_array($event->type_desc_key, self::END_EVENTS, true)) {
+            return true;
+        }
+        $metadata = $event->metadata ?? [];
+        $metadata = is_string($metadata) ? (json_decode($metadata, true) ?: []) : $metadata;
+        $state = $freshEvidence ?? data_get($metadata, 'penalty_state', []);
+        if ($freshEvidence === null && ($state['version'] ?? null) !== NhlPenaltyTimeline::VERSION) {
+            return false;
+        }
+        $proof = $state['expiry_endpoint'] ?? [];
+
+        return ($state['quality'] ?? null) === 'pass'
+            && (int) ($event->id ?? 0) > 0
+            && ($proof['event_id'] ?? null) === (int) $event->id
+            && ($proof['scheduled_expiry_second'] ?? null) === (int) $event->seconds_in_game
+            && is_int($proof['confirmation_event_id'] ?? null) && $proof['confirmation_event_id'] > 0;
+    }
+
     /** Share source-supported endpoint timing and pre-stoppage team exposure across consumers. */
     public function exposureSecond(mixed $event, object $unit, iterable $units, ?int $homeTeamId = null, ?int $awayTeamId = null): int
     {
@@ -70,7 +91,7 @@ class NhlPbpEventNormalizer
             && $this->teamStrengthAt($units, (int) $unit->team_id, $second) !== $expected) {
             return $second - 1;
         }
-        if (! in_array($event->type_desc_key, self::END_EVENTS, true) || $second <= 0) {
+        if (! $this->usesEndingExposure($event) || $second <= 0) {
             return $second;
         }
         if (($second === (int) $unit->end_game_seconds && $unit->start_game_seconds < $second)
@@ -152,6 +173,31 @@ class NhlPbpEventNormalizer
             AND SUBSTR(p.situation_code,3,1) BETWEEN '3' AND '6'
             THEN CASE WHEN {$stored} = {$manpower} THEN {$stored} END ELSE {$stored} END)";
         $endEvents = "'".implode("','", self::END_EVENTS)."'";
+        $proofId = $grammar->wrap('p.metadata->penalty_state->expiry_endpoint->event_id');
+        $proofSecond = $grammar->wrap('p.metadata->penalty_state->expiry_endpoint->scheduled_expiry_second');
+        $confirmation = $grammar->wrap('p.metadata->penalty_state->expiry_endpoint->confirmation_event_id');
+        $driver = \Illuminate\Support\Facades\DB::connection()->getDriverName();
+        $integerProof = match ($driver) {
+            'pgsql' => "jsonb_typeof(CAST(p.metadata AS jsonb) #> '{penalty_state,expiry_endpoint,event_id}') = 'number'
+                AND jsonb_typeof(CAST(p.metadata AS jsonb) #> '{penalty_state,expiry_endpoint,scheduled_expiry_second}') = 'number'
+                AND jsonb_typeof(CAST(p.metadata AS jsonb) #> '{penalty_state,expiry_endpoint,confirmation_event_id}') = 'number'",
+            'mysql', 'mariadb' => "JSON_TYPE(JSON_EXTRACT(p.metadata, '$.penalty_state.expiry_endpoint.event_id')) = 'INTEGER'
+                AND JSON_TYPE(JSON_EXTRACT(p.metadata, '$.penalty_state.expiry_endpoint.scheduled_expiry_second')) = 'INTEGER'
+                AND JSON_TYPE(JSON_EXTRACT(p.metadata, '$.penalty_state.expiry_endpoint.confirmation_event_id')) = 'INTEGER'",
+            default => "json_type(p.metadata, '$.penalty_state.expiry_endpoint.event_id') = 'integer'
+                AND json_type(p.metadata, '$.penalty_state.expiry_endpoint.scheduled_expiry_second') = 'integer'
+                AND json_type(p.metadata, '$.penalty_state.expiry_endpoint.confirmation_event_id') = 'integer'",
+        };
+        $text = in_array($driver, ['mysql', 'mariadb'], true) ? 'CHAR' : 'TEXT';
+        $confirmationDigits = "CAST({$confirmation} AS {$text})";
+        foreach (range(0, 9) as $digit) {
+            $confirmationDigits = "REPLACE({$confirmationDigits}, '{$digit}', '')";
+        }
+        $ending = "(p.type_desc_key IN ({$endEvents}) OR ({$version} = '".NhlPenaltyTimeline::VERSION."'
+            AND {$quality} = 'pass' AND CAST({$proofId} AS {$text}) = CAST(p.id AS {$text})
+            AND CAST({$proofSecond} AS {$text}) = CAST(p.seconds_in_game AS {$text})
+            AND {$integerProof} AND {$confirmationDigits} = ''
+            AND SUBSTR(CAST({$confirmation} AS {$text}), 1, 1) BETWEEN '1' AND '9'))";
         $linkedAttempt = $this->shotAttemptSqlPredicate('p');
         $goaliePresent = "(us.home_team_id <> us.away_team_id AND LENGTH(p.situation_code) = 4
             AND SUBSTR(p.situation_code,1,1) IN ('0','1') AND SUBSTR(p.situation_code,4,1) IN ('0','1')
@@ -171,7 +217,7 @@ class NhlPbpEventNormalizer
             AND {$expected} IN ('EV','PP','PK') AND {$before} = {$expected}
             AND COALESCE({$current}, '') <> {$expected}
             THEN p.seconds_in_game - 1
-            WHEN p.type_desc_key IN ({$endEvents}) AND p.seconds_in_game > 0 AND
+            WHEN {$ending} AND p.seconds_in_game > 0 AND
             ((p.seconds_in_game = us.original_end_game_seconds AND us.original_start_game_seconds < p.seconds_in_game)
             OR (u.unit_type = 'G' AND p.seconds_in_game = us.original_start_game_seconds)
             OR (u.unit_type = 'G' AND {$expected} IN ('EV','PP','PK') AND {$before} = {$expected}

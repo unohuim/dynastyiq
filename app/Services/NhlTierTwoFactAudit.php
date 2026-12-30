@@ -294,7 +294,8 @@ class NhlTierTwoFactAudit
                 $play->strength = $expected;
             }
             $metadata = is_string($play->metadata) ? (json_decode($play->metadata, true) ?: []) : ($play->metadata ?? []);
-            $play->metadata = [...$metadata, 'penalty_state' => ['version' => NhlPenaltyTimeline::VERSION, 'quality' => 'pass']];
+            $play->metadata = [...$metadata, 'penalty_state' => ['version' => NhlPenaltyTimeline::VERSION, 'quality' => 'pass',
+                ...array_intersect_key($state, array_flip(['expiry_endpoint', 'expiry_adjustment']))]];
         }
         [$records, $complete] = match ($type) {
             'shot_facts' => $this->shots($gameId, $plays, $issues),
@@ -558,7 +559,7 @@ class NhlTierTwoFactAudit
                 continue;
             }
             $second = (int) $event->seconds_in_game;
-            $stoppage = in_array($event->type_desc_key, ['goal', 'penalty'], true);
+            $stoppage = app(NhlPbpEventNormalizer::class)->usesEndingExposure($event);
             $expected = $interior = $boundary = $candidates = [];
             foreach ($shifts as $shift) {
                 if ((int) $shift->period !== (int) $event->period) {

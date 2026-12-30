@@ -2468,7 +2468,7 @@ it('does not extend a goalie endpoint without matching source presence', functio
 
 it('keeps SQL and PHP goalie exposure decisions aligned at an internal shot boundary', function (array $eventChanges, array $goalieChanges, bool $conflict, int $expected): void {
     $normalizer = new \App\Services\NhlPbpEventNormalizer();
-    $event = (object) [...['nhl_game_id' => 2026020001, 'seconds_in_game' => 90, 'period' => 1,
+    $event = (object) [...['id' => 901, 'nhl_game_id' => 2026020001, 'seconds_in_game' => 90, 'period' => 1,
         'period_type' => 'REG', 'type_desc_key' => 'shot-on-goal', 'strength' => 'EV',
         'event_owner_team_id' => 1, 'situation_code' => '1551', 'time_remaining' => '18:30',
         'shot_type' => null, 'metadata' => '{}'], ...$eventChanges];
@@ -2509,6 +2509,15 @@ it('keeps SQL and PHP goalie exposure decisions aligned at an internal shot boun
     'block before penalty' => [['type_desc_key' => 'blocked-shot'], [], false, 89],
     'following PK shot' => [['strength' => 'PK', 'situation_code' => '1541'], [], false, 90],
     'faceoff uses current exposure' => [['type_desc_key' => 'faceoff'], [], false, 90],
+    'proved expiry faceoff uses preceding exposure' => [['type_desc_key' => 'faceoff', 'metadata' => json_encode([
+        'penalty_state' => ['version' => \App\Services\NhlPenaltyTimeline::VERSION, 'quality' => 'pass',
+            'expiry_endpoint' => ['event_id' => 901, 'scheduled_expiry_second' => 90, 'confirmation_event_id' => 902]],
+    ])], [], false, 89],
+    'foreign endpoint proof cannot change faceoff' => [['type_desc_key' => 'faceoff', 'metadata' => json_encode([
+        'penalty_state' => ['version' => \App\Services\NhlPenaltyTimeline::VERSION, 'quality' => 'pass',
+            'expiry_endpoint' => ['event_id' => 999, 'scheduled_expiry_second' => 90, 'confirmation_event_id' => 902]],
+    ])], [], false, 90],
+
     'wrong period' => [[], ['period' => 2], false, 90],
     'incoming goalie' => [[], ['start_game_seconds' => 90], false, 90],
     'unknown owner' => [['event_owner_team_id' => null], [], false, 90],

@@ -24,6 +24,14 @@ class ConnectEventsToUnitShifts
         $this->gameId = $gameId;
     }
 
+    /** Use freshly reconstructed penalty evidence rather than a stale saved endpoint marker. */
+    private function usesEndingExposure(object $event): bool
+    {
+        return app(NhlPbpEventNormalizer::class)->usesEndingExposure(
+            $event, $this->penaltyTimeline?->forEvent((int) $event->id)
+        );
+    }
+
     public function connect(): int
     {
         $unitShifts = NhlUnitShift::where('nhl_game_id', $this->gameId)
@@ -51,8 +59,6 @@ class ConnectEventsToUnitShifts
             ->whereIn('event_id', $events->pluck('id'))
             ->delete();
 
-        $criticalStoppage = ['stoppage', 'penalty', 'goal', 'period-end', 'game-end'];
-        $criticalStart = ['period-start', 'faceoff'];
 
         $startsBySecond = [];
         $endsBySecond = [];
@@ -73,8 +79,7 @@ class ConnectEventsToUnitShifts
         $htmlBoundaryResolver = null;
 
         foreach ($events as $event) {
-            $isCriticalStoppage = in_array($event->type_desc_key, $criticalStoppage);
-            $isCriticalStart = in_array($event->type_desc_key, $criticalStart);
+            $isCriticalStoppage = $this->usesEndingExposure($event);
             $eventTime = (int) $event->seconds_in_game;
 
             // 1. Core shifts: start < event time AND end > event time
@@ -112,7 +117,7 @@ class ConnectEventsToUnitShifts
 
 
             // Ordinary events use the new interval; stoppages retain the preceding interval.
-            if ($isCriticalStart || ! $isCriticalStoppage) {
+            if (! $isCriticalStoppage) {
                 foreach ($startsBySecond[$eventTime] ?? [] as $shiftId) {
                     if ((int) $shiftPeriods->get($shiftId) === (int) $event->period
                         && $this->matchesBoundaryStrength($event, $shiftsById->get($shiftId))) {
@@ -637,7 +642,7 @@ class ConnectEventsToUnitShifts
                 return $run;
             }
         }
-        if (in_array($event->type_desc_key, ['stoppage', 'penalty', 'goal', 'period-end', 'game-end'], true)) {
+        if ($this->usesEndingExposure($event)) {
             foreach ($runs as $run) {
                 if ($run['end'] === $second) {
                     return $run;
@@ -1013,7 +1018,7 @@ class ConnectEventsToUnitShifts
             return true;
         }
 
-        return in_array((string) $event->type_desc_key, ['stoppage', 'penalty', 'goal', 'period-end', 'game-end'], true)
+        return $this->usesEndingExposure($event)
             && $end === $eventTime;
     }
 

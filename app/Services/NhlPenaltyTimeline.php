@@ -37,12 +37,16 @@ class NhlPenaltyTimeline
             $this->issues['penalty_history_unconfirmed'] = true;
         }
         $this->frame(0);
+        $expiryBoundary = null;
         foreach ($ordered as $index => $play) {
             if ($play->seconds_in_game === null) {
                 $this->issues['missing_event_clock'] = true;
                 continue;
             }
             $second = (int) $play->seconds_in_game;
+            if (($expiryBoundary['second'] ?? null) !== $second) {
+                $expiryBoundary = null;
+            }
             $this->advance(max(0, $second - 1));
             $beforeExpiry = $this->state();
             $expiring = [];
@@ -56,6 +60,12 @@ class NhlPenaltyTimeline
             $this->advance($second);
             $adjustment = $this->reconcileRoundedMinorExpiry($play, $ordered->get($index + 1));
             $state = $this->state();
+            if ($expiring !== []) {
+                $expiryBoundary = ['second' => $second, 'before' => $beforeExpiry, 'after' => $state, 'expiring' => $expiring];
+            } elseif ($expiryBoundary !== null && $expiryBoundary['after'] === $state) {
+                $beforeExpiry = $expiryBoundary['before'];
+                $expiring = $expiryBoundary['expiring'];
+            }
             $confirmation = $ordered->get($index + 1);
             if ($expiring !== []) {
                 // A neutral whistle carries no new assessment or goal termination.
@@ -72,7 +82,7 @@ class NhlPenaltyTimeline
                 $owner = (int) $play->event_owner_team_id;
                 $opponent = $owner === $this->homeId ? $this->awayId : $this->homeId;
                 if (in_array($owner, [$this->homeId, $this->awayId], true) && ($state[$owner] ?? null) === 'PP') {
-                    $minor = collect($this->active[$opponent] ?? [])->filter(fn ($penalty) => $penalty['minor'])
+                    $minor = collect($this->active[$opponent] ?? [])->filter(fn ($penalty) => $penalty['minor'] && ! ($penalty['coincidental'] ?? false))
                         ->sortBy([['end', 'asc'], ['order', 'asc']])->keys()->first();
                     if ($minor !== null) {
                         $this->finish($opponent, $minor, $second);
@@ -84,8 +94,12 @@ class NhlPenaltyTimeline
                 $group = $groups->get(($play->period ?? 0).':'.$second, collect());
                 // Apply the stoppage's assessments together, after its final penalty record.
                 if ((int) $group->last()->id === (int) $play->id) {
-                    $this->assess($group, $second);
+                    $next = $ordered->slice($index + 1, 6)->first(fn ($candidate) => $candidate->type_desc_key !== 'stoppage');
+                    $this->assess($group, $second, $next);
                 }
+            }
+            if (in_array($play->type_desc_key, ['goal', 'penalty'], true)) {
+                $expiryBoundary = null;
             }
             $this->frame($second);
         }
@@ -213,9 +227,9 @@ class NhlPenaltyTimeline
     {
         if ($this->issues !== [] || count($expiring) !== 1 || $before === $after || $next === null
             || ! empty($this->waiting[$this->homeId]) || ! empty($this->waiting[$this->awayId])
-            || ! in_array($play->type_desc_key, ['faceoff', 'shot-on-goal', 'missed-shot', 'blocked-shot'], true)
-            || ! in_array($next->type_desc_key, ['faceoff', 'shot-on-goal', 'missed-shot', 'blocked-shot', 'hit', 'giveaway', 'takeaway'], true)
-            || $this->normalizer->isPenaltyShotAttempt($play)
+            || ! in_array($play->type_desc_key, ['faceoff', 'shot-on-goal', 'missed-shot', 'blocked-shot', 'goal'], true)
+            || ! in_array($next->type_desc_key, ['faceoff', 'shot-on-goal', 'missed-shot', 'blocked-shot', 'hit', 'giveaway', 'takeaway', 'goal', 'penalty'], true)
+            || $this->normalizer->isPenaltyShotAttempt($play) || $this->normalizer->isPenaltyShotAttempt($next)
             || (int) ($play->period ?? 0) <= 0 || (int) ($next->period ?? 0) !== (int) $play->period
             || ! in_array((int) ($play->event_owner_team_id ?? 0), [$this->homeId, $this->awayId], true)
             || ! in_array((int) ($next->event_owner_team_id ?? 0), [$this->homeId, $this->awayId], true)
@@ -223,10 +237,15 @@ class NhlPenaltyTimeline
             || ! preg_match('/^1[3-5][3-5]1$/', (string) ($next->situation_code ?? ''))) {
             return null;
         }
+        if ($next->type_desc_key === 'penalty' && ((int) ($next->duration ?? 0) !== 2
+            || strtoupper((string) ($next->penalty_type_code ?? '')) !== 'MIN'
+            || (int) ($next->committed_by_player_id ?? 0) <= 0)) {
+            return null;
+        }
         $second = (int) $play->seconds_in_game;
         $nextSecond = (int) ($next->seconds_in_game ?? -1);
         $penalty = $expiring[0]['penalty'];
-        if (! $penalty['minor'] || $penalty['remaining'] !== [] || $nextSecond < $second || $nextSecond > $second + 60
+        if (! $penalty['minor'] || $penalty['remaining'] !== [] || $nextSecond < $second
             || $this->normalizer->manpowerStrength($play->situation_code, $this->homeId, $this->homeId, $this->awayId) !== $before[$this->homeId]
             || $this->normalizer->manpowerStrength($next->situation_code, $this->homeId, $this->homeId, $this->awayId) !== $after[$this->homeId]) {
             return null;
@@ -313,6 +332,7 @@ class NhlPenaltyTimeline
             $segment = array_shift($penalty['remaining']);
             $penalty['end'] = $second + $segment['seconds'];
             $penalty['minor'] = $segment['minor'];
+            $penalty['coincidental'] = $segment['coincidental'] ?? false;
             $this->active[$team][$key] = $penalty;
         }
     }
@@ -325,12 +345,13 @@ class NhlPenaltyTimeline
             $segment = array_shift($penalty['remaining']);
             $penalty['end'] = $second + $segment['seconds'];
             $penalty['minor'] = $segment['minor'];
+            $penalty['coincidental'] = $segment['coincidental'] ?? false;
             $this->active[$team][$penalty['order']] = $penalty;
         }
     }
 
     /** Match coincidental segments first; keep the single-minor-each full-strength exception on both clocks. */
-    private function assess(Collection $group, int $second): void
+    private function assess(Collection $group, int $second, ?object $next = null): void
     {
         $segments = [];
         foreach ($group as $play) {
@@ -347,7 +368,7 @@ class NhlPenaltyTimeline
             }
             $key = $play->committed_by_player_id ?? ('event-'.$play->id);
             for ($index = 0; $index < ($minutes === 4 ? 2 : 1); $index++) {
-                $segments[$team][] = ['seconds' => $minutes === 5 ? 300 : 120, 'minor' => $minutes !== 5, 'player' => $key];
+                $segments[$team][] = ['seconds' => $minutes === 5 ? 300 : 120, 'minor' => $minutes !== 5, 'player' => $key, 'coincidental' => false];
             }
         }
         $home = $segments[$this->homeId] ?? [];
@@ -355,6 +376,11 @@ class NhlPenaltyTimeline
         $singlePair = count($home) === 1 && count($away) === 1 && $home[0]['minor'] && $away[0]['minor']
             && (int) ($group->first()->period ?? 1) <= 3
             && empty($this->active[$this->homeId]) && empty($this->active[$this->awayId]);
+        if ($singlePair) {
+            $home[0]['coincidental'] = $away[0]['coincidental'] = true;
+        }
+        $originalHome = $home;
+        $originalAway = $away;
         if (! $singlePair) {
             foreach ([false, true] as $minor) {
                 foreach ($home as $hi => $h) {
@@ -370,8 +396,33 @@ class NhlPenaltyTimeline
                 }
             }
         }
+        if (! $singlePair) {
+            [$home, $away] = $this->minorOffsetSelection($originalHome, $originalAway, $home, $away, $next, $second);
+        }
         if (($home && $away) && collect([...$home, ...$away])->pluck('minor')->unique()->count() > 1) {
-            $this->issues['complex_coincidental_penalties'] = true;
+            $homePlayers = collect($home)->pluck('player')->unique();
+            $awayPlayers = collect($away)->pluck('player')->unique();
+            // Empty per-team arrays are retained after clocks finish.
+            $simple = empty($this->active[$this->homeId]) && empty($this->active[$this->awayId])
+                && empty($this->waiting[$this->homeId]) && empty($this->waiting[$this->awayId])
+                && $homePlayers->count() === 1 && $awayPlayers->count() === 1
+                && collect($home)->pluck('minor')->unique()->count() === 1
+                && collect($away)->pluck('minor')->unique()->count() === 1
+                && $home[array_key_first($home)]['minor'] !== $away[array_key_first($away)]['minor'];
+            if (! $simple) {
+                $this->issues['complex_coincidental_penalties'] = true;
+            } elseif ((int) ($group->first()->period ?? 1) >= 4 || $second >= 3300) {
+                $minorHome = $home[array_key_first($home)]['minor'];
+                $minorRows = $minorHome ? $home : $away;
+                $majorRows = $minorHome ? $away : $home;
+                if (count($majorRows) !== 1 || ! in_array(count($minorRows), [1, 2], true)) {
+                    $this->issues['complex_coincidental_penalties'] = true;
+                } else {
+                    $majorRows = array_values($majorRows);
+                    $majorRows[0]['seconds'] -= array_sum(array_column($minorRows, 'seconds'));
+                    [$home, $away] = $minorHome ? [[], $majorRows] : [$majorRows, []];
+                }
+            }
         }
         foreach ([$this->homeId => $home, $this->awayId => $away] as $team => $rows) {
             $byPlayer = collect($rows)->sortBy('minor')->groupBy('player');
@@ -388,6 +439,44 @@ class NhlPenaltyTimeline
             }
             $this->startWaiting((int) $team, $second);
         }
+    }
+
+    /**
+     * Resolve an offset choice only when the same-clock faceoff uniquely identifies a stacked minor clock.
+     * Provider assessments, penalty minutes and player identities are not rewritten.
+     */
+    private function minorOffsetSelection(array $originalHome, array $originalAway, array $home, array $away, ?object $faceoff, int $second): array
+    {
+        if ($faceoff === null || $faceoff->type_desc_key !== 'faceoff' || (int) ($faceoff->period ?? 0) > 3
+            || (int) ($faceoff->seconds_in_game ?? -1) !== $second
+            || ! preg_match('/^1[3-5][3-5]1$/', (string) ($faceoff->situation_code ?? ''))
+            || (int) ($faceoff->fo_winning_player_id ?? 0) <= 0 || (int) ($faceoff->fo_losing_player_id ?? 0) <= 0
+            || $faceoff->fo_winning_player_id === $faceoff->fo_losing_player_id
+            || ! empty($this->active[$this->homeId]) || ! empty($this->active[$this->awayId])
+            || ! empty($this->waiting[$this->homeId]) || ! empty($this->waiting[$this->awayId])
+            || collect([...$originalHome, ...$originalAway])->contains(fn ($row) => ! $row['minor'])) {
+            return [$home, $away];
+        }
+        $code = $faceoff->situation_code;
+        foreach ([true, false] as $isHome) {
+            $remaining = $isHome ? $home : $away;
+            $other = $isHome ? $away : $home;
+            $expected = 5 - (int) $code[$isHome ? 2 : 1];
+            $opposing = 5 - (int) $code[$isHome ? 1 : 2];
+            if ($expected !== 1 || $opposing !== 0 || $other !== [] || count($remaining) < 2
+                || collect($remaining)->pluck('player')->unique()->count() <= 1) {
+                continue;
+            }
+            $candidates = collect($isHome ? $originalHome : $originalAway)->groupBy('player')
+                ->filter(fn ($rows, $player) => is_numeric($player) && (int) $player > 0 && $rows->count() >= count($remaining));
+            if ($candidates->count() === 1) {
+                $selected = $candidates->first()->take(count($remaining))->values()->all();
+
+                return $isHome ? [$selected, []] : [[], $selected];
+            }
+        }
+
+        return [$home, $away];
     }
 
     /** Relative penalty clocks determine strength; goalie substitutions do not enter this calculation. */

@@ -533,7 +533,9 @@ class NhlPregameWorkstreams
                                 && $pilot->target_season_id !== null && in_array($goal->area, ['league', 'rankings'], true)) {
                                 $ready->orderByRaw('CASE WHEN EXISTS (SELECT 1 FROM nhl_pregame_context_run_games AS pilot_game '
                                     .'JOIN nhl_games AS target ON target.nhl_game_id = pilot_game.nhl_game_id '
-                                    .'WHERE pilot_game.run_id = t.run_id AND pilot_game.run_day_id = t.run_day_id '
+                                    .'JOIN nhl_pregame_context_run_days AS priority_day ON priority_day.id = t.run_day_id '
+                                    .'WHERE pilot_game.run_id = t.run_id AND priority_day.run_id = t.run_id '
+                                    .'AND pilot_game.game_date = priority_day.game_date '
                                     .'AND target.season_id = ?) THEN 0 ELSE 1 END', [$pilot->target_season_id]);
                             }
                             if ($newestFirst) {

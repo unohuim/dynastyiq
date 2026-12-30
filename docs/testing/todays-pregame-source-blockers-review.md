@@ -339,3 +339,53 @@ affected sources/facts and submit today's five urgent input builds through the
 existing pathways. No data may be declared complete merely because its job ran;
 unresolvable provider conflicts stay explicit. Any schema expansion would require
 a separate migration plan and approval; existing evidence fields are the default.
+
+
+## Remaining source correctness pass — clock and maintenance checkpoint
+
+Approved as one remaining correctness pass. This checkpoint fixes the historical
+maintenance priority query to join tasks through run days and game dates; game
+rows do not have a run_day_id column. Existing Train/Test admission rules remain.
+
+Penalty reconstruction now excludes coincidental minors from PP-goal release,
+retains exact-expiry proof across neutral same-clock whistles, accepts bounded
+same-period confirmation by a normal goal or a named minor before assessment,
+and does not reject evidence solely because no play occurred for sixty seconds.
+State-changing plays are never skipped. Supported opposing single-player
+minor/major cases follow NHL Rule 19; multi-player or otherwise unsupported cases
+remain unknown. A settled faceoff can identify a unique stacked-minor offset
+choice; absent or ambiguous evidence cannot choose one. Official authority:
+[NHL 2024–25 rules, Rules 16 and 19](https://media.nhl.com/site/asset/public/ext/2024-25/2024-25Rules.pdf).
+
+One shared endpoint guard now serves linker, PHP audit and both default/prepared
+SQL exposure paths. Saved proof must match the current version, event ID and
+clock and contain a positive integer confirmation ID. Fresh audit reconstruction
+retains its endpoint evidence. Ordinary incoming faceoffs remain start-inclusive;
+proved expiry endpoints use ending exposure without adding ice time.
+
+Coverage matrix additions:
+
+| Requirement | Regression evidence |
+| --- | --- |
+| Eligible minor released, coincidental minor retained | Four-on-three goal fixture |
+| Offset selection requires source support | Unique stacked-minor faceoff and absent-faceoff controls |
+| NHL minor/major timing | Early opposing clocks, late minor/double-minor differential, goal immunity, complex rejection |
+| Endpoint proof carried/cleared correctly | Neutral whistle, following normal goal/minor, quiet interval, penalty-shot rejection and existing boundary controls |
+| Endpoint identity and PHP/SQL consistency | Positive and foreign-ID SQL cases; stale version, wrong clock and malformed proof unit cases |
+| Actual maintenance schema | Existing explicit Test priority and ordinary chronology feature tests |
+
+Actual checks: five-file source regression run: 300 passed, 2 failed, 677
+assertions. The failures are the previously recorded final-class mock and missing
+game FK fixtures. Focused maintenance date tests: 2 passed, 7 assertions. The full
+workstream suite was also attempted: 30 failed, 298 passed, 1,122 assertions
+(including unrelated fixture/request failures); it is not claimed as passing.
+Pure old/new reconstruction of the saved 53-game corpus: 17,113 events examined,
+16,422 previously passing decisions unchanged, 286 previously uncertain events
+resolved, zero previously passing decisions changed or became unknown.
+
+Per-file literal it counts: penalty timeline 65; event exposure 30; strength stats
+105. Existing workstream file has 202; its tests were executed without edits.
+Auth/scope and frontend matrices remain not applicable. No migration or frontend
+build. These figures certify the specified checks, not all remaining production
+sources or today's final Pregame inputs. Participant/TOI conflicts remain under
+investigation within the approved pass.

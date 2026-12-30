@@ -171,8 +171,10 @@ it('offsets matching majors', function (): void {
     expect(($this->timeline)([($this->penalty)(10, 60, 1, 5), ($this->penalty)(11, 60, 2, 5)])->at(1, 61))->toBe('EV');
 });
 
-it('leaves complex opposing minor and major combinations unconfirmed', function (): void {
-    expect(($this->timeline)([($this->penalty)(10, 60, 1, 2), ($this->penalty)(11, 60, 2, 5)])->at(1, 61))->toBeNull();
+it('serves an opposing minor and major on their own clocks before the last five minutes', function (): void {
+    $timeline = ($this->timeline)([($this->penalty)(10, 60, 1, 2), ($this->penalty)(11, 60, 2, 5)]);
+    expect($timeline->at(1, 61))->toBe('EV')->and($timeline->at(1, 180))->toBe('PP')
+        ->and($timeline->at(1, 360))->toBe('EV');
 });
 
 it('does not turn misconduct minutes into a power play', function (): void {
@@ -325,8 +327,8 @@ it('does not invent an expiry endpoint outside its supported proof', function (s
         'penalty shot' => $plays[1]->metadata = ['is_penalty_shot_attempt' => true],
     };
     expect(($this->timeline)($plays)->forEvent(20))->not->toHaveKey('expiry_endpoint');
-})->with(['early', 'late', 'major', 'successive', 'empty net', 'confirmation conflicts', 'confirmation late',
-    'confirmation wrong period', 'confirmation goal', 'confirmation penalty', 'invalid owner', 'penalty shot']);
+})->with(['early', 'late', 'major', 'successive', 'empty net', 'confirmation conflicts',
+    'confirmation wrong period', 'confirmation penalty', 'invalid owner', 'penalty shot']);
 
 
 it('allows neutral stoppages between an expiry endpoint and its confirming play', function (): void {
@@ -365,4 +367,99 @@ it('does not reuse an expired clock for a later event with the same timestamp', 
     expect($timeline->forEvent(20)['quality'])->toBe('pass')
         ->and($timeline->forEvent(22)['teams'][1])->toBe('EV')
         ->and($timeline->forEvent(22))->not->toHaveKey('expiry_endpoint');
+});
+
+
+it('ends the additional minor rather than an offsetting minor after a four on three goal', function (): void {
+    $timeline = ($this->timeline)([
+        ($this->penalty)(10, 60, 1), ($this->penalty)(11, 60, 2),
+        ($this->penalty)(12, 90, 2),
+        ($this->play)(20, 'goal', 100, 1, ['situation_code' => '1341']),
+        ($this->play)(21, 'faceoff', 100, 1, ['situation_code' => '1441']),
+        ($this->play)(22, 'shot-on-goal', 181, 1, ['situation_code' => '1551']),
+    ]);
+    expect($timeline->at(1, 99))->toBe('PP')->and($timeline->at(1, 100))->toBe('EV')
+        ->and($timeline->at(1, 180))->toBe('EV')->and($timeline->forEvent(22)['quality'])->toBe('pass');
+});
+
+it('retains exact-expiry proof across a same-clock neutral stoppage', function (): void {
+    $plays = ($this->exactExpiry)();
+    $plays[] = ($this->play)(19, 'stoppage', 180, 1, ['situation_code' => '1451']);
+    $timeline = ($this->timeline)($plays);
+    expect($timeline->forEvent(20)['quality'])->toBe('pass')
+        ->and($timeline->forEvent(20)['teams'][1])->toBe('PP');
+});
+
+it('does not lose exact-expiry confirmation because the next recorded play is after a quiet interval', function (): void {
+    $plays = ($this->exactExpiry)();
+    $plays[2]->seconds_in_game = 264;
+    expect(($this->timeline)($plays)->forEvent(20)['quality'])->toBe('pass');
+});
+
+it('retains a PP goal at the expiry clock when the following faceoff confirms EV', function (): void {
+    $plays = ($this->exactExpiry)();
+    $plays[1]->type_desc_key = 'goal';
+    $plays[2]->type_desc_key = 'faceoff';
+    $plays[2]->seconds_in_game = 180;
+    $timeline = ($this->timeline)($plays);
+    expect($timeline->forEvent(20)['quality'])->toBe('pass')->and($timeline->forEvent(20)['teams'][1])->toBe('PP')
+        ->and($timeline->forEvent(21)['teams'][1])->toBe('EV')->and($timeline->at(1, 180))->toBe('EV');
+});
+
+it('uses the pre-assessment evidence of a subsequent minor to confirm an expired interval', function (): void {
+    $plays = ($this->exactExpiry)();
+    $plays[2] = ($this->penalty)(21, 183, 2, 2, ['situation_code' => '1551']);
+    $plays[] = ($this->play)(22, 'faceoff', 183, 1, ['situation_code' => '1451']);
+    expect(($this->timeline)($plays)->forEvent(20)['quality'])->toBe('pass');
+});
+
+it('serves the unique stacked minor selected by a settled five on four faceoff', function (): void {
+    $plays = [($this->penalty)(10, 60, 1, 2, ['committed_by_player_id' => 100]),
+        ($this->penalty)(11, 60, 1, 2, ['committed_by_player_id' => 100]),
+        ($this->penalty)(12, 60, 1), ($this->penalty)(13, 60, 1),
+        ($this->penalty)(14, 60, 2), ($this->penalty)(15, 60, 2),
+        ($this->play)(20, 'faceoff', 60, 2, ['situation_code' => '1541', 'fo_winning_player_id' => 21, 'fo_losing_player_id' => 22])];
+    $timeline = ($this->timeline)($plays);
+    expect($timeline->forEvent(20)['quality'])->toBe('pass')
+        ->and($timeline->at(1, 61))->toBe('PK')->and($timeline->at(1, 181))->toBe('PK')
+        ->and($timeline->at(1, 300))->toBe('EV');
+});
+
+it('does not guess an offset selection without a settled faceoff', function (): void {
+    $plays = [($this->penalty)(10, 60, 1, 2, ['committed_by_player_id' => 100]),
+        ($this->penalty)(11, 60, 1, 2, ['committed_by_player_id' => 100]),
+        ($this->penalty)(12, 60, 1), ($this->penalty)(13, 60, 1),
+        ($this->penalty)(14, 60, 2), ($this->penalty)(15, 60, 2),
+        ($this->play)(20, 'shot-on-goal', 61, 2, ['situation_code' => '1541'])];
+    expect(($this->timeline)($plays)->at(1, 181))->toBe('EV');
+});
+
+it('serves only the major differential for opposing penalties in the final five minutes', function (int $minorMinutes, int $expiry): void {
+    $timeline = ($this->timeline)([($this->penalty)(10, 3400, 1, $minorMinutes), ($this->penalty)(11, 3400, 2, 5)]);
+    expect($timeline->at(1, 3401))->toBe('PP')->and($timeline->at(1, $expiry - 1))->toBe('PP')
+        ->and($timeline->at(1, $expiry))->toBe('EV');
+})->with(['minor versus major' => [2, 3580], 'double minor versus major' => [4, 3460]]);
+
+it('does not release a major differential on a power play goal', function (): void {
+    $timeline = ($this->timeline)([($this->penalty)(10, 3400, 1), ($this->penalty)(11, 3400, 2, 5),
+        ($this->play)(20, 'goal', 3420, 1, ['situation_code' => '1451'])]);
+    expect($timeline->at(1, 3421))->toBe('PP')->and($timeline->at(1, 3580))->toBe('EV');
+});
+
+it('keeps multi-player opposing minor and major combinations unconfirmed', function (): void {
+    $timeline = ($this->timeline)([($this->penalty)(10, 60, 1), ($this->penalty)(11, 60, 1), ($this->penalty)(12, 60, 2, 5)]);
+    expect($timeline->at(1, 61))->toBeNull();
+});
+
+it('accepts a normal following goal as evidence that the minor had expired', function (): void {
+    $plays = ($this->exactExpiry)();
+    $plays[2]->type_desc_key = 'goal';
+    expect(($this->timeline)($plays)->forEvent(20)['quality'])->toBe('pass');
+});
+
+it('does not use a penalty shot goal as expiry confirmation', function (): void {
+    $plays = ($this->exactExpiry)();
+    $plays[2]->type_desc_key = 'goal';
+    $plays[2]->metadata = ['is_penalty_shot_attempt' => true];
+    expect(($this->timeline)($plays)->forEvent(20)['quality'])->toBe('unknown');
 });

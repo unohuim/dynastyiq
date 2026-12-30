@@ -150,3 +150,31 @@ it('does not choose a previous nonterminal strength when skater evidence conflic
     $event = ($this->event)(['type_desc_key' => 'shot-on-goal', 'period' => 1, 'situation_code' => '1451']);
     expect($this->normalizer->exposureSecond($event, $goalie, $units, 1, 2))->toBe(90);
 });
+
+
+it('uses an identity-bound scheduled-expiry proof for a faceoff ending exposure', function (): void {
+    $event = ($this->event)(['id' => 20, 'type_desc_key' => 'faceoff', 'metadata' => [
+        'penalty_state' => ['version' => \App\Services\NhlPenaltyTimeline::VERSION, 'quality' => 'pass',
+            'expiry_endpoint' => ['event_id' => 20, 'scheduled_expiry_second' => 90, 'confirmation_event_id' => 21]],
+    ]]);
+    expect($this->normalizer->usesEndingExposure($event))->toBeTrue()
+        ->and($this->normalizer->exposureSecond($event, $this->goalie, $this->units))->toBe(89);
+});
+
+it('rejects stale foreign or malformed ending-exposure proof', function (string $mutation): void {
+    $state = ['version' => \App\Services\NhlPenaltyTimeline::VERSION, 'quality' => 'pass',
+        'expiry_endpoint' => ['event_id' => 20, 'scheduled_expiry_second' => 90, 'confirmation_event_id' => 21]];
+    match ($mutation) {
+        'version' => $state['version'] = 'old',
+        'unknown' => $state['quality'] = 'unknown',
+        'event' => $state['expiry_endpoint']['event_id'] = 99,
+        'clock' => $state['expiry_endpoint']['scheduled_expiry_second'] = 89,
+        'zero confirmation' => $state['expiry_endpoint']['confirmation_event_id'] = 0,
+        'negative confirmation' => $state['expiry_endpoint']['confirmation_event_id'] = -2,
+        'string confirmation' => $state['expiry_endpoint']['confirmation_event_id'] = '21',
+        'missing proof' => $state['expiry_endpoint'] = [],
+    };
+    $event = ($this->event)(['id' => 20, 'type_desc_key' => 'faceoff', 'metadata' => ['penalty_state' => $state]]);
+    expect($this->normalizer->usesEndingExposure($event))->toBeFalse()
+        ->and($this->normalizer->exposureSecond($event, $this->goalie, $this->units))->toBe(90);
+})->with(['version', 'unknown', 'event', 'clock', 'zero confirmation', 'negative confirmation', 'string confirmation', 'missing proof']);
