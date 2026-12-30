@@ -4,7 +4,7 @@
 
 The human authorized fixing the blockers that prevent today's full Pregame inputs,
 while preserving existing source interpretations. Changes are local to DynastyIQ.
-No production mutation, queue operation, deployment, commit or push was performed.
+The sections below record the pre-deployment review; approved production follow-up is recorded at the end.
 No migration is required. The unrelated active PR18 plan and existing dirty files
 are retained.
 
@@ -121,3 +121,42 @@ NhlStrengthOnIceStatsTest 87. Each touched test file meets the required minimum.
    job completion or a passing subset of source checks.
 
 This is a staged repair plan, not evidence that today's five games are fully built.
+
+
+## Approved production follow-up
+
+The human approved the proposed production actions and push on December 30.
+Commit d6c72abd was pushed to main and the scoped branch; both app and Horizon
+were observed on that revision. No migration or direct server-file edit occurred.
+
+- Reassessed and canonically published all ten checks for 2023020090. Every
+  source/fact passed and its pending source marker cleared without reimport.
+- Recorded and temporarily paused 50 enabled routine Tier One/Two regular-season
+  monitors; live imports and urgent preparation remained enabled. Claimed work
+  was allowed to finish; no jobs were cancelled.
+- Admitted 47 remaining pending games through NhlPregameSourceRepairs and sent
+  coalesced urgent requests for today's five games using sat_v2. The runs are
+  684–730, visible in Game Repairs.
+- At 19:07:50 UTC, four additional games had passed: 2023020166, 2023021303,
+  2024020239 and 2025020902. Total pending sources fell to 43. Thirty-two parent
+  repairs were waiting and eleven needed attention. Five admission-lock failures
+  were separately readmitted once through the canonical manual admission path;
+  these did not bypass checks or force pending markers clear.
+- RepairNhlTierTwoFactsJob takes a dataset-wide nhl-tier-two-repair lock in addition
+  to its game lock. Only one on-ice repair could run; 2022020088 had been running
+  since 19:00:49 UTC. Other games' repairs were delayed despite available workers.
+  Manual admission also uses a shared dataset lock, causing transient admission
+  lock timeouts under the batch. Changing this coordination needs a scoped code
+  correction and concurrency coverage, not additional workers or unchecked data.
+- An independent existing pilot query references pilot_game.run_day_id, which is
+  not a column of nhl_pregame_context_run_games. The failed jobs inspected were
+  model 1 / run 253, not today's sat_v2 preparation. It is not presented as the
+  cause of today's remaining readiness failures.
+- Restored all 50 captured monitor settings at 19:08:10 UTC when leaving this
+  repair phase. The targeted repair jobs are retained. Today's finished inputs are NOT certified;
+  they still wait on historical source/fact verification.
+
+Next proposed correction: retain the existing per-game import/repair exclusion,
+remove cross-game serialization from manual repairs, preserve automatic admission
+capacity, and add tests for independent games plus duplicate same-game attempts.
+Continue targeted repairs after deployment; preserve all source verification gates.
