@@ -1207,3 +1207,43 @@ it('keeps older results in descriptive matchup identity without requiring their 
     expect($method->invoke($this->inputs, $this->model, '20252026', '2025-11-01', true, '2025-10-15'))->not->toBe($before)
         ->and($method->invoke($this->inputs, $this->model, '20252026', '2025-11-01'))->toBe($statistical);
 });
+
+it('includes every registered scoring model in source identity regardless of target or scoring status', function (string $target, bool $scored): void {
+    $game = ($this->game)();
+    $fact = ($this->fact)($game);
+    $play = DB::table('nhl_shot_attempts_facts')->where('id', $fact)->value('play_by_play_id');
+    $method = new ReflectionMethod($this->inputs, 'sourceContent');
+    $previous = $method->invoke($this->inputs, $game->nhl_game_id);
+    foreach (['first', 'other'] as $name) {
+        $model = DB::table('nhl_expected_goals_models')->insertGetId(['name' => $name, 'version' => 'identity',
+            'prediction_target' => $target, 'status' => 'draft']);
+        DB::table('nhl_shot_attempt_model_scores')->insert(['expected_goals_model_id' => $model,
+            'prediction_target' => $target, 'shot_attempt_fact_id' => $fact, 'play_by_play_id' => $play,
+            'nhl_game_id' => $game->nhl_game_id, 'is_scored' => $scored, 'probability' => $scored ? 0.25 : null,
+            'exclusion_reason' => $scored ? null : 'missing_bucket']);
+        $current = $method->invoke($this->inputs, $game->nhl_game_id);
+        expect($current['content_hash'])->not->toBe($previous['content_hash'])->and($current['fit_hash'])->toBe($previous['fit_hash']);
+        $previous = $current;
+    }
+})->with(['goal' => ['goal', true], 'sog' => ['shot_on_goal', true], 'unscored' => ['goal', false]]);
+
+it('does not change source content when an unused scoring model is registered', function (): void {
+    $game = ($this->game)();
+    $method = new ReflectionMethod($this->inputs, 'sourceContent');
+    $before = $method->invoke($this->inputs, $game->nhl_game_id);
+    DB::table('nhl_expected_goals_models')->insert(['name' => 'Unused model', 'version' => 'identity']);
+    expect($method->invoke($this->inputs, $game->nhl_game_id))->toBe($before);
+});
+
+it('keeps another games model scores outside the source identity', function (): void {
+    $game = ($this->game)();
+    $other = ($this->game)(2025020002, '2025-10-02');
+    $fact = ($this->fact)($other);
+    $method = new ReflectionMethod($this->inputs, 'sourceContent');
+    $before = $method->invoke($this->inputs, $game->nhl_game_id);
+    $model = DB::table('nhl_expected_goals_models')->insertGetId(['name' => 'Other game', 'version' => 'identity']);
+    DB::table('nhl_shot_attempt_model_scores')->insert(['expected_goals_model_id' => $model, 'prediction_target' => 'goal',
+        'shot_attempt_fact_id' => $fact, 'play_by_play_id' => DB::table('nhl_shot_attempts_facts')->where('id', $fact)->value('play_by_play_id'),
+        'nhl_game_id' => $other->nhl_game_id, 'is_scored' => true, 'probability' => 0.25]);
+    expect($method->invoke($this->inputs, $game->nhl_game_id))->toBe($before);
+});

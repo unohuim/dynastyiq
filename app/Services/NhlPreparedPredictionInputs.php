@@ -852,6 +852,8 @@ final class NhlPreparedPredictionInputs
 
         $content[] = $normalize(DB::table('nhl_shot_attempt_model_scores as score')
             ->join('nhl_shot_attempts_facts as fact', 'fact.id', '=', 'score.shot_attempt_fact_id')
+            // All models preserve the FK-defined row population while bounding the existing model/game index.
+            ->whereIn('score.expected_goals_model_id', DB::table('nhl_expected_goals_models')->select('id'))
             ->where('score.nhl_game_id', $gameId)->get(['score.*', 'fact.nhl_event_id as source_event_id',
                 'fact.strength as source_strength', 'fact.strength_bucket as source_strength_bucket']));
 

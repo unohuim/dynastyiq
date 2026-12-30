@@ -282,3 +282,32 @@ incorrect population wait while the existing reference/engine scope cases
 passed. Auth/scope matrices remain the existing feature suite's matrices; no
 endpoint, authorization, UI or schema changes. PHP syntax, architecture YAML
 parsing and whitespace checks were run. No migration or frontend build.
+
+## Bound source-score hashing with the existing index
+
+A read-only production query-plan comparison identified an expensive score lookup
+in first-time source hashing. The existing index begins with expected-goals model
+identity, followed by game identity. The lookup now includes all registered model
+identities in the same SQL statement so PostgreSQL can bound that index by both
+columns. The existing non-null foreign key guarantees identical score membership;
+there is no active-model, production-model, target or scoring-status restriction.
+No index or database setting was changed.
+
+| Requirement | Coverage |
+| --- | --- |
+| Include other model ownership, targets and unscored records | `includes every registered scoring model in source identity regardless of target or scoring status` (three cases) |
+| Unused registry rows do not affect game identity | `does not change source content when an unused scoring model is registered` |
+| Other games do not affect source identity | `keeps another games model scores outside the source identity` |
+
+Three declarations add five cases; the prepared-input feature file now contains
+115 literal declarations. The prepared-input and engine-input feature suites
+pass **158 cases / 394 assertions**. Existing auth/scope matrices are unchanged;
+there is no endpoint, schema, source-policy or UI change. PHP syntax, architecture
+YAML parsing and whitespace checks were run. No migration or frontend build.
+
+The bounded production diagnostic used a read-only repeatable-read transaction
+and one historical game, 2024020010. Both query variants returned identical full
+rows: **194 scores across model IDs 3 and 6**, with equal complete-row hashes.
+Counterbalanced warmed runs measured **145.453 / 170.915 ms** for the original
+query and **1.286 / 1.156 ms** for the indexed variant. This measures that query,
+not end-to-end build time. No production test suite was run.
