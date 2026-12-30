@@ -258,3 +258,27 @@ Endpoint, auth/scope and frontend matrices remain unchanged. PHP syntax,
 architecture YAML parsing and whitespace checks passed. No schema change,
 migration, frontend build or production test suite is involved. The two
 previously reproduced verifier-fixture failures remain separately documented.
+
+## Scope pending derived facts to the reader's declared history
+
+Production sat_v2 reads statistical history beginning with its earliest Train
+season, 2023–24. Pregame population waits incorrectly included older derived-
+fact repairs even though that statistical reader never consumes those facts.
+The wait now applies the same earliest-Train boundary for every build kind.
+The older source remains pending and its quality finding remains visible.
+Descriptive Matchup source identity still includes older game results, and
+changing those results still changes that identity. No source is forced passed.
+
+| Requirement | Test |
+| --- | --- |
+| Exclude unconsumed older derived facts without clearing their pending status | `does not block a statistical population on pending derived facts before its declared history` (reference, population and engine) |
+| Keep relevant verification mandatory | `retains source verification for both the earliest declared history and prediction season` (six combinations) |
+| Preserve historical Matchup range and source invalidation | `keeps older results in descriptive matchup identity without requiring their unrelated derived facts` |
+
+Three declarations add 10 cases to a file already above the 20-declaration
+minimum. The full prepared-input feature suite passes **119 cases / 260
+assertions**. Before the implementation, the new regression reproduced the
+incorrect population wait while the existing reference/engine scope cases
+passed. Auth/scope matrices remain the existing feature suite's matrices; no
+endpoint, authorization, UI or schema changes. PHP syntax, architecture YAML
+parsing and whitespace checks were run. No migration or frontend build.

@@ -1178,3 +1178,32 @@ it('defers an existing preparation delivery until its deployment migration is in
     $job->setJob($delivery);
     $job->handle($this->inputs);
 });
+
+it('does not block a statistical population on pending derived facts before its declared history', function (string $kind): void {
+    $game = ($this->game)(2023020001, '2023-10-01');
+    DB::table('nhl_games')->where('nhl_game_id', $game->nhl_game_id)->update(['season_id' => '20232024']);
+    $this->inputs->sourcesChanged($game->nhl_game_id);
+    $id = ($this->build)(['kind' => $kind, 'season_id' => '20252026', 'source_cutoff_at' => '2025-11-01']);
+    expect($this->inputs->sourcesPending($this->model, DB::table(NhlPreparedPredictionStorage::BUILDS)->find($id)))->toBeFalse()
+        ->and(DB::table(NhlPreparedPredictionStorage::SOURCES)->where('nhl_game_id', $game->nhl_game_id)->value('pending_token'))->not->toBeNull();
+})->with(['reference', 'pregame', 'engine']);
+
+it('retains source verification for both the earliest declared history and prediction season', function (string $kind, string $season): void {
+    $game = ($this->game)(2024020001, '2024-10-01');
+    DB::table('nhl_games')->where('nhl_game_id', $game->nhl_game_id)->update(['season_id' => $season]);
+    $this->inputs->sourcesChanged($game->nhl_game_id);
+    $id = ($this->build)(['kind' => $kind, 'season_id' => '20252026', 'source_cutoff_at' => '2025-11-01']);
+    expect($this->inputs->sourcesPending($this->model, DB::table(NhlPreparedPredictionStorage::BUILDS)->find($id)))->toBeTrue();
+})->with(['reference', 'pregame', 'engine'])->with(['20242025', '20252026']);
+
+it('keeps older results in descriptive matchup identity without requiring their unrelated derived facts', function (): void {
+    $game = ($this->game)(2023020001, '2023-10-01');
+    DB::table('nhl_games')->where('nhl_game_id', $game->nhl_game_id)->update(['season_id' => '20232024']);
+    $this->inputs->sourcesChanged($game->nhl_game_id);
+    $method = new ReflectionMethod($this->inputs, 'sourceSignature');
+    $before = $method->invoke($this->inputs, $this->model, '20252026', '2025-11-01', true, '2025-10-15');
+    $statistical = $method->invoke($this->inputs, $this->model, '20252026', '2025-11-01');
+    DB::table('nhl_games')->where('nhl_game_id', $game->nhl_game_id)->update(['home_team_score' => 5]);
+    expect($method->invoke($this->inputs, $this->model, '20252026', '2025-11-01', true, '2025-10-15'))->not->toBe($before)
+        ->and($method->invoke($this->inputs, $this->model, '20252026', '2025-11-01'))->toBe($statistical);
+});
