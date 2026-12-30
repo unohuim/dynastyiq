@@ -92,7 +92,13 @@ class NhlHtmlPbpReportParser
         return ($players[$team][(int) $actor[2]] ?? null) === (int) $event->committed_by_player_id;
     }
 
-    /** Match both hit actors through game-time sweater identities; clock and row order alone are insufficient. */
+    /**
+     * Match both hit actors through game-time identities rather than report row order.
+     *
+     * @param array<string,mixed> $row Parsed NHL report event.
+     * @param array<string,array<int,int>> $players Canonical NHL IDs by game team and sweater number.
+     * @param array<string,int> $teams Canonical NHL game-team IDs by abbreviation.
+     */
     public static function hitRowMatches(object $event, array $row, array $players, array $teams): bool
     {
         $clock = static function (string $value): string {

@@ -311,3 +311,24 @@ rows: **194 scores across model IDs 3 and 6**, with equal complete-row hashes.
 Counterbalanced warmed runs measured **145.453 / 170.915 ms** for the original
 query and **1.286 / 1.156 ms** for the indexed variant. This measures that query,
 not end-to-end build time. No production test suite was run.
+
+## Final local regression after the indexed lookup
+
+The seven relevant feature/unit files were rerun together after the final query
+change: **472 passed, the same 2 existing verifier-fixture failures, 923 assertions**.
+The two failures were separately reproduced against unchanged implementations as
+documented above; this does not claim that full CI or the verifier file passes.
+
+| File | Literal Pest declarations |
+| --- | ---: |
+| `tests/Feature/NhlEventRosterAttributionTest.php` | 42 |
+| `tests/Feature/NhlPregameEngineInputsTest.php` | 34 |
+| `tests/Feature/NhlPreparedPredictionInputsTest.php` | 115 |
+| `tests/Feature/NhlHtmlPbpBatchingTest.php` | 24 |
+| `tests/Unit/NhlPenaltyTimelineTest.php` | 76 |
+| `tests/Unit/NhlPenaltyRosterExposureTest.php` | 28 |
+| `tests/Unit/NhlEventExposureClockTest.php` | 31 |
+
+Production readiness requires the actual saved-input reader to succeed for each
+requested game. A running source repair, completed scalar context, passing local
+test or an advancing training-reference cursor is not that readiness certificate.
