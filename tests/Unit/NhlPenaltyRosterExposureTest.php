@@ -220,3 +220,52 @@ it('does not require a player whose shift only begins after the penalty whistle'
         'shift_start_seconds' => 1321, 'shift_end_seconds' => 1340];
     expect(($this->accept)())->toBeTrue();
 });
+
+it('matches a hit by both game time sweater identities instead of same clock row order', function (): void {
+    $event = (object) ['type_desc_key' => 'hit', 'period' => 2, 'time_in_period' => '03:22',
+        'event_owner_team_id' => 1, 'hitting_player_id' => 101, 'hittee_player_id' => 201];
+    $row = ['type' => 'hit', 'period' => 2, 'time_in_period' => '3:22', 'team' => 'TOR',
+        'description' => 'TOR #10 PLAYER HIT MTL #20 PLAYER, Def. Zone'];
+    expect(NhlHtmlPbpReportParser::hitRowMatches($event, $row, ['TOR' => [10 => 101], 'MTL' => [20 => 201]], ['TOR' => 1, 'MTL' => 2]))->toBeTrue();
+});
+
+it('rejects hit identity matches with incomplete or conflicting source evidence', function (string $mutation): void {
+    $event = (object) ['type_desc_key' => 'hit', 'period' => 2, 'time_in_period' => '03:22',
+        'event_owner_team_id' => 1, 'hitting_player_id' => 101, 'hittee_player_id' => 201];
+    $row = ['type' => 'hit', 'period' => 2, 'time_in_period' => '3:22', 'team' => 'TOR',
+        'description' => 'TOR #10 PLAYER HIT MTL #20 PLAYER, Def. Zone'];
+    $players = ['TOR' => [10 => 101], 'MTL' => [20 => 201]];
+    match ($mutation) {
+        'wrong period' => $row['period'] = 3,
+        'wrong clock' => $row['time_in_period'] = '3:23',
+        'wrong type' => $row['type'] = 'shot-on-goal',
+        'wrong owner' => $event->event_owner_team_id = 2,
+        'wrong hitter' => $event->hitting_player_id = 999,
+        'wrong recipient' => $event->hittee_player_id = 999,
+        'missing recipient' => $event->hittee_player_id = null,
+        'unknown sweater' => $players['MTL'] = [],
+        'same team' => $row['description'] = 'TOR #10 PLAYER HIT TOR #10 PLAYER',
+        'missing description' => $row['description'] = '',
+    };
+    expect(NhlHtmlPbpReportParser::hitRowMatches($event, $row, $players, ['TOR' => 1, 'MTL' => 2]))->toBeFalse();
+})->with(['wrong period', 'wrong clock', 'wrong type', 'wrong owner', 'wrong hitter', 'wrong recipient',
+    'missing recipient', 'unknown sweater', 'same team', 'missing description']);
+
+it('uses the same actor identity rule in the event linker for reversed same clock hit rows', function (bool $ambiguous): void {
+    $a = new \App\Models\PlayByPlay(['id' => 1, 'nhl_event_id' => '560', 'type_desc_key' => 'hit', 'period' => 2,
+        'time_in_period' => '03:22', 'event_owner_team_id' => 1, 'hitting_player_id' => 101, 'hittee_player_id' => 201]);
+    $b = new \App\Models\PlayByPlay(['id' => 2, 'nhl_event_id' => '584', 'type_desc_key' => 'hit', 'period' => 2,
+        'time_in_period' => '03:22', 'event_owner_team_id' => 1, 'hitting_player_id' => $ambiguous ? 101 : 102, 'hittee_player_id' => 201]);
+    $rows = [['type' => 'hit', 'period' => 2, 'time_in_period' => '3:22', 'team' => 'TOR', 'tag' => 'B',
+        'description' => 'TOR #'.($ambiguous ? '10' : '11').' PLAYER HIT MTL #20 PLAYER'],
+        ['type' => 'hit', 'period' => 2, 'time_in_period' => '3:22', 'team' => 'TOR', 'tag' => 'A',
+            'description' => 'TOR #10 PLAYER HIT MTL #20 PLAYER']];
+    $linker = (new ReflectionClass(\App\Services\ConnectEventsToUnitShifts::class))->newInstanceWithoutConstructor();
+    $matches = (new ReflectionMethod($linker, 'matchedHtmlRows'))->invoke($linker, collect([$a, $b]), $rows,
+        ['TOR' => [10 => 101, 11 => 102], 'MTL' => [20 => 201]], ['TOR' => 1, 'MTL' => 2]);
+    if ($ambiguous) {
+        expect($matches)->toBeEmpty();
+    } else {
+        expect(array_column(array_values($matches), 'tag'))->toBe(['A', 'B']);
+    }
+})->with(['unique actors' => false, 'same actors remain ambiguous' => true]);

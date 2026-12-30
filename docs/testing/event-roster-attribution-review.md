@@ -191,3 +191,39 @@ corpus. Eleven previously unconfirmed current-corpus events become confirmed.
 PHP syntax, architecture YAML parsing and whitespace checks passed. Endpoint,
 authorization, tenant and frontend matrices are unchanged; no schema change,
 migration, frontend build or production test suite is involved.
+
+## Same-clock hit identity follow-up
+
+Current official sources for COL/FLA game 2025020659 contain two distinct hits at
+P2 03:22: Greer hitting Colton and Nelson hitting Ekblad, separated in report order
+by a penalty and faceoff. The report rosters differ. Temporal row-order matching
+could attach a roster to the wrong hit, while independent verification correctly
+refused to prove identical rosters. The shared parser now identifies hits through
+both actors' game-time team/sweater identities, with one-to-one uniqueness in both
+original populations. Linking and verification use the same rule. Non-repeated
+hits and other ordinary-event matching remain unchanged.
+
+| Requirement | Coverage |
+| --- | --- |
+| Two-sided actor identity | `matches a hit by both game time sweater identities instead of same clock row order` |
+| Reject incomplete/conflicting identities | `rejects hit identity matches with incomplete or conflicting source evidence` (10 mutations) |
+| Linker uses original populations; ambiguity is retained | `uses the same actor identity rule in the event linker for reversed same clock hit rows` (two cases) |
+| Real verification saves the correct independent roster despite report order | `binds repeated same clock hits to unique actors before saving independent rosters` (unique and ambiguous cases) |
+
+Both touched test files already exceed 20 literal test declarations. Three unit
+declarations add 13 cases; one feature declaration adds two. Endpoint, auth/scope
+and frontend matrices are unchanged: no new endpoint, policy, UI or schema.
+The existing focused feature and three source-unit suites pass **269 cases /
+441 assertions**; the two new verifier feature cases pass **2 cases / 6 assertions**.
+The full verifier feature file initially reported two existing failures plus
+the new test's missing-boundary fixture failure. After correcting that new
+fixture, its two cases pass. The two existing failures (HTTP fake replacement
+and player-observer job dispatch) were separately reproduced with unchanged
+37d52a8c implementations loaded from a temporary bootstrap. The full verifier
+file is therefore not claimed to pass. PHP syntax, architecture YAML parsing
+and whitespace checks passed. No frontend build, migration or production test
+suite was run.
+
+The final full verifier file reports **24 passed / 2 existing failures /
+55 assertions**. Its touched file contains **24 literal declarations**; the
+touched source-roster unit file contains **28 literal declarations**.

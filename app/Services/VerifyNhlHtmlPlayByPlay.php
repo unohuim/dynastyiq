@@ -137,17 +137,20 @@ class VerifyNhlHtmlPlayByPlay
 
         foreach ($htmlEvents as $htmlEvent) {
             $apiEvent = $this->matchApiEvent($apiEvents, $htmlEvent, $matchedApiEventKeys);
-            $uniquePenalty = false;
-            if (($htmlEvent['type'] ?? null) === 'penalty') {
-                $penalties = $apiEvents->filter(fn (PlayByPlay $event): bool => NhlHtmlPbpReportParser::penaltyRowMatches(
+            $uniqueIdentity = false;
+            $identityMatch = match ($htmlEvent['type'] ?? null) {
+                'penalty' => 'penaltyRowMatches', 'hit' => 'hitRowMatches', default => null,
+            };
+            if ($identityMatch !== null) {
+                $identityCandidates = $apiEvents->filter(fn (PlayByPlay $event): bool => NhlHtmlPbpReportParser::{$identityMatch}(
                     $event, $htmlEvent, $context['penalty_players'], $context['team_ids']));
-                if ($penalties->count() === 1) {
-                    $candidate = $penalties->first();
-                    $reportMatches = collect($htmlEvents)->filter(fn (array $row): bool => NhlHtmlPbpReportParser::penaltyRowMatches(
+                if ($identityCandidates->count() === 1) {
+                    $candidate = $identityCandidates->first();
+                    $reportMatches = collect($htmlEvents)->filter(fn (array $row): bool => NhlHtmlPbpReportParser::{$identityMatch}(
                         $candidate, $row, $context['penalty_players'], $context['team_ids']));
                     if ($reportMatches->count() === 1 && ! isset($matchedApiEventKeys[$this->apiEventKey($candidate)])) {
                         $apiEvent = $candidate;
-                        $uniquePenalty = true;
+                        $uniqueIdentity = true;
                     }
                 }
             }
@@ -168,8 +171,8 @@ class VerifyNhlHtmlPlayByPlay
 
             $resolvedHtmlPlayers = $this->resolvedHtmlOnIcePlayers($htmlEvent, $context);
             $key = $this->participantMatchKey($apiEvent->period, $apiEvent->time_in_period, $apiEvent->type_desc_key);
-            $uniqueParticipants = ($htmlEvent['type'] ?? null) === 'penalty' ? $uniquePenalty
-                : ((($apiCounts[$key] ?? 0) === 1 && ($htmlCounts[$key] ?? 0) === 1)
+            $uniqueParticipants = ($htmlEvent['type'] ?? null) === 'penalty' ? $uniqueIdentity
+                : ($uniqueIdentity || (($apiCounts[$key] ?? 0) === 1 && ($htmlCounts[$key] ?? 0) === 1)
                     || $this->sameClockRosterAgrees($apiEvent, $htmlEvents, $apiCounts[$key] ?? 0, $context));
             if ($eventMismatches === [] && $uniqueParticipants) {
                 $evidence = $this->participantEvidence($apiEvent, $htmlEvent, $resolvedHtmlPlayers, $sourceUrl, $context);

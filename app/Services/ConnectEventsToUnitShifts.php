@@ -368,17 +368,23 @@ class ConnectEventsToUnitShifts
         foreach ($events as $event) {
             $matchIndex = null;
 
-            if ($event->type_desc_key === 'penalty') {
+            $repeatedHit = $event->type_desc_key === 'hit' && $events->filter(
+                fn (PlayByPlay $candidate): bool => $candidate->type_desc_key === 'hit'
+                    && (int) $candidate->period === (int) $event->period
+                    && $this->normalizeClock((string) $candidate->time_in_period) === $this->normalizeClock((string) $event->time_in_period)
+            )->count() > 1;
+            if ($event->type_desc_key === 'penalty' || $repeatedHit) {
+                $identityMatch = $event->type_desc_key === 'hit' ? 'hitRowMatches' : 'penaltyRowMatches';
                 // Resolve against the original populations: consuming a row must not
-                // turn an ambiguous same-player penalty pair into a unique match.
+                // turn an ambiguous same-actor population into a unique match.
                 $candidates = array_filter($htmlEvents,
-                    fn (array $row): bool => NhlHtmlPbpReportParser::penaltyRowMatches($event, $row, $players, $teams));
+                    fn (array $row): bool => NhlHtmlPbpReportParser::{$identityMatch}($event, $row, $players, $teams));
                 if (count($candidates) !== 1) {
                     continue;
                 }
                 $index = array_key_first($candidates);
                 if (! isset($availableHtmlRows[$index]) || $events->filter(
-                    fn (PlayByPlay $candidate): bool => NhlHtmlPbpReportParser::penaltyRowMatches($candidate, $candidates[$index], $players, $teams)
+                    fn (PlayByPlay $candidate): bool => NhlHtmlPbpReportParser::{$identityMatch}($candidate, $candidates[$index], $players, $teams)
                 )->count() !== 1) {
                     continue;
                 }

@@ -328,3 +328,37 @@ it('persists independent roster evidence for repeated same clock attempts only w
         }
     }
 })->with(['unanimous roster' => false, 'conflicting roster' => true]);
+
+it('binds repeated same clock hits to unique actors before saving independent rosters', function (bool $ambiguous): void {
+    foreach ([5 => 'TOR', 6 => 'MTL', 7 => 'MTL', 8 => 'MTL', 9 => 'TOR'] as $id => $team) {
+        $this->players[$id] = Player::create(['nhl_id' => 9000000 + $id, 'full_name' => 'Player '.$id,
+            'first_name' => 'Player', 'last_name' => (string) $id, 'position' => 'C', 'pos_type' => 'F', 'team_abbrev' => $team]);
+        DB::table('nhl_boxscores')->insert(['nhl_game_id' => 2026020001, 'nhl_player_id' => 9000000 + $id,
+            'nhl_team_id' => $team === 'TOR' ? 1 : 2, 'sweater_number' => 10 + $id]);
+    }
+    $roster = fn (int $extra) => DB::table('nhl_boxscores')->where('nhl_game_id', 2026020001)
+        ->whereIn('nhl_player_id', array_map(fn ($id) => 9000000 + $id, [1, 2, 3, 4, 6, 7, 8, $extra]))->get()
+        ->map(fn ($box) => ['nhl_player_id' => (int) $box->nhl_player_id, 'team_abbrev' => $box->nhl_team_id === 1 ? 'TOR' : 'MTL',
+            'sweater_number' => $box->sweater_number, 'position_code' => 'C'])->all();
+    $ending = ($this->shift)([1, 2, 3, 5], 0, 90);
+    $ids = [];
+    foreach ([31 => 5, 32 => 9] as $number => $extra) {
+        $hitter = $number === 31 || $ambiguous ? 9000001 : 9000003;
+        $sweater = $hitter === 9000001 ? 87 : 89;
+        $ids[] = ($this->event)($number, api: ['type_desc_key' => 'hit', 'time_in_period' => '1:30', 'seconds_in_game' => 90,
+            'situation_code' => '1331', 'event_owner_team_id' => 1, 'hitting_player_id' => $hitter, 'hittee_player_id' => 9000004],
+            html: ['type' => 'hit', 'time_in_period' => '1:30', 'team' => 'TOR',
+                'description' => 'TOR #'.$sweater.' PLAYER HIT MTL #87 PLAYER, Def. Zone', 'on_ice_players' => $roster($extra)], shift: $ending);
+    }
+    $this->htmlEvents = array_reverse($this->htmlEvents);
+    $this->verifier->verify(2026020001);
+    foreach ($ids as $index => $id) {
+        $metadata = json_decode(DB::table('play_by_plays')->where('id', $id)->value('metadata') ?? '{}', true);
+        if ($ambiguous) {
+            expect($metadata)->not->toHaveKey('html_on_ice');
+        } else {
+            expect(array_column($metadata['html_on_ice']['players'], 'nhl_player_id'))->toContain($index === 0 ? 9000005 : 9000009)
+                ->not->toContain($index === 0 ? 9000009 : 9000005);
+        }
+    }
+})->with(['unique actors, reversed report order' => false, 'ambiguous actors' => true]);

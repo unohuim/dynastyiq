@@ -92,6 +92,32 @@ class NhlHtmlPbpReportParser
         return ($players[$team][(int) $actor[2]] ?? null) === (int) $event->committed_by_player_id;
     }
 
+    /** Match both hit actors through game-time sweater identities; clock and row order alone are insufficient. */
+    public static function hitRowMatches(object $event, array $row, array $players, array $teams): bool
+    {
+        $clock = static function (string $value): string {
+            $parts = explode(':', $value);
+
+            return count($parts) === 2 ? sprintf('%02d:%02d', (int) $parts[0], (int) $parts[1]) : $value;
+        };
+        if ($event->type_desc_key !== 'hit' || ($row['type'] ?? null) !== 'hit'
+            || (int) ($row['period'] ?? 0) !== (int) $event->period
+            || $clock((string) ($row['time_in_period'] ?? '')) !== $clock((string) $event->time_in_period)
+            || (int) ($event->hitting_player_id ?? 0) <= 0 || (int) ($event->hittee_player_id ?? 0) <= 0
+            || ! preg_match('/^\s*([A-Z]{2,4})\s+#(\d{1,2})\b.*?\bHIT\s+([A-Z]{2,4})\s+#(\d{1,2})\b/i',
+                (string) ($row['description'] ?? ''), $actors)) {
+            return false;
+        }
+        $hitter = strtoupper($actors[1]);
+        $recipient = strtoupper($actors[3]);
+
+        return $hitter !== $recipient && isset($teams[$hitter], $teams[$recipient])
+            && strtoupper((string) ($row['team'] ?? '')) === $hitter
+            && $teams[$hitter] === (int) $event->event_owner_team_id
+            && ($players[$hitter][(int) $actors[2]] ?? null) === (int) $event->hitting_player_id
+            && ($players[$recipient][(int) $actors[4]] ?? null) === (int) $event->hittee_player_id;
+    }
+
     /**
      * Parse an HTML PBP report.
      *
