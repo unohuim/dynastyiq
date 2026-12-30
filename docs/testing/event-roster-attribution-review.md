@@ -105,3 +105,31 @@ contract was changed. No frontend build was needed or executed.
 Production source repair/publication and today's finished Pregame bundles require
 separate operational verification; passing these local tests does not certify
 production readiness or rewrite already saved predictions.
+
+## Same-clock opposing assessment and expiry follow-up
+
+The production SEA/TBL source evidence for game 2025021076 records one named
+terminal minor expiring at elapsed second 995, an opposing named minor assessed
+at that second, a named four-on-four faceoff at the same clock, then a normal
+play confirming the new advantage. The bounded reconstruction now preserves
+the pre-assessment event state and the faceoff's event-only EV state while
+keeping physical exposure PK at 994 and PP at 995. It does not create EV ice
+time, alter raw clocks, or change prediction formulas. Current inspection
+includes the same identity-bound evidence as canonical persistence.
+
+Additional requirements and coverage:
+
+| Requirement | Deterministic coverage |
+| --- | --- |
+| Event classification stays distinct from timed exposure | `keeps a same clock assessment expiry faceoff separate from positive duration exposure` |
+| Reject incomplete, conflicting, unsupported or ambiguous evidence | `does not infer a same clock assessment expiry sequence without its complete evidence` with 28 adverse mutations |
+| Preserve other source interpretations | Offline comparison of 53 saved source games / 17,113 events against 1e619dd3; 16,708 previously passing events, exactly one changed: the evidenced penalty assessment in 2025021076. Five previously unconfirmed events become confirmed. All other previously passing strengths remain unchanged. |
+
+The follow-up has no endpoint, authorization, tenant, frontend, dependency or
+database-schema change. Those matrices remain as documented above. Tests use
+local fixtures only. The touched unit file retains more than 20 literal test
+declarations; two added declarations execute 29 new cases. The focused feature
+and three source-unit files pass **237 cases / 384 assertions**. PHP syntax,
+architecture YAML parsing and whitespace checks were also run. No production
+test suite, migration or frontend build was run. Production input readiness
+is verified separately, never inferred from the test result.

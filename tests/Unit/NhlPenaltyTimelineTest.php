@@ -463,3 +463,60 @@ it('does not use a penalty shot goal as expiry confirmation', function (): void 
     $plays[2]->metadata = ['is_penalty_shot_attempt' => true];
     expect(($this->timeline)($plays)->forEvent(20)['quality'])->toBe('unknown');
 });
+
+it('keeps a same clock assessment expiry faceoff separate from positive duration exposure', function (): void {
+    $plays = [($this->penalty)(10, 875, 1),
+        ($this->penalty)(20, 995, 2, 2, ['situation_code' => '1541']),
+        ($this->play)(21, 'faceoff', 995, 2, ['situation_code' => '1441', 'fo_winning_player_id' => 5001, 'fo_losing_player_id' => 5002]),
+        ($this->play)(22, 'blocked-shot', 1036, 2, ['situation_code' => '1451'])];
+    $timeline = ($this->timeline)($plays);
+    expect($timeline->forEvent(20)['teams'][1])->toBe('PK')->and($timeline->forEvent(21)['teams'][1])->toBe('EV')
+        ->and($timeline->forEvent(21)['quality'])->toBe('pass')->and($timeline->forEvent(22)['quality'])->toBe('pass')
+        ->and($timeline->at(1, 994))->toBe('PK')->and($timeline->at(1, 995))->toBe('PP')
+        ->and($timeline->forEvent(21)['assessment_expiry_endpoint']['assessment_event_id'])->toBe(20)
+        ->and($plays[0]->seconds_in_game)->toBe(875)->and($plays[1]->seconds_in_game)->toBe(995);
+});
+
+it('does not infer a same clock assessment expiry sequence without its complete evidence', function (string $mutation): void {
+    $plays = [($this->penalty)(10, 875, 1),
+        ($this->penalty)(20, 995, 2, 2, ['situation_code' => '1541']),
+        ($this->play)(21, 'faceoff', 995, 2, ['situation_code' => '1441', 'fo_winning_player_id' => 5001, 'fo_losing_player_id' => 5002]),
+        ($this->play)(22, 'blocked-shot', 1036, 2, ['situation_code' => '1451'])];
+    match ($mutation) {
+        'expiry not same second' => $plays[0]->seconds_in_game = 874,
+        'expired major' => [$plays[0]->seconds_in_game = 695, $plays[0]->duration = 5, $plays[0]->penalty_type_code = 'MAJ'],
+        'successive minor' => $plays[0]->duration = 4,
+        'unnamed expired player' => $plays[0]->committed_by_player_id = null,
+        'unnamed assessed player' => $plays[1]->committed_by_player_id = null,
+        'new major' => [$plays[1]->duration = 5, $plays[1]->penalty_type_code = 'MAJ'],
+        'same penalized team' => $plays[1]->event_owner_team_id = 1,
+        'wrong assessment state' => $plays[1]->situation_code = '1551',
+        'faceoff later' => $plays[2]->seconds_in_game = 996,
+        'faceoff other period' => $plays[2]->period = 2,
+        'faceoff not four on four' => $plays[2]->situation_code = '1551',
+        'empty net' => $plays[2]->situation_code = '0441',
+        'missing faceoff winner' => $plays[2]->fo_winning_player_id = null,
+        'same faceoff players' => $plays[2]->fo_losing_player_id = 5001,
+        'missing confirmation' => array_pop($plays),
+        'confirmation disagrees' => $plays[3]->situation_code = '1441',
+        'confirmation other period' => $plays[3]->period = 2,
+        'confirmation too late' => $plays[3]->seconds_in_game = 1116,
+        'intervening assessment' => $plays[3]->type_desc_key = 'penalty',
+        'intervening goal' => $plays[3]->type_desc_key = 'goal',
+        'preexisting uncertainty' => array_unshift($plays, ($this->penalty)(5, 10, 1, 3)),
+        'other active clock' => array_unshift($plays, ($this->penalty)(6, 900, 1)),
+        'multiple expiries' => array_unshift($plays, ($this->penalty)(6, 875, 1)),
+        'multiple assessments' => array_splice($plays, 2, 0, [($this->penalty)(23, 995, 2)]),
+        'invalid faceoff owner' => $plays[2]->event_owner_team_id = 999,
+        'invalid confirmation owner' => $plays[3]->event_owner_team_id = 999,
+        'confirmation penalty shot' => [$plays[3]->type_desc_key = 'shot-on-goal', $plays[3]->metadata = ['is_penalty_shot_attempt' => true]],
+        'overtime sequence' => array_walk($plays, function ($play): void { $play->period = 4; }),
+    };
+    expect(($this->timeline)($plays)->forEvent(21))->not->toHaveKey('assessment_expiry_endpoint');
+})->with(['expiry not same second', 'expired major', 'successive minor', 'unnamed expired player',
+    'unnamed assessed player', 'new major', 'same penalized team', 'wrong assessment state', 'faceoff later',
+    'faceoff other period', 'faceoff not four on four', 'empty net', 'missing faceoff winner', 'same faceoff players',
+    'missing confirmation', 'confirmation disagrees', 'confirmation other period', 'confirmation too late',
+    'intervening assessment', 'intervening goal', 'preexisting uncertainty', 'other active clock',
+    'multiple expiries', 'multiple assessments', 'invalid faceoff owner', 'invalid confirmation owner',
+    'confirmation penalty shot', 'overtime sequence']);
