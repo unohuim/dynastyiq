@@ -178,3 +178,12 @@ it('rejects stale foreign or malformed ending-exposure proof', function (string 
     expect($this->normalizer->usesEndingExposure($event))->toBeFalse()
         ->and($this->normalizer->exposureSecond($event, $this->goalie, $this->units))->toBe(90);
 })->with(['version', 'unknown', 'event', 'clock', 'zero confirmation', 'negative confirmation', 'string confirmation', 'missing proof']);
+
+
+it('does not reuse saved endpoint proof when current reconstruction is unknown', function (): void {
+    $event = ($this->event)(['id' => 20, 'type_desc_key' => 'faceoff', 'metadata' => [
+        'penalty_state' => ['version' => \App\Services\NhlPenaltyTimeline::VERSION, 'quality' => 'pass',
+            'expiry_endpoint' => ['event_id' => 20, 'scheduled_expiry_second' => 90, 'confirmation_event_id' => 21]],
+    ]]);
+    expect($this->normalizer->usesEndingExposure($event, ['quality' => 'unknown']))->toBeFalse();
+});

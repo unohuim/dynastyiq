@@ -459,3 +459,20 @@ with zero issues and zero unknowns against unchanged rows. No findings were
 published during those read-only probes. Participant unit suite: 37 passed, 40
 assertions, including missing-outgoing and incoming-only controls. The suite has
 25 literal it declarations and a fixed clock. No schema, prediction or API change.
+
+
+### Current verification checkpoint
+
+The final combined penalty/exposure/participant unit run passed 165 cases with
+253 assertions. YAML parsing and PHP syntax checks passed for the touched source
+rules and services. The linker also refuses a stale saved endpoint when the
+current timeline has no confirmed event state. Event-exposure file: 31 literal
+it declarations.
+
+Following the four stricter penalty-roster checks, canonical publication confirmed
+all six Tier One and all four Tier Two checks for each of 2022020192,
+2022020531, 2022020617 and 2022020362. DAL–EDM repair #752 passed after independent
+same-clock roster evidence was retained. At the subsequent observation, pending
+source publications were down to 20 and reference #1647 was collecting at
+250 / 3,936 historical games. Today's finished bundles were still waiting; these
+are intermediate operational observations, not a claim of full readiness.

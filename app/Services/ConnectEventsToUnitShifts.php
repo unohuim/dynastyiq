@@ -28,7 +28,8 @@ class ConnectEventsToUnitShifts
     private function usesEndingExposure(object $event): bool
     {
         return app(NhlPbpEventNormalizer::class)->usesEndingExposure(
-            $event, $this->penaltyTimeline?->forEvent((int) $event->id)
+            $event, $this->penaltyTimeline === null ? null
+                : ($this->penaltyTimeline->forEvent((int) $event->id) ?? ['quality' => 'unknown'])
         );
     }
 

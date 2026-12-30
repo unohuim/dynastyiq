@@ -21,8 +21,8 @@ changes. Same-period horn attempts retain the ending goalie in both PHP audits
 and SQL strength summaries; provider clocks and penalty-state rules are preserved.
 Coincidental minors are excluded from PP-goal termination; supported opposing minor/major clocks follow NHL timing rules.
 Source-confirmed exact minor-expiry attempts and faceoffs retain event-only ending strength;
-exposure still expires normally. Penalty HTML rosters require positive preceding
-raw exposure for every participant; mixed incoming rosters cannot certify it.
+exposure still expires normally. Penalty HTML rosters require the complete positive preceding
+raw roster, including outgoing participants; mixed incoming rosters cannot certify it.
 Internal-boundary goalie shots share PHP/SQL preceding-skater consensus guards.
 Strength summarization prepares team/clock consensus and original event/shift
 exposure once per invocation, reusing compact bound relations for unit and player
