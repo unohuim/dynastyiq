@@ -4,10 +4,11 @@ location:
   - app/Services/NhlPropHistory.php
   - app/Http/Controllers/Api/NhlPropHistoryController.php
   - routes/api.php
-purpose: Expose source-backed per-appearance SOG history evaluated against exact partner-requested lines without invoking forecast preparation.
+purpose: Expose source-backed SOG history evaluated against requested lines and separately scoped saved player projections without invoking forecast preparation.
 when_to_use:
   - Serving the first D1 SOG vertical for PROP-002 and bounded research batches for PROP-009.
   - Comparing stored official SOG results against requested over/under lines.
+  - Attaching existing published player SOG estimates with frozen revision and lineup context.
 when_not_to_use:
   - Forecasting individual outcome probabilities or changing the game winner engine.
   - Grading a user's saved wager or obtaining sportsbook prices.
@@ -23,7 +24,11 @@ rules:
   - Windows display oldest first; scan the shared stored history newest first for the current confirmed streak beyond visible windows. A push or unavailable appearance ends confirmation. An unbroken run reaching the stored boundary or scan cap is a lower bound with complete false, not a claimed full-career streak.
   - Bound batch selections and the shared appearance scan. Fetch requested player identities and histories in batches and read each represented season assessment once. Return the scan-limit flag conservatively for affected batches; do not hide truncation or launch background work.
   - Return current source update/check timestamps, generated time, effective cutoff and versioned terms. Source-check freshness does not imply historical knowledge-at-cutoff or complete source coverage. Preserve separate current stored-fact and saved prediction revision semantics.
-  - This vertical adds no persistent research tables, prediction fields, distribution model, personalized grading, delivery feed or per-request cache writes. D2-D5 remain separate implementation work.
+  - Select one latest-successful published prediction by revision ID at or before the effective cutoff for the entire batch, matching the prediction API's successful-publication ordering. When target start is unknown, restrict forecast selection to before its NHL calendar day. Do not restore/rebuild missing context or consult current lineups, models or configuration to rewrite the snapshot.
+  - Saved player projections use exact NHL identity in the selected revision's projection roster. Explicit saved lineup membership must agree. Missing players never fall back to another revision; malformed optional evidence is unavailable without suppressing usable history.
+  - Expose only audited saved algorithm scope. The current supported algorithm's SOG mean is regulation-only and must remain distinct from the requested full-game history. Return scope mismatch and unavailable probability rather than converting a mean or hit rate to a probability. Legacy or unknown algorithms without audited scope stay unavailable.
+  - Missing older lineup assignments or context retain a usable numeric projection when its audited scope and projection roster prove identity; label the projection-roster source and leave missing fields null. Current membership must not relabel the frozen forecast. Whitelist public metadata instead of returning private coefficients, confidence or bucket evidence.
+  - This vertical adds no persistent research tables, prediction fields, distribution model, personalized grading, delivery feed or per-request cache writes. D2-D5 beyond the initial saved-projection attachment remain separate work.
 public_interface:
   - GET /api/nhl-prop-history
   - NhlPropHistory::build

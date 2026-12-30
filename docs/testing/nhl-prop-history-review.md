@@ -1,8 +1,9 @@
-# NHL Props history · D1 SOG review
+# NHL Props history · D1 SOG and D4 saved projection review
 
-Date: 2026-12-29. Shared features PROP-001, PROP-002 and PROP-009; D0 blueprint
-and first D1 vertical. Human approval: implement and push the SOG history work.
-Base code identity: `628e47b8`. This record describes authored coverage, not test
+Date: 2026-12-29. Shared features PROP-001, PROP-002, PROP-006 and PROP-009;
+D0 blueprint, first D1 vertical and D4 existing-SOG projection attachment.
+Human approval: implement and push each scoped step. D1 base code identity:
+`628e47b8`; D4 base: `701046ce`. This record describes authored coverage, not test
 execution, deployment or human acceptance. Gner8 was not modified.
 
 ## Files changed or created
@@ -36,6 +37,16 @@ passing without execution.
 | F · Asynchronous behavior | COVERED | Repeated reads assert no provider calls, jobs or prediction revisions; absent source confirmation does not start a checker. |
 | G · Frontend | NOT APPLICABLE | No frontend component changed. |
 
+The D4 increment changes only the existing history service, its test file and
+the listed canonical/project/API/review documentation. It adds no route, schema
+or separate forecast engine.
+
+| D4 category | Authored coverage | Cases/evidence |
+| --- | --- | --- |
+| B/C · Saved membership | COVERED | One latest successful eligible revision, cutoff/future/post-start exclusion, unknown-start boundary, same-game and NHL identity, no cross-revision player fallback. |
+| D/E · Additive response | COVERED | Saved mean including zero, regulation/OT mismatch, unavailable probability, frozen model/time/lineup/context, home player, missing context, unknown algorithm and malformed optional evidence. |
+| C/F · Isolation | COVERED | Immutable stored payload after repeated reads, no jobs/HTTP, private evidence omitted, missing forecast preserves verified history. |
+
 ## Numbered requirements
 
 1. SATISFIED in authored code/coverage: preserve existing partner authentication,
@@ -62,6 +73,17 @@ passing without execution.
 11. UNSATISFIED: execution verification. Tests/builds require separate explicit
     authorization under AGENTS.md and were not run. Performance/production
     behavior and consumer integration are not verified by source inspection.
+12. SATISFIED in authored code/coverage: saved projections are additive and use
+    only the selected revision's exact NHL player identity, saved value and
+    audited regulation scope. No distribution or full-game estimate is inferred.
+13. SATISFIED in authored code/coverage: one cutoff-eligible successful revision
+    is selected per batch. Failed/newer attempts do not replace it, and missing
+    players do not borrow values from another revision.
+14. SATISFIED in authored code/coverage: frozen lineup membership/game identity
+    must agree; absent older assignments use explicit projection-roster provenance.
+    Missing or mismatched historical context remains unknown.
+15. SATISFIED in authored code/coverage: public metadata is whitelisted, current
+    rosters are not applied, and private configuration/confidence/buckets stay out.
 
 ## Endpoint × verb × authorization/scope
 
@@ -83,7 +105,7 @@ Not applicable: no JavaScript, Vue, Blade or browser-state changes.
 
 | File | Literal `it(...)` declarations | Minimum |
 | --- | ---: | --- |
-| `tests/Feature/NhlPropHistoryApiTest.php` | 43 | 20 |
+| `tests/Feature/NhlPropHistoryApiTest.php` | 72 (43 D1 + 29 D4) | 20 |
 
 Datasets expand several cases but are not used to inflate this declaration count.
 Fixtures use a frozen clock, fake HTTP, fake jobs and a controlled prepared

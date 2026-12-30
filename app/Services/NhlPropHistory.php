@@ -8,7 +8,7 @@ use Carbon\CarbonImmutable;
 use Illuminate\Support\Collection;
 use Illuminate\Support\Facades\DB;
 
-/** Evaluate stored regular-season SOG appearances against exact requested lines. */
+/** Expose requested-line SOG history and separately scoped saved player estimates. */
 class NhlPropHistory
 {
     private const HISTORY_LIMIT = 10000;
@@ -38,6 +38,10 @@ class NhlPropHistory
         $truncated = $rows->count() > self::HISTORY_LIMIT;
         $rows = $rows->take(self::HISTORY_LIMIT);
         $sources = $this->sourceChecks($rows);
+        $projectionCutoff = $game->start_time_utc === null
+            ? $asOf->min(CarbonImmutable::parse((string) $game->game_date, 'America/New_York')->startOfDay()->utc())
+            : $asOf;
+        $saved = $this->savedPrediction((int) $game->nhl_game_id, $projectionCutoff);
         $windows = array_values(array_map('intval', $input['windows'] ?? [5, 10, 20]));
         sort($windows);
         $results = [];
@@ -72,6 +76,7 @@ class NhlPropHistory
                 'streak' => $this->streak($history, $truncated),
                 'non_appearances_skipped' => $nonAppearances,
                 'history_truncated' => $truncated,
+                'projection' => $this->projection($saved, $id, $reason),
             ];
         }
 
@@ -86,6 +91,151 @@ class NhlPropHistory
             'source_policy' => 'current_stored_facts_with_saved_quality_checks',
             'latest_included_game_date' => $rows->max('game_date'),
             'results' => $results,
+        ];
+    }
+
+    /**
+     * Select one published revision for the batch without restoring or preparing context.
+     *
+     * @return array{revision:object|null,payload:array|null}
+     */
+    private function savedPrediction(int $gameId, CarbonImmutable $asOf): array
+    {
+        // Match the prediction API's latest-successful ordering, limited to this cutoff.
+        $revision = DB::table('nhl_game_prediction_revisions')->where('nhl_game_id', $gameId)
+            ->where('prediction_available', true)->where('predicted_at', '<=', $asOf->format('Y-m-d H:i:s'))
+            ->orderByDesc('id')->first(['id', 'nhl_game_id', 'predicted_at', 'payload']);
+        $payload = null;
+        if ($revision !== null) {
+            try {
+                $decoded = json_decode($revision->payload, true, 512, JSON_THROW_ON_ERROR);
+                $payload = is_array($decoded) ? $decoded : null;
+            } catch (\JsonException) {
+                // Corrupt optional forecast evidence must not hide valid history.
+            }
+        }
+
+        return ['revision' => $revision, 'payload' => $payload];
+    }
+
+    /**
+     * Expose only public, frozen SOG evidence; never blend revisions or infer probabilities.
+     *
+     * @param array{revision:object|null,payload:array|null} $saved
+     * @return array<string,mixed>
+     */
+    private function projection(array $saved, int $playerId, ?string $subjectReason): array
+    {
+        $revision = $saved['revision'];
+        $payload = $saved['payload'];
+        $algorithm = data_get($payload, 'inputs.algorithm_version');
+        $algorithm = is_string($algorithm) ? $algorithm : null;
+        $modelId = data_get($payload, 'inputs.sat_model_run_id');
+        $output = [
+            'available' => false, 'reason' => $subjectReason,
+            'prediction_revision_id' => $revision === null ? null : (int) $revision->id,
+            'predicted_at' => $revision === null ? null : CarbonImmutable::parse($revision->predicted_at, 'UTC')->toIso8601String(),
+            'model' => $payload === null ? null : [
+                'sat_model_run_id' => is_numeric($modelId) && (int) $modelId > 0 ? (int) $modelId : null,
+                'algorithm_version' => $algorithm,
+            ],
+            'expected_count' => null, 'unit' => 'shots_on_goal',
+            'period_key' => null, 'includes_overtime' => null, 'includes_shootout' => null,
+            'matches_requested_scope' => false, 'scope_reason' => null,
+            'probability' => null, 'probability_reason' => 'not_modeled',
+            'lineup_context' => null,
+            'context' => [
+                'prediction_cutoff_at' => null, 'context_cutoff_at' => null,
+                'context_version' => null, 'context_source_date' => null,
+            ],
+        ];
+        if ($subjectReason !== null) {
+            return $output;
+        }
+        if ($revision === null) {
+            return [...$output, 'reason' => 'saved_prediction_not_found'];
+        }
+        if ($payload === null || ($payload['prediction_available'] ?? null) !== true
+            || (int) data_get($payload, 'game.nhl_game_id', $revision->nhl_game_id) !== (int) $revision->nhl_game_id) {
+            return [...$output, 'reason' => 'saved_prediction_invalid'];
+        }
+        // Older/future algorithms require an explicit scope audit, not today's config label.
+        if ($algorithm !== 'custom_ev_pp_pk_v6') {
+            return [...$output, 'reason' => 'projection_scope_unknown'];
+        }
+        $matches = [];
+        foreach (['away', 'home'] as $side) {
+            $roster = data_get($payload, 'teams.'.$side.'.roster', []);
+            if (! is_array($roster)) {
+                continue;
+            }
+            foreach ($roster as $row) {
+                if (is_array($row) && (int) ($row['nhl_player_id'] ?? 0) === $playerId) {
+                    $matches[] = [$side, $row];
+                }
+            }
+        }
+        if (count($matches) !== 1) {
+            return [...$output, 'reason' => $matches === [] ? 'player_projection_missing' : 'saved_prediction_invalid'];
+        }
+        [$side, $row] = $matches[0];
+        $value = $row['projected_sog'] ?? null;
+        if (! is_numeric($value) || ! is_finite((float) $value) || (float) $value < 0) {
+            return [...$output, 'reason' => 'player_projection_missing'];
+        }
+        $lineup = data_get($payload, 'anticipated_lineups.'.$side.'.players');
+        $lineupPlayer = null;
+        $lineupIds = [];
+        if (is_array($lineup)) {
+            $lineupGame = data_get($payload, 'anticipated_lineups.'.$side.'.nhl_game_id');
+            if ($lineupGame !== null && (int) $lineupGame !== (int) $revision->nhl_game_id) {
+                return [...$output, 'reason' => 'saved_prediction_invalid'];
+            }
+            foreach ($lineup as $member) {
+                if (is_array($member) && (int) ($member['nhl_player_id'] ?? 0) > 0) {
+                    $lineupIds[] = (int) $member['nhl_player_id'];
+                    if ((int) $member['nhl_player_id'] === $playerId) {
+                        $lineupPlayer = $member;
+                    }
+                }
+            }
+            if ($lineupPlayer === null) {
+                return [...$output, 'reason' => 'player_not_in_saved_lineup'];
+            }
+            if (count(array_keys($lineupIds, $playerId, true)) !== 1) {
+                return [...$output, 'reason' => 'saved_prediction_invalid'];
+            }
+        } else {
+            // A legacy projection roster proves its projected identities, not a missing line assignment.
+            $lineupIds = array_values(array_filter(array_map(
+                fn ($member): int => is_array($member) ? (int) ($member['nhl_player_id'] ?? 0) : 0,
+                data_get($payload, 'teams.'.$side.'.roster', [])
+            )));
+        }
+        $pregame = $payload['player_pregame'] ?? [];
+        if (! is_array($pregame)
+            || (int) ($pregame['nhl_game_id'] ?? $revision->nhl_game_id) !== (int) $revision->nhl_game_id
+            || (int) ($pregame['prediction_revision_id'] ?? $revision->id) !== (int) $revision->id) {
+            $pregame = [];
+        }
+
+        return [...$output, 'available' => true, 'reason' => null, 'expected_count' => (float) $value,
+            'period_key' => 'regulation', 'includes_overtime' => false, 'includes_shootout' => false,
+            'scope_reason' => 'regulation_projection_for_full_game_request',
+            'lineup_context' => [
+                'side' => $side, 'team_abbrev' => data_get($payload, 'teams.'.$side.'.team_abbrev'),
+                'source' => is_array($lineup) ? 'saved_lineup' : 'saved_projection_roster',
+                'lineup_source' => data_get($payload, 'inputs.'.$side.'_lineup_source'),
+                'nhl_player_ids' => array_values(array_unique($lineupIds)),
+                'line_key' => $lineupPlayer['line_key'] ?? null,
+                'pp_unit' => $lineupPlayer['pp_unit'] ?? null, 'pk_unit' => $lineupPlayer['pk_unit'] ?? null,
+            ],
+            'context' => [
+                'prediction_cutoff_at' => $pregame['prediction_cutoff_at'] ?? null,
+                'context_cutoff_at' => $pregame['context_cutoff_at'] ?? null,
+                'context_version' => data_get($payload, 'inputs.context.context_version'),
+                'context_source_date' => data_get($payload, 'inputs.context.source_date'),
+            ],
         ];
     }
 

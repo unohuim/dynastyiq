@@ -16,8 +16,8 @@ shared requirements and illustrative fixtures below are retained. The DIQ audit,
 sequence decisions and verification record follow them in this document.
 
 The human approved adopting this document and the proposed sequencing changes,
-then approved implementation and push of the first D1 SOG history vertical.
-That additive endpoint is now authored for review; see its delivery record below.
+then approved implementation and push of the first D1 SOG history vertical and
+the D4 existing-projection attachment. Both are authored for review; see the delivery record below.
 Other endpoint, schema, calculation, worker and production changes require their
 own implementation approval. Deployment and consumer acceptance remain separate.
 
@@ -44,7 +44,7 @@ This brief is self-contained. It can be copied into the DynastyIQ repository. Gn
 | PROP-003 | Form, special teams, role changes and calendar stories | Partial | Prediction `player_pregame` comparisons and insights; internal report and lineup services | D2 · comprehensive detection, evidence and fact lifecycle |
 | PROP-004 | Season, career and ranked milestones | Partial | Internal `stats`, `nhl_season_stats`, player birth dates and country codes | D3 · milestone detector missing; verify career depth and franchise lineage |
 | PROP-005 | Supplemental live stats and revisions | Partial | GET `/api/nhl-game-live`: team and participating-goalie stats, sequence and timestamps | D5 · skater live coverage and post-final correction contract |
-| PROP-006 | Player projections, matchup features and line probabilities | Partial | GET `/api/nhl-game-predictions`: player SAT/SOG/goals/TOI and EV/PP/PK; current algorithm `custom_ev_pp_pk_v6` | D4 · declare regulation scope; individual exact-line probability model missing |
+| PROP-006 | Player projections, matchup features and line probabilities | Partial | Existing prediction API; research response now attaches saved `custom_ev_pp_pk_v6` SOG means, revision and frozen context with regulation scope | D4 attachment authored for review; new individual probabilities and broader matchup/projection scope remain open |
 | PROP-007 | Team and head-to-head results by window | Partial | Prediction matchup context and moneyline/puckline/total markets | D4 · general team-prop logs and exact period/interval support |
 | PROP-008 | Quote history and book comparison | Gner8 only | — | No pricing feed required |
 | PROP-009 | Data for albums and player detail | Partial | First SOG history read supports a bounded selection batch; existing reference, season, prediction and live routes | D0/D1 · review/execution checks; compact slate/discovery facts remain missing |
@@ -440,7 +440,7 @@ milestone is delivered.
 | --- | --- | --- | --- |
 | 1 | D0 · PROP-001/009/010 | Adopt this blueprint, record coverage and fixtures, then agree exact supported terms and update policy | Documentation authored for human review; draft contract is not consumer-accepted |
 | 2 | D1 · PROP-002 | First SOG exact-line history with eligible logs, L5/L10/L20, full streaks and explicit missing data | Authored for review at GET `/api/nhl-prop-history`; tests not executed; broader D1 remains open |
-| 3 | D4, existing-output portion · PROP-006 | Attach correctly scoped saved projections and matchup context, tied to revision/lineup/cutoff | Proposed additive integration; no new probability claim |
+| 3 | D4, existing-output portion · PROP-006 | Attach correctly scoped saved projections and matchup context, tied to revision/lineup/cutoff | Saved SOG attachment authored for review, including frozen model/lineup/context; broader matchup data and new probabilities remain open |
 | 4 | D0/D5 lifecycle foundation, then D2 · PROP-003/010 | Stable fact identity, corrections/withdrawals, followed by descriptive trend and role facts | Proposed implementation; prediction revision/outbox patterns are reusable |
 | 5 | D3 · PROP-004 | Verified season/prior-season milestones first, then career/rank scopes after depth checks | Proposed implementation; all-time and franchise coverage unresolved |
 | 6 | D5 · PROP-005/010 | Complementary live stats and agreed sequence/finality/recovery/correction behavior | Proposed implementation; extend shared ingestion only for demonstrated gaps |
@@ -461,6 +461,12 @@ descriptive fact lifecycle remains future work.
 
 The first surface is GET `/api/nhl-prop-history` using `nhl-stats:read`, explicit
 supported terms, current prepared source-quality checks and existing NHL IDs.
+It also selects one eligible successful saved revision for the batch and returns
+each requested skater's existing SOG mean without blending revisions. Regulation
+scope is explicit, and its mismatch with overtime-inclusive terms is flagged.
+Legacy/unknown scope, missing players and inconsistent saved lineups retain
+usable history with unavailable projection reasons. Current lineups, model
+configuration, private coefficients and missing context are not reconstructed.
 It accepts at most 20 selections and scans at most 10,000 participant rows per
 batch, with explicit truncation. No schema, new queue or model calculation is
 added. Canonical invariants are in
@@ -512,3 +518,4 @@ this plan as architecture authority.
 | 2026-12-29 | Sequencing | Human approved proceeding after the D4/lifecycle sequencing changes were explained. Shared feature scope and identifiers retained. | Individual implementation, consumer contract acceptance and deployment remain separate. |
 | 2026-12-29 | Documentation | Incorporated draft 0.1 and added DIQ coverage, sample/unavailable case, source limits and phased delivery plan. | Awaiting human review; D0 checklists remain unchecked until their stated acceptance is established. |
 | 2026-12-29 | D1 SOG implementation | Added a scoped history read with exact terms, recent windows, source-confirmed grades, full confirmed streak scanning and lower-bound flags. Added deterministic Pest coverage, canonical architecture, enums and consumer examples. | Tests/builds not run; no production mutation, deployment or Gner8 edits. Broader D1 and all new player probabilities remain open. |
+| 2026-12-29 | D4 saved SOG attachment | Human approved implementation/push. Added frozen saved SOG estimate, revision/time/model, lineup/context metadata, scope mismatch and unavailable probability. Selected revisions respect the effective cutoff; reads do not prepare work or mix revisions. | 72 total authored history/projection test declarations, not executed. No migration, Gner8 edits, engine changes or production operations. Broader D4 remains open. |

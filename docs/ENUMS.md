@@ -525,6 +525,31 @@ not the observation date of subsequent official corrections. History is current
 stored evidence, not a frozen historical forecast. A streak reaching an unknown
 storage boundary is a lower bound (`complete=false`).
 
+#### Saved SOG projection attachment
+
+`results[].projection` is additive to `nhl-prop-history.v1`. Its availability is
+independent of historical-result availability.
+
+- `available`: boolean.
+- `reason`: null, `player_not_found`, `goalie_not_supported`,
+  `saved_prediction_not_found`, `saved_prediction_invalid`,
+  `projection_scope_unknown`, `player_projection_missing`,
+  `player_not_in_saved_lineup`.
+- `period_key`: `regulation` for an available audited estimate; otherwise null.
+- `unit`: `shots_on_goal`.
+- Available `includes_overtime`: false; `includes_shootout`: false. Unknown
+  forecast scope leaves both null.
+- `matches_requested_scope`: false in this vertical because the request includes
+  overtime but the available forecast does not.
+- `scope_reason`: null or `regulation_projection_for_full_game_request`.
+- `probability`: null; `probability_reason`: `not_modeled`.
+- `lineup_context.source`: `saved_lineup` or `saved_projection_roster`.
+- `lineup_context.side`: `away` or `home`.
+
+Only saved `custom_ev_pp_pk_v6` is currently audited for the regulation SOG
+scope. Do not assign its scope to another algorithm version from current config.
+Model identity and line/context metadata come from the selected revision.
+
 ### NHL Game Prediction Market Probability Values
 
 **Name:** NHL game prediction market probability values

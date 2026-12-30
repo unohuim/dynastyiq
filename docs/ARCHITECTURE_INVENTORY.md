@@ -5131,5 +5131,7 @@ Canonical authority: `architecture/stats/NhlPropsResearch.yaml`.
 `GET /api/nhl-prop-history` endpoint for bounded exact-line SOG history batches.
 It reuses official boxscores, participant summaries and prepared Tier 1 quality
 evidence for recent windows, hit rates and confirmed streaks. Reads do not
-dispatch imports or predictions. The living delivery plan is
+dispatch imports or predictions. The same response attaches the selected saved
+revision's audited regulation SOG estimate and frozen lineup/context metadata;
+missing estimates do not block history or trigger preparation. The living delivery plan is
 `planning/diq-props.md`; unsupported player probabilities remain separate work.

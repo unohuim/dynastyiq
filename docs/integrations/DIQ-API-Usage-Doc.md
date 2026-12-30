@@ -15,8 +15,9 @@ Response contract `nhl-prop-history.v1`.
 
 Use this for individual official results and line comparisons. The existing
 `/api/nhl-season-stats` provides aggregate statistics; `/api/nhl-game-predictions`
-provides saved forecasts. This history endpoint performs neither operation and
-returns no model probability. Historical hit rate is not a forecast probability.
+provides saved forecasts. This research endpoint also attaches a separately
+labelled saved SOG estimate when available; it does not calculate forecasts or
+return a model probability. Historical hit rate is not a forecast probability.
 
 Pass the following structure as query parameters (arrays use the usual bracket
 notation). This is an illustrative request, not a production game/player claim:
@@ -73,7 +74,8 @@ were known historically**: later official corrections are reflected, and the
 response explicitly identifies its current-stored-facts source policy. This is
 not a frozen prediction revision or an archival backtest input snapshot.
 
-Example response with only two stored eligible appearances (fictional values):
+History portion of a response with only two stored eligible appearances
+(fictional values; the additive `projection` block is documented below):
 
 ```json
 {
@@ -165,6 +167,92 @@ Other statistics, goalies, closing-line history, period/regulation-only scopes,
 player probabilities, discovery feeds and fact-change delivery remain separate
 work in the [living blueprint](../planning/diq-props.md). Do not assume the shared
 draft's broader D1–D5 checklist is delivered by this first SOG vertical.
+
+### Saved SOG projections attached to research · PROP-006 / D4
+
+Each history result now includes `projection`, independently of its history
+status. The request and `nhl-prop-history.v1` contract version are unchanged.
+Clients may use available history without a projection, or an available saved
+projection without historical windows. This is an additive read of existing
+published forecasts, not a new model or a probability calculation.
+
+One successful saved revision is selected for the entire batch: latest revision
+ID for the target game with `predicted_at` at or before the effective `as_of`.
+This matches the prediction API's latest-successful ordering, including saved
+variants; it does not splice players from different runs. If target start is
+unknown, selection is further limited to before the target's NHL calendar day.
+Newer unavailable attempts do not hide an eligible prior successful revision.
+No revision after the cutoff is returned, and a missing player in the selected
+revision is not filled from another revision.
+
+Available example (fictional IDs and values):
+
+```json
+{
+  "projection": {
+    "available": true,
+    "reason": null,
+    "prediction_revision_id": 42,
+    "predicted_at": "2026-12-10T11:00:00+00:00",
+    "model": {"sat_model_run_id": 7, "algorithm_version": "custom_ev_pp_pk_v6"},
+    "expected_count": 3.2,
+    "unit": "shots_on_goal",
+    "period_key": "regulation",
+    "includes_overtime": false,
+    "includes_shootout": false,
+    "matches_requested_scope": false,
+    "scope_reason": "regulation_projection_for_full_game_request",
+    "probability": null,
+    "probability_reason": "not_modeled",
+    "lineup_context": {
+      "side": "away", "team_abbrev": "BUF",
+      "source": "saved_lineup", "lineup_source": "manual_submission",
+      "nhl_player_ids": [8499999], "line_key": "F1", "pp_unit": 1, "pk_unit": null
+    },
+    "context": {
+      "prediction_cutoff_at": "2026-12-10T10:00:00Z",
+      "context_cutoff_at": "2026-12-09T22:00:00Z",
+      "context_version": "example-context",
+      "context_source_date": "2026-12-09"
+    }
+  }
+}
+```
+
+Only the saved `custom_ev_pp_pk_v6` SOG scope is audited here. Its mean is
+**regulation only**, while the requested history terms include overtime.
+`available=true` means that estimate can be displayed with its scope, not that
+it matches the offered full-game market. `matches_requested_scope=false` and
+null probability prevent treating the count as an exact-term probability.
+Do not convert it using a hit rate or an assumed count distribution. Earlier or
+unknown algorithms remain unavailable until their scope is explicitly audited.
+
+The saved projection roster proves player identity. If a saved lineup is present,
+the player must occur exactly once in it and its game identity must agree. All
+line assignments, model identity, context dates and team labels come from that
+revision; current lineups and current team membership are not fetched or applied.
+`nhl_player_ids` is the saved lineup's membership, not a fresh authoritative
+roster. This read does not claim that old lineup assumptions are still current.
+
+An older revision with no saved lineup assignments may retain a valid mean,
+using `lineup_context.source=saved_projection_roster`; missing line and unit
+assignments remain null. Missing historical context remains null. If a saved
+player-context block explicitly identifies another game or revision, its cutoff
+dates are withheld. History continues to use current corrected official facts,
+with its own source timestamps; it is not relabelled as the forecast's snapshot.
+
+When no eligible saved prediction exists, the projection is unavailable with
+`reason=saved_prediction_not_found`, null estimate, revision and model. Missing
+player means, contradictory identities, unaudited scope and malformed optional
+payloads produce their documented per-result reasons instead of blocking history.
+Scope fields remain null when no usable audited estimate exists. Numeric zero
+is preserved as a valid estimate. Full reason values are canonical in
+[ENUMS](../ENUMS.md#saved-sog-projection-attachment).
+
+This read selects raw published evidence once and whitelists public fields.
+It does not call prediction restoration/preparation, import a source, refresh a
+lineup, backfill context or write a revision. Private coefficients, confidence
+breakdowns and bucket evidence are omitted. Missing data does not queue work.
 
 ## Admin engine evaluations
 
