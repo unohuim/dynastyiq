@@ -35,12 +35,12 @@ const mount = (extra = {}) => {
 };
 const settle = async () => { for (let i = 0; i < 8; i++) await Promise.resolve(); await nextTick(); };
 const button = text => [...host.querySelectorAll('button')].find(node => node.getAttribute('aria-label') === text || node.textContent.trim() === text);
-const click = async text => { button(text).click(); await settle(); };
+const click = async text => { await nextTick(); button(text).click(); await settle(); };
 const fill = async (selector, value) => { const input = host.querySelector(selector); input.value = value; input.dispatchEvent(new Event('input', { bubbles: true })); await nextTick(); };
 const submit = async () => { host.querySelector('form').dispatchEvent(new Event('submit', { bubbles: true, cancelable: true })); await settle(); };
 
 beforeEach(() => {
-    vi.useFakeTimers(); vi.setSystemTime(new Date('2026-11-26T16:00:00Z')); vi.clearAllMocks();
+    vi.useFakeTimers(); vi.setSystemTime(new Date('2026-11-26T16:00:00Z')); vi.resetAllMocks();
     window.history.replaceState({}, '', base);
     Object.defineProperty(document, 'hidden', { configurable: true, value: false });
     mocks.post.mockResolvedValue({ data: { message: 'Queued.' } }); mocks.put.mockResolvedValue({ data: { message: 'Saved.' } });
@@ -276,6 +276,15 @@ it('preserves the open worker panel during incoming prop updates', async () => {
 });
 it('opens the context inspector without starting any jobs', async () => {
     mount(); await click('Context inspector'); expect(host.querySelector('[aria-label="NHL game ID"]')).not.toBeNull(); expect(mocks.post).not.toHaveBeenCalled();
+});
+
+it('reports a malformed inspector response without rendering missing arrays', async () => {
+    mount(); await click('Context inspector');
+    await fill('[aria-label="NHL game ID"]', '2025020020');
+    mocks.get.mockResolvedValueOnce({ data: { unexpected: true } });
+    await submit();
+    expect(host.querySelector('[role="alert"]').textContent).toContain('Unable to inspect saved context.');
+    expect(host.querySelector('[aria-label="NHL game ID"]')).not.toBeNull();
 });
 
 it('filters saved SOG rates before the bounded inspector read', async () => {

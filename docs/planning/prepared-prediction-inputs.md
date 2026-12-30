@@ -6,8 +6,11 @@ the existing Gner8 Props blueprint without changing its shared feature IDs.
 It does not supersede the unrelated PR18 plan in `docs/pr-plans/current_pr.md`.
 
 Architecture authority: `docs/architecture/stats/NhlPreparedPredictionInputs.yaml`.
-Status: implementation and regression assertions authored for human review;
-execution and numerical/performance validation have not been performed.
+Status: local focused PHP/Vue checks and production build passed during approved
+validation. A real resumable-reader fixture matches the legacy calculator after
+cache loss and confirms incremental source reads. Broader suites retain their
+pre-PR failures. Full-season parity and capacity measurements remain outstanding;
+see the testing report for exact results. No reader cutover occurred.
 
 ## What the previous approach missed
 

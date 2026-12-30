@@ -45,7 +45,7 @@ watch(() => props.pregameActivity, value => { if (value) { lastActivity.value = 
 const pregame = computed(() => {
     const saved = lastHealth.value;
     const activity = lastActivity.value;
-    if (!saved || activity?.source_id !== saved.source?.id) return saved;
+    if (!saved || !activity || activity.source_id !== saved.source?.id) return saved;
     const { source_id, ...live } = activity;
     return { ...saved, ...live };
 });
@@ -515,7 +515,9 @@ const run = computed(() => pregame.value?.run);
 const rebuiltPercent = computed(() => run.value?.rebuilt_pct ?? (run.value?.total > 0
     ? Math.round(1000 * Number(run.value.completed ?? 0) / run.value.total) / 10 : run.value?.status === 'completed' ? 100 : null));
 const managedGoals = computed(() => pregame.value?.workstream_goals?.available === true);
-const goalAreas = computed(() => pregame.value?.workstream_goals?.areas ?? []);
+const goalAreas = computed(() => (pregame.value?.workstream_goals?.areas ?? []).map(area => ({
+    counts: {}, workers: [], blockers: [], worker_limit: 0, ...area,
+})));
 const selectedArea = computed(() => goalAreas.value.find(area => area.key === selectedAreaKey.value));
 const sourceRepairs = computed(() => pregame.value?.source_repairs ?? []);
 const diagnoses = computed(() => pregame.value?.diagnoses ?? []);
@@ -552,7 +554,7 @@ const executions = computed(() => {
     const observed = managedGoals.value ? goalAreas.value.flatMap(area => area.workers)
         .concat(pregame.value?.workstream_goals?.legacy_active ? (lastExecutions.value?.workers ?? []).map(worker => ({ ...worker, pool: 'legacy' })) : [])
         : lastExecutions.value?.workers ?? [];
-    for (const worker of observed) {
+    for (const worker of observed.filter(Boolean)) {
         const key = `${worker.server}:${worker.pid}`;
         const previous = latest.get(key);
         if (!previous || Date.parse(worker.started_at) > Date.parse(previous.started_at)
@@ -901,6 +903,7 @@ async function inspect() {
     try {
         const { data } = await axios.get(pregame.value.inspector_url, { ...requestOptions,
             params: { game_id: inspector.game_id, entity: inspector.entity, ...(inspector.metric ? { metric: inspector.metric } : {}) } });
+        if (!Array.isArray(data?.contexts) || !Array.isArray(data?.metrics)) throw new Error('Invalid context response.');
         if (!disposed) inspectResult.value = data;
     } catch (error) { if (!disposed) failure.value = error.response?.data?.message ?? 'Unable to inspect saved context.'; }
     finally { busy.value = false; }

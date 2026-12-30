@@ -562,7 +562,7 @@ final class NhlPreparedPredictionInputs
                 }
             })
             ->when($lastSourceGame !== null, fn ($query) => $query->where(fn ($boundary) => $boundary
-                ->where('link.boundary', '<', CarbonImmutable::parse(reset($cutoffs), 'UTC')->subMicrosecond()->format('Y-m-d H:i:s.u'))
+                ->where('link.boundary', '<', CarbonImmutable::parse(reset($cutoffs), 'UTC')->subMicrosecond()->toDateTimeString())
                 ->orWhere('link.source_game_id', '<=', $lastSourceGame)))
             ->select(['link.build_id', 'link.entity_id', 'link.slot'])
             ->selectRaw('ROW_NUMBER() OVER (PARTITION BY link.entity_id ORDER BY link.boundary DESC, link.source_game_id DESC, link.id DESC) AS preference');

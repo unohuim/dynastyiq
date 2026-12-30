@@ -1,8 +1,10 @@
 # Pregame shot volume review
 
-Status: authored for human review. No tests, builds, migrations, jobs, schedules,
-imports or production operations were executed. This work is included in the
-approved durable prediction-input change set. The shot metrics themselves use
+Status: the later authorized local validation passed all 41 shot-volume tests
+and the production build. The broader model/workspace suites retain existing
+baseline failures, documented in `prepared-prediction-inputs-review.md`.
+No production operations or deployment migrations were run. This work is included
+in the approved durable prediction-input change set. The shot metrics themselves use
 the existing generic metric tables; the accompanying durable store has a
 separate required migration documented in its planning and review files.
 
@@ -86,11 +88,12 @@ Existing matrix assertions and new focused tests were not run.
 | --- | ---: |
 | `tests/Feature/NhlPregameShotVolumeTest.php` | 41 |
 | `tests/Feature/NhlModelPregameBuildTest.php` | 107 |
-| `resources/js/pages/Admin/SatModels/Index.test.js` | 252 |
+| `resources/js/pages/Admin/SatModels/Index.test.js` | 253 |
 
 The existing healthy-context fixture now supplies all required rolling shot
 dimensions. The new suite freezes time, fakes queues, blocks external HTTP and
-uses local isolated database fixtures. No test results are available.
+uses local isolated database fixtures. Later execution results are recorded in
+`prepared-prediction-inputs-review.md`.
 
 ## Checks actually performed
 

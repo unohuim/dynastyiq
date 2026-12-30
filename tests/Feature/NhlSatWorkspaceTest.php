@@ -1782,7 +1782,7 @@ it('preserves confirmation for the assessed scope while an unrelated game is rec
     $cache = $workspace->healthCache();
     $key = $workspace->healthKey($this->pilot);
     $cell = ['total' => 10, 'present' => 8, 'pass' => 7, 'fail' => 0, 'unknown' => 3, 'blocked' => 0];
-    $cache->forever($key.':checkpoint', ['observation_version' => 1, 'hygiene_version' => 2,
+    $cache->forever($key.':checkpoint', ['observation_version' => 1, 'hygiene_version' => \App\Services\NhlPregameHygiene::VERSION,
         'ids' => [2022020001, 2022020002, 2022020003], 'offset' => 1, 'observed' => [2022020001 => true],
         'aggregate' => ['hygiene' => ['areas' => ['players' => ['families' => ['attempts' => ['cells' => ['l10|EV' => $cell]]]]]]],
         'epoch' => 0, 'turn' => 1]);

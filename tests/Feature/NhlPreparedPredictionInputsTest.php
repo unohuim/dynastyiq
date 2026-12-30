@@ -94,6 +94,7 @@ beforeEach(function (): void {
         'league_pk_probability' => 0.8, 'teams' => []];
     foreach (['away' => 1, 'home' => 2] as $venue => $team) {
         $side = ['id' => $team, 'abbrev' => $venue === 'away' ? 'BUF' : 'COL',
+            'lineup_source' => 'historical_participants',
             'starting_goalie_id' => $team + 800, 'goalie_confidence_buckets' => [], 'team_metrics' => [],
             'train_opportunity_share' => 0.5, 'pk_opportunities_l10' => 3.0, 'pp_offense_l20' => 0.8,
             'pp_allowed_l5' => 0.6, 'pk_probability' => 0.8,
@@ -691,4 +692,143 @@ it('records candidate calculation failures without failing the established forec
     $proof = json_decode(DB::table(NhlPreparedPredictionStorage::BUILDS)->find($reference)->metadata, true)['parity'];
     expect($proof['failures'])->toBe(1)->and($proof['last_error'])->toContain('Missing compatible historical component.')
         ->and($proof['games'])->toBe([]);
+});
+
+it('publishes real resumable reader state and matches a fresh legacy calculation after cache loss', function (): void {
+    ($this->enable)();
+    $bucket = ['keys' => ['B'], 'feature_config' => [], 'sat_model_id' => 1, 'minimum_confidence' => 0.5];
+    $this->mock(\App\Services\NhlPregameContextBuilder::class)
+        ->shouldReceive('evaluationBucketFilter')->andReturn($bucket)
+        ->getMock()->shouldReceive('predictionScheduleEvidence')->andReturn([
+            'back_to_back' => false, 'games_including_target_last_7_days' => 2,
+        ]);
+    $this->mock(\App\Services\NhlSatModelEntityProfileBuilder::class)
+        ->shouldReceive('modelBucketKeySql')->andReturn("'B'");
+    $this->mock(\App\Services\NhlGoalieProjectionRefresh::class)->shouldReceive('snapshot')->andReturn(null);
+    $form = ['xgf_gp' => 2.0, 'xga_gp' => 2.0, 'scoring_trend' => [
+        'xgf_gp' => ['value' => 2.0], 'xga_gp' => ['value' => 2.0],
+    ]];
+    $pages = Mockery::mock(app(\App\Services\NhlPublicGamePage::class));
+    $pages->shouldReceive('prepareTeamForms')->andReturn(['home' => $form, 'away' => $form, 'meetings' => []]);
+    app()->instance(\App\Services\NhlPublicGamePage::class, $pages);
+    $fixtures = [];
+    $lineup = ['players' => [], 'starters' => [], 'lineup_sources' => [1 => 'anticipated_lineup', 2 => 'anticipated_lineup']];
+    foreach ([1, 2] as $team) {
+        foreach ([0 => 'F', 1 => 'D'] as $slot => $role) {
+            $id = $team * 100 + $slot;
+            DB::table('players')->insert(['nhl_id' => $id, 'first_name' => 'Fixture', 'last_name' => (string) $id,
+                'full_name' => 'Fixture '.$id, 'position' => $role === 'F' ? 'C' : 'D', 'pos_type' => $role]);
+            $lineup['players'][$id] = ['id' => $id, 'team' => $team, 'name' => 'Fixture '.$id, 'role' => $role];
+        }
+    }
+    foreach ([2024020001 => ['20242025', '2024-11-01'], 2025020001 => ['20252026', '2025-10-01'],
+        2025020002 => ['20252026', '2025-10-03']] as $id => [$season, $date]) {
+        DB::table('nhl_games')->insert(['nhl_game_id' => $id, 'season_id' => $season, 'game_type' => 2,
+            'game_date' => $date, 'game_dow' => 'Fri', 'game_month' => 'Oct', 'start_time_utc' => $date.' 23:00:00',
+            'game_state' => $id === 2025020002 ? 'FUT' : 'FINAL', 'away_team_id' => 1, 'home_team_id' => 2,
+            'away_team_abbrev' => 'BUF', 'home_team_abbrev' => 'COL', 'away_team_score' => 2, 'home_team_score' => 3,
+            'home_pp_opportunities' => 3, 'away_pp_opportunities' => 3, 'home_pp_goals' => 1, 'away_pp_goals' => 1]);
+        if ($id === 2025020002) {
+            continue;
+        }
+        $record = ['source' => true, 'valid' => true, 'unmatched_shooter' => false, 'players' => [], 'counts' => [], 'clocks' => []];
+        foreach ($lineup['players'] as $playerId => $identity) {
+            $record['players'][$playerId] = [...$identity, 'unclassified' => false,
+                'seconds' => ['EV' => 1500.0, 'PP' => 150.0, 'PK' => 150.0],
+                'counts' => ['EV' => ['B' => ['sat' => 20, 'sog' => 8, 'goals' => 1]],
+                    'PP' => ['B' => ['sat' => 4, 'sog' => 2, 'goals' => 1]],
+                    'PK' => ['B' => ['sat' => 2, 'sog' => 1, 'goals' => 0]]]];
+        }
+        foreach ([1, 2] as $team) {
+            $record['clocks'][$team] = ['EV' => 3000.0, 'PP' => 300.0, 'PK' => 300.0];
+            $record['counts'][$team] = ['EV' => ['B' => ['sat' => 40, 'sog' => 16, 'goals' => 2]],
+                'PP' => ['B' => ['sat' => 8, 'sog' => 4, 'goals' => 2]],
+                'PK' => ['B' => ['sat' => 4, 'sog' => 2, 'goals' => 0]]];
+        }
+        $fixtures[$id] = $record;
+    }
+    $fixtures[2025020004] = $fixtures[2025020001];
+    $sourceReads = (object) ['calls' => 0];
+    app()->bind(NhlCustomGamePredictionInputs::class, fn () => new class($fixtures, $lineup, $sourceReads) extends NhlCustomGamePredictionInputs
+    {
+        /** Canonical source counts are fixed; fitting, windows and prediction calculations remain real. */
+        public function __construct(private readonly array $fixtures, private readonly array $lineup, private readonly object $sourceReads)
+        {
+        }
+
+        /** Avoid provider/lineup import work while retaining the exact same selected participants. */
+        public function anticipatedParticipants(object $game, bool $storedBoxscore = false, array $rosterOverrides = [], ?string $teamAbbrev = null): array
+        {
+            return $this->lineup;
+        }
+
+        /** A target result read is an error; both readers receive identical strictly historical facts. */
+        protected function rawRecords(array $games): array
+        {
+            $this->sourceReads->calls++;
+            $records = [];
+            foreach ($games as $game) {
+                if (! isset($this->fixtures[$game->nhl_game_id])) {
+                    throw new RuntimeException('The reader attempted to consume target results.');
+                }
+                $records[$game->nhl_game_id] = $this->fixtures[$game->nhl_game_id];
+            }
+
+            return $records;
+        }
+    });
+    $game = DB::table('nhl_games')->where('nhl_game_id', 2025020002)->first();
+    $legacy = app(NhlCustomGamePredictionInputs::class);
+    $legacy->beginQueuedForecast((int) $this->model->id, '2025-10-03', [$game->nhl_game_id => $lineup], (int) $game->nhl_game_id);
+    for ($page = 0; $page < 50; $page++) {
+        if ($legacy->advanceQueuedForecast()['complete']) {
+            break;
+        }
+    }
+    $expected = $legacy->checkpointState()['forecastWork']['inputs'][$game->nhl_game_id];
+    $population = $this->inputs->request($this->model, $game);
+    $reference = (int) DB::table(NhlPreparedPredictionStorage::BUILDS)->find($population)->reference_id;
+    foreach ([$reference, $population] as $build) {
+        for ($page = 0; $page < 50; $page++) {
+            if ($this->inputs->advance($build)) {
+                break;
+            }
+        }
+        $this->assertDatabaseHas(NhlPreparedPredictionStorage::BUILDS, ['id' => $build, 'status' => 'prepared']);
+    }
+    $readsBeforePrediction = $sourceReads->calls;
+    Cache::flush();
+    $actual = $this->inputs->forecast($this->model, $game);
+    expect($sourceReads->calls)->toBe($readsBeforePrediction);
+    expect($this->contract->compare($this->contract->values($expected), $this->contract->values($actual['input'])))
+        ->toMatchArray(['matches' => true, 'mismatch_count' => 0]);
+    expect($this->contract->outcomes($actual['prediction']))
+        ->toBe($this->contract->outcomes(app(NhlCustomGamePredictionEngine::class)->predict($expected)));
+    $nextAttributes = (array) $game;
+    unset($nextAttributes['future_context_fallback'], $nextAttributes['prediction_cutoff_at']);
+    DB::table('nhl_games')->insert([...$nextAttributes, 'nhl_game_id' => 2025020003,
+        'game_date' => '2025-10-04', 'start_time_utc' => '2025-10-04 23:00:00']);
+    $next = DB::table('nhl_games')->where('nhl_game_id', 2025020003)->first();
+    $nextBuild = $this->inputs->request($this->model, $next);
+    expect((int) DB::table(NhlPreparedPredictionStorage::BUILDS)->find($nextBuild)->reference_id)->toBe($reference);
+    for ($page = 0; $page < 50; $page++) {
+        if ($this->inputs->advance($nextBuild)) {
+            break;
+        }
+    }
+    $this->assertDatabaseHas(NhlPreparedPredictionStorage::BUILDS, ['id' => $nextBuild, 'status' => 'prepared']);
+    expect($sourceReads->calls)->toBe($readsBeforePrediction);
+    DB::table('nhl_games')->insert([...$nextAttributes, 'nhl_game_id' => 2025020004,
+        'game_state' => 'FINAL', 'game_date' => '2025-10-02', 'start_time_utc' => '2025-10-02 23:00:00']);
+    $this->inputs->sourcesChanged(2025020004);
+    $replacement = $this->inputs->request($this->model, $game);
+    expect($replacement)->not->toBe($population)
+        ->and((int) DB::table(NhlPreparedPredictionStorage::BUILDS)->find($replacement)->reference_id)->toBe($reference);
+    for ($page = 0; $page < 50; $page++) {
+        if ($this->inputs->advance($replacement)) {
+            break;
+        }
+    }
+    $this->assertDatabaseHas(NhlPreparedPredictionStorage::BUILDS, ['id' => $replacement, 'status' => 'prepared']);
+    expect($sourceReads->calls)->toBe($readsBeforePrediction + 1);
 });

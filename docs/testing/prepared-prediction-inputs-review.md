@@ -1,9 +1,71 @@
 # Prepared prediction inputs: review evidence
 
-Authored assertions are **not executed results**. No CI, tests, production build,
-PHP lint, migrations, imports, queue/scheduler commands, bot commands, worker
-operations or production writes were run. Commit/push authorization is separate
-from operational or test execution authorization.
+The human subsequently approved relevant local tests/builds and fixes within
+this PR. The execution results below supersede the original unrun status.
+Tests used forced in-memory SQLite, array cache/session and fake queues/providers.
+Production assets were built into temporary directories, preserving the existing
+`public/build` changes. No production writes, deployment migrations, real imports,
+worker/scheduler/bot operations, commit or push occurred during this validation.
+
+## Local validation findings
+
+- **142 focused PHP tests passed, 422 assertions:** prepared inputs (77), shot
+  volume (41) and comparison pages (24).
+- **140 focused Vue tests passed:** prepared inputs (35) and Tier 3 hygiene (105).
+- **SAT workspace Vue: 235 passed, 26 failed.** Every remaining failed test also
+  fails against the previous application view; no current-only failure remains.
+  Nine existing null/missing-data failures were fixed, and the two new SOG
+  inspector filter cases pass against the current implementation.
+- **Broader PHP regression comparison: 901 tests, 524 passed and 377 failed.**
+  The failed-test identity set exactly matches the pre-PR application baseline.
+  These older suites are not green and their failures are not waived. Examples
+  include fixtures omitting required player names/model versions, duplicate
+  checkpoint inserts, stale view/response expectations and outdated confidence
+  assertions. Repairing that wider test backlog remains separate work.
+- The current-version health-confirmation fixture passes its targeted rerun.
+- Production Vite build passed after the fixes; output stayed under `/tmp`.
+- All 27 PHP implementation/test/migration files in the original change set
+  passed syntax checks. Whitespace checks passed.
+
+The baseline used application sources from `fbdbc3a1`, loaded through a temporary
+autoload bootstrap, and the previous workspace view through a temporary Vite
+loader. The same isolated database and tests were used. No repository checkout
+was changed to perform that comparison. The focused suites and broader comparison
+overlap; their counts must not be added together as distinct tests.
+
+Broader PHP execution by suite (failed identities match the baseline):
+
+| Suite under `tests/Feature/` | Passed | Failed |
+| --- | ---: | ---: |
+| `NhlModelPregameBuildTest.php` | 122 | 50 |
+| `NhlCustomGamePredictionTest.php` | 211 | 19 |
+| `NhlSatWorkspaceTest.php` | 102 | 95 |
+| `NhlPregameParticipantRepairTest.php` | 0 | 30 |
+| `NhlPregameComparisonPagesTest.php` | 24 | 0 |
+| `NhlPregameDependenciesTest.php` | 50 | 1 |
+| `NhlPregameWorkerActivityTest.php` | 0 | 69 |
+| `NhlSeasonGameEvaluationTest.php` | 0 | 81 |
+| `NhlPregameStrengthMetricsTest.php` | 15 | 32 |
+
+## Fixes made during authorized validation
+
+1. Normalize the shared-prefix timestamp comparison without a redundant zero
+   fractional suffix. This preserves strict source-game ordering in SQLite and
+   PostgreSQL rather than admitting later same-timestamp appearances in SQLite.
+2. Preserve the SAT page when activity is absent, ignore absent worker entries,
+   provide safe structural defaults for partially observed areas, and reject
+   malformed inspector responses before rendering nonexistent arrays.
+3. Wait for Vue's render tick before test clicks and reset pending mock behavior
+   between cases. Keep form selection and existing visual design unchanged.
+4. Supply the established lineup source in calculator fixtures; bind the health
+   checkpoint fixture to the current hygiene version rather than a stale literal.
+5. Add an integration case that runs the real fitting/window/checkpoint machinery
+   across fresh reader instances, clears cache and matches the legacy calculation.
+   It asserts zero source-history reads during prediction, no new source read for
+   an unchanged later target, the same frozen Train reference, and exactly one
+   new source read after a late historical game is imported. Source record
+   aggregation and descriptive Matchup forms are deterministic fixtures, so this
+   is not a PostgreSQL raw-query benchmark or a full Test-season parity result.
 
 ## Files changed/created
 
@@ -35,6 +97,7 @@ Tests:
 
 - `tests/Feature/NhlPreparedPredictionInputsTest.php`
 - `resources/js/components/PreparedPredictionInputs.test.js`
+- `tests/Feature/NhlSatWorkspaceTest.php` (current-version confirmation fixture)
 
 The same approved change set includes the earlier SOG Pregame work. Its exact
 file/coverage list is `docs/testing/pregame-shot-volume-review.md`; it also changes
@@ -52,7 +115,9 @@ the living Props blueprint are updated. Operational rollout is recorded in
 
 ## Minimum coverage matrix
 
-**COVERED** below means source assertions authored, never a passing result.
+**COVERED** describes assertions present. Executed passing coverage and baseline
+failures are distinguished in the results above; full historical validation is
+still outstanding.
 
 | Category | Contract | Authored coverage |
 | --- | --- | --- |
@@ -82,7 +147,7 @@ the living Props blueprint are updated. Operational rollout is recorded in
 10. SATISFIED in source: waiting reference work stops delivering and wakes after publication; errors and actual observations remain distinct.
 11. SATISFIED in source: shadow comparison cannot replace the authoritative forecast; full current Test proof gates cutover.
 12. SATISFIED in authored component coverage: no work on mount, compact disclosure, deliberate controls, feedback, read-only source inspection and stale-poll safety.
-13. UNSATISFIED: executed tests/build, real reader-to-reader full-season parity and production-specific parity.
+13. SATISFIED for focused local execution: PHP/Vue checks, real resumable reader fixture parity and production build. UNSATISFIED: green broader suites, real full-season parity and production-specific parity.
 14. UNSATISFIED: measured resource limits, real PostgreSQL race/correction checks and confirmed deployment readiness.
 
 ## Endpoint × verb authorization/scope matrix
@@ -110,7 +175,7 @@ documented in the shot-volume review.
 - COVERED: source findings emit exact dataset/game; xG findings remain visible.
 - COVERED: unmounted components ignore late responses; no remote calls or elapsed-time assertions.
 - EXISTING: outer Tier 3/mobile layout, quiet polling and reduced-motion disclosure classes reused.
-- NOT EXECUTED: browser/mobile visual inspection and production asset build.
+- PASSED: local production asset build. NOT EXECUTED: browser/mobile visual inspection.
 
 ## Per-file test counts
 
@@ -118,30 +183,41 @@ Literal `it(...)` declarations counted with read-only `rg`:
 
 | File | Count |
 | --- | ---: |
-| `tests/Feature/NhlPreparedPredictionInputsTest.php` | 76 |
+| `tests/Feature/NhlPreparedPredictionInputsTest.php` | 77 |
 | `resources/js/components/PreparedPredictionInputs.test.js` | 35 |
 | `tests/Feature/NhlPregameShotVolumeTest.php` | 41 |
 | `tests/Feature/NhlModelPregameBuildTest.php` | 107 |
-| `resources/js/pages/Admin/SatModels/Index.test.js` | 252 |
+| `resources/js/pages/Admin/SatModels/Index.test.js` | 253 |
+| `tests/Feature/NhlSatWorkspaceTest.php` | 165 |
 
 The new backend suite freezes time, fakes dispatch, prevents external HTTP and
-uses isolated database fixtures. Its stubbed reader tests validate publication
-and parity bookkeeping; they do not replace a real historical reader integration
-run. The calculator round trip uses the actual adopted calculator.
+uses isolated database fixtures. Stubbed-reader tests validate publication and
+parity bookkeeping. The additional resumable-reader integration exercises the
+real reader and calculator with fixed historical records and Matchup forms.
+Neither establishes real-season parity; that remains an explicit rollout gate.
 
 ## Checks actually run
 
-- Read-only code/migration/document inspection.
-- Read-only literal test counts.
-- `git diff --check`: no whitespace errors at the inspection point.
+- Focused and broader PHP tests with in-memory SQLite and isolated fake services.
+- Focused Vue suites and SAT workspace suite with no external HTTP.
+- Prior-application baseline comparisons of the broader PHP suites and workspace Vue.
+- Vite production build redirected to a fresh temporary output directory.
+- PHP syntax checks, literal test counts and scoped `git diff --check`.
 
-Suggested human verification, **not executed**:
+Reproduction commands (use an isolated local test configuration):
 
 ```sh
-php artisan test tests/Feature/NhlPreparedPredictionInputsTest.php tests/Feature/NhlPregameShotVolumeTest.php tests/Feature/NhlModelPregameBuildTest.php tests/Feature/NhlCustomGamePredictionTest.php tests/Feature/NhlSatWorkspaceTest.php tests/Feature/NhlPregameParticipantRepairTest.php tests/Feature/NhlPregameComparisonPagesTest.php
+APP_ENV=testing DB_CONNECTION=sqlite DB_DATABASE=:memory: CACHE_STORE=array SESSION_DRIVER=array LOG_CHANNEL=stderr php -d memory_limit=512M ./vendor/bin/pest tests/Feature/NhlPreparedPredictionInputsTest.php tests/Feature/NhlPregameShotVolumeTest.php tests/Feature/NhlPregameComparisonPagesTest.php --do-not-cache-result
 npx vitest run resources/js/components/PreparedPredictionInputs.test.js resources/js/pages/Admin/SatModels/Index.test.js resources/js/components/TierThreePregameHygiene.test.js
-npm run build
+diq_build_dir=$(mktemp -d /tmp/diq-prepared-inputs-build.XXXXXX)
+npm run build -- --outDir "$diq_build_dir" --emptyOutDir
 ```
+
+The first combined Artisan test attempt hit the local child process's default
+128 MB limit. The comparison reruns invoked Pest directly with a 1 GB local
+test-process limit; this changes no application or production worker setting.
+Standalone focused runs passed with their smaller memory budget. Vite reported
+the existing old Browserslist database notice; no dependency update was made.
 
 **Migration required:**
 
@@ -149,7 +225,7 @@ npm run build
 php artisan migrate --path=database/migrations/2026_12_29_000002_add_prepared_prediction_inputs.php
 ```
 
-INCOMPLETE: runtime validation, full Test-season parity, production-specific
-parity and capacity verification remain outstanding. Run the listed tests/build,
-then follow the explicitly gated rollout in the planning document. No default
-reader cutover, production action or completion certification is implied.
+INCOMPLETE: the broader baseline test backlog, full Test-season parity,
+production-specific parity, PostgreSQL concurrency/capacity verification and
+browser review remain outstanding. The reader remains gated and unchanged by
+these local checks; no production action or completion certification is implied.
