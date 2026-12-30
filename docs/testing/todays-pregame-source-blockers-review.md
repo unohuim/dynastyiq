@@ -160,3 +160,48 @@ Next proposed correction: retain the existing per-game import/repair exclusion,
 remove cross-game serialization from manual repairs, preserve automatic admission
 capacity, and add tests for independent games plus duplicate same-game attempts.
 Continue targeted repairs after deployment; preserve all source verification gates.
+
+
+## Per-game repair coordination — approved follow-up
+
+The human approved and requested a push for this scoped coordination correction.
+No source interpretation, statistical builder, prediction formula, timeout,
+worker count, route, permission, schema or migration changes in this follow-up.
+
+Files: app/Jobs/RepairNhlTierTwoFactsJob.php,
+app/Services/NhlTierTwoFactHealth.php,
+tests/Feature/NhlTierTwoRepairConcurrencyTest.php, the canonical
+NhlTierTwoFactHealth YAML and derived architecture inventory.
+
+| Minimum contract | Coverage |
+| --- | --- |
+| Different games execute concurrently | COVERED — nested real cache/middleware paths across games and seasons |
+| Same game, related datasets and imports remain exclusive | COVERED — duplicate release, units/on-ice, shots/on-ice and independent import-class guard |
+| Lock released on success and exception | COVERED — subsequent same-game execution and thrown builder callback |
+| Manual admission independent across games | COVERED — held automatic gate, held other-game gate and distinct saved repair identities |
+| Manual and automatic admission share same-game exclusion | COVERED — held game admission lock for both paths, followed by successful retry |
+| Automatic capacity and paused controls unchanged | COVERED — active dataset slot across seasons and paused monitor refusal |
+| Cooldown, duplicate coalescing and source finding guards | COVERED — same-game, related graph, failed cooldown, missing/stale/unrepairable findings |
+| Actual production parallel throughput | NOT CERTIFIED by local tests; observe after deployment |
+
+Requirements checklist: (1) per-game execution SATISFIED; (2) per-game admission
+SATISFIED; (3) automatic capacity retained SATISFIED; (4) same-game import exclusion
+SATISFIED; (5) no source/check bypass SATISFIED. No endpoint or surfaced field
+changed, so endpoint × verb authorization/scope and frontend component checklists
+are not applicable. Existing controller authorization and inventory validation
+remain authoritative. No new abstraction or migration was introduced.
+
+Per-file test count: NhlTierTwoRepairConcurrencyTest has 21 literal it declarations
+(22 cases with the manual/automatic dataset). Fixtures freeze time and UUIDs,
+block external HTTP and use local array cache. Admission lock contention uses a
+single real acquisition attempt rather than waiting against a frozen clock.
+The middleware tests use normal array-store ownership and release semantics.
+
+Before implementation, the initial 20 cases produced 3 expected failures and
+17 passes: independent same-dataset game execution and held automatic admission
+blocked the old implementation. Final checks and production observations follow.
+
+Final local follow-up checks: 149 tests passed, 236 assertions (22 coordination
+cases plus the 127 prior strength/roster unit cases). PHP syntax passed for both
+changed production files and the new test file; architecture YAML parsing and
+scoped diff whitespace checks passed. No frontend build was required.

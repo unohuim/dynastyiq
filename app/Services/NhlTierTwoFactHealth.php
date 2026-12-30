@@ -337,54 +337,57 @@ class NhlTierTwoFactHealth
         }, 3);
     }
 
-    /** Admit one repair per dataset, coalescing shared on-ice graph repairs and retaining retry cooldown. */
+    /** Admit independent game repairs while preserving same-game coalescing and automatic dataset capacity. */
     public function admitRepair(string $season, int $type, string $fact, int $gameId, string $checkedAt, ?int $monitorId = null): ?array
     {
         $key = $this->repairKey($gameId, $fact);
 
-        return $this->cache()->lock('nhl-tier-two-repair-admit:'.$fact, 15)->block(3,
-            function () use ($key, $season, $type, $fact, $gameId, $checkedAt, $monitorId): ?array {
-                $finding = $this->cache()->get($this->key($season, $type))['rows'][$gameId][$fact] ?? null;
-                if ($finding === null || $finding['checked_at'] !== $checkedAt || ! $finding['repairable']) {
-                    abort_if($monitorId === null, 409, 'The finding changed or a Tier 1 prerequisite needs repair. Refresh the findings.');
+        $admit = function () use ($key, $season, $type, $fact, $gameId, $checkedAt, $monitorId): ?array {
+            $finding = $this->cache()->get($this->key($season, $type))['rows'][$gameId][$fact] ?? null;
+            if ($finding === null || $finding['checked_at'] !== $checkedAt || ! $finding['repairable']) {
+                abort_if($monitorId === null, 409, 'The finding changed or a Tier 1 prerequisite needs repair. Refresh the findings.');
 
+                return null;
+            }
+            $prior = $this->cache()->get($key);
+            if (($prior['updated_at'] ?? '') > now()->subMinutes(15)->toIso8601String()) {
+                return array_diff_key($prior, ['monitor_id' => true]);
+            }
+            if ($monitorId !== null) {
+                $monitor = NhlTierTwoFactMonitor::find($monitorId);
+                if ($monitor === null || ! $monitor->is_enabled || $monitor->fact_type !== $fact
+                    || $monitor->season_id !== $season || (int) $monitor->game_type !== $type) {
                     return null;
                 }
-                $prior = $this->cache()->get($key);
-                if (($prior['updated_at'] ?? '') > now()->subMinutes(15)->toIso8601String()) {
-                    return array_diff_key($prior, ['monitor_id' => true]);
-                }
-                if ($monitorId !== null) {
-                    $monitor = NhlTierTwoFactMonitor::find($monitorId);
-                    if ($monitor === null || ! $monitor->is_enabled || $monitor->fact_type !== $fact
-                        || $monitor->season_id !== $season || (int) $monitor->game_type !== $type) {
-                        return null;
-                    }
-                    $slot = $this->cache()->get('nhl-tier-two-repair-slot:'.$fact);
-                    $active = $slot ? $this->cache()->get($slot) : null;
-                    if (in_array($active['status'] ?? null, ['queued', 'running'], true)
-                        && $active['updated_at'] > now()->subMinutes(15)->toIso8601String()) {
-                        return null;
-                    }
-                }
-                if ($this->importBusy($gameId)) {
-                    abort_if($monitorId === null, 409, 'This game has an active import. Its facts will be rechecked afterward.');
-
+                $slot = $this->cache()->get('nhl-tier-two-repair-slot:'.$fact);
+                $active = $slot ? $this->cache()->get($slot) : null;
+                if (in_array($active['status'] ?? null, ['queued', 'running'], true)
+                    && $active['updated_at'] > now()->subMinutes(15)->toIso8601String()) {
                     return null;
                 }
-                $state = ['id' => (string) Str::uuid(), 'game_id' => $gameId, 'fact_type' => $fact, 'status' => 'queued',
-                    'updated_at' => now()->toIso8601String(), 'monitor_id' => $monitorId, 'error' => null];
-                $this->cache()->put($key, $state, now()->addDays(2));
-                $this->cache()->put('nhl-tier-two-repair-slot:'.$fact, $key, now()->addMinutes(20));
-                try {
-                    RepairNhlTierTwoFactsJob::dispatch($season, $type, $gameId, $fact, $state['id']);
-                } catch (\Throwable $error) {
-                    $this->repairFailed($gameId, $fact, $state['id'], 'Unable to queue the fact repair.');
-                    throw $error;
-                }
+            }
+            if ($this->importBusy($gameId)) {
+                abort_if($monitorId === null, 409, 'This game has an active import. Its facts will be rechecked afterward.');
 
-                return array_diff_key($state, ['monitor_id' => true]);
-            });
+                return null;
+            }
+            $state = ['id' => (string) Str::uuid(), 'game_id' => $gameId, 'fact_type' => $fact, 'status' => 'queued',
+                'updated_at' => now()->toIso8601String(), 'monitor_id' => $monitorId, 'error' => null];
+            $this->cache()->put($key, $state, now()->addDays(2));
+            $this->cache()->put('nhl-tier-two-repair-slot:'.$fact, $key, now()->addMinutes(20));
+            try {
+                RepairNhlTierTwoFactsJob::dispatch($season, $type, $gameId, $fact, $state['id']);
+            } catch (\Throwable $error) {
+                $this->repairFailed($gameId, $fact, $state['id'], 'Unable to queue the fact repair.');
+                throw $error;
+            }
+
+            return array_diff_key($state, ['monitor_id' => true]);
+        };
+        $admitGame = fn (): ?array => $this->cache()->lock('nhl-tier-two-repair-admit:game:'.$gameId, 15)->block(3, $admit);
+
+        return $monitorId === null ? $admitGame()
+            : $this->cache()->lock('nhl-tier-two-repair-admit:'.$fact, 15)->block(3, $admitGame);
     }
 
     /** Read the coalesced derived-repair checkpoint without admitting or executing work. */

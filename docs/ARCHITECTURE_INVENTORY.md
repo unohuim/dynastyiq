@@ -76,8 +76,10 @@ Tier 2 Summarized Facts is a separate global health/maintenance layer for shot
 facts, individual game summaries, strength/on-ice summaries and unit/event graphs.
 Read-only audits use one game per games-processing delivery, prepared shared-cache
 findings and durable paused-by-default controls in `nhl_tier_two_fact_monitors`.
-Enabled targeted recovery reuses existing builders with game/dataset exclusion,
-source prerequisites, retry cooldown and post-repair verification. Its compact
+Enabled targeted recovery reuses existing builders with per-game admission and
+execution exclusion, source prerequisites, retry cooldown and post-repair
+verification. Different games can repair concurrently; automatic admission
+retains its per-dataset capacity limit. Its compact
 workspace card follows Tier One; the pregame calculation/storage boxes retain
 their meaning. Authority: `imports/NhlTierTwoFactHealth.yaml`. Public interface:
 `/admin/nhl-game-imports/facts`, `/monitor`, `/repair`. Example: enable on-ice

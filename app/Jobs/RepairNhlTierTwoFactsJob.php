@@ -35,8 +35,7 @@ class RepairNhlTierTwoFactsJob implements ShouldQueue
     /** Canonical imports and other Tier 2 repairs retain exclusive ownership of the game. */
     public function middleware(): array
     {
-        return [(new WithoutOverlapping('nhl-game-import:'.$this->gameId))->shared()->releaseAfter(5)->expireAfter(720),
-            (new WithoutOverlapping('nhl-tier-two-repair:'.$this->factType))->shared()->releaseAfter(5)->expireAfter(720)];
+        return [(new WithoutOverlapping('nhl-game-import:'.$this->gameId))->shared()->releaseAfter(5)->expireAfter(720)];
     }
 
     /** Admission and enabled state are rechecked by the domain service. */
