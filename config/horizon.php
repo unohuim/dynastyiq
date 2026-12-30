@@ -86,6 +86,7 @@ return [
     'waits' => [
         'redis:default' => 60,
         'redis:games-processing' => 60,
+        'redis:pregame-urgent' => 15,
     ],
 
     /*
@@ -216,13 +217,26 @@ return [
             'queue' => ['projections'],
             'balance' => 'auto',
             'autoScalingStrategy' => 'time',
-            'minProcesses' => 25,
-            'maxProcesses' => 25,
+            'minProcesses' => 21,
+            'maxProcesses' => 21,
             'maxTime' => 0,
             'maxJobs' => 0,
             'memory' => 128,
             'tries' => 5,
             // Longer than model jobs (3600), shorter than retry_after (3900).
+            'timeout' => 3660,
+            'nice' => 0,
+        ],
+        'supervisor-pregame-urgent' => [
+            'connection' => 'redis',
+            'queue' => ['pregame-urgent'],
+            'balance' => false,
+            'minProcesses' => 4,
+            'maxProcesses' => 4,
+            'maxTime' => 0,
+            'maxJobs' => 0,
+            'memory' => 256,
+            'tries' => 5,
             'timeout' => 3660,
             'nice' => 0,
         ],
@@ -298,11 +312,12 @@ return [
             'supervisor-default' => [],
             'supervisor-games-processing' => [],
             'supervisor-projections' => [],
+            'supervisor-pregame-urgent' => [],
             'supervisor-leaderboard' => [],
             'supervisor-fantrax' => [],
             'supervisor-lineups' => [],
             'supervisor-nhl-live' => [],
             'supervisor-nhl-live-stats' => [],
         ],
-    ]
+    ],
 ];

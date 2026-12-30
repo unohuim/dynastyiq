@@ -29,16 +29,18 @@ class BuildNhlPregameContextDayJob implements ShouldQueue
     use SerializesModels;
 
     public bool $failOnTimeout = true;
+
     public int $tries = 2;
+
     public int $timeout = 1800;
 
     /**
-     * @param int $runId Owning context run.
-     * @param int $runDayId Date work row.
+     * @param  int  $runId  Owning context run.
+     * @param  int  $runDayId  Date work row.
      */
     public function __construct(public int $runId, public int $runDayId)
     {
-        $this->onQueue('projections');
+        $this->onQueue(\App\Services\NhlPregameEngineInputs::queueForRun($runId));
         $this->afterCommit = true;
     }
 
@@ -92,7 +94,7 @@ class BuildNhlPregameContextDayJob implements ShouldQueue
                 );
             }
             if ($this->stopWasRequested()) {
-                throw new NhlPregameContextRunStopped();
+                throw new NhlPregameContextRunStopped;
             }
         } catch (NhlPregameContextRunStopped) {
             NhlPregameContextRunDay::query()->whereKey($day->id)->update([
@@ -176,11 +178,11 @@ class BuildNhlPregameContextDayJob implements ShouldQueue
         }
         NhlPregameContextRunDay::query()->whereKey($this->runDayId)
             ->where('context_state', NhlPregameContextRunDay::STATE_PROCESSING)->update([
-            'context_state' => NhlPregameContextRunDay::STATE_FAILED,
-            'failed_games' => $day?->game_count ?? 0,
-            'last_error' => mb_strimwidth($exception->getMessage(), 0, 2000),
-            'updated_at' => now(),
-        ]);
+                'context_state' => NhlPregameContextRunDay::STATE_FAILED,
+                'failed_games' => $day?->game_count ?? 0,
+                'last_error' => mb_strimwidth($exception->getMessage(), 0, 2000),
+                'updated_at' => now(),
+            ]);
         $run = NhlPregameContextRun::query()->find($this->runId);
         if ($run !== null) {
             NhlPregameContextRun::query()->whereKey($run->id)

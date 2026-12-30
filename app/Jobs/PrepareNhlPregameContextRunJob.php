@@ -22,11 +22,12 @@ class PrepareNhlPregameContextRunJob implements ShouldQueue
     use SerializesModels;
 
     public int $tries = 2;
+
     public int $timeout = 120;
 
     public function __construct(public int $runId)
     {
-        $this->onQueue('projections');
+        $this->onQueue(\App\Services\NhlPregameEngineInputs::queueForRun($runId));
         $this->afterCommit = true;
     }
 
@@ -42,9 +43,9 @@ class PrepareNhlPregameContextRunJob implements ShouldQueue
     {
         NhlPregameContextRun::query()->whereKey($this->runId)
             ->where('status', NhlPregameContextRun::STATUS_QUEUED)->update([
-            'status' => NhlPregameContextRun::STATUS_FAILED,
-            'last_error' => mb_strimwidth($exception->getMessage(), 0, 2000),
-            'updated_at' => now(),
-        ]);
+                'status' => NhlPregameContextRun::STATUS_FAILED,
+                'last_error' => mb_strimwidth($exception->getMessage(), 0, 2000),
+                'updated_at' => now(),
+            ]);
     }
 }

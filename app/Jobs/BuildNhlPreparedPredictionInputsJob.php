@@ -7,8 +7,8 @@ namespace App\Jobs;
 use App\Services\NhlPreparedPredictionInputs;
 use App\Services\NhlPreparedPredictionStorage;
 use Illuminate\Bus\Queueable;
-use Illuminate\Contracts\Queue\ShouldQueue;
 use Illuminate\Contracts\Queue\ShouldBeUnique;
+use Illuminate\Contracts\Queue\ShouldQueue;
 use Illuminate\Foundation\Bus\Dispatchable;
 use Illuminate\Queue\InteractsWithQueue;
 use Illuminate\Queue\Middleware\WithoutOverlapping;
@@ -17,7 +17,7 @@ use Illuminate\Support\Facades\DB;
 use Throwable;
 
 /** Advance one resumable reference, source-fact or Pregame page on existing projections workers. */
-final class BuildNhlPreparedPredictionInputsJob implements ShouldQueue, ShouldBeUnique
+final class BuildNhlPreparedPredictionInputsJob implements ShouldBeUnique, ShouldQueue
 {
     use Dispatchable;
     use InteractsWithQueue;
@@ -25,20 +25,23 @@ final class BuildNhlPreparedPredictionInputsJob implements ShouldQueue, ShouldBe
     use SerializesModels;
 
     public int $tries = 0;
+
     public int $maxExceptions = 3;
+
     public int $timeout = 120;
+
     public int $uniqueFor = 86400;
 
     /** Coalesce duplicate admissions while retaining this delivery's committed checkpoint. */
     public function uniqueId(): string
     {
-        return (string) $this->buildId;
+        return $this->buildId.':'.(int) $this->urgent;
     }
 
     /** Admit only an existing build identity; never a slate-wide job. */
-    public function __construct(public readonly int $buildId)
+    public function __construct(public readonly int $buildId, public readonly bool $urgent = false)
     {
-        $this->onQueue('projections');
+        $this->onQueue($urgent ? \App\Services\NhlPregameEngineInputs::URGENT_QUEUE : 'projections');
         $this->afterCommit = true;
     }
 
@@ -56,7 +59,19 @@ final class BuildNhlPreparedPredictionInputsJob implements ShouldQueue, ShouldBe
 
             return;
         }
-        if (! $inputs->advance($this->buildId)) {
+        $build = DB::table(NhlPreparedPredictionStorage::BUILDS)->find($this->buildId);
+        if ($build === null) {
+            return;
+        }
+        if (! $this->urgent && data_get(json_decode($build->metadata ?? '{}', true), 'urgent')
+            && in_array($build->status, ['queued', 'running', 'waiting'], true)) {
+            self::dispatch($this->buildId, true);
+
+            return;
+        }
+        $complete = $build->kind === 'engine'
+            ? app(\App\Services\NhlPregameEngineInputs::class)->advance($this->buildId) : $inputs->advance($this->buildId);
+        if (! $complete) {
             $this->release(0);
         }
     }
@@ -65,8 +80,16 @@ final class BuildNhlPreparedPredictionInputsJob implements ShouldQueue, ShouldBe
     public function failed(?Throwable $error): void
     {
         DB::table(NhlPreparedPredictionStorage::BUILDS)->where('id', $this->buildId)
-            ->whereIn('status', ['queued', 'running'])->update(['status' => 'failed',
+            ->whereIn('status', ['queued', 'running', 'waiting'])->update(['status' => 'failed',
                 'last_error' => mb_substr($error?->getMessage() ?? 'Prepared input worker failed.', 0, 2000),
                 'claim_token' => null, 'lease_expires_at' => null, 'updated_at' => now()]);
+        foreach (DB::table(NhlPreparedPredictionStorage::BUILDS)->where('reference_id', $this->buildId)
+            ->where('stale', false)->where('status', 'waiting')->get(['id', 'metadata']) as $child) {
+            self::dispatch((int) $child->id, (bool) data_get(json_decode($child->metadata ?? '{}', true), 'urgent'));
+        }
+        $gameId = DB::table(NhlPreparedPredictionStorage::BUILDS)->where('id', $this->buildId)->value('nhl_game_id');
+        if ($gameId !== null) {
+            app(\App\Services\NhlPregameEngineInputs::class)->wake((int) $gameId);
+        }
     }
 }

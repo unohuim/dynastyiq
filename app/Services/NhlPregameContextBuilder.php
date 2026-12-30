@@ -8,10 +8,9 @@ use App\Exceptions\NhlPregameContextDataUnavailable;
 use App\Exceptions\NhlPregameContextRunStopped;
 use App\Models\NhlExpectedGoalsModel;
 use App\Models\NhlPregameContextRun;
-use App\Models\NhlPregameContextRunGame;
-use Closure;
-use Carbon\CarbonInterface;
 use Carbon\CarbonImmutable;
+use Carbon\CarbonInterface;
+use Closure;
 use Illuminate\Support\Collection;
 use Illuminate\Support\Facades\DB;
 use RuntimeException;
@@ -331,7 +330,7 @@ class NhlPregameContextBuilder
     /**
      * Persist date-level league comparisons using each entity's latest snapshot at each cutoff.
      *
-     * @param Closure|null $isStopped Optional run-scoped cancellation check.
+     * @param  Closure|null  $isStopped  Optional run-scoped cancellation check.
      */
     public function buildLeagueBenchmarksForDate(
         ?int $modelRunId,
@@ -477,7 +476,7 @@ class NhlPregameContextBuilder
     /**
      * Persist a bounded page of league comparisons without holding the date population in memory.
      *
-     * @param list<array<string,int|float|string|null>> $rows
+     * @param  list<array<string,int|float|string|null>>  $rows
      */
     private function upsertLeagueBenchmarkChunk(string $table, string $foreignKey, array $rows, bool $includeLeagueAverageId): void
     {
@@ -548,9 +547,9 @@ class NhlPregameContextBuilder
     }
 
     /**
-     * @param NhlPregameContextRun $run Model-scoped build settings.
-     * @param int $gameId NHL game identifier being rebuilt.
-     * @param Closure|null $isStopped Optional run-scoped cancellation check.
+     * @param  NhlPregameContextRun  $run  Model-scoped build settings.
+     * @param  int  $gameId  NHL game identifier being rebuilt.
+     * @param  Closure|null  $isStopped  Optional run-scoped cancellation check.
      * @return array{team_context_count:int,player_context_count:int}
      */
     public function build(NhlPregameContextRun $run, int $gameId, ?Closure $isStopped = null): array
@@ -767,9 +766,13 @@ class NhlPregameContextBuilder
             ))
             ->pluck('id')->all();
         $predictionEvidence = data_get($run->options, 'prediction_evidence.'.$gameId);
-        $reusableTeams = is_array($predictionEvidence)
-            ? app(NhlCustomGameForecast::class)->reusableContextTeams((int) $modelRunId, $gameId, $predictionEvidence)->keyBy('nhl_team_id')
-            : collect();
+        $reusableTeams = collect();
+        if (($predictionEvidence['kind'] ?? null) === 'prepared_sources_v1') {
+            $reusableTeams = app(NhlPregameEngineInputs::class)->reusableTeams(
+                \App\Models\NhlModelRun::query()->findOrFail($modelRunId), $game, (string) $cutoff)->keyBy('nhl_team_id');
+        } elseif (is_array($predictionEvidence)) {
+            $reusableTeams = app(NhlCustomGameForecast::class)->reusableContextTeams((int) $modelRunId, $gameId, $predictionEvidence)->keyBy('nhl_team_id');
+        }
         $reuseHistory = $reusableTeams->count() === 2;
         if ($stalePlayerContextIds !== [] && ! $reuseHistory) {
             $this->assertRunNotStopped($isStopped);
@@ -863,8 +866,8 @@ class NhlPregameContextBuilder
         if ($pendingPlayers !== []) {
             $this->storePlayerContextBatch($modelRunId, $gameId, $pendingPlayers, $metricWriteBuffer);
         }
-        if ($modelRunId !== null && (bool) data_get(\App\Models\NhlModelRun::query()->find($modelRunId)?->run_config,
-            'prepared_prediction_inputs.build_enabled', false)) {
+        $inputModel = $modelRunId === null ? null : \App\Models\NhlModelRun::query()->find($modelRunId);
+        if ($inputModel !== null && app(NhlPreparedPredictionInputs::class)->buildEnabled($inputModel)) {
             \App\Jobs\QueueNhlPreparedPredictionInputsJob::dispatch((int) $modelRunId, $gameId, (string) $cutoff)->afterCommit();
         }
 
@@ -908,8 +911,8 @@ class NhlPregameContextBuilder
     }
 
     /**
-     * @param array{team_id:int,opponent_id:int,venue:string} $side
-     * @param Closure|null $isStopped Optional run-scoped cancellation check.
+     * @param  array{team_id:int,opponent_id:int,venue:string}  $side
+     * @param  Closure|null  $isStopped  Optional run-scoped cancellation check.
      * @return int Persisted team context identifier.
      */
     private function storeTeamContext(
@@ -961,8 +964,8 @@ class NhlPregameContextBuilder
 
         $dependencyWindows = $this->teamDependencyWindows[$side['team_id']] ?? [];
         app(NhlPregameDependencies::class)->store((object) ['model_run_id' => $run->model_run_id, 'run_id' => $run->id,
-                'nhl_game_id' => $game->nhl_game_id, 'game_date' => $game->game_date, 'source_cutoff_at' => (string) $cutoff,
-                'nhl_team_id' => $side['team_id'], 'opponent_team_id' => $side['opponent_id'], 'venue' => $side['venue']],
+            'nhl_game_id' => $game->nhl_game_id, 'game_date' => $game->game_date, 'source_cutoff_at' => (string) $cutoff,
+            'nhl_team_id' => $side['team_id'], 'opponent_team_id' => $side['opponent_id'], 'venue' => $side['venue']],
             'team', $training, $dependencyWindows, true, $dependencyStartedAt, $area === 'all' ? null
                 : ($area === 'travel' ? ['pregame'] : array_values(array_diff(array_keys($dependencyWindows), ['pregame']))));
 
@@ -1110,6 +1113,7 @@ class NhlPregameContextBuilder
     private function teamHistoryWindows(Collection $history, string $seasonId, array $training): array
     {
         $lastSeasonId = (string) ((int) $seasonId - 10001);
+
         return [
             'last_game' => $history->take(1),
             'last_5' => $history->take(5),

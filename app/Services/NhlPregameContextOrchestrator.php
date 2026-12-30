@@ -4,24 +4,24 @@ declare(strict_types=1);
 
 namespace App\Services;
 
-use App\Jobs\BuildNhlPregameContextGameJob;
-use App\Jobs\CompareNhlPregameContextRunDayJob;
-use App\Jobs\BuildNhlPregameContextDayJob;
 use App\Jobs\BuildNhlPregameContextDayBatchJob;
-use App\Jobs\CalculateNhlPregameLeagueBatchJob;
-use App\Jobs\CalculateNhlPregameContextRunDayLeagueAveragesJob;
+use App\Jobs\BuildNhlPregameContextDayJob;
+use App\Jobs\BuildNhlPregameContextGameJob;
 use App\Jobs\CalculateNhlPregameContextLeagueMetricsJob;
+use App\Jobs\CalculateNhlPregameContextRunDayLeagueAveragesJob;
+use App\Jobs\CalculateNhlPregameLeagueBatchJob;
+use App\Jobs\CompareNhlPregameContextRunDayJob;
 use App\Jobs\LoadNhlPregameContextRunJob;
 use App\Jobs\PrepareNhlPregameContextRunJob;
 use App\Models\NhlModelRun;
 use App\Models\NhlPregameContextRun;
-use App\Models\NhlPregameContextRunGame;
 use App\Models\NhlPregameContextRunDay;
+use App\Models\NhlPregameContextRunGame;
+use Illuminate\Queue\TimeoutExceededException;
+use Illuminate\Support\Collection;
 use Illuminate\Support\Facades\Cache;
 use Illuminate\Support\Facades\DB;
-use Illuminate\Support\Collection;
 use Illuminate\Support\Str;
-use Illuminate\Queue\TimeoutExceededException;
 use Illuminate\Validation\ValidationException;
 
 /** Coordinates durable, date-ordered pregame-context work without queue flooding. */
@@ -79,7 +79,9 @@ class NhlPregameContextOrchestrator
         array $runOptions = [],
         bool $rejectActive = true,
     ): ?NhlPregameContextRun {
-        $lock = Cache::lock('nhl-pregame-context-admission', 30);
+        $admission = ($runOptions['trigger'] ?? null) === 'prediction' && count($runOptions['game_ids'] ?? []) === 1
+            ? 'nhl-pregame-context-admission:'.$modelId.':'.$runOptions['game_ids'][0] : 'nhl-pregame-context-admission';
+        $lock = Cache::lock($admission, 30);
         if (! $lock->get()) {
             if ($rejectActive) {
                 throw ValidationException::withMessages(['season_ids' => 'Another context build is being queued. Please retry.']);
@@ -112,7 +114,13 @@ class NhlPregameContextOrchestrator
                         foreach ($seasons as $season) {
                             $query->orWhereJsonContains('season_ids', $season);
                         }
-                    })->exists();
+                    })->when(($runOptions['trigger'] ?? null) === 'prediction', fn ($query) => $query
+                    ->where(fn ($scope) => $scope->whereExists(fn ($work) => $work->selectRaw('1')->from('nhl_pregame_context_run_games as work')
+                        ->whereColumn('work.run_id', 'nhl_pregame_context_runs.id')->whereIn('work.nhl_game_id', $runOptions['game_ids'] ?? [])
+                        ->whereNotIn('work.state', ['complete', 'stopped', 'failed']))
+                        ->orWhere(fn ($pending) => $pending->where('status', NhlPregameContextRun::STATUS_QUEUED)
+                            ->whereJsonContains('options->game_ids', (int) $runOptions['game_ids'][0]))))
+                    ->exists();
                 if ($active) {
                     if ($rejectActive) {
                         throw ValidationException::withMessages(['season_ids' => 'A context build is already active for one of these seasons.']);
@@ -223,11 +231,11 @@ class NhlPregameContextOrchestrator
     }
 
     /** Queue a shared, explicitly scoped date dependency for the current prediction lineups. */
-    public function queuePredictionContexts(NhlModelRun $model, array $evidence, array $lineups): ?NhlPregameContextRun
+    public function queuePredictionContexts(NhlModelRun $model, array $evidence, array $lineups, ?array $preparedCoverage = null, bool $urgent = false): ?NhlPregameContextRun
     {
         $gaps = [];
         foreach ($evidence as $gameId => $values) {
-            $coverage = app(NhlCustomGameForecast::class)->contextCoverage((int) $model->id, (int) $gameId, $values);
+            $coverage = $preparedCoverage[$gameId] ?? app(NhlCustomGameForecast::class)->contextCoverage((int) $model->id, (int) $gameId, $values);
             if ($coverage['ready']) {
                 unset($evidence[$gameId]);
             } else {
@@ -241,7 +249,7 @@ class NhlPregameContextOrchestrator
         $seasons = DB::table('nhl_games')->whereIn('nhl_game_id', $ids)->distinct()->pluck('season_id')->map(fn ($id): string => (string) $id)->all();
 
         return $this->queueBackfill($seasons, (int) $model->id, null, [
-            'trigger' => 'prediction', 'game_ids' => $ids, 'prediction_evidence' => $evidence,
+            'trigger' => 'prediction', 'urgent' => $urgent, 'game_ids' => $ids, 'prediction_evidence' => $evidence,
             'prediction_context_gaps' => $gaps,
             'prediction_participants' => array_intersect_key($lineups, $evidence),
             'train_season_ids' => array_map('strval', $model->train_season_ids ?? []),
@@ -486,6 +494,7 @@ class NhlPregameContextOrchestrator
                     if ($service->contextReady((int) $model->id, (int) $game->nhl_game_id, $evidence)
                         && $playerIds !== [] && $shotCoverage === count($playerIds)) {
                         $futureReady[] = $game->nhl_game_id;
+
                         continue;
                     }
                     $options['prediction_evidence'][$game->nhl_game_id] = $evidence;
@@ -517,7 +526,7 @@ class NhlPregameContextOrchestrator
                             $teamContext->selectRaw('1')
                                 ->from('nhl_team_game_pregame_contexts as team_context')
                                 ->whereColumn('team_context.nhl_game_id', 'nhl_games.nhl_game_id')
-                                ->whereColumn('team_context.nhl_team_id', 'nhl_games.' . $side . '_team_id')
+                                ->whereColumn('team_context.nhl_team_id', 'nhl_games.'.$side.'_team_id')
                                 ->where('team_context.context_version', $contextVersion)
                                 ->where('team_context.model_run_id', $modelRunId)
                                 ->whereExists(function ($metric): void {
@@ -855,6 +864,22 @@ class NhlPregameContextOrchestrator
     /** Identify a fully committed date, including league comparisons and unblocked selected games. */
     public function isContextDayComplete(int $runId, string $date): bool
     {
+        if (! $this->isScalarContextDayComplete($runId, $date)) {
+            return false;
+        }
+        $run = NhlPregameContextRun::query()->find($runId);
+        $model = NhlModelRun::query()->find($run->model_run_id);
+        if ($model === null) {
+            return false;
+        }
+        $games = DB::table('nhl_games')->whereIn('nhl_game_id', $run->games()->whereDate('game_date', $date)->select('nhl_game_id'))->get();
+
+        return $games->every(fn ($game) => app(NhlPregameEngineInputs::class)->ready($model, $game));
+    }
+
+    /** Scalar snapshots and comparisons can finish before final engine inputs are published. */
+    private function isScalarContextDayComplete(int $runId, string $date): bool
+    {
         $run = NhlPregameContextRun::query()->find($runId);
         if ($run === null || ! in_array($run->status, ['running', 'pausing', 'paused', 'completed'], true)) {
             return false;
@@ -867,8 +892,18 @@ class NhlPregameContextOrchestrator
         if (! in_array($pipeline, ['game_day_batch_v1', self::THREE_STAGE_PIPELINE, self::RESULTS_PIPELINE, self::CHECKPOINT_PIPELINE], true)) {
             return data_get($run->options, 'league_benchmarks.'.$date) === 'complete';
         }
+
         return $run->days()->whereDate('game_date', $date)->where('context_state', 'complete')->where('league_state', 'complete')
             ->when($pipeline === self::THREE_STAGE_PIPELINE, fn ($query) => $query->where('comparison_state', 'complete'))->exists();
+    }
+
+    /** Publication of complete engine inputs rechecks the existing daily readiness event. */
+    public function engineInputsPublished(int $modelId, int $gameId): void
+    {
+        foreach (DB::table('nhl_team_game_pregame_contexts')->where('model_run_id', $modelId)->where('nhl_game_id', $gameId)
+            ->distinct()->pluck('run_id') as $runId) {
+            $this->announceCompletedPredictionDay((int) $runId);
+        }
     }
 
     /** Readiness notices coalesce at queue admission without blocking unrelated historical dates. */
@@ -876,7 +911,13 @@ class NhlPregameContextOrchestrator
     {
         $date = now('America/Toronto')->toDateString();
         $run = NhlPregameContextRun::query()->find($runId);
-        if ($run?->model_run_id !== null && $this->isContextDayComplete($runId, $date)) {
+        if ($run?->model_run_id !== null && $this->isScalarContextDayComplete($runId, $date)) {
+            foreach ($run->games()->whereDate('game_date', $date)->pluck('nhl_game_id') as $gameId) {
+                \App\Jobs\QueueNhlPreparedPredictionInputsJob::dispatch((int) $run->model_run_id, (int) $gameId);
+            }
+            if (! $this->isContextDayComplete($runId, $date)) {
+                return;
+            }
             $event = new \App\Events\NhlPregameContextDayCompleted($runId, (int) $run->model_run_id, $date);
             try {
                 event($event);
@@ -981,7 +1022,7 @@ class NhlPregameContextOrchestrator
                 $lookahead = max($limits['league'], (int) config('nhl-pregame.league_lookahead_days', 8));
                 $preparedDays = $checkpointed ? NhlPregameContextRunDay::query()->where('run_id', $runId)
                     ->where('context_state', '<>', 'complete')->where(fn ($query) => $query->whereIn('league_state', ['complete', 'processing'])
-                        ->orWhere('league_cursor', '>', 0)->orWhere('league_entity_cursor', '>', 0))->count() : 0;
+                    ->orWhere('league_cursor', '>', 0)->orWhere('league_entity_cursor', '>', 0))->count() : 0;
                 while ($availableLeagueSlots > 0) {
                     $leagueDay = NhlPregameContextRunDay::query()->where('run_id', $runId)
                         ->when(! $independent, fn ($query) => $query->where('context_state', NhlPregameContextRunDay::STATE_COMPLETE))

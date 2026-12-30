@@ -48,6 +48,7 @@ class NhlGoalieProjectionRefresh
                 'version' => 'sat-goalie-ratings-'.Str::uuid()];
             if ($model === null) {
                 $this->record($context, 'skipped');
+
                 return;
             }
             $this->record($context, 'queued');
@@ -56,7 +57,7 @@ class NhlGoalieProjectionRefresh
     }
 
     /** Reuse the same stored training data as the selected forecast, normalized to sixty minutes.
-     * @param array<int,string> $keys Retained model Train-confidence >= 50% bucket keys.
+     * @param  array<int,string>  $keys  Retained model Train-confidence >= 50% bucket keys.
      * @return array<string,mixed>|null Null means a build/lock race; a prior snapshot remains untouched.
      */
     public function snapshot(NhlModelRun $model, array $keys, bool $force = false): ?array
@@ -131,12 +132,12 @@ class NhlGoalieProjectionRefresh
     }
 
     /** Bind diagnostics to the forecast's exact starter and model, not a second starter selection.
-     * @param array<int,string> $keys
+     * @param  array<int,string>  $keys
      * @return array<string,mixed>
      */
-    public function goalie(NhlModelRun $model, ?int $id, string $team, array $keys): array
+    public function goalie(NhlModelRun $model, ?int $id, string $team, array $keys, ?array $savedSnapshot = null): array
     {
-        $rating = $id === null ? null : ($this->snapshot($model, $keys)['ratings'][$id] ?? null);
+        $rating = $id === null ? null : (($savedSnapshot ?? $this->snapshot($model, $keys))['ratings'][$id] ?? null);
         $name = $id === null ? null : Player::query()->where('nhl_id', $id)->value('full_name');
 
         return [
@@ -156,13 +157,14 @@ class NhlGoalieProjectionRefresh
     }
 
     /** Refresh a snapshot on projections workers; this never dispatches legacy workload/profile builders.
-     * @param array<string,mixed> $context
+     * @param  array<string,mixed>  $context
      */
     public function start(array $context): bool
     {
         $model = isset($context['model_id']) ? NhlModelRun::query()->find($context['model_id']) : $this->productionModel($context['target']);
         if ($model === null) {
             $this->record($context, 'skipped');
+
             return true;
         }
         $context['model_id'] = (int) $model->id;
@@ -231,8 +233,7 @@ class NhlGoalieProjectionRefresh
     {
         $eligible = NhlModelRun::query()->where('model_family', 'sat')
             ->whereRaw('LOWER(name) = ?', [mb_strtolower((string) config('nhl-custom-prediction.default_model_name', 'sat_v2'))])
-            ->orderByDesc('id')->get()->filter(fn (NhlModelRun $model): bool =>
-                $model->train_season_ids !== null && $model->train_season_ids !== [] && max($model->train_season_ids) < $season);
+            ->orderByDesc('id')->get()->filter(fn (NhlModelRun $model): bool => $model->train_season_ids !== null && $model->train_season_ids !== [] && max($model->train_season_ids) < $season);
 
         return $eligible->first(fn (NhlModelRun $model): bool => $model->status === NhlModelRun::STATUS_COMPLETE) ?? $eligible->first();
     }

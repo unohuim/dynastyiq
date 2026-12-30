@@ -16,7 +16,7 @@ use Throwable;
 final class NhlGamePredictionHistory
 {
     /** Admit manual or automatic work through the same durable run and publication pathway.
-     * @param array<string,mixed> $automation Internal trigger evidence; empty for manual runs.
+     * @param  array<string,mixed>  $automation  Internal trigger evidence; empty for manual runs.
      * @return array{run_id:int,total_games:int}|null Null means no automatic work or an active overlap.
      */
     public function queueRun(string $start, string $end, ?int $createdBy, array $automation = []): ?array
@@ -26,6 +26,7 @@ final class NhlGamePredictionHistory
         if ($automation !== []) {
             $definition['automation'] = $automation;
         }
+
         return DB::transaction(function () use ($start, $end, $createdBy, $automation, $definition): ?array {
             $games = DB::table('nhl_games')->whereBetween('game_date', [$start, $end])->whereIn('game_type', [1, 2, 3])
                 ->when($automation !== [], fn ($query) => $query->whereIn('game_state', ['FUT', 'PRE']))
@@ -74,7 +75,7 @@ final class NhlGamePredictionHistory
     }
 
     /** Admit background work before expensive reads; repeated requests share the same game/variant item.
-     * @param array<string,mixed> $input
+     * @param  array<string,mixed>  $input
      */
     public function queueRefresh(int $gameId, array $input, string $trigger = 'api', bool $dispatch = true): int
     {
@@ -89,6 +90,7 @@ final class NhlGamePredictionHistory
                     $saved = $row->request_inputs === null ? ['nhl_game_id' => $gameId] : json_decode($row->request_inputs, true, 512, JSON_THROW_ON_ERROR);
                     $saved['nhl_game_id'] = $gameId;
                     ksort($saved);
+
                     return $saved === $normalized;
                 });
             if ($existing !== null) {
@@ -123,7 +125,6 @@ final class NhlGamePredictionHistory
     }
 
     /** Fence duplicate or obsolete deliveries and serialize only workers for this game.
-     * @return object|null
      */
     public function claim(int $itemId, int $generation, string $token): ?object
     {
@@ -212,6 +213,15 @@ final class NhlGamePredictionHistory
                             ->where('nhl_game_id', $item->nhl_game_id)->first();
                         if ($saved !== null) {
                             $this->finish((int) $item->id, $saved->prediction_available ? 'completed' : 'unavailable', (int) $saved->id);
+
+                            return;
+                        }
+                        if ($item->status === 'queued' && $item->phase === 'pregame' && $item->claim_token === null) {
+                            // One bounded watchdog wake repairs a lost publication delivery, without rebuilding history.
+                            DB::table('nhl_game_prediction_run_games')->where('id', $item->id)
+                                ->update(['heartbeat_at' => now(), 'updated_at' => now()]);
+                            RunNhlGamePredictionJob::dispatch((int) $item->id, (int) $item->generation)->afterCommit();
+
                             return;
                         }
                         // Queued items may await capacity, a prior same-game attempt, or a continuation.
@@ -222,6 +232,7 @@ final class NhlGamePredictionHistory
                         }
                         if ((int) $item->recoveries >= 3) {
                             $this->finish((int) $item->id, 'failed', error: 'Prediction worker stopped reporting progress after three recoveries. Retry this game.');
+
                             return;
                         }
                         $generation = (int) $item->generation + 1;
@@ -319,9 +330,9 @@ final class NhlGamePredictionHistory
     }
 
     /** Persist once per manual run/game; independent API recalculations always append.
-     * @param array<string,mixed> $input
-     * @param array<string,mixed> $evidence
-     * @param array<string,mixed> $payload
+     * @param  array<string,mixed>  $input
+     * @param  array<string,mixed>  $evidence
+     * @param  array<string,mixed>  $payload
      * @return array<string,mixed>
      */
     public function record(int $gameId, array $input, string $fingerprint, array $evidence, array $payload, ?int $runId = null): array
@@ -342,11 +353,12 @@ final class NhlGamePredictionHistory
         $canonical = array_diff(array_keys($input), ['nhl_game_id', 'markets', 'puckline', 'puckline_spreads', 'total', 'total_lines']) === [];
         $at = now();
         $date = DB::table('nhl_games')->where('nhl_game_id', $gameId)->value('game_date');
-        $daysAway = $date === null ? null : app(NhlGamePredictionPayload::class)->predictionDaysAway(
-            (string) $date, null, $gameId,
-            is_numeric(data_get($payload, 'inputs.sat_model_run_id')) ? (int) $payload['inputs']['sat_model_run_id'] : null,
-            data_get($evidence, 'custom_prediction.input.source_cutoff_at')
-        );
+        $daysAway = array_key_exists('days_away', $payload['prediction'] ?? [])
+            ? $payload['prediction']['days_away'] : ($date === null ? null : app(NhlGamePredictionPayload::class)->predictionDaysAway(
+                (string) $date, null, $gameId,
+                is_numeric(data_get($payload, 'inputs.sat_model_run_id')) ? (int) $payload['inputs']['sat_model_run_id'] : null,
+                data_get($evidence, 'custom_prediction.input.source_cutoff_at')
+            ));
         $publicConfidence = null;
         if (is_array($payload['prediction'] ?? null)) {
             $publicConfidence = app(NhlGamePredictionPayload::class)->publicConfidenceScore($payload['prediction'], $daysAway);
@@ -440,13 +452,12 @@ final class NhlGamePredictionHistory
     }
 
     /** Normalize small read-side metrics without loading full evidence in polling responses.
-     * @param array<string,mixed> $payload @return array<string,mixed>
+     * @param  array<string,mixed>  $payload  @return array<string,mixed>
      */
     private function metrics(array $payload): array
     {
         $winner = data_get($payload, 'prediction.winner.team_abbrev');
-        $moneyline = collect($payload['market_probabilities'] ?? [])->first(fn (array $market): bool =>
-            ($market['market_key'] ?? null) === 'moneyline' && ($market['team_abbrev'] ?? null) === $winner);
+        $moneyline = collect($payload['market_probabilities'] ?? [])->first(fn (array $market): bool => ($market['market_key'] ?? null) === 'moneyline' && ($market['team_abbrev'] ?? null) === $winner);
 
         return [
             'away_goals' => data_get($payload, 'prediction.predicted_score.away'),

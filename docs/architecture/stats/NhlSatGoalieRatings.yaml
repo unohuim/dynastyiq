@@ -24,6 +24,7 @@ rules:
   - Complete snapshots publish atomically in the shared cache, isolated by model and retained keys. Profile build identity and completion stamp invalidate prepared ratings. A committed season sync forces renewal using stored profiles; no game-result aggregation, profile training, provider request or legacy builder runs in this preparation.
   - Active model builds and concurrent publishers defer preparation rather than publish partial data. Existing snapshots remain usable during a build. New snapshots require a stable complete model before and after calculation. A wholly missing usable goalie build fails preparation visibly; a missing individual prospect does not block modeled goalies.
   - Existing season-sync payloads track queued preparation through success or failure alongside independent cache publishers. Previously serialized workload/performance coordinator stages and callbacks redirect safely to SAT ratings, without creating or publishing legacy projection rows.
+  - Pregame final-input assembly captures both selected goalie payloads using the exact frozen Train ratings snapshot. Operational prediction only reads these saved goalie payloads; it never refreshes ratings. Existing explicit worker refresh methods remain available.
   - Saved prediction reads remain immutable. Only new prediction calculations capture the new source and rating values.
 public_interface:
   - NhlGoalieProjectionRefresh::queueSeason

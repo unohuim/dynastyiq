@@ -20,11 +20,12 @@ class LoadNhlPregameContextRunJob implements ShouldQueue
     use SerializesModels;
 
     public int $tries = 3;
+
     public int $timeout = 60;
 
     public function __construct(public int $runId)
     {
-        $this->onQueue('projections');
+        $this->onQueue(\App\Services\NhlPregameEngineInputs::queueForRun($runId));
         $this->afterCommit = true;
     }
 

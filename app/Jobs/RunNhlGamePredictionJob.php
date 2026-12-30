@@ -24,11 +24,17 @@ final class RunNhlGamePredictionJob implements ShouldQueue
     use Queueable;
 
     public int $tries = 0;
+
     public int $maxExceptions = 3;
+
     public ?string $deadline = null;
+
     public int $timeout = 120;
+
     public bool $failOnTimeout = true;
+
     public int $generation = 1;
+
     public array $backoff = [10, 30, 60];
 
     /** Persist a generation in each delivery so recovery makes abandoned deliveries harmless. */
@@ -51,12 +57,14 @@ final class RunNhlGamePredictionJob implements ShouldQueue
                 && in_array($current->status, ['queued', 'running'], true)) {
                 $this->release(15);
             }
+
             return;
         }
         $saved = DB::table('nhl_game_prediction_revisions')->where('run_id', $item->run_id)
             ->where('nhl_game_id', $item->nhl_game_id)->first();
         if ($saved !== null) {
             $history->finish($this->itemId, $saved->prediction_available ? 'completed' : 'unavailable', (int) $saved->id, generation: $this->generation, claimToken: $token);
+
             return;
         }
         $input = $item->request_inputs === null ? ['nhl_game_id' => (int) $item->nhl_game_id]
@@ -67,9 +75,12 @@ final class RunNhlGamePredictionJob implements ShouldQueue
             $model = $forecast->model(isset($input['sat_model_run_id']) ? (int) $input['sat_model_run_id'] : null, $game->season_id);
             $history->progress($this->itemId, $token, $item->phase === 'queued' ? 'preparing' : $item->phase, (int) $item->progress_current);
             if (! $forecast->advancePreparation((int) $item->nhl_game_id, (int) $model->id, (bool) ($input['use_stored_boxscore'] ?? false))) {
-                $step = $forecast->preparationProgress((int) $item->nhl_game_id, (int) $model->id, (bool) ($input['use_stored_boxscore'] ?? false));
-                $history->progress($this->itemId, $token, $step['phase'], $step['cursor'], $step['total'] ?? null, true);
-                $this->release($forecast->preparationDelay());
+                $history->progress($this->itemId, $token, 'pregame', 0, null, true);
+                // Register the wait before checking again: a fast publication cannot lose its wakeup.
+                if ($forecast->advancePreparation((int) $item->nhl_game_id, (int) $model->id, (bool) ($input['use_stored_boxscore'] ?? false))) {
+                    self::dispatch($this->itemId, $this->generation);
+                }
+
                 return;
             }
             $history->progress($this->itemId, $token, 'calculating');
@@ -83,8 +94,11 @@ final class RunNhlGamePredictionJob implements ShouldQueue
                 (int) $payload['meta']['prediction_revision_id'], generation: $this->generation, claimToken: $token);
         } catch (NhlGamePredictionPreparing $pending) {
             // Matchup facts can prepare independently; no new prediction job or slate is admitted here.
-            $history->progress($this->itemId, $token, $pending->phase, $pending->progressCurrent ?? 0, $pending->progressTotal, true);
-            $this->release($pending->continuationSeconds);
+            $history->progress($this->itemId, $token, 'pregame', $pending->progressCurrent ?? 0, $pending->progressTotal, true);
+            app(\App\Services\NhlPregameEngineInputs::class)->requestUrgent($model, (int) $item->nhl_game_id, (bool) ($input['use_stored_boxscore'] ?? false));
+            if ($forecast->advancePreparation((int) $item->nhl_game_id, (int) $model->id, (bool) ($input['use_stored_boxscore'] ?? false))) {
+                self::dispatch($this->itemId, $this->generation);
+            }
         } catch (ValidationException $error) {
             if (! $history->owns($this->itemId, $this->generation, $token)) {
                 return;

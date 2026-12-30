@@ -26,11 +26,12 @@ class CalculateNhlPregameContextLeagueMetricsJob implements ShouldQueue
     use SerializesModels;
 
     public int $tries = 2;
+
     public int $timeout = 900;
 
     public function __construct(public int $runId, public string $gameDate)
     {
-        $this->onQueue('projections');
+        $this->onQueue(\App\Services\NhlPregameEngineInputs::queueForRun($runId));
         $this->afterCommit = true;
     }
 

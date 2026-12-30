@@ -19,12 +19,13 @@ class ScheduledProcessManager
     public const NHL_PREDICTIONS = 'nhl-game-predictions';
 
     public const NHL_DISCOVERY = 'nhl-game-discovery';
+
     public const NHL_PREGAME_CONTEXT_PREFIX = 'nhl-pregame-context-model-';
 
     /** Resolve the persisted process key for one model's isolated schedule. */
     public static function pregameContextKey(int $modelRunId): string
     {
-        return self::NHL_PREGAME_CONTEXT_PREFIX . $modelRunId;
+        return self::NHL_PREGAME_CONTEXT_PREFIX.$modelRunId;
     }
 
     /** Dispatch at most one due occurrence per process, without catching up bursts. */
@@ -238,7 +239,7 @@ class ScheduledProcessManager
     }
 
     /** All games must have durable active work; a partial overlap must not consume the request.
-     * @param array<int,int> $gameIds
+     * @param  array<int,int>  $gameIds
      */
     private function contextPredictionsCovered(array $gameIds): bool
     {
@@ -256,7 +257,7 @@ class ScheduledProcessManager
     private function dispatchDuePregameContextUpdates(): void
     {
         $processIds = ScheduledProcess::query()
-            ->where('key', 'like', self::NHL_PREGAME_CONTEXT_PREFIX . '%')
+            ->where('key', 'like', self::NHL_PREGAME_CONTEXT_PREFIX.'%')
             ->where('enabled', true)
             ->orderBy('next_due_at')
             ->orderBy('id')
@@ -311,6 +312,9 @@ class ScheduledProcessManager
                     'target_date' => $now->setTimezone('America/Toronto')->toDateString()],
                 false,
             );
+            DB::table('nhl_games')->whereDate('game_date', $now->setTimezone('America/Toronto')->toDateString())
+                ->where('season_id', $model->pregameUpdateSeasonId())->where('game_type', 2)->pluck('nhl_game_id')
+                ->each(fn ($gameId) => \App\Jobs\QueueNhlPreparedPredictionInputsJob::dispatch((int) $model->id, (int) $gameId)->afterCommit());
             if ($build === null) {
                 return;
             }

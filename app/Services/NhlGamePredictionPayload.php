@@ -16,18 +16,27 @@ use Illuminate\Validation\ValidationException;
  */
 class NhlGamePredictionPayload
 {
-
     private const PRESEASON_GAME_TYPE = 1;
+
     private const GOALIE_GSAX_WEIGHT = 0.70;
+
     private const GOALIE_MATCHUP_WEIGHT = 0.30;
+
     private const MONEYLINE_SCORE_DISTRIBUTION_MAX_GOALS = 15;
+
     private const DEFAULT_PUCKLINE_SPREAD = 1.5;
+
     private const DEFAULT_TOTAL_LINE = 6.0;
+
     private const SKATER_CONFIDENCE_COVERAGE_TARGET = 0.99;
+
     private const INPUT_CONFIDENCE_SKATER_WEIGHT = 0.70;
+
     private const INPUT_CONFIDENCE_GOALIE_WEIGHT = 0.30;
+
     // Temporary qualification window pending the next engine revision.
     private const PICK_CONFIDENCE_MIN = 67;
+
     private const PICK_CONFIDENCE_MAX = 70;
 
     public function __construct(
@@ -36,11 +45,10 @@ class NhlGamePredictionPayload
         private readonly NhlGameLineupProjectionBuilder $lineupProjections,
         private readonly NhlAnticipatedLineupImporter $lineupImporter,
         private readonly NhlStartingGoalieSelector $startingGoalies,
-    ) {
-    }
+    ) {}
 
     /**
-     * @param array<string, mixed> $overrides
+     * @param  array<string, mixed>  $overrides
      * @return array<string, mixed>
      */
     public function build(int $nhlGameId, array $overrides = []): array
@@ -104,9 +112,10 @@ class NhlGamePredictionPayload
         $forecast = $service->predict($gameId, isset($overrides['sat_model_run_id']) ? (int) $overrides['sat_model_run_id'] : null,
             (bool) ($overrides['use_stored_boxscore'] ?? false));
         $game = $forecast['game'];
-        $pregameMatchup = isset($forecast['input']['prepared_population_id'])
-            ? app(NhlPreparedPredictionInputs::class)->matchup((int) $forecast['input']['prepared_population_id'], $forecast['game'])
-            : app(NhlPublicGamePage::class)->predictionMatchup($gameId, $forecast['source_fingerprint']);
+        $pregameMatchup = $forecast['matchup'];
+        if (! is_array($pregameMatchup)) {
+            throw new \DomainException('Saved Pregame inputs are missing their Matchup snapshot. Repair Pregame inputs for this game.');
+        }
         $custom = $forecast['prediction'];
         $model = $forecast['model'];
         $matchup = $service->matchup($forecast);
@@ -115,8 +124,7 @@ class NhlGamePredictionPayload
         foreach (['away' => 'home', 'home' => 'away'] as $venue => $opponent) {
             $abbrev = $game->{$venue.'_team_abbrev'};
             $starterId = $custom['teams'][$venue]['starting_goalie_id'] ?? null;
-            $goalie = app(NhlGoalieProjectionRefresh::class)->goalie($model, $starterId === null ? null : (int) $starterId,
-                $abbrev, $forecast['input']['retained_bucket_keys'] ?? []);
+            $goalie = $forecast['goalies'][$venue];
             $goalie['matchup_sog_against_per_game'] = $custom['teams'][$opponent]['sog'];
             $goalie['matchup_predicted_ga_per_game'] = $custom['teams'][$opponent]['goals'];
             $goalie['matchup_value_per_game'] = null;
@@ -146,7 +154,7 @@ class NhlGamePredictionPayload
             'selection_score' => ['away' => $away, 'home' => $home],
             'predicted_total_goals' => round($custom['total_goals'], 2), 'goal_differential' => round($home - $away, 4),
             'confidence_score' => $custom['confidence_score'], 'confidence_inputs' => $custom['confidence_inputs'],
-            'days_away' => $this->predictionDaysAway((string) $game->game_date, null, $gameId, (int) $model->id, $forecast['input']['source_cutoff_at'] ?? null),
+            'days_away' => $forecast['input']['days_away'],
             'public_confidence_score' => null,
             'home_win_probability' => $custom['home_win_probability'], 'away_win_probability' => $custom['away_win_probability'],
             'goalie_edge' => $edge, 'algorithm_version' => config('nhl-custom-prediction.algorithm_version')];
@@ -191,7 +199,7 @@ class NhlGamePredictionPayload
     }
 
     /** Shared priority delegation for both ordinary predictions and admin stack previews.
-     * @param array<string,mixed> $overrides
+     * @param  array<string,mixed>  $overrides
      * @return array<string,mixed>|null
      */
     private function evaluateStack(int $gameId, NhlSatEngineStack $stack, array $overrides): ?array
@@ -236,7 +244,7 @@ class NhlGamePredictionPayload
     }
 
     /** Capture only admin diagnostic fields from an actual attempt, never simulate it again.
-     * @param array<string,mixed> $candidate
+     * @param  array<string,mixed>  $candidate
      * @return array<string,mixed>
      */
     private function stackAttempt(array $candidate, NhlSatEngine $engine): array
@@ -265,7 +273,7 @@ class NhlGamePredictionPayload
     /**
      * Use the selected model for both qualification and outcome with unchanged Engine thresholds.
      *
-     * @param array<string,mixed> $overrides
+     * @param  array<string,mixed>  $overrides
      * @return array<string,mixed>
      */
     private function evaluateEngine(int $gameId, NhlSatEngine $engine, ?int $productionModelId, array $overrides = []): array
@@ -283,7 +291,7 @@ class NhlGamePredictionPayload
     }
 
     /** Retired formatter retained for historical helper compatibility; public predictions use buildCustomPrediction().
-     * @param array<string,mixed> $overrides @return array<string,mixed>
+     * @param  array<string,mixed>  $overrides  @return array<string,mixed>
      */
     private function buildPrediction(int $nhlGameId, array $overrides): array
     {
@@ -643,10 +651,10 @@ class NhlGamePredictionPayload
     }
 
     /** Normalize final goals without changing the raw scores used to select or qualify the winner.
-     * @param array<string,mixed> $prediction
-     * @param array{offense:float|int,defense:float|int} $weights
-     * @param array<string,mixed>|null $awayNormalization
-     * @param array<string,mixed>|null $homeNormalization
+     * @param  array<string,mixed>  $prediction
+     * @param  array{offense:float|int,defense:float|int}  $weights
+     * @param  array<string,mixed>|null  $awayNormalization
+     * @param  array<string,mixed>|null  $homeNormalization
      * @return array<string,mixed>
      */
     private function normalizeGoalTotals(
@@ -656,8 +664,7 @@ class NhlGamePredictionPayload
         array $weights,
         ?array $awayNormalization = null,
         ?array $homeNormalization = null
-    ): array
-    {
+    ): array {
         $divisor = ((float) $weights['offense'] + (float) $weights['defense']) / 100;
         $awayNormalization ??= ['goals_per_game' => $divisor > 0 ? $awayGoals / $divisor : null,
             'divisor' => $divisor];
@@ -714,7 +721,7 @@ class NhlGamePredictionPayload
     /**
      * Replace only partner-facing prediction confidence values after internal qualification.
      *
-     * @param array<string, mixed> $payload
+     * @param  array<string, mixed>  $payload
      * @return array<string, mixed>
      */
     private function withPresentationConfidence(array $payload, NhlSatEngine $engine, bool $qualified): array
@@ -736,7 +743,7 @@ class NhlGamePredictionPayload
     /**
      * Lower only the outward confidence of a normal prediction that is not a pick.
      *
-     * @param array<string, mixed> $payload
+     * @param  array<string, mixed>  $payload
      * @return array<string, mixed>
      */
     private function withUnqualifiedPresentationPenalty(array $payload): array
@@ -754,15 +761,15 @@ class NhlGamePredictionPayload
     /**
      * Return evidence and roster previews without publishing a preseason prediction.
      *
-     * @param array<string, mixed>|null $awayLineup
-     * @param array<string, mixed>|null $homeLineup
-     * @param array<int, int>|null $awayRosterIds
-     * @param array<int, int>|null $homeRosterIds
-     * @param array<int, array<string, mixed>>|null $awayGamePlayers
-     * @param array<int, array<string, mixed>>|null $homeGamePlayers
-     * @param array<int, int>|null $awayOfficialRosterIds
-     * @param array<int, int>|null $homeOfficialRosterIds
-     * @param array<string, mixed> $overrides
+     * @param  array<string, mixed>|null  $awayLineup
+     * @param  array<string, mixed>|null  $homeLineup
+     * @param  array<int, int>|null  $awayRosterIds
+     * @param  array<int, int>|null  $homeRosterIds
+     * @param  array<int, array<string, mixed>>|null  $awayGamePlayers
+     * @param  array<int, array<string, mixed>>|null  $homeGamePlayers
+     * @param  array<int, int>|null  $awayOfficialRosterIds
+     * @param  array<int, int>|null  $homeOfficialRosterIds
+     * @param  array<string, mixed>  $overrides
      * @return array<string, mixed>
      */
     private function unpredictablePreseasonPayload(
@@ -907,9 +914,9 @@ class NhlGamePredictionPayload
      * Expose dressed identities separately from the existing skater projections.
      * A listed backup needs no performance projection and never enters simulation.
      *
-     * @param array<string,mixed> $team
-     * @param array<string,mixed>|null $lineup
-     * @param array<string,mixed>|null $starter
+     * @param  array<string,mixed>  $team
+     * @param  array<string,mixed>|null  $lineup
+     * @param  array<string,mixed>|null  $starter
      * @return array<string,mixed>
      */
     private function withDressedRoster(array $team, ?array $lineup, ?array $starter): array
@@ -985,13 +992,13 @@ class NhlGamePredictionPayload
             $teamId = DB::table('nhl_teams')->where('abbrev', $teamAbbrev)->value('nhl_id');
             if ($teamId !== null) {
                 $this->lineupImporter->importOfficial($game, $teamAbbrev, (int) $teamId);
-                app(NhlPredictionInputContext::class)->forget(NhlAnticipatedLineupPayload::class . '::forGameTeam');
+                app(NhlPredictionInputContext::class)->forget(NhlAnticipatedLineupPayload::class.'::forGameTeam');
             }
         }
     }
 
     /**
-     * @param array<int, int>|null $rosterIds
+     * @param  array<int, int>|null  $rosterIds
      * @return array<int, array<string, mixed>>
      */
     private function projectedRosterPreview(
@@ -1021,7 +1028,7 @@ class NhlGamePredictionPayload
     /**
      * Use anticipated evidence only when all eighteen skaters resolve canonically.
      *
-     * @param array<string,mixed>|null $lineup
+     * @param  array<string,mixed>|null  $lineup
      * @return array<int,int>|null
      */
     private function resolvedSkaterIds(?array $lineup, int $gameType = 2): ?array
@@ -1038,8 +1045,8 @@ class NhlGamePredictionPayload
     /**
      * Apply the same NHL, NHLe, and replacement-level projection ladder to every resolved lineup source.
      *
-     * @param array<string,mixed>|null $lineup
-     * @param array<int,int>|null $rosterIds
+     * @param  array<string,mixed>|null  $lineup
+     * @param  array<int,int>|null  $rosterIds
      * @return array<int,array<string,mixed>>|null
      */
     private function gamePlayerProjections(
@@ -1074,8 +1081,8 @@ class NhlGamePredictionPayload
     }
 
     /**
-     * @param array<string,mixed> $side
-     * @param array<int,array<string,mixed>>|null $players
+     * @param  array<string,mixed>  $side
+     * @param  array<int,array<string,mixed>>|null  $players
      * @return array<string,mixed>
      */
     private function applyGameLineupProjection(array $side, ?array $players): array
@@ -1217,8 +1224,7 @@ class NhlGamePredictionPayload
         mixed $providedGoalieId,
         int $nhlGameId,
         bool $storedBoxscore = false
-    ): array
-    {
+    ): array {
         return app(NhlPredictionInputContext::class)->remember(
             __METHOD__, [$targetSeasonId, $goalieProjectionVersion, $team, $providedGoalieId, $nhlGameId, $storedBoxscore], fn (): array => $this->loadResolveGoalie($targetSeasonId, $goalieProjectionVersion, $team, $providedGoalieId, $nhlGameId, $storedBoxscore)
         );
@@ -1232,8 +1238,7 @@ class NhlGamePredictionPayload
         mixed $providedGoalieId,
         int $nhlGameId,
         bool $storedBoxscore = false
-    ): array
-    {
+    ): array {
         $selection = $storedBoxscore ? $this->storedBoxscoreStarter($nhlGameId, $team) : $this->startingGoalies->selectForPrediction(
             $nhlGameId,
             $team,
@@ -1350,7 +1355,7 @@ class NhlGamePredictionPayload
     }
 
     /**
-     * @param array<string, mixed> $goalie
+     * @param  array<string, mixed>  $goalie
      * @return array<string, mixed>
      */
     private function withMatchupGoalieValues(array $goalie, float $adjustmentPerGame): array
@@ -1362,8 +1367,8 @@ class NhlGamePredictionPayload
     }
 
     /**
-     * @param array<string, mixed> $awayGoalie
-     * @param array<string, mixed> $homeGoalie
+     * @param  array<string, mixed>  $awayGoalie
+     * @param  array<string, mixed>  $homeGoalie
      * @return array<string, mixed>
      */
     private function predictionPayload(
@@ -1443,11 +1448,12 @@ class NhlGamePredictionPayload
                 ->count();
             $lag = max($lag, $missing);
         }
+
         return $lag;
     }
 
     /** Calculate the separately published confidence rating without changing outcome probabilities.
-     * @param array<string,mixed> $prediction
+     * @param  array<string,mixed>  $prediction
      */
     public function publicConfidenceScore(array $prediction, ?int $daysAway): ?float
     {
@@ -1472,10 +1478,10 @@ class NhlGamePredictionPayload
     /**
      * Reuse the payload's existing input confidence for live predictions and reports.
      *
-     * @param array<string, mixed> $awaySide
-     * @param array<string, mixed> $homeSide
-     * @param array<string, mixed> $awayGoalie
-     * @param array<string, mixed> $homeGoalie
+     * @param  array<string, mixed>  $awaySide
+     * @param  array<string, mixed>  $homeSide
+     * @param  array<string, mixed>  $awayGoalie
+     * @param  array<string, mixed>  $homeGoalie
      */
     public function confidenceScore(array $awaySide, array $homeSide, array $awayGoalie, array $homeGoalie): int
     {
@@ -1489,8 +1495,8 @@ class NhlGamePredictionPayload
     /**
      * Combine skater and goalie input confidence; this is not a win probability.
      *
-     * @param array<string, mixed> $side
-     * @param array<string, mixed> $goalie
+     * @param  array<string, mixed>  $side
+     * @param  array<string, mixed>  $goalie
      */
     public function teamInputConfidence(array $side, array $goalie): float
     {
@@ -1502,7 +1508,7 @@ class NhlGamePredictionPayload
     }
 
     /**
-     * @param array<string, mixed> $side
+     * @param  array<string, mixed>  $side
      */
     private function weightedSkaterConfidence(array $side): float
     {
@@ -1548,8 +1554,8 @@ class NhlGamePredictionPayload
     }
 
     /**
-     * @param array<string, mixed> $awayGoalie
-     * @param array<string, mixed> $homeGoalie
+     * @param  array<string, mixed>  $awayGoalie
+     * @param  array<string, mixed>  $homeGoalie
      * @return array<string, mixed>
      */
     private function goalieEdge(string $awayTeam, string $homeTeam, array $awayGoalie, array $homeGoalie): array
@@ -1611,8 +1617,8 @@ class NhlGamePredictionPayload
     /**
      * Price requested markets from an existing forecast without publishing a new calculation.
      *
-     * @param array<string,mixed> $payload Saved or cached prediction, copied for this response only.
-     * @param array<string,mixed> $request Validated market selectors and lines only.
+     * @param  array<string,mixed>  $payload  Saved or cached prediction, copied for this response only.
+     * @param  array<string,mixed>  $request  Validated market selectors and lines only.
      * @return array<string,mixed>
      */
     public function withRequestedMarkets(array $payload, array $request): array
@@ -1656,6 +1662,7 @@ class NhlGamePredictionPayload
             if ($row['market_key'] === 'moneyline' && $moneyline->has($row['selection_key'])) {
                 // The published moneyline already includes its adopted tie and schedule treatment.
                 $row = $moneyline->get($row['selection_key']);
+
                 continue;
             }
             if ($row['market_key'] === 'moneyline') {
@@ -1681,8 +1688,8 @@ class NhlGamePredictionPayload
     }
 
     /**
-     * @param array<string, mixed> $prediction
-     * @param array<string, mixed> $overrides
+     * @param  array<string, mixed>  $prediction
+     * @param  array<string, mixed>  $overrides
      * @return array<int, array<string, mixed>>
      */
     private function marketProbabilities(
@@ -1762,7 +1769,7 @@ class NhlGamePredictionPayload
     }
 
     /**
-     * @param array<int,array<int,float>> $distribution
+     * @param  array<int,array<int,float>>  $distribution
      * @return array{away:float,home:float}
      */
     private function moneylineProbabilitiesFromDistribution(array $distribution, float $awayGoals, float $homeGoals): array
@@ -1867,7 +1874,7 @@ class NhlGamePredictionPayload
     }
 
     /**
-     * @param array<string,mixed> $overrides
+     * @param  array<string,mixed>  $overrides
      * @return array<int,string>
      */
     private function requestedMarkets(array $overrides): array
@@ -1894,7 +1901,7 @@ class NhlGamePredictionPayload
     }
 
     /**
-     * @param array<string,mixed> $overrides
+     * @param  array<string,mixed>  $overrides
      * @return array<int,float>
      */
     private function requestedPucklineSpreads(array $overrides): array
@@ -1924,7 +1931,7 @@ class NhlGamePredictionPayload
     }
 
     /**
-     * @param array<string,mixed> $overrides
+     * @param  array<string,mixed>  $overrides
      * @return array<int,float>
      */
     private function requestedTotalLines(array $overrides): array
@@ -1954,7 +1961,7 @@ class NhlGamePredictionPayload
     }
 
     /**
-     * @param array<int,array<int,float>> $distribution
+     * @param  array<int,array<int,float>>  $distribution
      * @return array<int,array<string,mixed>>
      */
     private function pucklineMarketProbabilities(
@@ -1976,7 +1983,7 @@ class NhlGamePredictionPayload
     }
 
     /**
-     * @param array<int,array<int,float>> $distribution
+     * @param  array<int,array<int,float>>  $distribution
      * @return array<string,mixed>
      */
     private function pucklineMarketProbability(
@@ -2009,7 +2016,7 @@ class NhlGamePredictionPayload
     }
 
     /**
-     * @param array<int,array<int,float>> $distribution
+     * @param  array<int,array<int,float>>  $distribution
      * @return array<int,array<string,mixed>>
      */
     private function totalMarketProbabilities(array $distribution, float $line, int $confidenceScore): array
@@ -2021,7 +2028,7 @@ class NhlGamePredictionPayload
     }
 
     /**
-     * @param array<int,array<int,float>> $distribution
+     * @param  array<int,array<int,float>>  $distribution
      * @return array<string,mixed>
      */
     private function totalMarketProbability(
@@ -2053,8 +2060,8 @@ class NhlGamePredictionPayload
     }
 
     /**
-     * @param array<int,array<int,float>> $distribution
-     * @param callable(int,int):float $marginResolver
+     * @param  array<int,array<int,float>>  $distribution
+     * @param  callable(int,int):float  $marginResolver
      * @return array{win:float,push:float,loss:float}
      */
     private function lineResultProbabilities(array $distribution, callable $marginResolver): array
@@ -2089,7 +2096,7 @@ class NhlGamePredictionPayload
     }
 
     /**
-     * @param array{win:float,push:float,loss:float} $result
+     * @param  array{win:float,push:float,loss:float}  $result
      * @return array<string,mixed>
      */
     private function lineMarketProbability(
@@ -2167,7 +2174,7 @@ class NhlGamePredictionPayload
     }
 
     /**
-     * @param array<string, mixed> $side
+     * @param  array<string, mixed>  $side
      * @return array<string, mixed>
      */
     private function teamPayload(array $side): array
@@ -2188,7 +2195,7 @@ class NhlGamePredictionPayload
      * Emit the partner NHL identity without replacing an explicit unresolved null.
      * Only legacy simulator rows use player_id as an NHL id; lineup rows use an internal id.
      *
-     * @param iterable<int,array<string,mixed>> $rows
+     * @param  iterable<int,array<string,mixed>>  $rows
      * @return array<int,array<string,mixed>>
      */
     private function predictionRoster(iterable $rows, bool $legacySimulator = false): array
@@ -2202,7 +2209,7 @@ class NhlGamePredictionPayload
     }
 
     /**
-     * @param array<string, mixed> $side
+     * @param  array<string, mixed>  $side
      * @return array<string, mixed>
      */
     private function reasonPayload(array $side): array

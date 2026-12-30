@@ -10,13 +10,12 @@ use App\Listeners\QueueNhlIdentityResolution;
 use App\Listeners\SyncFantraxRosterMembershipsForLinkedIdentity;
 use App\Listeners\UpdateRosterMembershipForDraftPick;
 use App\Models\Player;
+use App\Models\User;
 use App\Observers\PlayerNhlIdentityObserver;
-use Illuminate\Support\ServiceProvider;
 use Illuminate\Support\Facades\Blade;
 use Illuminate\Support\Facades\Event;
 use Illuminate\Support\Facades\Gate;
-use App\Models\User;
-
+use Illuminate\Support\ServiceProvider;
 
 class AppServiceProvider extends ServiceProvider
 {
@@ -45,8 +44,7 @@ class AppServiceProvider extends ServiceProvider
 
         Blade::component('card-section', \App\View\Components\CardSection::class);
 
-
-        //Gates
+        // Gates
         Gate::define('view-nav-communities', function (User $user) {
             return $user->organizations()
                 ->whereNull('organizations.deleted_at')
@@ -67,7 +65,6 @@ class AppServiceProvider extends ServiceProvider
         \Illuminate\Support\Facades\Http::globalRequestMiddleware(
             fn (\Psr\Http\Message\RequestInterface $request) => app(\App\Services\DiqBotHttpPolicy::class)->check($request)
         );
-
 
         // Socialite: extend with Discord provider
         Event::listen(function (\SocialiteProviders\Manager\SocialiteWasCalled $event) {
@@ -133,7 +130,7 @@ class AppServiceProvider extends ServiceProvider
         }
         Player::observe(PlayerNhlIdentityObserver::class);
         Event::listen('eloquent.updated: '.\App\Models\NhlModelRun::class, function ($model): void {
-            if (! data_get($model->run_config, 'prepared_prediction_inputs.build_enabled', false) || $model->status !== 'complete') {
+            if (! app(\App\Services\NhlPreparedPredictionInputs::class)->buildEnabled($model) || $model->status !== 'complete') {
                 return;
             }
             $before = $model->getOriginal('metrics') ?? [];
@@ -145,8 +142,6 @@ class AppServiceProvider extends ServiceProvider
             }
         });
 
-
-
         Blade::directive('float', function ($expression) {
             // $expression will be whatever you pass into @float(...)
             return "<?php echo number_format($expression, 2, '.', ''); ?>";
@@ -155,8 +150,8 @@ class AppServiceProvider extends ServiceProvider
         Blade::directive('percent', function ($expression) {
             // Multiply by 100, format one decimal, append “%”
             return '<?php echo number_format(('
-                 . $expression
-                 . ') * 100, 1, \'.\', \'\') . \'%\'; ?>';
+                 .$expression
+                 .') * 100, 1, \'.\', \'\') . \'%\'; ?>';
         });
     }
 }

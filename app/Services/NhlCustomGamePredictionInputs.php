@@ -88,7 +88,7 @@ class NhlCustomGamePredictionInputs
     }
 
     /** Restore accumulated counts/cursors without replaying completed history.
-     * @param array<string,mixed> $state
+     * @param  array<string,mixed>  $state
      */
     public function restoreCheckpointState(array $state): void
     {
@@ -98,7 +98,7 @@ class NhlCustomGamePredictionInputs
             }
         }
         if (is_array($state['forecastWork']['defense'] ?? null)) {
-            $defense = new NhlCustomGameDefense();
+            $defense = new NhlCustomGameDefense;
             $defense->restoreCheckpointState($state['forecastWork']['defense']);
             $state['forecastWork']['defense'] = $defense;
         }
@@ -115,7 +115,7 @@ class NhlCustomGamePredictionInputs
     {
         if ($state === null) {
             $this->prepare($modelId, $season);
-            $defense = new NhlCustomGameDefense();
+            $defense = new NhlCustomGameDefense;
             $defense->beginFit();
         } else {
             $this->restoreCheckpointState($state);
@@ -134,7 +134,7 @@ class NhlCustomGamePredictionInputs
             ->where('start_time_utc', '<', $cutoff)
             ->when($after !== null, fn ($query) => $query->where(fn ($cursor) => $cursor
                 ->where('start_time_utc', '>', $after[0])->orWhere(fn ($tie) => $tie
-                    ->where('start_time_utc', $after[0])->where('nhl_game_id', '>', $after[1]))))
+                ->where('start_time_utc', $after[0])->where('nhl_game_id', '>', $after[1]))))
             ->orderBy('start_time_utc')->orderBy('nhl_game_id')->get()->all();
         $this->forecastWork = ['phase' => $state === null ? 'collect' : 'history', 'cursor' => 0,
             'defense' => $defense, 'history' => $history, 'historical_games' => [],
@@ -155,7 +155,7 @@ class NhlCustomGamePredictionInputs
     /** Reuse a matching fitted defense without carrying corrected accumulated player/team history. */
     public function fitOnlyCheckpointState(): array
     {
-        $state = (new self())->checkpointState();
+        $state = (new self)->checkpointState();
         foreach (['filter', 'bucketExpression', 'conversionReferences'] as $key) {
             $state[$key] = $this->{$key};
         }
@@ -200,7 +200,8 @@ class NhlCustomGamePredictionInputs
         string $cutoff,
         int $referenceId,
         NhlPreparedPredictionInputs $prepared,
-        ?string $historicalCutoff = null
+        ?string $historicalCutoff = null,
+        bool $allowEmptyTeams = false
     ): array {
         $this->durableBuildId = null;
         $this->preparedReading = true;
@@ -261,7 +262,7 @@ class NhlCustomGamePredictionInputs
         $this->metadata['context_run_ids'] = collect($contexts['teams'][$game->nhl_game_id])->pluck('run_id')->filter()->unique()->values()->all();
 
         return $this->input($game, $record, $contexts, $this->allowances($game, $this->forecastWork['defense']),
-            $this->forecastWork['defense'], true);
+            $this->forecastWork['defense'], true, $allowEmptyTeams);
     }
 
     /** Build individual confidence evidence once beside the matching frozen reference revision. */
@@ -353,15 +354,14 @@ class NhlCustomGamePredictionInputs
                 ? array_intersect_key(data_get($model->metrics, 'profile_build', []), array_flip(['id', 'status'])) : null,
             'evaluations' => NhlExpectedGoalsModel::query()->where('model_run_id', $model->id)
                 ->whereIn('prediction_target', ['shot_on_goal', 'goal'])->whereNotNull('trained_at')
-                ->orderBy('id')->get()->map(fn (NhlExpectedGoalsModel $evaluation): array =>
-                    NhlSatModelEntityProfileBuilder::probabilitySources($evaluation, null)['sat'])->all(),
+                ->orderBy('id')->get()->map(fn (NhlExpectedGoalsModel $evaluation): array => NhlSatModelEntityProfileBuilder::probabilitySources($evaluation, null)['sat'])->all(),
         ];
     }
 
     /**
      * Pool committed offensive Train profiles once; unavailable or stale sources preserve raw fallback.
      *
-     * @param array<int, string> $training
+     * @param  array<int, string>  $training
      * @return array<string, mixed>
      */
     private function profileConversionReferences(NhlModelRun $model, array $training): array
@@ -384,8 +384,7 @@ class NhlCustomGamePredictionInputs
             ->where('prediction_target', 'goal')->whereNotNull('trained_at')->whereHas('buckets')
             ->orderByDesc('trained_at')->orderByDesc('id')->get();
         $version = $model->model_version.'__run_'.$model->id;
-        $metadataMatches = static fn (NhlExpectedGoalsModel $candidate): bool =>
-            data_get($candidate->feature_config, 'sample_mode') === 'sog'
+        $metadataMatches = static fn (NhlExpectedGoalsModel $candidate): bool => data_get($candidate->feature_config, 'sample_mode') === 'sog'
             && in_array(data_get($candidate->feature_config, 'workflow_action'), [null, 'eval_sog'], true);
         $sog = $models->first(fn ($candidate): bool => $candidate->version === $version && $metadataMatches($candidate))
             ?? $models->first($metadataMatches)
@@ -415,11 +414,13 @@ class NhlCustomGamePredictionInputs
                         || (int) $row->sog_expected_goals_model_id !== (int) $sog->id
                         || ($metadata['probability_sources'] ?? null) != $sources || $row->profiled_at === null) {
                         $invalid = true;
+
                         return false;
                     }
                     foreach (['source_sat', 'source_sog', 'expected_sog', 'expected_goals'] as $field) {
                         if (! is_numeric($row->{$field}) || ! is_finite((float) $row->{$field}) || $row->{$field} < 0) {
                             $invalid = true;
+
                             return false;
                         }
                     }
@@ -427,6 +428,7 @@ class NhlCustomGamePredictionInputs
                     if ($row->source_sog > $row->source_sat || $row->expected_sog > $row->source_sat + 0.0001
                         || $row->expected_goals > $row->source_sog + 0.0001) {
                         $invalid = true;
+
                         return false;
                     }
                     $lane = strtoupper($row->strength);
@@ -435,6 +437,7 @@ class NhlCustomGamePredictionInputs
                             ($totals[$lane][$row->matched_bucket_key][$field] ?? 0) + (float) $row->{$field};
                     }
                 }
+
                 return true;
             });
         if (self::conversionProfileIdentity($model->fresh()) !== $identity) {
@@ -454,6 +457,7 @@ class NhlCustomGamePredictionInputs
                 $references['strengths'][$lane][$field] = array_sum(array_column($buckets, $field));
             }
         }
+
         return $references;
     }
 
@@ -492,7 +496,7 @@ class NhlCustomGamePredictionInputs
             ->get(['nhl_game_id', 'season_id', 'game_date', 'start_time_utc', 'home_team_id', 'away_team_id',
                 'home_team_abbrev', 'away_team_abbrev', 'home_pp_goals', 'away_pp_goals',
                 'home_pp_opportunities', 'away_pp_opportunities'])->all();
-        $defense = new NhlCustomGameDefense();
+        $defense = new NhlCustomGameDefense;
         $training = array_values(array_filter($history, fn (object $g): bool => in_array((string) $g->season_id, $this->metadata['train_seasons'], true)));
         $progress?->__invoke('Fitting frozen Train defensive buckets.');
         $defense->fit($this->trainingDefenseRecords($training));
@@ -514,6 +518,7 @@ class NhlCustomGamePredictionInputs
                     if (++$processed % 500 === 0) {
                         $progress?->__invoke($processed.' prior games processed.');
                     }
+
                     continue;
                 }
                 try {
@@ -555,6 +560,7 @@ class NhlCustomGamePredictionInputs
             $record = $lineups[$target->nhl_game_id] ?? ['players' => []];
             if (($record['players'] ?? []) === []) {
                 $errors[$target->nhl_game_id] = 'No skater lineup is available.';
+
                 continue;
             }
             $cutoff = $target->start_time_utc === null
@@ -587,7 +593,7 @@ class NhlCustomGamePredictionInputs
             ->where('game_date', '<', $date)->whereNotNull('start_time_utc')
             ->where('start_time_utc', '<', $asOf)
             ->orderBy('start_time_utc')->orderBy('nhl_game_id')->get()->all();
-        $defense = new NhlCustomGameDefense();
+        $defense = new NhlCustomGameDefense;
         $defense->beginFit();
         $this->forecastWork = ['phase' => 'collect', 'cursor' => 0, 'defense' => $defense,
             'historical_games' => $this->compactHistoryGames($history),
@@ -632,7 +638,7 @@ class NhlCustomGamePredictionInputs
     }
 
     /** Replace target identities while retaining completed personal, team, league and fitted evidence.
-     * @param array<int,array<string,mixed>> $lineups
+     * @param  array<int,array<string,mixed>>  $lineups
      */
     public function refreshQueuedForecastTargets(array $lineups): void
     {
@@ -733,7 +739,7 @@ class NhlCustomGamePredictionInputs
     }
 
     /** Retain only source identities and ordering needed for a later added-player read.
-     * @param array<int,object> $games
+     * @param  array<int,object>  $games
      * @return array<int,object>
      */
     private function compactHistoryGames(array $games): array
@@ -744,20 +750,21 @@ class NhlCustomGamePredictionInputs
     }
 
     /** Select only appearances by added players from the frozen historical population.
-     * @param array<int,int> $playerIds
-     * @param array<int,object> $games
+     * @param  array<int,int>  $playerIds
+     * @param  array<int,object>  $games
      * @return array<int,object>
      */
     protected function playerHistoryGames(array $playerIds, array $games): array
     {
         $ids = DB::table('nhl_game_summaries')->whereIn('nhl_game_id', array_column($games, 'nhl_game_id'))
             ->whereIn('nhl_player_id', $playerIds)->where('toi', '>', 0)->distinct()->pluck('nhl_game_id')->all();
+
         return array_values(array_filter($games, fn (object $game): bool => in_array($game->nhl_game_id, $ids)));
     }
 
     /** Read only added-player counts/exposure; retained players and global aggregates are untouched.
-     * @param array<int,object> $games
-     * @param array<int,int> $playerIds
+     * @param  array<int,object>  $games
+     * @param  array<int,int>  $playerIds
      * @return array<int,array<string,mixed>>
      */
     protected function playerRecords(array $games, array $playerIds): array
@@ -807,6 +814,7 @@ class NhlCustomGamePredictionInputs
             }
             unset($player);
         }
+
         return $records;
     }
 
@@ -816,11 +824,12 @@ class NhlCustomGamePredictionInputs
         $identity = $this->metadata['historical_reference_identity'] ?? hash('sha256', json_encode([
             $this->metadata['model_id'], $this->metadata['train_seasons'], $this->metadata['as_of'] ?? null,
         ], JSON_THROW_ON_ERROR));
+
         return 'nhl:custom-history-allowance:v1:'.$identity.':'.$gameId;
     }
 
     /** Publish only already-calculated references; do not refit or change any allowance.
-     * @param array<int,int> $gameIds
+     * @param  array<int,int>  $gameIds
      */
     private function saveHistoricalAllowances(array $gameIds): void
     {
@@ -843,6 +852,7 @@ class NhlCustomGamePredictionInputs
             $work['phase'] = 'targets';
             $work['cursor'] = 0;
             unset($work['added_reference_games'], $work['reference_replay']);
+
             return;
         }
         $cached = Cache::get($this->historicalAllowanceKey((int) $game->nhl_game_id));
@@ -850,6 +860,7 @@ class NhlCustomGamePredictionInputs
             $this->pastAllowances[$game->nhl_game_id] = $cached['values'];
             $this->allowanceSources[$game->nhl_game_id] = $cached['sources'];
             $work['cursor']++;
+
             return;
         }
         if (! isset($work['reference_replay'])) {
@@ -1042,7 +1053,6 @@ class NhlCustomGamePredictionInputs
     }
 
     /** Limit reusable rows to committed, same-model evidence already available today.
-     * @return \Illuminate\Database\Query\Builder
      */
     private static function futureContextQuery(string $table, int $modelId, CarbonImmutable $asOf): \Illuminate\Database\Query\Builder
     {
@@ -1159,7 +1169,7 @@ class NhlCustomGamePredictionInputs
     /**
      * Resolve verified rosters and the established healthy projected/prior-lineup fallback.
      *
-     * @param string|null $teamAbbrev Restrict a lineup read to one participating team.
+     * @param  string|null  $teamAbbrev  Restrict a lineup read to one participating team.
      * @return array<string,array>
      */
     public function anticipatedParticipants(
@@ -1310,7 +1320,7 @@ class NhlCustomGamePredictionInputs
     }
 
     /** Initialize the same historical reader for bounded, resumable season work.
-     * @param list<int> $gameIds Frozen Test membership, not an outcome-based selection.
+     * @param  list<int>  $gameIds  Frozen Test membership, not an outcome-based selection.
      */
     public function beginSeasonReplay(int $modelId, array $gameIds): void
     {
@@ -1332,7 +1342,7 @@ class NhlCustomGamePredictionInputs
                 'home_team_abbrev', 'away_team_abbrev', 'home_team_score', 'away_team_score',
                 'home_pp_goals', 'away_pp_goals', 'home_pp_opportunities', 'away_pp_opportunities',
             ])->all();
-        $defense = new NhlCustomGameDefense();
+        $defense = new NhlCustomGameDefense;
         $defense->beginFit();
         $this->forecastWork = ['phase' => 'collect', 'cursor' => 0, 'contexts' => [], 'defense' => $defense,
             'training' => array_values(array_filter($games, fn ($game): bool => in_array((string) $game->season_id, $this->metadata['train_seasons'], true))),
@@ -1341,7 +1351,7 @@ class NhlCustomGamePredictionInputs
     }
 
     /** Save each Test forecast before its result can enter subsequent history.
-     * @param Closure(array<string,mixed>):void $save Idempotent run/game publication boundary.
+     * @param  Closure(array<string,mixed>):void  $save  Idempotent run/game publication boundary.
      * @return array{complete:bool,phase:string,cursor:int}
      */
     public function advanceSeasonReplay(Closure $save): array
@@ -1426,16 +1436,15 @@ class NhlCustomGamePredictionInputs
             $query->where(fn ($scope) => $scope->whereIn('season_id', $this->metadata['train_seasons'])->orWhere('game_date', '<=', $to));
         }
         $games = $query->orderBy('start_time_utc')->orderBy('nhl_game_id')->get([
-                'nhl_game_id', 'season_id', 'game_date', 'start_time_utc', 'home_team_id', 'away_team_id',
-                'home_team_abbrev', 'away_team_abbrev', 'home_team_score', 'away_team_score',
-                'home_pp_goals', 'away_pp_goals', 'home_pp_opportunities', 'away_pp_opportunities',
-            ])->all();
-        $defense = new NhlCustomGameDefense();
+            'nhl_game_id', 'season_id', 'game_date', 'start_time_utc', 'home_team_id', 'away_team_id',
+            'home_team_abbrev', 'away_team_abbrev', 'home_team_score', 'away_team_score',
+            'home_pp_goals', 'away_pp_goals', 'home_pp_opportunities', 'away_pp_opportunities',
+        ])->all();
+        $defense = new NhlCustomGameDefense;
         $trainingGames = array_values(array_filter($games, fn (object $game): bool => in_array((string) $game->season_id, $this->metadata['train_seasons'], true)));
         $defense->fit($this->trainingDefenseRecords($trainingGames));
         $this->metadata['defense_fit'] = $defense->snapshot();
-        $this->metadata['selected_games'] = count(array_filter($games, fn (object $game): bool =>
-            (string) $game->season_id === $this->metadata['test_season']
+        $this->metadata['selected_games'] = count(array_filter($games, fn (object $game): bool => (string) $game->season_id === $this->metadata['test_season']
             && ($from === null || $game->game_date >= $from) && ($to === null || $game->game_date <= $to)));
         foreach (array_chunk($games, (int) config('nhl-custom-prediction.batch_games')) as $batch) {
             $records = $this->records($batch);
@@ -1521,6 +1530,7 @@ class NhlCustomGamePredictionInputs
                 if ($row->goalie_started) {
                     $records[$row->nhl_game_id]['starters'][$row->nhl_team_id] = (int) $row->nhl_player_id;
                 }
+
                 continue;
             }
             $records[$row->nhl_game_id]['players'][$row->nhl_player_id] = [
@@ -1569,6 +1579,7 @@ class NhlCustomGamePredictionInputs
                     $record['players'][$row->shooter_player_id]['unclassified'] = true;
                 }
                 unset($record);
+
                 continue;
             }
             foreach (['sat', 'sog', 'goals'] as $field) {
@@ -1671,7 +1682,7 @@ class NhlCustomGamePredictionInputs
     }
 
     /** Supply inputs from prior history only; the target record contributes lineup identities and integrity checks. */
-    private function input(object $game, array $record, array $contexts, array $allowances, NhlCustomGameDefense $defense, bool $prospective = false): array
+    private function input(object $game, array $record, array $contexts, array $allowances, NhlCustomGameDefense $defense, bool $prospective = false, bool $allowEmptyTeams = false): array
     {
         if (! $prospective && (! $record['valid'] || $record['unmatched_shooter'])) {
             throw new DomainException('Target source facts, regulation clocks or shooter identities are incomplete.');
@@ -1814,7 +1825,9 @@ class NhlCustomGamePredictionInputs
                         if ($allowance === null || $reference === null) {
                             throw new DomainException('A required defensive allowance/reference is unavailable.');
                         }
-                        $sogWindow = match ($lane) { 'EV' => 'last_20', 'PP' => 'last_5', 'PK' => 'train' };
+                        $sogWindow = match ($lane) {
+                            'EV' => 'last_20', 'PP' => 'last_5', 'PK' => 'train'
+                        };
                         $sogSource = $sources[$sogWindow];
                         $goalSource = $lane === 'PP' ? $sources['season_to_date'] : ($this->train[$id][$lane] ?? null);
                         $evGoal = $lane === 'EV' ? $this->evGoalConversion(
@@ -1858,11 +1871,13 @@ class NhlCustomGamePredictionInputs
                     throw new DomainException('Train league player PP goal history is unavailable.');
                 }
                 $side['pp_offense_sources'][$id] = $goalSource;
-                $side['pp_offense_l20'] += ($twenty['totals']['goals']
+                $prepared['pp_goals_per_game'] = ($twenty['totals']['goals']
                     ?? array_sum(array_column($twenty['buckets'], 'goals'))) / $twenty['games'];
+                $prepared['pp_goals_source'] = $goalSource;
+                $side['pp_offense_l20'] += $prepared['pp_goals_per_game'];
                 $side['players'][$id] = $prepared;
             }
-            if ($side['players'] === []) {
+            if ($side['players'] === [] && ! $allowEmptyTeams) {
                 throw new DomainException('No skater lineup is available.');
             }
             $input['teams'][$venue] = $side;
@@ -1979,9 +1994,9 @@ class NhlCustomGamePredictionInputs
     /**
      * Use retained Train SAT, not SOG or saved overall totals, to weight EV bucket conversion.
      *
-     * @param array<string, mixed>|null $personal Raw personal Train buckets, independent of saved aggregate exposure.
-     * @param array<string, mixed> $team All eligible skaters' Train buckets for the upcoming team.
-     * @param array<string, mixed> $league Frozen retained EV Train reference.
+     * @param  array<string, mixed>|null  $personal  Raw personal Train buckets, independent of saved aggregate exposure.
+     * @param  array<string, mixed>  $team  All eligible skaters' Train buckets for the upcoming team.
+     * @param  array<string, mixed>  $league  Frozen retained EV Train reference.
      * @return array{probability: float, source: string, evidence: array<string, mixed>}
      */
     private function evGoalConversion(?array $personal, array $team, array $league, string $key): array
@@ -2062,6 +2077,7 @@ class NhlCustomGamePredictionInputs
             return ['probability' => min(1.0, $strength[$expected] / $strength[$field]),
                 'source' => 'smoothed_train_league_strength'];
         }
+
         return null;
     }
 

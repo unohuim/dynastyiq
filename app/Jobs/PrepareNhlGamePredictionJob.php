@@ -15,10 +15,15 @@ class PrepareNhlGamePredictionJob implements ShouldQueue
     use Queueable;
 
     public int $tries = 0;
+
     public int $maxExceptions = 3;
+
     public int $timeout = 120;
+
     public bool $failOnTimeout = true;
+
     public int $backoff = 30;
+
     public string $deadline;
 
     /** Capture identities only; prepared source state stays in the bounded shared cache. */
@@ -36,13 +41,8 @@ class PrepareNhlGamePredictionJob implements ShouldQueue
     /** Pending dependencies release without consuming an exception budget. */
     public function handle(NhlCustomGameForecast $forecast): void
     {
-        try {
-            if (! $forecast->advancePreparation($this->gameId, $this->modelId, $this->storedBoxscore, $this->rosterOverrides)) {
-                $this->release($forecast->preparationDelay());
-            }
-        } catch (\App\Exceptions\NhlGamePredictionPreparing $pending) {
-            $this->release($pending->continuationSeconds);
-        }
+        // Compatibility deliveries only notify the pregame owner; they never run the old preparation loop.
+        $forecast->advancePreparation($this->gameId, $this->modelId, $this->storedBoxscore, $this->rosterOverrides);
     }
 
     /** Bound waiting and worker-recovery lifetime independently from delivery attempts. */

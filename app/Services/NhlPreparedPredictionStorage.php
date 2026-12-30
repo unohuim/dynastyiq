@@ -19,7 +19,7 @@ final class NhlPreparedPredictionStorage
 
     private ?bool $installed = null;
 
-    /** A deployment without the additive schema keeps the existing operational reader. */
+    /** A deployment without the complete additive schema cannot certify ready Pregame inputs. */
     public function available(): bool
     {
         return $this->installed ??= Schema::hasTable(self::BUILDS) && Schema::hasTable(self::LINKS)

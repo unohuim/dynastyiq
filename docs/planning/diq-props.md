@@ -5,10 +5,12 @@
 ## Document ownership and current scope
 
 The approved durable prediction-input foundation is tracked in
-[prepared-prediction-inputs.md](prepared-prediction-inputs.md). It adds opt-in
-model/Pregame maintenance, shared historical components and numerical comparison
-before reader cutover. Its migration, full Test parity, storage and performance
-validation remain pending human execution/review. It preserves PROP-001–PROP-010
+[prepared-prediction-inputs.md](prepared-prediction-inputs.md). Pregame owns historical
+preparation and finished engine inputs; operational engines read them before
+calculating outcomes. Daily production maintenance is enabled by default, with
+reserved urgent Pregame work for missing game inputs. Research comparisons remain
+separate. Migration deployment, full Test parity, storage and performance validation
+remain separately tracked. It preserves PROP-001–PROP-010
 identifiers and does not activate D2 detectors or change the partner contract.
 
 This is DynastyIQ's maintained project document for the sports intelligence behind

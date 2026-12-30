@@ -347,44 +347,46 @@ it('rejects publication from a replaced claim without archiving a prediction', f
     $cache = app(NhlGamePredictionResponseCache::class);
     expect(fn () => $cache->respond(2026020394, ['nhl_game_id' => 2026020394], function () use ($id): array {
         DB::table('nhl_game_prediction_run_games')->where('id', $id)->update(['generation' => 2, 'claim_token' => null]);
+
         return $this->forecast;
     }, true, (int) $item->run_id, $id, 1, 'worker'))->toThrow(DomainException::class, 'cannot publish');
     $this->assertDatabaseCount('nhl_game_prediction_revisions', 0);
 });
 
-it('commits an initial checkpoint before any lineup or context resolution', function (): void {
-    $this->mock(\App\Services\NhlCustomGamePredictionInputs::class)->shouldNotReceive('anticipatedParticipants');
-    $service = new NhlCustomGameForecast();
+it('delegates missing inputs to Pregame before any historical preparation', function (): void {
+    $reader = $this->mock(\App\Services\NhlCustomGamePredictionInputs::class);
+    $reader->shouldReceive('anticipatedParticipants')->andReturn(['players' => [], 'starters' => [], 'lineups' => []]);
+    $reader->shouldNotReceive('prepare', 'beginQueuedForecast', 'advanceQueuedForecast');
+    $service = new NhlCustomGameForecast;
     expect($service->advancePreparation(2026020394, $this->model->id))->toBeFalse();
-    $progress = $service->preparationProgress(2026020394, $this->model->id);
-    expect($progress['phase'])->toBe('evidence')->and($service->preparationDelay())->toBe(0);
-    expect($service->preparationProgress(2026020395, $this->model->id)['phase'])->toBe('queued');
+    expect($service->preparationProgress(2026020394, $this->model->id)['phase'])->toBe('pregame');
+    Bus::assertDispatched(\App\Jobs\QueueNhlPreparedPredictionInputsJob::class,
+        fn ($job): bool => $job->gameId === 2026020394 && $job->urgent);
 });
 
-it('uses distinct preparation keys and locks for games on the same date', function (): void {
-    $service = new NhlCustomGameForecast();
-    $method = new ReflectionMethod($service, 'preparationKey');
-    $first = $method->invoke($service, DB::table('nhl_games')->where('nhl_game_id', 2026020394)->first(), $this->model, false, []);
-    $second = $method->invoke($service, DB::table('nhl_games')->where('nhl_game_id', 2026020395)->first(), $this->model, false, []);
-    expect($first)->not->toBe($second);
-    $lock = Cache::lock($first.':lock', 180);
-    $lock->get();
-    try {
-        expect($service->advancePreparation(2026020395, $this->model->id))->toBeFalse()
-            ->and($service->preparationProgress(2026020395, $this->model->id)['phase'])->toBe('evidence');
-    } finally {
-        $lock->release();
-    }
+it('requests separate urgent pregame tasks for games on the same date', function (): void {
+    $reader = $this->mock(\App\Services\NhlCustomGamePredictionInputs::class);
+    $reader->shouldReceive('anticipatedParticipants')->andReturn(['players' => [], 'starters' => [], 'lineups' => []]);
+    $service = new NhlCustomGameForecast;
+    expect($service->advancePreparation(2026020394, $this->model->id))->toBeFalse();
+    expect($service->advancePreparation(2026020395, $this->model->id))->toBeFalse();
+    Bus::assertDispatchedTimes(\App\Jobs\QueueNhlPreparedPredictionInputsJob::class, 2);
+    Bus::assertDispatched(\App\Jobs\QueueNhlPreparedPredictionInputsJob::class, fn ($job): bool => $job->gameId === 2026020395);
 });
 
-it('returns a per-game phase without deserializing checkpoint source parts', function (): void {
-    $service = new NhlCustomGameForecast();
-    $key = (new ReflectionMethod($service, 'preparationKey'))->invoke($service,
-        DB::table('nhl_games')->where('nhl_game_id', 2026020394)->first(), $this->model, false, []);
-    Cache::put($key.':work', ['checkpoint' => ['phase' => 'history', 'cursor' => 100, 'total' => 2000],
-        'groups' => ['core' => [['key' => 'nonexistent-part']]]], 600);
-    expect($service->preparationProgress(2026020394, $this->model->id))->toMatchArray([
-        'phase' => 'history', 'cursor' => 100, 'total' => 2000, 'ready' => false]);
+it('returns durable per-game progress without deserializing checkpoint source parts', function (): void {
+    $reader = $this->mock(\App\Services\NhlCustomGamePredictionInputs::class);
+    $reader->shouldReceive('anticipatedParticipants')->andReturn(['players' => [], 'starters' => [], 'lineups' => []]);
+    DB::table(\App\Services\NhlPreparedPredictionStorage::BUILDS)->insert([
+        'model_run_id' => $this->model->id, 'nhl_game_id' => 2026020394, 'kind' => 'engine',
+        'scope_key' => hash('sha256', 'status'), 'source_signature' => hash('sha256', 'source'),
+        'definition_hash' => app(\App\Services\NhlPreparedPredictionInputs::class)->definition($this->model),
+        'season_id' => '20262027', 'source_cutoff_at' => '2026-11-25 06:00:00', 'status' => 'running',
+        'phase' => 'engine_inputs', 'cursor' => 10, 'total' => 36, 'checkpoint' => 'not opened',
+        'created_at' => now(), 'updated_at' => now(),
+    ]);
+    expect((new NhlCustomGameForecast)->preparationProgress(2026020394, $this->model->id))->toMatchArray([
+        'phase' => 'engine_inputs', 'cursor' => 10, 'total' => 36, 'ready' => false]);
 });
 
 it('uses a finite timeout failure hook instead of an untracked Redis reservation wait', function (): void {
@@ -394,14 +396,17 @@ it('uses a finite timeout failure hook instead of an untracked Redis reservation
         ->and((new PrepareNhlGamePredictionJob(2026020394, $this->model->id))->failOnTimeout)->toBeTrue();
 });
 
-it('preserves the checkpoint when recovery fences its worker delivery', function (): void {
-    $service = new NhlCustomGameForecast();
+it('preserves Pregame ownership when recovery fences its prediction delivery', function (): void {
+    $reader = $this->mock(\App\Services\NhlCustomGamePredictionInputs::class);
+    $reader->shouldReceive('anticipatedParticipants')->andReturn(['players' => [], 'starters' => [], 'lineups' => []]);
+    $reader->shouldNotReceive('prepare', 'beginQueuedForecast', 'advanceQueuedForecast');
+    $service = new NhlCustomGameForecast;
     $service->advancePreparation(2026020394, $this->model->id);
     $id = ($this->admit)();
     $this->history->claim($id, 1, 'abandoned-worker');
     $this->travel(301)->seconds();
     $this->history->recoverActiveGames();
-    expect($service->preparationProgress(2026020394, $this->model->id)['phase'])->toBe('evidence');
+    expect($service->preparationProgress(2026020394, $this->model->id)['phase'])->toBe('pregame');
     expect((int) DB::table('nhl_game_prediction_run_games')->find($id)->generation)->toBe(2);
 });
 
@@ -494,7 +499,7 @@ it('does not resurrect an obsolete legacy refresh after a newer attempt finished
 });
 
 it('does not let an unrelated game roster or starter change invalidate this game', function (): void {
-    $forecast = new NhlCustomGameForecast();
+    $forecast = new NhlCustomGameForecast;
     $game = DB::table('nhl_games')->where('nhl_game_id', 2026020394)->first();
     $method = new ReflectionMethod($forecast, 'preparationIdentity');
     $before = $method->invoke($forecast, $game, $this->model, false, []);
@@ -511,7 +516,7 @@ it('hashes only one cold historical summary page before yielding without an exce
             'nhl_team_id' => 17, 'sat' => 4, 'sog' => 2, 'g' => 1, 'created_at' => now(), 'updated_at' => now()]);
     }
     config(['nhl-custom-prediction.batch_games' => 1]);
-    $forecast = new NhlCustomGameForecast();
+    $forecast = new NhlCustomGameForecast;
     $method = new ReflectionMethod($forecast, 'summaryValueEvidence');
     try {
         $method->invoke($forecast, [2026020394, 2026020395], 2026020394, true);
@@ -575,6 +580,7 @@ it('uses durable input protection without leaving a second cache lease on a kill
         expect(Cache::get('nhl:prediction-input-writers:2026020394', []))->toBe([]);
         expect(fn () => DB::transaction(fn () => NhlGame::lockForLineupChange(2026020394)))
             ->toThrow(\Symfony\Component\HttpKernel\Exception\HttpException::class);
+
         return $this->forecast;
     }, true);
     expect(DB::transaction(fn () => NhlGame::lockForLineupChange(2026020394))->nhl_game_id)->toBe(2026020394);

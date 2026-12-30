@@ -7,8 +7,8 @@ namespace App\Jobs;
 use App\Exceptions\NhlPregameContextRunStopped;
 use App\Models\NhlPregameContextRun;
 use App\Models\NhlPregameContextRunDay;
-use App\Services\NhlPregameLeagueResults;
 use App\Services\NhlPregameContextOrchestrator;
+use App\Services\NhlPregameLeagueResults;
 use Illuminate\Bus\Queueable;
 use Illuminate\Contracts\Queue\ShouldQueue;
 use Illuminate\Foundation\Bus\Dispatchable;
@@ -27,16 +27,18 @@ class CompareNhlPregameContextRunDayJob implements ShouldQueue
     use SerializesModels;
 
     public bool $failOnTimeout = true;
+
     public int $tries = 2;
+
     public int $timeout = 1800;
 
     /**
-     * @param int $runId Owning context run.
-     * @param int $runDayId Date work row.
+     * @param  int  $runId  Owning context run.
+     * @param  int  $runDayId  Date work row.
      */
     public function __construct(public int $runId, public int $runDayId)
     {
-        $this->onQueue('projections');
+        $this->onQueue(\App\Services\NhlPregameEngineInputs::queueForRun($runId));
         $this->afterCommit = true;
     }
 
@@ -98,10 +100,10 @@ class CompareNhlPregameContextRunDayJob implements ShouldQueue
         }
         NhlPregameContextRunDay::query()->whereKey($this->runDayId)
             ->where('comparison_state', NhlPregameContextRunDay::STATE_PROCESSING)->update([
-            'comparison_state' => NhlPregameContextRunDay::STATE_FAILED,
-            'last_error' => mb_strimwidth($exception->getMessage(), 0, 2000),
-            'updated_at' => now(),
-        ]);
+                'comparison_state' => NhlPregameContextRunDay::STATE_FAILED,
+                'last_error' => mb_strimwidth($exception->getMessage(), 0, 2000),
+                'updated_at' => now(),
+            ]);
         NhlPregameContextRun::query()->whereKey($this->runId)
             ->whereIn('status', [NhlPregameContextRun::STATUS_RUNNING, NhlPregameContextRun::STATUS_PAUSING])
             ->update(['status' => NhlPregameContextRun::STATUS_FAILED,

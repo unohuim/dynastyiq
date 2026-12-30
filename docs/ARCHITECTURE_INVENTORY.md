@@ -3,11 +3,13 @@
 ## Durable prediction preparation
 
 Authority: `docs/architecture/stats/NhlPreparedPredictionInputs.yaml`.
-`NhlPreparedPredictionInputs`, its integrity-checked component storage and two
-projections jobs prepare frozen Train references, shared chronological evidence,
-goalie diagnostics and Matchup forms outside prediction requests. Tier 3 exposes
-explicit controls and observed workers. The existing reader remains default;
-shadow comparison and current-reference parity gate explicit reader cutover.
+`NhlPreparedPredictionInputs` and `NhlPregameEngineInputs` use existing integrity-checked
+component storage for Train references, chronological evidence, goalie diagnostics,
+Matchup forms and finished game/player engine inputs. Daily production preparation
+is enabled by default. Operational predictions read finished inputs and calculate
+outcomes only. Missing inputs request reserved urgent Pregame work; unchanged
+players retain their saved parts. Tier 3 exposes controls, published input counts
+and observed workers. Research comparison modes cannot restore runtime preparation.
 Source repair notifications wait for semantic-content verification before replacing prepared evidence; unchanged repairs retain checkpoints. Explicit Test admission survives replacement and prioritizes Test comparisons over unrelated Train backlog. Scoring, lineup authority and saved partner responses are unchanged.
 
 

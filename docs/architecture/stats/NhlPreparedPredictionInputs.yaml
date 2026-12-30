@@ -1,7 +1,8 @@
 name: NHL Prepared Prediction Inputs
-type: Durable Statistical Preparation And Gated Operational Reader
+type: Pregame Owned Preparation And Saved Operational Inputs
 location:
   - app/Services/NhlPreparedPredictionInputs.php
+  - app/Services/NhlPregameEngineInputs.php
   - app/Exceptions/NhlPreparedSourcePending.php
   - app/Services/NhlPreparedPredictionStorage.php
   - app/Services/NhlPreparedPredictionContract.php
@@ -11,20 +12,20 @@ location:
 purpose: Move repeated historical input preparation out of operational predictions while preserving the sole adopted calculator and explicit source boundaries.
 when_to_use:
   - Preparing reusable Train references and chronological player, team and opponent histories.
-  - Maintaining opted-in prediction inputs through Pregame and verified source publications.
-  - Comparing the established reader with prepared evidence before explicit operational cutover.
+  - Maintaining daily production prediction inputs through Pregame and verified source publications.
+  - Comparing historical research readers independently of the fixed operational saved-input reader.
 when_not_to_use:
   - Changing coefficients, conversion equations, lineup authority, confidence rules or market pricing.
   - Replacing imported sources, derived on-ice facts, scalar Pregame metrics or the research fact registry.
-  - Automatically enabling a reader or launching a historical rebuild from a page visit or partner GET.
+  - Launching a historical season rebuild from a page visit or an existing saved-prediction response.
 rules:
   - Repair notifications mark an exact source game pending without changing its published content revision. Verified publication compares semantic source content, excluding regenerated row IDs and audit timestamps. Unchanged content preserves revision and checkpoints; a missing legacy baseline is conservatively treated as unknown, not certified unchanged.
   - Source publication and preparation acquire build locks before source locks. A page interrupted by pending verification rolls back to its committed checkpoint. Independent earlier Train collection may continue; fitting, final publication and operational reads require their relevant sources to be settled. Failed or paused source monitors are not bypassed or enabled.
   - A corrected source supersedes affected future evidence with an explicit source-game reason. Immutable unaffected game facts remain reusable. Matching fitted defense may be retained independently, but corrected accumulated histories and their reference lineage must not be borrowed. First materialization of an unchanged source baseline cannot change admission identity.
   - Explicit complete-Test preparation intent survives build replacement and legacy admission metadata. Verified publication coalesces replacement admission; source-waiting pages wake only when their remaining dependencies are settled. Repeated unchanged proof without a pending repair does not dispatch more work.
   - An explicitly requested pilot Test season gives its dependency-ready league and ranking dates priority over unrelated Train backlog, after existing repaired-reference priority. Existing allocations, source readiness, leases and every completed checkpoint remain authoritative.
-  - The new reader is opt-in per model; missing configuration preserves the existing reader. Configuration controls do not change the statistical definition or a model's historical update timestamp.
-  - NhlCustomGamePrediction.yaml owns all scoring equations. Both readers call its same input/calculation helpers. Never replace missing confidence with a fabricated value or modify accepted statistical fallbacks during storage migration.
+  - Operational predictions always hydrate finished Pregame engine inputs, regardless of legacy research mode configuration. The configured production model maintains these inputs by default; research maintenance remains explicit. An explicit routine-maintenance pause does not authorize historical aggregation inside predictions. Model configuration controls do not change the statistical definition or historical update timestamp.
+  - NhlCustomGamePrediction.yaml owns all scoring equations. Pregame assembly and the explicit research oracle call its same input helpers; operational predictions alone call the adopted calculator after reading finished inputs. Never replace missing confidence with a fabricated value or modify accepted statistical fallbacks during storage migration.
   - Statistical ownership remains explicit. Frozen Train fits and model-specific bucket vocabularies are model references; canonical retained game facts, individual appearances and unchanged team parts may share content without relabelling their original source/model provenance.
   - Persist reusable records outside expiring caches. JSON components are content-addressed, partitioned and integrity-checked; manifests retain their exact dependencies. Do not delete referenced builds or component links, including links referenced by published manifests. Model deletion detaches archived builds rather than deleting their evidence.
   - Do not copy full rolling bucket histories into every archived player window or the entire league into every chronological boundary. Share immutable appearances and team parts; checkpoint writes replace only changed structural partitions and discard unreferenced temporary checkpoint content.
@@ -33,18 +34,27 @@ rules:
   - Source mutation publishes a durable game revision and invalidates affected later populations and applicable Train references. A later verified source publication admits opted-in preparation after commit. Repeated unchanged quality checks do not continually dispatch replacement work.
   - Builds commit bounded canonical pages under their own row lock and queue overlap identity. Different games do not hold a shared slate lock. Waiting children stop delivering until reference publication wakes them; failed prerequisites are terminal visible findings rather than infinite polling.
   - Incomplete builds cannot satisfy operational reads. Source/definition changes detected during a page prevent publication. Missing historical evidence remains diagnostic and uses only existing mathematical fallback rules; a completed worker does not certify source quality.
-  - Prepared operational prediction reads selected participants, compatible published components and existing committed contexts. It never collects historical Train, refits defense, scans raw shots or shifts, rehashes multi-season summaries or rebuilds goalie ratings. Publication fingerprints read durable identities instead of recomputing historical content digests.
+  - Operational prediction reads authoritative selected participants and compatible published engine_template/engine_player components. Pregame workers alone assemble historical rates, usage, conversion probabilities, defensive references, team inputs, frozen goalie confidence and a ready Matchup snapshot. It never collects historical Train, refits defense, scans raw shots or shifts, rehashes multi-season summaries or rebuilds goalie ratings. Publication fingerprints read durable identities instead of recomputing historical content digests.
   - Latest compatible prepared facts may support existing missing-context fallbacks. An absent compatible model reference or unavailable required Matchup xG produces an explicit finding; it cannot silently revert to expensive historical preparation. Existing post-publication targeted Pregame repair remains separate and cannot rewrite a saved revision.
-  - Authoritative lineup selection, injury checks, two-goalie rules, manual precedence, game-owned prediction admission and lineup-write exclusion remain unchanged. Prepared inputs include all historically available participants; adding a roster player selects that player's saved component or the established statistical fallback without replaying teammates.
-  - Pregame completion and rankings publication queue admission only for explicitly enabled models. Daily scheduling retains its frozen Toronto-day scope. Historical preparation is an explicit admin action; prepare one complete reusable prefix before admitting bounded pages of Test-game cutoffs.
+  - Authoritative lineup selection, injury checks, two-goalie rules, manual precedence, game-owned prediction admission and lineup-write exclusion remain unchanged. Game-owned final inputs retain their exact participant identity and committed scalar-context evidence. An added player is assembled by Pregame workers using saved history and the established fallback; unchanged players retain their components. A goalie-only change reads frozen confidence without replaying skaters.
+  - Pregame completion, committed comparisons and daily scheduling admit finished engine inputs for the production model by default and explicitly maintained research models. Daily scheduling retains its frozen Toronto-day scope. Historical preparation is an explicit admin action; prepare one complete reusable prefix before admitting bounded pages of Test-game cutoffs.
   - Model/projection completion may request a new compatible reference, outside prediction requests. Goalie diagnostics are prepared alongside it using NhlSatGoalieRatings.yaml; the calculator remains goalie-neutral.
   - Matchup forms reuse the public-game selection and comparison rules, restricted to frozen source-game identities. Season and L5 xGF/xGA presence is checked separately from computation progress; missing values are actionable findings, never a fully-ready game certificate.
   - Shadow comparison retains the established forecast unchanged. Compare numerical player windows and denominators, per-strength bucket conversions, usage, defensive references, team form, schedule, goalie identity/confidence and full calculator outcomes. Store bounded differences and unique-game proof bound to current population/source identity.
-  - Cutover requires zero outstanding parity failures, all completed Test games for a research model, and prior complete Sep2026 Test parity before any other model. A prediction-only model additionally requires at least twenty distinct matching games under its own reference. This is a deployment gate, not a statistical threshold or accuracy claim.
+  - Research comparison controls retain their existing parity gates. They cannot select the operational reader or restore historical preparation inside predictions. No full-season numerical parity, elapsed-time guarantee or accuracy improvement is implied by the storage boundary.
   - The separate season evaluation remains the established chronological oracle and records optional shadow comparisons. Earlier run results, revisions and API snapshots remain immutable. Prepared candidates that fail validation cannot interrupt or change the oracle's saved result.
   - Tier 3 exposes preparation counts, phases, cutoffs, source gaps, failures, parity and explicit play/pause/retry/Test controls. Its GETs perform no calculations or dispatch. Actual executing workers come from existing Horizon observations matched to build identity; assignments or a running database status are not proof of execution.
-  - Enum values belong in docs/ENUMS.md; table definitions belong to migrations and descriptive inventory belongs in docs/DB_SCHEMA.md. Capacity, numerical parity and real concurrency must be measured before operational cutover; authored tests are not evidence of passing execution.
+  - Enum values belong in docs/ENUMS.md; table definitions belong to migrations and descriptive inventory belongs in docs/DB_SCHEMA.md. Capacity, numerical parity and real concurrency must be measured; authored tests are not evidence of passing execution.
+  - Missing final inputs send one coalesced model/game/lineup demand to pregame-urgent, then release the prediction claim. No Train collection, fitting, historical aggregation or input assembly occurs in a prediction delivery. Publication wakes only waiting attempts for that game; a bounded recovery wake repairs lost notifications without charging the abandoned-worker budget.
+  - The existing twenty-five projection process slots are split into twenty-one routine and four reserved urgent Pregame slots. Code configuration does not authorize live worker changes. Targeted scalar stages inherit urgency, and unrelated games never wait on a model-wide admission lock. Paused source monitors and their required verification remain authoritative.
+  - Final inputs use the exact prepared population/reference lineage and frozen cutoff. Parent failures are visible errors; pending source verification is a wait. Committed scalar repairs supersede only matching final-input evidence. A completed scalar run alone cannot announce full daily readiness; every selected game's engine inputs must also publish.
 public_interface:
+  - NhlPregameEngineInputs::read
+  - NhlPregameEngineInputs::ready
+  - NhlPregameEngineInputs::requestUrgent
+  - NhlPregameEngineInputs::admit
+  - NhlPregameEngineInputs::advance
+  - NhlPreparedPredictionInputs::assemble
   - NhlPreparedPredictionInputs::request
   - NhlPreparedPredictionInputs::requestTestSeason
   - NhlPreparedPredictionInputs::advance
@@ -57,6 +67,6 @@ public_interface:
   - NhlPreparedPredictionInputs::testSeasonRequested
   - PUT /admin/nhl-sat-models/{model}/prepared-inputs
 example_usage: |
-  Keep the reader on Existing while explicitly preparing Sep2026 Test inputs.
-  Run the existing season replay with Compare both enabled after inputs publish.
-  Inspect mismatches and source gaps; only an explicit verified cutover enables Prepared.
+  Daily Pregame builds scalar context, compatible historical components and finished engine inputs.
+  Predictions read those saved inputs, then calculate goals, probabilities and confidence.
+  Missing inputs request urgent Pregame work and resume on publication; research comparisons remain separate.

@@ -5504,14 +5504,17 @@ performed by migration.
   frozen cutoff/season, status/staleness, phase/cursor/optional total, transactional
   claim/lease fields, checkpoint path manifest, metadata/error and publication
   timestamps. Scope/source identity is unique. Self-reference restricts accidental
-  deletion of a reference still used by another build.
+  deletion of a reference still used by another build. Finished `engine` builds reference
+  their chronological population and store lineup/context identities in metadata;
+  no additional table or column is required for final-input assembly.
 - `nhl_prepared_prediction_components`: content hash primary key, JSON part,
   encoded byte count and creation timestamp. No TTL or cache dependency.
 - `nhl_prepared_prediction_links`: build ownership, logical role/hashed slot,
   optional canonical entity and source-game IDs, historical boundary, ordered
   part number, readiness flag and restricted component reference. Build/role/
   slot/part is unique. Published manifests also retain immutable link identities;
-  there is no general build/component retention or deletion job.
+  there is no general build/component retention or deletion job. The `engine_template`
+  and per-player `engine_player` roles reuse this storage and content sharing.
 
 Checkpoint replacement may delete only obsolete unreferenced temporary parts.
 Immutable source/history references survive cache clears and model detachment.

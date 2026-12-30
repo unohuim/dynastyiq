@@ -265,3 +265,20 @@ it('keeps the retained phase count and source game visible while verification wa
     expect(host.textContent).toContain('123. Checkpoint retained.');
     expect(mocks.put).not.toHaveBeenCalled();
 });
+
+it('shows finished engine input counts rather than historical population counts', () => {
+    mount({ complete_games: 20, engine_complete_games: 3 });
+    expect(host.textContent).toContain('3 / 20 prepared');
+});
+
+it('identifies the fixed operational reader separately from research controls', async () => {
+    mount(); await open();
+    expect(host.textContent).toContain('Predictions read saved Pregame inputs');
+    expect(host.textContent).toContain('Research comparison');
+});
+
+it('names the finished engine assembly task', async () => {
+    mount({ builds: [build({ kind: 'engine', phase: 'engine_inputs' })] }); await open();
+    expect(host.textContent).toContain('Engine inputs #12');
+    expect(host.textContent).toContain('Saving finished engine inputs');
+});

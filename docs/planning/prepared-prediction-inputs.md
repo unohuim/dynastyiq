@@ -162,3 +162,52 @@ deploy both servers, apply the migration and explicitly resume Sep2026 preparati
 with the existing reader. Only after preparation and committed comparisons finish
 should Compare both and the Test replay be started. No full-season parity or
 performance improvement is claimed here.
+
+
+## Approved ownership correction — December 30, 2026
+
+This amendment replaces the earlier optional operational cutover design. The
+production prediction path always reads finished Pregame inputs. Research reader
+modes and their parity requirements continue to govern research comparisons only.
+
+Daily Pregame and targeted hygiene own historical collection, frozen Train fits,
+per-strength conversions, player rates/usage, opponent references, team inputs,
+goalie diagnostic snapshots, context lag and complete Matchup snapshots. Finished
+inputs reuse the existing component/build tables; there is no new schema migration.
+The existing prepared-input migrations must already be installed.
+
+Predictions resolve authoritative participants, read their matching published
+inputs, then calculate projections, scores, probabilities, markets and confidence.
+They do not collect history, refit defense, aggregate windows, or construct goalie
+ratings/Matchup evidence. A missing final input requests coalesced urgent Pregame
+work and releases the prediction claim. Publication resumes that game; a bounded
+watchdog wake covers lost queue notifications without consuming recoveries.
+Failures remain actionable in the Pregame build list rather than a hidden loop.
+
+The production model maintains finished inputs by default. The scheduled daily
+path requests every selected game for that Toronto day, including games whose
+scalar context is already present. Scalar/comparison completion re-admits final
+assembly at its committed boundary. Daily readiness waits for finished inputs,
+not merely scalar rows. Future games use the existing compatible prior-context
+fallback; existing completed-game lag semantics and statistical equations remain.
+
+A lineup change reuses unchanged player components. Newly selected players alone
+receive missing rate assembly; a starter change reuses skaters and reads the
+frozen goalie confidence/rating snapshot. Independent games have independent
+admission and final-input locks. Targeted scalar context work inherits urgency.
+
+Code reserves four of the existing twenty-five projection slots for
+`pregame-urgent`, leaving twenty-one routine slots. No live worker operation is
+included. Deployment must load the updated Horizon configuration through the
+normal approved deployment process on the worker host. Existing queued jobs are
+not manually moved or cancelled by this change. Initial population preparation
+can still take substantial time; neither a twenty-minute completion guarantee nor
+full-season parity/accuracy improvement has been measured.
+
+The compact Pregame input panel distinguishes published engine-input counts from
+historical populations, names final assembly, observes actual workers and labels
+research controls separately. Existing saved partner predictions remain immediate
+and immutable. D2 Props detectors remain separate.
+
+Validation and remaining test-backlog limits are recorded in
+[the ownership review](../testing/pregame-engine-ownership-review.md).

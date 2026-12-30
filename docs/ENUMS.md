@@ -4,18 +4,19 @@
 
 Authority: `docs/architecture/stats/NhlPreparedPredictionInputs.yaml`.
 `nhl_model_runs.run_config.prepared_prediction_inputs` contains `build_enabled`
-(boolean, absent means false), `mode` (`legacy`, `shadow`, `prepared`; absent
+(boolean; absent enables the configured production model only), `mode` (`legacy`, `shadow`, `prepared`; absent
 means `legacy`), persistent `prepare_test` (boolean; an explicit historical request survives replacement builds), and `changed_at` (UTC microsecond ISO timestamp). These are
-explicit operational controls, not scoring settings. `legacy` retains the
-existing reader, `shadow` compares without replacing its result, and `prepared`
-selects the parity-gated durable reader.
+maintenance and research controls, not scoring settings. `legacy` retains the
+historical research oracle, `shadow` compares research readers, and `prepared`
+selects the parity-gated research reader. Operational predictions always read finished
+Pregame inputs, regardless of this research mode.
 
-Prepared build `kind` is `reference` or `pregame`. Persisted `status` is `queued`,
+Prepared build `kind` is `reference`, `pregame` or `engine`. The engine build references its chronological population; that population references its frozen Train build. Persisted `status` is `queued`,
 `running`, `waiting`, `paused`, `prepared`, `failed` or `superseded`. A separate `stale` boolean
 invalidates statistical compatibility; `superseded` identifies replaced evidence and is presented as `Outdated`. Older stale records also display as outdated. `running` records resumable progress, not an OS worker claim.
 `waiting` children resume on reference publication rather than polling forever.
 Phase labels are `queued`, `reference`, `collect`, `fit`, `history`, `targets`,
-`complete`, `confidence`, `goalies`, `matchup` and `sources`. Progress is local to the phase;
+`complete`, `confidence`, `goalies`, `matchup`, `sources`, `engine_inputs` and `pregame`. Progress is local to the phase;
 unknown totals remain null. Published data may remain usable while an explicit
 Test-cutoff admission cursor queues its historical targets.
 
@@ -29,7 +30,9 @@ request. Reusing a fit does not permit reusing corrected chronological history.
 
 Component link `role` is `checkpoint`, `game_facts`, `appearance`, `player_history`,
 `global_part`, `history_global`, `game_allowance`, `team_form`, `goalies` or
-`game_manifest`. `verified` on game manifests means required prepared team forms
+`game_manifest`, `engine_template` or `engine_player`. Final-input metadata records
+`engine_input_version`, `lineup_identity`, `context_stamp`, per-player `context_evidence`,
+`record`, `boxscore`, `overrides` and `urgent`. `verified` on game manifests means required prepared team forms
 are present, not that every upstream source passed its quality audit. Cutoffs
 and component boundaries are UTC timestamps; entity/source game IDs are canonical
 NHL IDs. `bytes` counts encoded ASCII JSON bytes, not disk allocation.
@@ -40,8 +43,8 @@ The protected control accepts `build_enabled`, `mode` and optional boolean
 model with a Test season. Build/component/reference IDs are internal evidence,
 not replacements for public prediction revision IDs. Private engine input keys
 `prepared_reference_id` and `prepared_population_id` stay inside archived input
-evidence. Source fingerprints use `prepared_publications_v1` only in the opt-in
-reader; they never appear as new partner prediction fields.
+evidence. `pregame-urgent` is the reserved missing-input queue; targeted scalar runs
+carry `options.urgent`. Research-source fingerprints may use `prepared_publications_v1`; they never appear as new partner prediction fields.
 
 
 ## Shared roster player groups

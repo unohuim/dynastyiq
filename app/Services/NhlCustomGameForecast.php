@@ -19,8 +19,11 @@ class NhlCustomGameForecast
     private int $nextPreparationDelay = 15;
 
     private const CHECKPOINT_FORMAT = 1;
+
     private const CHECKPOINT_PART_BYTES = 524288;
+
     private const CHECKPOINT_VALUE_BYTES = 32768;
+
     private const CHECKPOINT_DATE_CLASSES = [
         \DateTime::class,
         \DateTimeImmutable::class,
@@ -51,6 +54,25 @@ class NhlCustomGameForecast
 
     /** Read ready inputs or queue their game-owned preparation work without replaying history in HTTP. */
     public function predict(int $gameId, ?int $modelId = null, bool $storedBoxscore = false, array $rosterOverrides = []): array
+    {
+        $game = DB::table('nhl_games')->where('nhl_game_id', $gameId)->first();
+        abort_if($game === null, 404);
+        $model = $this->model($modelId, (string) $game->season_id);
+        $forecast = app(NhlPregameEngineInputs::class)->read($model, $game, $storedBoxscore, $rosterOverrides);
+        $forecast['prediction'] = app(NhlCustomGamePredictionEngine::class)->predict($forecast['input']);
+        if (! $storedBoxscore && $rosterOverrides === []) {
+            $lineups = [];
+            foreach ($forecast['input']['teams'] as $team) {
+                $lineups[(int) $team['id']] = $team['lineup'];
+            }
+            app(NhlAnticipatedLineupImporter::class)->publishGeneratedLineups($game, ['lineups' => $lineups]);
+        }
+
+        return $forecast;
+    }
+
+    /** Explicit legacy research oracle; never selected by operational predictions or a cache miss. */
+    public function legacyPredict(int $gameId, ?int $modelId = null, bool $storedBoxscore = false, array $rosterOverrides = []): array
     {
         $game = DB::table('nhl_games')->where('nhl_game_id', $gameId)->first();
         abort_if($game === null, 404);
@@ -123,8 +145,25 @@ class NhlCustomGameForecast
         return $forecast;
     }
 
-    /** Retain historical preparation across target changes; only changed historical sources invalidate it. */
+    /** Check saved Pregame readiness; a missing input requests its worker and never advances history here. */
     public function advancePreparation(int $gameId, int $modelId, bool $storedBoxscore = false, array $rosterOverrides = []): bool
+    {
+        $game = DB::table('nhl_games')->where('nhl_game_id', $gameId)->first();
+        if ($game === null) {
+            throw new DomainException('The prediction game no longer exists.');
+        }
+        $model = $this->model($modelId, (string) $game->season_id);
+        try {
+            app(NhlPregameEngineInputs::class)->read($model, $game, $storedBoxscore, $rosterOverrides);
+
+            return true;
+        } catch (NhlGamePredictionPreparing) {
+            return false;
+        }
+    }
+
+    /** Explicit legacy oracle preparation retained only for historical validation. */
+    public function advanceLegacyPreparation(int $gameId, int $modelId, bool $storedBoxscore = false, array $rosterOverrides = []): bool
     {
         $this->nextPreparationDelay = 15;
         $game = DB::table('nhl_games')->where('nhl_game_id', $gameId)->first();
@@ -277,7 +316,7 @@ class NhlCustomGameForecast
     }
 
     /** Persist replay progress separately from operational prediction preparation.
-     * @param array<string,mixed> $work
+     * @param  array<string,mixed>  $work
      */
     public function writeSeasonCheckpoint(int $runId, array $work): void
     {
@@ -320,7 +359,7 @@ class NhlCustomGameForecast
     }
 
     /** Commit new parts first and the small progress manifest last; failed writes retain prior progress.
-     * @param array<string,mixed> $work
+     * @param  array<string,mixed>  $work
      */
     private function writePreparationCheckpoint(string $key, array $work, bool $retainPreviousParts = false): void
     {
@@ -417,7 +456,7 @@ class NhlCustomGameForecast
     }
 
     /** Partition arrays/objects recursively, keeping large strings out of any single serialization.
-     * @param list<int|string> $path
+     * @param  list<int|string>  $path
      * @return \Generator<int,array{0:array,1:string,2:mixed}>
      */
     private function checkpointValues(mixed $value, array $path = []): \Generator
@@ -486,7 +525,7 @@ class NhlCustomGameForecast
     }
 
     /** Read one part at a time and reject missing/corrupt data before using any accumulated counts.
-     * @param list<array{key:string,bytes:int,hash:string,compressed:bool}> $parts
+     * @param  list<array{key:string,bytes:int,hash:string,compressed:bool}>  $parts
      */
     private function readCheckpointParts(array $parts): mixed
     {
@@ -523,7 +562,7 @@ class NhlCustomGameForecast
                     $cursor .= $value;
                 } else {
                     $cursor = match ($kind) {
-                        'array' => [], 'object' => new \stdClass(), 'value' => $value,
+                        'array' => [], 'object' => new \stdClass, 'value' => $value,
                         'datetime' => $this->restoreCheckpointDate($value),
                         default => throw new DomainException('Invalid prediction preparation checkpoint value.'),
                     };
@@ -536,7 +575,7 @@ class NhlCustomGameForecast
     }
 
     /** Restore only known date classes, preserving the instant, microseconds, timezone and mutability.
-     * @param array{class:string,time:string,timezone:string} $value
+     * @param  array{class:string,time:string,timezone:string}  $value
      */
     private function restoreCheckpointDate(array $value): \DateTimeInterface
     {
@@ -651,6 +690,7 @@ class NhlCustomGameForecast
                 $missing[$id.':'.$team] = ['nhl_player_id' => (int) $id, 'nhl_team_id' => (int) $team];
             }
         }
+
         return ['ready' => $missing === [], 'teams_ready' => true, 'missing_players' => array_values($missing)];
     }
 
@@ -728,7 +768,7 @@ class NhlCustomGameForecast
     }
 
     /** Rehash only touched games, retaining a content digest rather than their touch timestamps.
-     * @param array<int,int> $gameIds
+     * @param  array<int,int>  $gameIds
      */
     private function summaryValueEvidence(array $gameIds, int $gameId, bool $bounded = false): string
     {
@@ -848,7 +888,7 @@ class NhlCustomGameForecast
     /**
      * Describe committed season work without reading facts or changing the replay cursor.
      *
-     * @param array<string, mixed> $reader
+     * @param  array<string, mixed>  $reader
      * @return array{stage:string, processed:int, total:?int, unit:string}
      */
     private function seasonCheckpointProgress(array $reader, string $phase, int $cursor): array
@@ -860,6 +900,7 @@ class NhlCustomGameForecast
         }
         if ($phase === 'fit') {
             $keys = $state['defense']['fitKeys'] ?? null;
+
             return ['stage' => 'fit', 'processed' => $cursor,
                 'total' => is_array($keys) ? count($keys) : null, 'unit' => 'buckets'];
         }
@@ -874,6 +915,7 @@ class NhlCustomGameForecast
             }
         }
         $history = $phase !== 'complete' && $historyProcessed < $historyTotal;
+
         return ['stage' => $phase === 'complete' ? 'complete' : ($history ? 'history' : 'predictions'),
             'processed' => $history ? $historyProcessed : $testProcessed,
             'total' => $history ? $historyTotal : $testTotal, 'unit' => 'games'];
@@ -886,12 +928,13 @@ class NhlCustomGameForecast
         if ($game === null) {
             return ['phase' => 'unavailable', 'cursor' => 0];
         }
-        $key = $this->preparationKey($game, $this->model($modelId, (string) $game->season_id), $storedBoxscore, []);
-        $manifest = Cache::get($key.':work');
-        return ['phase' => data_get($manifest, 'checkpoint.phase', $manifest['phase'] ?? 'queued'),
-            'cursor' => (int) data_get($manifest, 'checkpoint.cursor', 0),
-            'total' => data_get($manifest, 'checkpoint.total'),
-            'ready' => is_array(Cache::get($key))];
+        $model = $this->model($modelId, (string) $game->season_id);
+        $build = DB::table(NhlPreparedPredictionStorage::BUILDS)->where('model_run_id', $model->id)
+            ->where('nhl_game_id', $gameId)->where('kind', 'engine')->where('stale', false)->orderByDesc('id')->first();
+
+        return ['phase' => $build?->phase ?? 'pregame', 'cursor' => (int) ($build?->cursor ?? 0),
+            'total' => $build?->total, 'build_id' => $build?->id, 'error' => $build?->last_error,
+            'ready' => app(NhlPregameEngineInputs::class)->ready($model, $game)];
     }
 
     /** Keep pending checkpoint state alive while each successful bounded page advances it. */
