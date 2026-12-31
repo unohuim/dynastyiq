@@ -2227,9 +2227,10 @@ it('continues reading frozen facts while the live historical source is being rep
     expect(count(($this->draftState)($f['reference'])['forecastWork']['history_sources']))->toBe(3);
 });
 
-it('reattaches retained boundary evidence and restores a later checkpoint without scanning historical sources', function (): void {
+it('reattaches retained boundary evidence and prepares only changed unread facts during recovery', function (bool $changedUnread): void {
     $f = ($this->retainedDraft)(true);
     $first = null;
+    $second = null;
     for ($page = 0; $page < 60; $page++) {
         $this->inputs->advance($f['reference']);
         $row = DB::table(NhlPreparedPredictionStorage::BUILDS)->find($f['reference']);
@@ -2241,27 +2242,36 @@ it('reattaches retained boundary evidence and restores a later checkpoint withou
         if ($count === 1) {
             $first = $state;
         }
+        if ($count === 2) {
+            $second = $state;
+        }
         if ($count === 3) {
             break;
         }
     }
     expect($first)->not->toBeNull();
-    $expected = $state;
+    $expected = $changedUnread ? $second : $state;
     $reads = $f['sourceReads']->calls;
     $paths = $this->storage->checkpoint($f['reference'], $first);
     DB::table(NhlPreparedPredictionStorage::LINKS)->where('build_id', $f['reference'])
         ->whereIn('role', ['player_history', 'history_global', 'game_allowance'])->where('boundary', '>', '2024-11-01 23:00:00')->delete();
     DB::table(NhlPreparedPredictionStorage::BUILDS)->where('id', $f['reference'])->update([
         'checkpoint' => json_encode($paths), 'status' => 'running', 'phase' => 'history', 'cursor' => 1]);
-    $result = app(\App\Services\NhlPreparedPredictionHistory::class)->recover($f['reference'], 2024020003);
+    if ($changedUnread) {
+        DB::table(NhlPreparedPredictionStorage::BUILDS)->where('id', $f['reference'])->update(['metadata' => json_encode(['allow_historical_refresh' => false])]);
+        DB::table(NhlPreparedPredictionStorage::LINKS)->where('build_id', $f['reference'])->where('role', 'history_snapshot')->delete();
+        ($this->correctDraftSource)($f, 2024020003);
+    }
+    $through = $changedUnread ? 2024020002 : 2024020003;
+    $result = app(\App\Services\NhlPreparedPredictionHistory::class)->recover($f['reference'], $through);
     $actual = ($this->draftState)($f['reference']);
-    expect($result)->toMatchArray(['processed' => 3, 'remaining' => 0, 'restored' => 2])
-        ->and($f['sourceReads']->calls)->toBe($reads);
+    expect($result)->toMatchArray(['processed' => $changedUnread ? 2 : 3, 'remaining' => $changedUnread ? 1 : 0, 'restored' => $changedUnread ? 1 : 2])
+        ->and($f['sourceReads']->calls)->toBe($reads + (int) $changedUnread);
     foreach (['train', 'seasons', 'recent', 'league', 'teamTrain', 'teamSeason', 'teamRecent', 'pkDefenseSeasons', 'trainOpponents'] as $field) {
         expect($actual[$field])->toBe($expected[$field]);
     }
-    expect(DB::table(NhlPreparedPredictionStorage::LINKS)->where('build_id', $f['reference'])->where('role', 'history_global')->count())->toBe(3);
-});
+    expect(DB::table(NhlPreparedPredictionStorage::LINKS)->where('build_id', $f['reference'])->where('role', 'history_global')->count())->toBe($changedUnread ? 2 : 3);
+})->with(['all retained facts unchanged' => false, 'changed unread game' => true]);
 
 it('refuses missing or corrupt retained payloads without adding replacement values', function (bool $corrupt): void {
     $id = ($this->build)();

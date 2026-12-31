@@ -461,6 +461,12 @@ class NhlCustomGamePredictionInputs
         return $this->rawRecords([$game])[(int) $game->nhl_game_id] == $facts;
     }
 
+    /** Prepare missing unread game facts inside the explicitly requested Pregame recovery only. */
+    public function canonicalGameFacts(array $games): array
+    {
+        return $this->rawRecords($games);
+    }
+
     /** Reconstruct committed accumulators from immutable facts using the adopted equations only. */
     public function advanceRetainedGame(object $game, array $record, string $history): void
     {

@@ -231,6 +231,15 @@ final class NhlPreparedPredictionHistory
                     return ['build_id' => $id, 'processed' => count($state['forecastWork']['history_sources']), 'restored' => 0];
                 }
                 $signature = $inputs->currentSourceSignature($id);
+                $unread = array_filter($versions, fn ($source): bool => [(string) $source['game']->start_time_utc,
+                    (int) $source['game']->nhl_game_id] > $boundary);
+                $factReader = app(NhlCustomGamePredictionInputs::class);
+                $factReader->restoreCheckpointState($state);
+                foreach (array_chunk($unread, 25, true) as $page) {
+                    $inputs->gameFacts($id, array_map(fn ($source): object => $source['game'], $page), $state['filter'],
+                        fn (array $games): array => $factReader->canonicalGameFacts($games), $state['bucketExpression']);
+                }
+                unset($factReader, $unread);
                 if (! $this->freeze($id, $state, $versions, $signature, true)) {
                     throw new DomainException('The retained fit does not match this recovery.');
                 }
