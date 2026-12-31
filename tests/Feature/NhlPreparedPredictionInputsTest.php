@@ -2335,3 +2335,28 @@ it('pins a populations committed game and keeps advancing after its historical s
         ->and($after['train'])->toBe($before['train'])
         ->and($after['forecastWork']['history_replays'] ?? 0)->toBe($before['forecastWork']['history_replays'] ?? 0);
 });
+
+it('rolls back recovery when source evidence changes while unread facts are being prepared', function (): void {
+    $f = ($this->retainedDraft)();
+    for ($page = 0; $page < 60; $page++) {
+        $this->inputs->advance($f['reference']);
+        $row = DB::table(NhlPreparedPredictionStorage::BUILDS)->find($f['reference']);
+        if ($row->checkpoint && count(($this->draftState)($row->id)['forecastWork']['history_sources'] ?? []) === 1) {
+            break;
+        }
+    }
+    DB::table(NhlPreparedPredictionStorage::BUILDS)->where('id', $f['reference'])->update([
+        'metadata' => json_encode(['allow_historical_refresh' => false])]);
+    ($this->correctDraftSource)($f, 2024020003);
+    $before = DB::table(NhlPreparedPredictionStorage::BUILDS)->find($f['reference']);
+    $links = DB::table(NhlPreparedPredictionStorage::LINKS)->where('build_id', $f['reference'])->orderBy('id')->get();
+    $f['sourceReads']->onRead = function (object $game): void {
+        if ((int) $game->nhl_game_id === 2024020003) {
+            DB::table('nhl_games')->where('nhl_game_id', 2024020003)->increment('home_team_score');
+        }
+    };
+    expect(fn () => app(\App\Services\NhlPreparedPredictionHistory::class)->recover($f['reference'], 2024020002))
+        ->toThrow(DomainException::class, 'changed while unread facts');
+    expect(DB::table(NhlPreparedPredictionStorage::BUILDS)->find($f['reference']))->toEqual($before)
+        ->and(DB::table(NhlPreparedPredictionStorage::LINKS)->where('build_id', $f['reference'])->orderBy('id')->get())->toEqual($links);
+});

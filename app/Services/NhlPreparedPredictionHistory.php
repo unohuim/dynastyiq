@@ -240,6 +240,13 @@ final class NhlPreparedPredictionHistory
                         fn (array $games): array => $factReader->canonicalGameFacts($games), $state['bucketExpression']);
                 }
                 unset($factReader, $unread);
+                $verified = $inputs->sourceVersions($id);
+                foreach ($versions as $game => $source) {
+                    if (! isset($verified[$game]) || $verified[$game]['pending']
+                        || $verified[$game]['history'] !== $source['history'] || $verified[$game]['fit'] !== $source['fit']) {
+                        throw new DomainException('Source game '.$game.' changed while unread facts were prepared. Committed history was retained.');
+                    }
+                }
                 if (! $this->freeze($id, $state, $versions, $signature, true)) {
                     throw new DomainException('The retained fit does not match this recovery.');
                 }

@@ -93,9 +93,9 @@ is used. Equivalent corrected facts require comparison of all canonical fields.
 | Preserve published lineage | Later repairs retain the reference and population |
 | Protect population progress | Consumed post-Train games cannot rewind a population |
 
-All four focused suites pass: **561 tests, 1,977 assertions**. Artifact:
+All four focused suites pass: **562 tests, 1,981 assertions**. Artifact:
 `/tmp/diq-retained-history-recovery-suite.xml`. Per-file literal/expanded counts:
-prepared inputs **172/222**; final engine inputs **34/34**; source repair priority
+prepared inputs **173/223**; final engine inputs **34/34**; source repair priority
 **64/74**; custom game calculator **138/231**. Authorization/scope matrix and
 frontend checklist remain not applicable: no endpoint authorization or frontend
 behavior changes. Admin summary fields remain in the existing protected read
@@ -106,3 +106,6 @@ Recovery materializes only missing or changed **unread** game facts beyond the
 requested recovery boundary before freezing the remaining source snapshot.
 A deterministic regression verifies that committed history does not get read
 again while the one changed unread game is prepared exactly once.
+
+A publication race during unread-fact preparation rolls back all recovery writes
+and retains the previously committed build and component links.
