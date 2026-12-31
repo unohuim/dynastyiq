@@ -30,7 +30,9 @@ and SQL strength summaries; provider clocks and penalty-state rules are preserve
 Coincidental minors are excluded from PP-goal termination; supported opposing minor/major clocks follow NHL timing rules.
 Canonical shift imports can select API candidate intervals independently corroborated
 by the complete TV/TH player timeline and official totals; report identities remain
-in the existing source status. Derived-only repairs do not refresh raw shifts. Explicit internal shift-conflict
+in the existing source status. Derived-only repairs do not refresh raw shifts. Active urgent prepared source games admit independent Tier Two repairs without
+replacing routine dataset capacity; per-game locks and quality gates remain.
+Explicit internal shift-conflict
 refresh uses the existing source job with a recent saved Tier Two conflict,
 then rechecks and requests the existing derived repair without falsifying Tier One
 quality. Authority: `imports/NhlTierOneSourceHealth.yaml`.

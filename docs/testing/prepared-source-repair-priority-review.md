@@ -140,3 +140,15 @@ finding identity and unchanged-attempt gates remain in force. Six new tests cove
 these cases. The file now has 50 literal tests / 55 expanded cases. Together with
 the 40-case source interpretation suite, the focused run has 95 passing cases.
 No route, authorization, frontend, migration or worker capacity change.
+
+## Independent urgent source repairs
+
+A routine dataset repair no longer serializes unrelated source games explicitly
+listed by active, nonstale urgent prepared builds. The internal build manifest is
+the authority; no public flag grants this admission. Existing enabled-monitor,
+source/finding, game ownership and retry guards remain. Urgent repairs do not
+replace the routine slot, alter worker capacity or cancel running work. Tests
+cover urgent admission, retained routine limits, unrelated games, inactive builds,
+paused monitoring and same-game coalescing. The file now has 56 literal tests /
+63 expanded cases. With the 40-case source suite, the focused run has 103 cases.
+Auth/API/frontend/migration contracts remain unchanged.

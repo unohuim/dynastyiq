@@ -367,15 +367,17 @@ class NhlTierTwoFactHealth
                     return array_diff_key($prior, ['monitor_id' => true]);
                 }
             }
+            $urgentDependency = false;
             if ($monitorId !== null) {
                 $monitor = NhlTierTwoFactMonitor::find($monitorId);
                 if ($monitor === null || ! $monitor->is_enabled || $monitor->fact_type !== $fact
                     || $monitor->season_id !== $season || (int) $monitor->game_type !== $type) {
                     return null;
                 }
+                $urgentDependency = $this->urgentPreparedSource($gameId);
                 $slot = $this->cache()->get('nhl-tier-two-repair-slot:'.$fact);
                 $active = $slot ? $this->cache()->get($slot) : null;
-                if (in_array($active['status'] ?? null, ['queued', 'running'], true)
+                if (! $urgentDependency && in_array($active['status'] ?? null, ['queued', 'running'], true)
                     && $active['updated_at'] > now()->subMinutes(15)->toIso8601String()) {
                     return null;
                 }
@@ -402,7 +404,9 @@ class NhlTierTwoFactHealth
                 'repair_id' => $state['id'], 'processing_version' => self::REPAIR_PROCESSING_VERSION,
                 'attempt_count' => $same ? (int) ($previous['attempt_count'] ?? 0) + 1 : 1, 'status' => 'queued']);
             $this->cache()->put($key, $state, now()->addDays(2));
-            $this->cache()->put('nhl-tier-two-repair-slot:'.$fact, $key, now()->addMinutes(20));
+            if (! $urgentDependency) {
+                $this->cache()->put('nhl-tier-two-repair-slot:'.$fact, $key, now()->addMinutes(20));
+            }
             try {
                 RepairNhlTierTwoFactsJob::dispatch($season, $type, $gameId, $fact, $state['id']);
             } catch (\Throwable $error) {
@@ -422,6 +426,15 @@ class NhlTierTwoFactHealth
     public function repairState(int $gameId, string $fact): ?array
     {
         return $this->cache()->get($this->repairKey($gameId, $fact));
+    }
+
+    /** Only server-owned active urgent preparation can use independent per-game repair admission. */
+    private function urgentPreparedSource(int $gameId): bool
+    {
+        return app(NhlPreparedPredictionStorage::class)->available()
+            && DB::table(NhlPreparedPredictionStorage::BUILDS)->where('stale', false)
+                ->whereIn('kind', ['reference', 'pregame'])->whereIn('status', ['queued', 'running', 'waiting'])
+                ->where('metadata->urgent', true)->whereJsonContains('metadata->waiting_source_game_ids', $gameId)->exists();
     }
 
     /** Run existing builders for one game and verify their outputs before publishing health. */

@@ -551,3 +551,51 @@ it('retains recent cooldown protection when legacy repair proof is missing', fun
     expect(($this->admit)()['id'])->toBe($first['id']);
     Bus::assertDispatchedTimes(RepairNhlTierTwoFactsJob::class, 1);
 });
+
+it('admits an active urgent prepared source independently of unrelated routine graph work', function (): void {
+    $this->health->cache()->put('routine-active', ['status' => 'running', 'updated_at' => now()->toIso8601String()]);
+    $this->health->cache()->put('nhl-tier-two-repair-slot:on_ice', 'routine-active');
+    expect(($this->admit)())->not->toBeNull()
+        ->and($this->health->cache()->get('nhl-tier-two-repair-slot:on_ice'))->toBe('routine-active');
+    Bus::assertDispatchedTimes(RepairNhlTierTwoFactsJob::class, 1);
+});
+
+it('retains the routine dataset repair limit without urgent preparation ownership', function (): void {
+    DB::table(NhlPreparedPredictionStorage::BUILDS)->update(['metadata' => json_encode(['urgent' => false, 'waiting_source_game_ids' => [2025020001]])]);
+    $this->health->cache()->put('routine-active', ['status' => 'running', 'updated_at' => now()->toIso8601String()]);
+    $this->health->cache()->put('nhl-tier-two-repair-slot:on_ice', 'routine-active');
+    expect(($this->admit)())->toBeNull();
+    Bus::assertNotDispatched(RepairNhlTierTwoFactsJob::class);
+});
+
+it('does not borrow urgency from another prepared source game', function (): void {
+    DB::table(NhlPreparedPredictionStorage::BUILDS)->update(['metadata' => json_encode(['urgent' => true, 'waiting_source_game_ids' => [2025020002]])]);
+    $this->health->cache()->put('routine-active', ['status' => 'running', 'updated_at' => now()->toIso8601String()]);
+    $this->health->cache()->put('nhl-tier-two-repair-slot:on_ice', 'routine-active');
+    expect(($this->admit)())->toBeNull();
+    Bus::assertNotDispatched(RepairNhlTierTwoFactsJob::class);
+});
+
+it('does not use inactive preparation to bypass routine repair limits', function (string $status, bool $stale): void {
+    DB::table(NhlPreparedPredictionStorage::BUILDS)->update(['status' => $status, 'stale' => $stale]);
+    $this->health->cache()->put('routine-active', ['status' => 'running', 'updated_at' => now()->toIso8601String()]);
+    $this->health->cache()->put('nhl-tier-two-repair-slot:on_ice', 'routine-active');
+    expect(($this->admit)())->toBeNull();
+    Bus::assertNotDispatched(RepairNhlTierTwoFactsJob::class);
+})->with([['paused', false], ['completed', false], ['waiting', true]]);
+
+it('retains paused monitor controls for urgent independent graph admission', function (): void {
+    $this->monitor->update(['is_enabled' => false]);
+    $this->health->cache()->put('routine-active', ['status' => 'running', 'updated_at' => now()->toIso8601String()]);
+    $this->health->cache()->put('nhl-tier-two-repair-slot:on_ice', 'routine-active');
+    expect(($this->admit)())->toBeNull();
+    Bus::assertNotDispatched(RepairNhlTierTwoFactsJob::class);
+});
+
+it('coalesces urgent dependencies sharing the same graph while unrelated work continues', function (): void {
+    $this->health->cache()->put('routine-active', ['status' => 'running', 'updated_at' => now()->toIso8601String()]);
+    $this->health->cache()->put('nhl-tier-two-repair-slot:on_ice', 'routine-active');
+    $first = ($this->admit)();
+    expect(($this->admit)()['id'])->toBe($first['id']);
+    Bus::assertDispatchedTimes(RepairNhlTierTwoFactsJob::class, 1);
+});
