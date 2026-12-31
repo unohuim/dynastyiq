@@ -850,7 +850,7 @@ it('replays every ordinary event through corroborated pulled goalie and bench mi
         }
     }
     ($this->assertRecordedPenalty)($id);
-})->with([2024021232, 2024020280, 2025020430, 2024020331, 2024021026]);
+})->with([2024021232, 2024020280, 2025020430, 2024020331, 2024021026, 2023020334, 2023020853, 2024020995, 2023020727]);
 
 
 it('discards an unused goalie interval only when independent full game exposure and named actors exclude it', function (string $change): void {

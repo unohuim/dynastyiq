@@ -19,7 +19,7 @@ class NhlTierTwoFactHealth
     public const TYPES = NhlTierTwoFactAudit::TYPES;
 
     /** Bump when canonical repair processing changes, never for documentation-only deployments. */
-    public const REPAIR_PROCESSING_VERSION = 12;
+    public const REPAIR_PROCESSING_VERSION = 13;
 
     /** Shared app/worker evidence is independent of each host's default cache. */
     public function cache(): Repository
@@ -460,7 +460,8 @@ class NhlTierTwoFactHealth
         $attemptKey = $this->repairAttemptKey($gameId, $fact);
         $attempt = $this->cache()->get($attemptKey, []);
         if (($attempt['repair_id'] ?? null) === $id) {
-            $this->cache()->forever($attemptKey, [...$attempt, ...$this->repairEvidence($gameId, $fact), 'status' => 'running']);
+            $this->cache()->forever($attemptKey, [...$attempt, ...$this->repairEvidence($gameId, $fact),
+                'processing_version' => self::REPAIR_PROCESSING_VERSION, 'status' => 'running']);
         }
         $before = app(NhlTierTwoFactAudit::class)->assess($gameId, $fact);
         if ($before['blocked']) {

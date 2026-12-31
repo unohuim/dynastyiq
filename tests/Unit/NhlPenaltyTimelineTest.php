@@ -1009,3 +1009,144 @@ it('requires a named settled attempt and its correct empty net population after 
     };
     expect(($this->timeline)($plays)->forEvent(20))->not->toHaveKey('expiry_endpoint');
 })->with(['unknown shooter', 'unknown turnover actor', 'wrong population', 'no ordinary attempt', 'later confirmation', 'intervening penalty']);
+
+it('retains an equal skater empty net goal minor when the next assessment and named four on four play prove it', function (bool $homeScores): void {
+    $owner = $homeScores ? 1 : 2;
+    $other = $homeScores ? 2 : 1;
+    $plays = [($this->penalty)(10, 2578, $other),
+        ($this->play)(20, 'goal', 2650, $owner, ['scoring_player_id' => 5000, 'goalie_in_net_player_id' => null,
+            'situation_code' => $homeScores ? '0551' : '1550']),
+        ($this->penalty)(21, 2650, $owner),
+        ($this->play)(22, 'faceoff', 2650, $other, ['situation_code' => '1441', 'fo_winning_player_id' => 6000, 'fo_losing_player_id' => 7000]),
+        ($this->play)(23, 'shot-on-goal', 2663, $owner, ['shooting_player_id' => 8000, 'situation_code' => '1441'])];
+    $original = serialize($plays);
+    $timeline = ($this->timeline)($plays);
+    expect($timeline->forEvent(20)['teams'][$owner])->toBe('PP')->and($timeline->forEvent(22)['quality'])->toBe('pass')
+        ->and($timeline->at($owner, 2663))->toBe('EV')->and($timeline->at($owner, 2698))->toBe('PK')
+        ->and($timeline->at($owner, 2770))->toBe('EV')->and($timeline->forEvent(20)['minor_continuation']['expiry_second'])->toBe(2698)
+        ->and(serialize($plays))->toBe($original);
+})->with([true, false]);
+
+it('does not infer an equal skater goal continuation without the complete named source sequence', function (string $case): void {
+    $plays = [($this->penalty)(10, 2578, 2),
+        ($this->play)(20, 'goal', 2650, 1, ['scoring_player_id' => 5000, 'goalie_in_net_player_id' => null, 'situation_code' => '0551']),
+        ($this->penalty)(21, 2650, 1),
+        ($this->play)(22, 'faceoff', 2650, 2, ['situation_code' => '1441', 'fo_winning_player_id' => 6000, 'fo_losing_player_id' => 7000]),
+        ($this->play)(23, 'shot-on-goal', 2663, 1, ['shooting_player_id' => 8000, 'situation_code' => '1441'])];
+    match ($case) {
+        'unknown scorer' => $plays[1]->scoring_player_id = null,
+        'goalie present' => $plays[1]->goalie_in_net_player_id = 9000,
+        'unequal skaters' => $plays[1]->situation_code = '1451',
+        'unknown old player' => $plays[0]->committed_by_player_id = null,
+        'major' => [$plays[0]->duration = 5, $plays[0]->penalty_type_code = 'MAJ'],
+        'successive minor' => $plays[0]->duration = 4,
+        'no assessment' => $plays[2]->type_desc_key = 'hit',
+        'opposing assessment' => $plays[2]->event_owner_team_id = 2,
+        'unknown new player' => $plays[2]->committed_by_player_id = null,
+        'later assessment' => $plays[2]->seconds_in_game = 2651,
+        'different assessment period' => $plays[2]->period = 2,
+        'penalty shot assessment' => $plays[2]->desc_key = 'ps-hooking',
+        'no faceoff winner' => $plays[3]->fo_winning_player_id = null,
+        'same faceoff players' => $plays[3]->fo_losing_player_id = 6000,
+        'wrong faceoff population' => $plays[3]->situation_code = '1451',
+        'later faceoff' => $plays[3]->seconds_in_game = 2651,
+        'different faceoff period' => $plays[3]->period = 2,
+        'missing ordinary confirmation' => array_pop($plays),
+        'no shooter' => $plays[4]->shooting_player_id = null,
+        'late ordinary confirmation' => $plays[4]->seconds_in_game = 2699,
+        'wrong confirmation population' => $plays[4]->situation_code = '1551',
+        'different confirmation period' => $plays[4]->period = 2,
+    };
+    expect(($this->timeline)($plays)->forEvent(20))->not->toHaveKey('minor_continuation');
+})->with(['unknown scorer', 'goalie present', 'unequal skaters', 'unknown old player', 'major', 'successive minor',
+    'no assessment', 'opposing assessment', 'unknown new player', 'later assessment', 'different assessment period',
+    'penalty shot assessment', 'no faceoff winner', 'same faceoff players', 'wrong faceoff population', 'later faceoff',
+    'different faceoff period', 'missing ordinary confirmation', 'no shooter', 'late ordinary confirmation',
+    'wrong confirmation population', 'different confirmation period']);
+
+it('preserves a power play empty net scoring event at its exact terminal minor expiry', function (bool $homeScores): void {
+    $owner = $homeScores ? 1 : 2;
+    $other = $homeScores ? 2 : 1;
+    $plays = [($this->penalty)(10, 3385, $other),
+        ($this->play)(20, 'goal', 3505, $owner, ['situation_code' => $homeScores ? '1460' : '0641',
+            'scoring_player_id' => 5000, 'goalie_in_net_player_id' => 6000]),
+        ($this->play)(21, 'faceoff', 3505, $owner, ['situation_code' => '1551', 'fo_winning_player_id' => 7000, 'fo_losing_player_id' => 8000])];
+    $timeline = ($this->timeline)($plays);
+    expect($timeline->forEvent(20)['quality'])->toBe('pass')->and($timeline->forEvent(20)['teams'][$owner])->toBe('PP')
+        ->and($timeline->at($owner, 3505))->toBe('EV')->and($timeline->forEvent(20))->toHaveKey('expiry_endpoint');
+})->with([true, false]);
+
+it('requires settled named draw evidence for an empty net scoring expiry', function (string $case): void {
+    $plays = [($this->penalty)(10, 3385, 2),
+        ($this->play)(20, 'goal', 3505, 1, ['situation_code' => '1460', 'scoring_player_id' => 5000, 'goalie_in_net_player_id' => 6000]),
+        ($this->play)(21, 'faceoff', 3505, 1, ['situation_code' => '1551', 'fo_winning_player_id' => 7000, 'fo_losing_player_id' => 8000])];
+    match ($case) {
+        'no scorer' => $plays[1]->scoring_player_id = null,
+        'no defending goalie' => $plays[1]->goalie_in_net_player_id = null,
+        'no winner' => $plays[2]->fo_winning_player_id = null,
+        'same players' => $plays[2]->fo_losing_player_id = 7000,
+        'late draw' => $plays[2]->seconds_in_game = 3506,
+        'wrong draw population' => $plays[2]->situation_code = '1451',
+        'different period' => $plays[2]->period = 2,
+        'wrong draw owner' => $plays[2]->event_owner_team_id = 99,
+        'major clock' => [$plays[0]->seconds_in_game = 3205, $plays[0]->duration = 5, $plays[0]->penalty_type_code = 'MAJ'],
+    };
+    expect(($this->timeline)($plays)->forEvent(20))->not->toHaveKey('expiry_endpoint');
+})->with(['no scorer', 'no defending goalie', 'no winner', 'same players', 'late draw', 'wrong draw population',
+    'different period', 'wrong draw owner', 'major clock']);
+
+it('uses a named following empty net attempt to settle a terminal expiry faceoff', function (bool $homePP): void {
+    $owner = $homePP ? 1 : 2;
+    $penalized = $homePP ? 2 : 1;
+    $plays = [($this->penalty)(10, 3370, $penalized),
+        ($this->play)(20, 'faceoff', 3490, $penalized, ['situation_code' => $homePP ? '1451' : '1541',
+            'fo_winning_player_id' => 7000, 'fo_losing_player_id' => 8000]),
+        ($this->play)(21, 'missed-shot', 3515, $penalized, ['situation_code' => $homePP ? '0651' : '1560', 'shooting_player_id' => 5000])];
+    $timeline = ($this->timeline)($plays);
+    expect($timeline->forEvent(20)['quality'])->toBe('pass')->and($timeline->forEvent(20)['teams'][$owner])->toBe('PP')
+        ->and($timeline->at($owner, 3490))->toBe('EV')->and($timeline->forEvent(21)['quality'])->toBe('pass');
+})->with([true, false]);
+
+it('does not settle a faceoff expiry from an unnamed or conflicting empty net attempt', function (string $case): void {
+    $plays = [($this->penalty)(10, 3370, 2),
+        ($this->play)(20, 'faceoff', 3490, 2, ['situation_code' => '1451', 'fo_winning_player_id' => 7000, 'fo_losing_player_id' => 8000]),
+        ($this->play)(21, 'missed-shot', 3515, 2, ['situation_code' => '0651', 'shooting_player_id' => 5000])];
+    match ($case) {
+        'no winner' => $plays[1]->fo_winning_player_id = null,
+        'same players' => $plays[1]->fo_losing_player_id = 7000,
+        'no shooter' => $plays[2]->shooting_player_id = null,
+        'late attempt' => $plays[2]->seconds_in_game = 3551,
+        'different period' => $plays[2]->period = 2,
+        'wrong owner' => $plays[2]->event_owner_team_id = 99,
+        'no settled population' => $plays[2]->situation_code = '0641',
+        'intervening assessment' => $plays[2]->type_desc_key = 'penalty',
+    };
+    expect(($this->timeline)($plays)->forEvent(20))->not->toHaveKey('expiry_endpoint');
+})->with(['no winner', 'same players', 'no shooter', 'late attempt', 'different period', 'wrong owner', 'no settled population', 'intervening assessment']);
+
+it('settles a stale period start population from its immediate same clock named even strength draw', function (): void {
+    $plays = [($this->penalty)(10, 1080, 2),
+        ($this->play)(20, 'period-start', 1200, 0, ['period' => 2, 'situation_code' => '1541']),
+        ($this->play)(21, 'faceoff', 1200, 1, ['period' => 2, 'situation_code' => '1551',
+            'fo_winning_player_id' => 7000, 'fo_losing_player_id' => 8000])];
+    $timeline = ($this->timeline)($plays);
+    expect($timeline->forEvent(20)['quality'])->toBe('pass')->and($timeline->forEvent(20)['teams'][1])->toBe('EV')
+        ->and($plays[1]->situation_code)->toBe('1541');
+});
+
+it('retains uncertainty when an opening period population has no settled named draw', function (string $case): void {
+    $plays = [($this->penalty)(10, 1080, 2),
+        ($this->play)(20, 'period-start', 1200, 0, ['period' => 2, 'situation_code' => '1541']),
+        ($this->play)(21, 'faceoff', 1200, 1, ['period' => 2, 'situation_code' => '1551',
+            'fo_winning_player_id' => 7000, 'fo_losing_player_id' => 8000])];
+    match ($case) {
+        'no winner' => $plays[2]->fo_winning_player_id = null,
+        'same players' => $plays[2]->fo_losing_player_id = 7000,
+        'late draw' => $plays[2]->seconds_in_game = 1201,
+        'wrong draw period' => $plays[2]->period = 3,
+        'wrong owner' => $plays[2]->event_owner_team_id = 99,
+        'no faceoff' => $plays[2]->type_desc_key = 'hit',
+        'not settled' => $plays[2]->situation_code = '1451',
+    };
+    expect(($this->timeline)($plays)->forEvent(20)['quality'])->toBe('unknown');
+})->with(['no winner', 'same players', 'late draw', 'wrong draw period', 'wrong owner', 'no faceoff', 'not settled']);

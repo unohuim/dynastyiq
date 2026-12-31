@@ -1890,3 +1890,22 @@ it('checks terminal administrative links without demanding nonexistent counted g
         ->and($audit['issues'])->toBe([])->and($audit['unchecked'])->toBe([]);
     $this->assertDatabaseHas('event_unit_shifts', ['event_id' => $event, 'unit_shift_id' => $shift]);
 });
+
+it('records the implementation actually executed when an older worker receives a newer admitted repair', function (): void {
+    ($this->graph)();
+    $base = ['game_id' => 2026020001, 'date' => '2026-12-01', 'home' => 'BOS', 'away' => 'TOR',
+        'checked_at' => now()->toIso8601String(), 'coverage' => 'complete', 'records' => 2, 'blocked' => false,
+        'repairable' => true, 'unchecked' => [], 'prerequisites' => [], 'check_version' => 1, 'quality' => 'fail',
+        'issues' => ['A saved graph needs repair.'], 'issue_count' => 1];
+    $this->mock(NhlTierTwoFactAudit::class)->shouldReceive('assess')->andReturn($base);
+    $this->mock(\App\Services\NhlGameImportRebuilder::class)->shouldReceive('rebuildOnIce')->once()->with(2026020001)->andReturn(1);
+    $this->health->publish('20262027', 2, 'units', $base);
+    $repair = $this->health->admitRepair('20262027', 2, 'units', 2026020001, $base['checked_at']);
+    $key = (new ReflectionMethod($this->health, 'repairAttemptKey'))->invoke($this->health, 2026020001, 'units');
+    $attempt = $this->health->cache()->get($key);
+    $this->health->cache()->forever($key, [...$attempt, 'processing_version' => NhlTierTwoFactHealth::REPAIR_PROCESSING_VERSION + 1]);
+    $this->health->performRepair('20262027', 2, 2026020001, 'units', $repair['id']);
+    $saved = $this->health->cache()->get($key);
+    expect($saved['processing_version'])->toBe(NhlTierTwoFactHealth::REPAIR_PROCESSING_VERSION)
+        ->and($saved['status'])->toBe('completed')->and($saved['checks_passed'])->toBeFalse();
+});

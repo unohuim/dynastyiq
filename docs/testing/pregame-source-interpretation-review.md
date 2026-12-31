@@ -689,3 +689,38 @@ exact two failures. New regressions pass. Per-file literal/expanded counts:
 source regression 79/123; penalty timeline 93/297; Tier Two health 176/194.
 Repair processing version 12 allows canonical reassessment. No migrations,
 source-statistic overrides, prediction reruns or worker changes are involved.
+
+## Source-confirmed empty-net expiry and minor continuation
+
+TBL/ARI `2023020334` has a named faceoff at exact expiry followed by a settled
+empty-net ordinary attempt. LAK/BOS `2023020853` has a named attacking-empty-net
+PP goal at exact expiry followed by an immediate named settled draw. MTL/EDM
+`2024020995` has a stale administrative period-start population, settled by its
+immediate same-clock named 5v5 draw after the minor expired. Bounded endpoint
+proof preserves every provider clock/code and actual exposure boundary.
+
+PIT/ARI `2023020727` contains the documented equal-skater own-goal on a delayed
+penalty: the goal remains PP, but the existing minor continues. NHL Rule 16.2
+requires numerical weakness for minor termination. Confirm continuation only
+with the same-clock new named minor, named 4v4 draw and named ordinary 4v4 play
+before the old expiry. Do not infer continuation from an empty net alone.
+Primary rule reference: https://media.nhl.com/site/asset/public/ext/2025-26/2025-26Rules.pdf#page=39
+
+Coverage/requirements matrix: all nine frozen ordinary-event game replays; both
+owners for each goal/draw boundary and minor continuation; 22 unsupported
+continuation variants; nine unsupported scoring expiry variants; eight unsupported
+draw expiry variants; seven unsupported period-start variants. Source clocks,
+provider codes, remaining penalties and raw intervals stay unchanged. Existing
+missing-source, unknown-history and other boundary regressions retain coverage.
+A real repair-dispatch/publication test also proves that a worker records its
+actual loaded processing version when the admitted version is newer, so an older
+in-flight delivery cannot suppress a later corrected attempt after deployment.
+No endpoint/auth-scope or frontend changes.
+
+Executed ten source/engine suites: **1,470 passed, six unchanged baseline fixture
+failures** (`/tmp/diq-source-recovery-v13.xml`). Health/monitor/priority suites:
+**316 passed, 25 unchanged baseline fixture failures**
+(`/tmp/diq-health-recovery-v13-final.xml`). Per-file literal/expanded counts:
+source regression 79/127; timeline 101/350; Tier Two health 177/195. Focused
+source/timeline run passes all 477 cases. Processing version 13 permits canonical
+reassessment; no source-statistic overrides, migrations or worker operations.
