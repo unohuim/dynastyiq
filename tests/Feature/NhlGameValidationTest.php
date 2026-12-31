@@ -6217,7 +6217,7 @@ it('does not link penalty-shot attempts to normal unit shifts', function (): voi
     expect(DB::table('event_unit_shifts')->where('event_id', $eventId)->count())->toBe(0);
 });
 
-it('rebuilds event links with HTML PBP and TV TOI when shiftcharts disagree', function (): void {
+it('uses HTML TOI corrections only when they do not duplicate existing player exposure', function (bool $overlap): void {
     ($this->insertGame)();
 
     $players = [
@@ -6283,7 +6283,7 @@ it('rebuilds event links with HTML PBP and TV TOI when shiftcharts disagree', fu
 
     foreach ([
         $createShift('TOR', 1, 'F', [8478700, 8478800, 8478900]),
-        $createShift('TOR', 1, 'D', [8470200, 8470500]),
+        $createShift('TOR', 1, 'D', $overlap ? [8470200, 8470500] : [8470500]),
         $createShift('TOR', 1, 'G', [8473000]),
         $createShift('MTL', 2, 'F', [8481100, 8481200, 8481300]),
         $createShift('MTL', 2, 'D', [8480300, 8480400]),
@@ -6355,9 +6355,19 @@ it('rebuilds event links with HTML PBP and TV TOI when shiftcharts disagree', fu
         ->values()
         ->all();
 
-    expect($linkedNhlIds)->toContain(8471400)
-        ->and($linkedNhlIds)->not->toContain(8470500);
-});
+    if ($overlap) {
+        expect($linkedNhlIds)->toContain(8470500)->not->toContain(8471400);
+        app()->make(\App\Services\SumNhlGameStrengthUnits::class, ['gameId' => 2026020001])->sum();
+        $this->assertDatabaseHas('nhl_player_game_strength_summaries', [
+            'nhl_game_id' => 2026020001, 'nhl_player_id' => 8470200, 'strength' => 'EV', 'toi' => 120,
+        ]);
+        $before = DB::table('nhl_unit_shifts')->orderBy('id')->get()->toArray();
+        app()->make(ConnectEventsToUnitShifts::class, ['gameId' => 2026020001])->connect();
+        expect(DB::table('nhl_unit_shifts')->orderBy('id')->get()->toArray())->toEqual($before);
+    } else {
+        expect($linkedNhlIds)->toContain(8471400)->not->toContain(8470500);
+    }
+})->with(['nonoverlapping correction' => false, 'overlapping correction' => true]);
 
 beforeEach(function (): void {
     $this->htmlExposureCorrection = function (string $scenario = 'start', bool $conflict = false, bool $unknown = false): array {
@@ -6935,3 +6945,60 @@ it('drops a uniquely overlapping numbered alternate before an unrelated equal du
     $this->assertDatabaseHas('nhl_game_summaries', ['nhl_game_id' => 2026020001, 'nhl_player_id' => 8477934,
         'toi' => 81, 'shifts' => 2]);
 });
+
+
+it('declines an HTML correction that would duplicate skater exposure', function (string $type, array $players, int $start, int $end): void {
+    $fixture = ($this->htmlExposureCorrection)('expiry');
+    $unit = app(\App\Services\ResolveNhlUnit::class)->resolve($type, $players, 'TOR');
+    DB::table('nhl_unit_shifts')->insert([
+        'unit_id' => $unit->id, 'nhl_game_id' => 2026020001, 'period' => 1,
+        'team_id' => 1, 'team_abbrev' => 'TOR', 'start_time' => '03:00', 'end_time' => '03:15',
+        'start_game_seconds' => $start, 'end_game_seconds' => $end, 'seconds' => $end - $start,
+    ]);
+    $before = DB::table('nhl_unit_shifts')->orderBy('id')->get()->toArray();
+    $plays = DB::table('play_by_plays')->orderBy('id')->get()->toArray();
+    $fixture['linker']->connect();
+    expect(DB::table('nhl_unit_shifts')->orderBy('id')->get()->toArray())->toEqual($before)
+        ->and(DB::table('play_by_plays')->orderBy('id')->get()->toArray())->toEqual($plays);
+})->with([
+    'same strength later start' => ['F', [101], 181, 190],
+    'same strength earlier start' => ['F', [101], 175, 185],
+    'second group has extra member' => ['D', [102, 201], 180, 190],
+    'second group later interval' => ['D', [102], 185, 195],
+    'same strength different unit type' => ['D', [101], 180, 190],
+    'opposite strength' => ['PP', [101], 180, 190],
+]);
+
+it('allows an HTML correction to replace its own natural key without duplicating time', function (): void {
+    $fixture = ($this->htmlExposureCorrection)('expiry');
+    $unit = app(\App\Services\ResolveNhlUnit::class)->resolve('F', [101], 'TOR');
+    $id = DB::table('nhl_unit_shifts')->insertGetId([
+        'unit_id' => $unit->id, 'nhl_game_id' => 2026020001, 'period' => 1,
+        'team_id' => 1, 'team_abbrev' => 'TOR', 'start_time' => '03:00', 'end_time' => '03:05',
+        'start_game_seconds' => 180, 'end_game_seconds' => 185, 'seconds' => 5,
+    ]);
+    $fixture['linker']->connect();
+    $this->assertDatabaseHas('nhl_unit_shifts', ['id' => $id, 'start_game_seconds' => 180, 'end_game_seconds' => 190, 'seconds' => 10]);
+    expect(DB::table('nhl_unit_shifts')->where('unit_id', $unit->id)->where('nhl_game_id', 2026020001)
+        ->where('start_game_seconds', 180)->count())->toBe(1);
+});
+
+it('ignores disjoint scope and touching endpoints when checking correction overlaps', function (string $scope): void {
+    $fixture = ($this->htmlExposureCorrection)('expiry');
+    $game = $scope === 'other game' ? 2026020002 : 2026020001;
+    $team = $scope === 'other team' ? 'MTL' : 'TOR';
+    if ($game !== 2026020001) {
+        ($this->insertGame)($game);
+    }
+    $start = $scope === 'touching end' ? 190 : 170;
+    $end = $scope === 'touching start' ? 180 : 200;
+    $unit = app(\App\Services\ResolveNhlUnit::class)->resolve('D', [102], $team);
+    DB::table('nhl_unit_shifts')->insert([
+        'unit_id' => $unit->id, 'nhl_game_id' => $game, 'period' => 1,
+        'team_id' => $team === 'TOR' ? 1 : 2, 'team_abbrev' => $team, 'start_time' => '03:00', 'end_time' => '03:20',
+        'start_game_seconds' => $start, 'end_game_seconds' => $end, 'seconds' => $end - $start,
+    ]);
+    $fixture['linker']->connect();
+    $this->assertDatabaseHas('nhl_unit_shifts', ['nhl_game_id' => 2026020001, 'team_id' => 1,
+        'start_game_seconds' => 180, 'end_game_seconds' => 190, 'seconds' => 10]);
+})->with(['touching start', 'touching end', 'other game', 'other team']);

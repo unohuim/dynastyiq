@@ -661,7 +661,7 @@ class ConnectEventsToUnitShifts
     }
 
     /**
-     * An HTML correction cannot add a second strength over existing player exposure.
+     * Reject overlapping skater exposure; only the correction's own natural key may be replaced.
      *
      * @param array{start:int,end:int} $window
      * @param array{team_abbrev:string,unit_type:string,player_ids:array<int,int>} $group
@@ -672,9 +672,7 @@ class ConnectEventsToUnitShifts
             return false;
         }
 
-        $strength = in_array($group['unit_type'], ['PP', 'PK'], true) ? $group['unit_type'] : 'EV';
-
-        return DB::table('nhl_unit_shifts as us')
+        $overlaps = DB::table('nhl_unit_shifts as us')
             ->join('nhl_units as u', 'u.id', '=', 'us.unit_id')
             ->join('nhl_unit_players as up', 'up.unit_id', '=', 'u.id')
             ->join('players as p', 'p.id', '=', 'up.player_id')
@@ -684,8 +682,30 @@ class ConnectEventsToUnitShifts
             ->whereIn('p.nhl_id', $group['player_ids'])
             ->where('us.start_game_seconds', '<', $window['end'])
             ->where('us.end_game_seconds', '>', $window['start'])
-            ->whereRaw("CASE WHEN u.unit_type IN ('PP', 'PK') THEN u.unit_type ELSE 'EV' END <> ?", [$strength])
-            ->exists();
+            ->distinct()->get(['us.unit_id', 'us.start_game_seconds', 'u.unit_type']);
+
+        // Different starts or unit types create another interval, even at the same strength.
+        if ($overlaps->contains(fn ($row): bool => (int) $row->start_game_seconds !== $window['start']
+            || $row->unit_type !== $group['unit_type'])) {
+            return true;
+        }
+        if ($overlaps->isEmpty()) {
+            return false;
+        }
+
+        $members = DB::table('nhl_unit_players as up')->join('players as p', 'p.id', '=', 'up.player_id')
+            ->whereIn('up.unit_id', $overlaps->pluck('unit_id')->unique())
+            ->get(['up.unit_id', 'p.nhl_id'])->groupBy('unit_id');
+        $expected = array_map('intval', $group['player_ids']);
+        sort($expected, SORT_NUMERIC);
+        foreach ($overlaps as $row) {
+            $actual = $members->get($row->unit_id, collect())->pluck('nhl_id')->map(fn ($id): int => (int) $id)->sort()->values()->all();
+            if ($actual !== $expected) {
+                return true;
+            }
+        }
+
+        return false;
     }
 
     /**
