@@ -129,12 +129,13 @@ class NhlEventRosterAttribution
     {
         if ((int) $event->nhl_game_id !== (int) $game->nhl_game_id || ($event->withdrawn_at ?? null) !== null
             || $event->seconds_in_game === null || (int) $event->period < 1
-            || ($event->period_type ?? null) === 'SO' || ! in_array($event->type_desc_key, ['shot-on-goal', 'missed-shot', 'blocked-shot', 'hit', 'faceoff'], true)
+            || ($event->period_type ?? null) === 'SO' || ! in_array($event->type_desc_key, ['goal', 'shot-on-goal', 'missed-shot', 'blocked-shot', 'hit', 'faceoff'], true)
+            || ($event->type_desc_key === 'goal' && (int) ($event->scoring_player_id ?? 0) <= 0)
             || app(NhlPbpEventNormalizer::class)->isPenaltyShotAttempt($event)) {
             return [];
         }
         $actors = [];
-        foreach (['shooting_player_id', 'scoring_player_id', 'blocking_player_id', 'goalie_in_net_player_id',
+        foreach (['shooting_player_id', 'scoring_player_id', 'assist1_player_id', 'assist2_player_id', 'blocking_player_id', 'goalie_in_net_player_id',
             'hitting_player_id', 'hittee_player_id', 'fo_winning_player_id', 'fo_losing_player_id'] as $field) {
             $actors[] = (int) ($event->{$field} ?? 0);
         }

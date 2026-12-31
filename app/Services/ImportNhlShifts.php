@@ -1238,8 +1238,9 @@ class ImportNhlShifts
         $needed = [];
         foreach ($raw as $id => $rows) {
             if (($targets[$id]['toi'] ?? 0) > 0
-                && $rows->map($identity)->unique()->sort()->values()->all()
-                    !== $current->get($id, collect())->map($identity)->unique()->sort()->values()->all()) {
+                && ($this->shiftDurationTotal($current->get($id, collect())->all()) !== $targets[$id]['toi']
+                    || $rows->map($identity)->unique()->sort()->values()->all()
+                        !== $current->get($id, collect())->map($identity)->unique()->sort()->values()->all())) {
                 $needed[] = (int) $id;
             }
         }

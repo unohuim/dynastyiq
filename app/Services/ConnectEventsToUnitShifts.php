@@ -373,6 +373,23 @@ class ConnectEventsToUnitShifts
         foreach ($events as $event) {
             $matchIndex = null;
 
+            if (in_array($event->type_desc_key, ['goal', 'shot-on-goal', 'missed-shot', 'blocked-shot'], true)) {
+                $sameClock = fn ($row): bool => (int) ($row['period'] ?? 0) === (int) $event->period
+                    && $this->normalizeClock((string) ($row['time_in_period'] ?? '')) === $this->normalizeClock((string) $event->time_in_period)
+                    && ($row['type'] ?? null) === $event->type_desc_key;
+                $apiCount = $events->filter(fn ($candidate): bool => (int) $candidate->period === (int) $event->period
+                    && $this->normalizeClock((string) $candidate->time_in_period) === $this->normalizeClock((string) $event->time_in_period)
+                    && $candidate->type_desc_key === $event->type_desc_key)->count();
+                if ($apiCount > 1) {
+                    $rows = array_filter($htmlEvents, $sameClock);
+                    $rosters = array_map(fn ($row) => $this->expectedHtmlPlayerIds($this->htmlPlayerIdsByTeamType($row, $players)), $rows);
+                    if (count($rows) !== $apiCount || in_array([], $rosters, true)
+                        || count(array_unique(array_map('serialize', $rosters))) !== 1) {
+                        continue;
+                    }
+                }
+            }
+
             $repeatedHit = $event->type_desc_key === 'hit' && $events->filter(
                 fn (PlayByPlay $candidate): bool => $candidate->type_desc_key === 'hit'
                     && (int) $candidate->period === (int) $event->period

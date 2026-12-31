@@ -333,7 +333,7 @@ class NhlTierOneHealth
                 continue;
             }
             foreach ($finding['issues'] ?? [] as $issue) {
-                if (preg_match('/^Player \d+ (?:lacks raw shift coverage|in the NHL event roster lacks raw shift coverage|raw shift participation disagrees with the NHL event roster|has an event link outside every raw shift)/', $issue)) {
+                if (preg_match('/^Player \d+(?: (?:lacks raw shift coverage|in the NHL event roster lacks raw shift coverage|raw shift participation disagrees with the NHL event roster|has an event link outside every raw shift)|: NHL event roster (?:lists this player outside the raw shifts|excludes this player despite positive raw exposure))/', $issue)) {
                     return true;
                 }
             }

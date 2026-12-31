@@ -41,7 +41,9 @@ beforeEach(function (): void {
         $actual = DB::table('nhl_shifts')->where('nhl_game_id', $id)->get()->map(fn ($r) => [$r->period, $r->shift_start_seconds, $r->shift_end_seconds])->sort()->values()->all();
         expect($actual)->toBe($expected)
             ->and((int) DB::table('nhl_game_summaries')->where('nhl_game_id', $id)->value('toi'))->toBe($case['target']['toi']);
-        $this->assertDatabaseHas('nhl_game_source_statuses', ['nhl_game_id' => $id, 'source' => 'html-toi', 'reason' => 'tv_th_reconciliation']);
+        if ($case['expect_toi_reconciliation'] ?? true) {
+            $this->assertDatabaseHas('nhl_game_source_statuses', ['nhl_game_id' => $id, 'source' => 'html-toi', 'reason' => 'tv_th_reconciliation']);
+        }
     };
     $this->assertRecordedPenalty = function (int $id): void {
         $case = $this->recorded['penalties'][$id];
@@ -86,6 +88,71 @@ beforeEach(function (): void {
 it('retains Tkachuks independently witnessed shift instead of a same-duration alternative', function (): void {
     ($this->assertRecordedShift)(2023021013);
 });
+
+it('reimports the newly blocked recorded player using the full corroborated API timeline', function (int $gameId): void {
+    ($this->assertRecordedShift)($gameId);
+})->with([2023020132, 2025020751, 2025021003, 2025021163, 2025021200, 2025021206, 2025021280]);
+
+it('refreshes the whole recorded CHI EDM game with every player timeline and official total preserved', function (): void {
+    $case = $this->recorded['full_shift_refresh'];
+    DB::table('nhl_games')->insert($case['game']);
+    DB::table('nhl_boxscores')->insert($case['boxes']);
+    foreach ($case['boxes'] as $box) {
+        $id = (int) $box['nhl_player_id'];
+        Player::withoutEvents(fn () => Player::create(['nhl_id' => $id, 'first_name' => 'Recorded',
+            'last_name' => 'Participant', 'full_name' => $case['names'][$id], 'position' => $box['position'],
+            'pos_type' => $box['position'] === 'G' ? 'G' : ($box['position'] === 'D' ? 'D' : 'F')]));
+    }
+    Http::fake(['https://api.nhle.com/stats/rest/en/shiftcharts*' => Http::response(['data' => $case['raw']])]);
+    $this->mock(ImportNhlHtmlToiShifts::class)->shouldReceive('readReports')->andReturn($case['reports']);
+    app(ImportNhlShifts::class)->import('2025021200');
+    $expected = collect($case['reports']['rows'])->map(fn ($r) => [$r['nhl_player_id'], $r['period'], $r['shift_start_seconds'], $r['shift_end_seconds']])->sort()->values()->all();
+    $actual = DB::table('nhl_shifts')->where('nhl_game_id', 2025021200)->get()
+        ->map(fn ($r) => [$r->nhl_player_id, $r->period, $r->shift_start_seconds, $r->shift_end_seconds])->sort()->values()->all();
+    expect($actual)->toBe($expected);
+    foreach ($case['boxes'] as $box) {
+        expect((int) DB::table('nhl_shifts')->where('nhl_game_id', 2025021200)->where('nhl_player_id', $box['nhl_player_id'])
+            ->sum('shift_duration_seconds'))->toBe((int) $box['toi_seconds']);
+    }
+});
+
+it('retains the BOS NYI empty net attempt at the exact named minor expiry without extending exposure', function (): void {
+    ($this->assertRecordedPenalty)(2024020353);
+    $case = $this->recorded['penalties'][2024020353];
+    $timeline = new NhlPenaltyTimeline(collect($case['events'])->map(fn ($p) => (object) $p), $case['home'], $case['away']);
+    expect($timeline->at($case['home'], 3469))->toBe('PP')
+        ->and($timeline->at($case['home'], 3470))->toBe('EV');
+});
+
+it('rejects incomplete or changed evidence for the ordinary empty net expiry', function (string $change): void {
+    $case = $this->recorded['penalties'][2024020353];
+    $plays = collect($case['events'])->map(function ($row) use ($change, $case) {
+        if ((string) $row['nhl_event_id'] === '1126' && $change === 'unnamed penalty') {
+            $row['committed_by_player_id'] = null;
+        }
+        if ((int) $row['id'] === $case['target']) {
+            match ($change) {
+                'goal at endpoint' => $row['type_desc_key'] = 'goal',
+                'missing shooter' => $row['shooting_player_id'] = null,
+                'late attempt' => $row['seconds_in_game'] = 3471,
+                default => null,
+            };
+        }
+        if ((string) $row['nhl_event_id'] === '1148') {
+            match ($change) {
+                'goalie returned' => $row['situation_code'] = '1551',
+                'no returned skater' => $row['situation_code'] = '1460',
+                default => null,
+            };
+        }
+
+        return (object) $row;
+    });
+    if ($change === 'no next evidence') {
+        $plays = $plays->filter(fn ($p) => $p->seconds_in_game <= 3470);
+    }
+    expect((new NhlPenaltyTimeline($plays, $case['home'], $case['away']))->forEvent($case['target']))->not->toHaveKey('expiry_endpoint');
+})->with(['unnamed penalty', 'goal at endpoint', 'missing shooter', 'late attempt', 'goalie returned', 'no returned skater', 'no next evidence']);
 
 it('retains Geekies independently witnessed faceoff shift', function (): void {
     ($this->assertRecordedShift)(2023020667);
@@ -615,6 +682,17 @@ it('admits a witnessed shift refresh without relabelling healthy Tier One eviden
     Bus::assertDispatched(App\Jobs\RepairNhlTierOneSourceJob::class, fn ($job) => $job->gameId === 2023021013 && $job->source === 'shifts');
 });
 
+it('recognises the current saved source conflict wording without relabelling healthy Tier One evidence', function (string $issue): void {
+    [$one] = ($this->prepareShiftRefresh)(['issues' => [$issue]]);
+    $state = $one->refreshShiftConflict('20232024', 2, 'shift-assessment', 2023021013);
+    expect($state['status'])->toBe('queued')
+        ->and($one->cache()->get($one->key('20232024', 2))['rows'][2023021013]['sources']['shifts']['quality'])->toBe('pass');
+    Bus::assertDispatched(App\Jobs\RepairNhlTierOneSourceJob::class);
+})->with([
+    'Player 8479314: NHL event roster lists this player outside the raw shifts at event 588.',
+    'Player 8479314: NHL event roster excludes this player despite positive raw exposure at event 588.',
+]);
+
 it('keeps ordinary healthy-source repair admission closed', function (): void {
     [$one] = ($this->prepareShiftRefresh)();
     expect(fn () => $one->repair('20232024', 2, 'shift-assessment', 2023021013, 'shifts'))->toThrow(Symfony\Component\HttpKernel\Exception\HttpException::class);
@@ -669,8 +747,9 @@ it('rechecks facts after a shift refresh and admits the existing graph repair on
     expect($one->cache()->get('nhl-tier-one-repair:2023021013')['status'])->toBe('completed');
 })->with([true, false]);
 
-it('excludes the recorded OBrien event entry using both shift reports and all forty official ice time totals', function (): void {
-    $case = $this->recorded['roster_absence'];
+it('excludes recorded unsupported event entries using both shift reports and all official ice time totals', function (string $key, array $expected): void {
+    $case = $this->recorded[$key];
+    $gameId = (int) $case['game']['nhl_game_id'];
     DB::table('nhl_games')->insert($case['game']);
     DB::table('nhl_boxscores')->insert($case['boxes']);
     foreach (array_chunk(array_map(fn ($row, $index) => [...$row, 'shift_number' => $index + 1,
@@ -688,15 +767,18 @@ it('excludes the recorded OBrien event entry using both shift reports and all fo
     $this->mock(ImportNhlHtmlToiShifts::class)->shouldReceive('readReports')->once()->andReturn($case['reports']);
     $raw = DB::table('nhl_shifts')->get()->toArray();
     $service = app(App\Services\NhlEventRosterAttribution::class);
-    $service->captureExclusions(2023020218);
+    $service->captureExclusions($gameId);
     $saved = DB::table('play_by_plays')->find($eventId);
     $proof = json_decode($saved->metadata, true);
     $ids = $service->excludedPlayers($saved, array_fill_keys(array_column($metadata['html_on_ice']['players'], 'nhl_player_id'), true),
         DB::table('nhl_shifts')->get(), DB::table('nhl_boxscores')->get(),
-        DB::table('nhl_games')->where('nhl_game_id', 2023020218)->first(),
+        DB::table('nhl_games')->where('nhl_game_id', $gameId)->first(),
         DB::table('nhl_game_source_statuses')->where('source', 'html-toi')->first());
-    expect($ids)->toBe([8477070 => true])
+    expect($ids)->toBe(array_fill_keys($expected, true))
         ->and($proof['html_on_ice'])->toEqual($metadata['html_on_ice'])
-        ->and($proof['html_roster_exclusions']['players'])->toBe([8477070])
+        ->and($proof['html_roster_exclusions']['players'])->toBe($expected)
         ->and(DB::table('nhl_shifts')->get()->toArray())->toEqual($raw);
-});
+})->with([
+    'OBrien ordinary shot' => ['roster_absence', [8477070]],
+    'Morrissey and Johnston goal' => ['goal_roster_absence', [8477504, 8477527]],
+]);

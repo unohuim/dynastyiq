@@ -26,6 +26,12 @@ whole TV/TH timeline. Existing source-bound metadata preserves the original
 report and all exposure. Audits read validated proof; no replacement player,
 quality waiver for other findings, new table or request-time provider call is introduced.
 
+Repeated same-clock attempts retain native interval attribution when original
+report rosters disagree; identical complete rosters keep shared proof. Explicit
+source recovery recognises current as well as legacy conflict wording. Canonical
+shift normalization consults independent intervals for remaining official TOI
+mismatches, preserving full API-candidate and official-total guards.
+
 ## Penalty-based strength
 
 Canonical authority: `docs/architecture/imports/NhlPenaltyTimeline.yaml`.
@@ -36,6 +42,9 @@ proof; shared read-only construction rejects altered or stale proof without
 fetching reports. Goals, goalie pulls and unsupported rules retain their guards.
 Native boundary selection can preserve a separately supported team while the
 opposing report remains explicitly conflicted; no opposing roster is invented.
+A named terminal minor can also have an ordinary exact-expiry attempt with the
+attacking net empty, when the first nearby ordinary play proves the returned
+opponent and unchanged goalie mask. Event proof never extends timed exposure.
 Stoppage participation retains verified ending exposure across same-clock penalty
 changes. Same-period horn attempts retain the ending goalie in both PHP audits
 and SQL strength summaries; provider clocks and penalty-state rules are preserved.

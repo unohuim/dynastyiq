@@ -674,3 +674,52 @@ it('does not rewrite unchanged event metadata on repeated absence capture', func
     app(NhlEventRosterAttribution::class)->captureExclusions($this->gameId);
     expect(collect($queries)->contains(fn ($q) => preg_match('/^update ["`]?play_by_plays/i', $q)))->toBeFalse();
 });
+
+it('uses native shot links when same clock report rosters disagree and keeps shared roster proof when they agree', function (bool $same): void {
+    ($this->proof)(['shooting_player_id' => 102]);
+    $event = (array) DB::table('play_by_plays')->find($this->eventId);
+    unset($event['id']);
+    $second = DB::table('play_by_plays')->insertGetId([...$event, 'nhl_event_id' => 2, 'sort_order' => 2, 'metadata' => '{}']);
+    $boxes = DB::table('nhl_boxscores')->get()->keyBy('nhl_player_id');
+    $rows = [];
+    foreach ([[101, 102, 103], $same ? [101, 102, 103] : [102, 104, 105]] as $forwards) {
+        $ids = [...$forwards, 106, 107, 108, 201, 202, 203, 204, 205, 206];
+        $rows[] = ['period' => 1, 'time_in_period' => '01:30', 'type' => 'shot-on-goal', 'team' => 'TOR',
+            'description' => 'TOR ONGOAL', 'on_ice_players' => array_map(fn ($id) => ['nhl_player_id' => $id,
+                'sweater_number' => $boxes[$id]->sweater_number, 'position_code' => $boxes[$id]->position,
+                'team_abbrev' => $id < 200 ? 'TOR' : 'MTL'], $ids)];
+    }
+    $this->mock(App\Services\NhlHtmlPbpReportLocator::class)->shouldReceive('reportUrls')->andReturn(['playByPlay' => $this->reportUrl]);
+    Http::fake([$this->reportUrl => Http::response('repeated-roster-fixture')]);
+    $this->mock(App\Services\NhlHtmlPbpReportParser::class)->shouldReceive('parse')->andReturn($rows);
+    app()->make(App\Services\ConnectEventsToUnitShifts::class, ['gameId' => $this->gameId])->connect();
+    app(VerifyNhlHtmlPlayByPlay::class)->verify($this->gameId);
+    ($this->sum)();
+    $this->mock(NhlTierOneHealth::class)->shouldReceive('assessGame')->andReturnUsing(fn ($game, $ignoreRepairId = null, $onlySource = null) =>
+        ['sources' => [$onlySource => ['coverage' => 'complete', 'quality' => 'pass', 'issues' => [], 'unchecked' => []]]]);
+    $finding = app(NhlTierTwoFactAudit::class)->assess($this->gameId, 'on_ice');
+    $this->assertSame('pass', $finding['quality'], json_encode($finding));
+    expect(($this->row)(101)->sf)->toBe($same ? 2 : 0)
+        ->and(($this->row)(105)->sf)->toBe($same ? 0 : 2);
+    foreach ([$this->eventId, $second] as $id) {
+        $links = DB::table('event_unit_shifts')->where('event_id', $id)->pluck('unit_shift_id')->all();
+        expect($links)->toContain($same ? $this->before : $this->after)->not->toContain($same ? $this->after : $this->before);
+    }
+})->with([false, true]);
+
+it('excludes an independently absent nonactor on a goal without excluding its named scorer or assists', function (string $role): void {
+    ($this->prepareAbsence)();
+    ($this->proof)(['type_desc_key' => 'goal', 'shooting_player_id' => null, 'scoring_player_id' => 102]);
+    ($this->changeProof)(function (&$proof): void {
+        $proof['players'][2]['nhl_player_id'] = 103;
+        $proof['players'][8]['nhl_player_id'] = 209;
+    });
+    if ($role !== 'nonactor') {
+        DB::table('play_by_plays')->where('id', $this->eventId)->update([$role => 209]);
+        ($this->changeProof)(function (&$proof): void {
+            $proof['fingerprint'] = VerifyNhlHtmlPlayByPlay::participantFingerprint(DB::table('play_by_plays')->find($this->eventId));
+        });
+    }
+    app(NhlEventRosterAttribution::class)->captureExclusions($this->gameId);
+    expect(($this->readExclusions)())->toBe($role === 'nonactor' ? [209 => true] : []);
+})->with(['nonactor', 'scoring_player_id', 'assist1_player_id', 'assist2_player_id']);

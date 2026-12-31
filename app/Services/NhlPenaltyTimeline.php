@@ -564,6 +564,7 @@ class NhlPenaltyTimeline
      */
     private function minorExpiryEndpoint(object $play, ?object $next, array $before, array $after, array $expiring, bool $periodBoundary = false): ?array
     {
+        $emptyNet = $next !== null && $this->emptyNetExpiryConfirmed($play, $next, $expiring);
         if ($this->issues !== [] || count($expiring) !== 1 || $before === $after || $next === null
             || ! empty($this->waiting[$this->homeId]) || ! empty($this->waiting[$this->awayId])
             || ! in_array($play->type_desc_key, ['faceoff', 'shot-on-goal', 'missed-shot', 'blocked-shot', 'goal', 'hit', 'giveaway', 'takeaway'], true)
@@ -578,8 +579,8 @@ class NhlPenaltyTimeline
                 && $next->fo_winning_player_id !== $next->fo_losing_player_id))
             || ! in_array((int) ($play->event_owner_team_id ?? 0), [$this->homeId, $this->awayId], true)
             || ! in_array((int) ($next->event_owner_team_id ?? 0), [$this->homeId, $this->awayId], true)
-            || ! preg_match('/^1[3-5][3-5]1$/', (string) ($play->situation_code ?? ''))
-            || ! preg_match('/^1[3-5][3-5]1$/', (string) ($next->situation_code ?? ''))) {
+            || (! $emptyNet && ! preg_match('/^1[3-5][3-5]1$/', (string) ($play->situation_code ?? '')))
+            || (! $emptyNet && ! preg_match('/^1[3-5][3-5]1$/', (string) ($next->situation_code ?? '')))) {
             return null;
         }
         if ($next->type_desc_key === 'penalty' && ((int) ($next->duration ?? 0) !== 2
@@ -620,6 +621,28 @@ class NhlPenaltyTimeline
             'team_id' => $expiring[0]['team'], 'scheduled_expiry_second' => $second,
             'event_id' => (int) $play->id, 'confirmation_event_id' => (int) $next->id,
         ]];
+    }
+
+    /** Confirm only an attacking-empty-net ordinary attempt at one named terminal minor's exact expiry. */
+    private function emptyNetExpiryConfirmed(object $play, object $next, array $expiring): bool
+    {
+        $owner = (int) ($play->event_owner_team_id ?? 0);
+        $penalty = $expiring[0]['penalty'] ?? null;
+        if (count($expiring) !== 1 || $penalty === null || ! $penalty['minor'] || $penalty['remaining'] !== []
+            || ! is_numeric($penalty['player']) || (int) $penalty['player'] <= 0
+            || ! in_array($owner, [$this->homeId, $this->awayId], true) || $expiring[0]['team'] === $owner
+            || ! in_array((int) ($play->period ?? 0), [1, 2, 3], true) || (int) $next->period !== (int) $play->period
+            || ! in_array($play->type_desc_key, ['shot-on-goal', 'missed-shot', 'blocked-shot'], true)
+            || (int) ($play->shooting_player_id ?? 0) <= 0
+            || ! in_array($next->type_desc_key, ['goal', 'shot-on-goal', 'missed-shot', 'blocked-shot'], true)
+            || (int) $next->seconds_in_game <= (int) $play->seconds_in_game
+            || (int) $next->seconds_in_game > (int) $play->seconds_in_game + 60
+            || ! empty($this->active[$this->homeId]) || ! empty($this->active[$this->awayId])) {
+            return false;
+        }
+
+        return $play->situation_code === ($owner === $this->homeId ? '1460' : '0641')
+            && $next->situation_code === ($owner === $this->homeId ? '1560' : '0651');
     }
 
     /**

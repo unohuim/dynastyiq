@@ -1,5 +1,90 @@
 # Pregame source interpretation corrections
 
+## Ten remaining historical source blockers
+
+The user authorised investigation, scoped code fixes/tests/pushes and monitoring
+until Pregame is ready. Separately, the user approved seven concrete production
+shift-source repairs after passing code checks/deployment: `2023020132`,
+`2025020751`, `2025021003`, `2025021163`, `2025021200`, `2025021206`,
+`2025021280`. Use existing source repair admissions/imports and workers, skip
+passing or active games, preserve retained build 5369 and let existing checks,
+affected fact recovery and Pregame continuations advance. No manual shift-row
+editing, run reset, queue relocation or worker change is authorised.
+
+Fresh read-only snapshots and official TV/TH reports distinguish these causes:
+
+- Seven games have stale or incorrectly selected source intervals. Matching game
+  TOI does not imply correct period placement. All independently reported target
+  intervals exist in fresh NHL API candidates. Canonical replay corrects the
+  seven affected player timelines; full CHI/EDM replay also matches every player
+  interval and all 40 official totals. Jarry’s extra late goalie interval exposed
+  a missing report-consultation condition when no alternative was filtered but
+  the remaining total still disagreed with the boxscore. Fresh CHI/EDM source
+  data already contains its corrected timeline and needs no invented report
+  reconciliation status.
+- CAR/BOS has two different same-clock attempts and differing report rosters.
+  Consumed source-row order cannot prove which shot belongs to which roster.
+  Linking now declines that selection, matching existing verification policy,
+  and retains native intervals. Identical complete rosters still support both
+  events. No event is deleted or duplicate-collapsed.
+- ANA/WPG has unsupported non-actor players listed on a goal. Existing whole-shift
+  absence proof can exclude them while preserving original report, scorer,
+  assists, goalies, all exposure and native accounting. Named actors remain
+  protected; no replacement roster is fabricated.
+- BOS/NYI’s ordinary empty-net attempt falls at one named minor’s exact expiry.
+  Stable empty-net evidence and the first following ordinary goal prove the
+  returned opposing skater. Only that event retains preceding PP/PK; timed
+  exposure becomes EV at the unchanged expiry second.
+
+Production files: `ConnectEventsToUnitShifts.php`, `ImportNhlShifts.php`,
+`NhlEventRosterAttribution.php`, `NhlPenaltyTimeline.php`, `NhlTierOneHealth.php`,
+`NhlTierTwoFactHealth.php`. Existing explicit source admission recognises both
+legacy and current finding wording without relabelling healthy Tier One evidence.
+Processing version 6 permits existing enabled derived repair reconsideration.
+No schema, dependency, route, permission, queue, UI or prediction formula change.
+Canonical source/import/penalty/attribution YAML, enums and derived inventory
+are updated.
+
+| Coverage | Status | Evidence |
+| --- | --- | --- |
+| Normalization and persistence | COVERED | Seven frozen official-source importer replays -> DB intervals -> summary TOI; full CHI/EDM matches every independent interval and official total. |
+| Event attribution/read | COVERED | Two source-shaped repeated shots -> canonical linking/verification -> saved summaries -> independent player-counter and fact-audit readers; identical and differing rosters covered. Existing authenticated HTTP finding test retained. |
+| Goal absence | COVERED | Frozen ANA/WPG goal, raw intervals, official totals and reports -> capture -> independent saved exclusion reader; scorer and assists cannot be excluded. Original report/shift rows asserted unchanged. |
+| Penalty expiry | COVERED | Recorded complete timeline preserves attempt PP and original source; exposure before/after boundary asserted. Missing name, shooter, confirmation, returned skater, changed goalie mask, late attempt and goal-at-endpoint reject proof. Existing timeline/strength/roster suites retain other interpretations. |
+| Source admission | COVERED | Both current saved finding phrasings -> existing canonical repair job; old scope, staleness, prerequisite and active-game guards remain exercised. |
+| Queue lifecycle | COVERED for retained contract | Prepared source repair/attempt and prepared-input suites; no new job class or queue operation. |
+| Request/auth | Not changed | No new HTTP endpoint/verb. Existing admission scope/identity guards and direct method tests retained; no permission bypass introduced. |
+| Frontend checklist | Not applicable | No component, state, motion or DOM change. |
+
+Requirements: (1) preserve original source clocks and identities; (2) select only
+source-supported real intervals; (3) retain normal source/derived ownership and
+quality gates; (4) protect scoring actors and actual exposure; (5) preserve
+unknown rule/source semantics outside bounded evidence; (6) preserve retained
+Pregame work; (7) document and test the changes. All seven are satisfied by the
+code/replays. Production readiness is measured separately, not inferred from
+these tests or a completed job.
+
+Per-file counts: `NhlSourceInterpretationRegressionTest.php` has 73 literal tests /
+105 expanded cases; `NhlEventRosterAttributionTest.php` has 62 literal tests /
+81 expanded cases. Both exceed the minimum. The 10-suite command recorded in
+the prior section, with `--log-junit=/tmp/diq-ten-reviewed.xml --compact`, has
+**1,218 passing cases, the identical six pre-existing failures and 3,510
+assertions**. Both modified suites pass all 186 cases. Separate
+`NhlTierOneHealthTest.php` has 134 passes, the same two existing unused-goalie
+fixture failures and 433 assertions. The known failures are not claimed green.
+
+Initial seven-player replay setup accidentally included all game API players
+beside only one seeded identity and was corrected to isolate that player's
+provider rows. Initial Jarry replay exposed the real missing total-mismatch
+report-consultation condition; the fixed canonical importer passes. The fresh
+CHI/EDM API already matches its report, so its test correctly expects no
+unnecessary reconciliation-status row. A separate whole-game replay checks
+all players and independent intervals rather than relying on that isolated case.
+
+PHP syntax, fixture JSON, canonical YAML and Git whitespace checks pass.
+No full CI, frontend build or migration is run. Production admissions follow
+only the separately approved seven-game plan and are recorded after execution.
+
 ## Approved unsupported-player exclusion follow-up
 
 The user approved excluding O’Brien’s unsupported event entry after verifying
