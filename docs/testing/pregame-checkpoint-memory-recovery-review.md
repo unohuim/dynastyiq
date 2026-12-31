@@ -38,3 +38,20 @@ engine inputs, source repair priority and custom game predictions. JUnit artifac
 urgent admission after normal deployment and retains the same reference build.
 
 Per-file literal / expanded cases: prepared inputs 151 / 168; engine inputs 34 / 34; source repair priority 64 / 74; custom game predictions 138 / 231.
+
+## Guarded abandoned-admission recovery
+
+The existing reservation retained its uniqueness owner after execution stopped.
+Normal admission now recovers only a running build with no claim and over three
+minutes without committed progress, under the exact normal build execution lock
+and a fresh locked database-row check. It retains all work, queues the same
+build and releases only its obsolete uniqueness owner through Laravel before
+normal dispatch. Redis reservations are neither removed nor edited.
+
+Coverage: actual uniqueness lock release plus exact saved-work retention; active
+execution-lock owner preserved; nine healthy/intentional-state variants; five
+changed-row race variants. Combined focused checks: 523 passed, 1,793 assertions
+(/tmp/diq-checkpoint-recovery-admission-final.xml). Prepared-input file now has
+155 literal / 184 expanded cases; other per-file counts above are unchanged.
+No telemetry dependency, public authorization change, schema or queue-config
+change. This is recovery within the existing preparation abstraction.

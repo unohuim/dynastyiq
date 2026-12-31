@@ -9,6 +9,7 @@ use App\Jobs\BuildNhlPreparedPredictionInputsJob;
 use App\Models\NhlModelRun;
 use Carbon\CarbonImmutable;
 use DomainException;
+use Illuminate\Support\Facades\Cache;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Str;
 
@@ -176,10 +177,42 @@ final class NhlPreparedPredictionInputs
             });
         }
         if (in_array($row->status, ['queued', 'running', 'waiting'], true)) {
+            $this->recoverAbandonedAdmission($row, $urgent);
             BuildNhlPreparedPredictionInputsJob::dispatch($id, $urgent)->afterCommit();
         }
 
         return $id;
+    }
+
+    /**
+     * Recover a silent stopped delivery only while owning its normal execution fence.
+     * Keep the checkpoint and cursor; an old Redis reservation is never edited or cancelled.
+     */
+    private function recoverAbandonedAdmission(object $row, bool $urgent): void
+    {
+        if ($row->status !== 'running' || $row->stale || $row->claim_token !== null
+            || $row->updated_at === null || CarbonImmutable::parse($row->updated_at)->greaterThan(now()->subMinutes(3))) {
+            return;
+        }
+        $job = new BuildNhlPreparedPredictionInputsJob((int) $row->id, $urgent);
+        $lock = Cache::lock($job->middleware()[0]->getLockKey($job), 180);
+        if (! $lock->get()) {
+            return;
+        }
+        try {
+            DB::transaction(function () use ($row, $job): void {
+                $current = DB::table(NhlPreparedPredictionStorage::BUILDS)->where('id', $row->id)->lockForUpdate()->first();
+                if ($current === null || $current->status !== 'running' || $current->stale || $current->claim_token !== null
+                    || $current->updated_at === null || CarbonImmutable::parse($current->updated_at)->greaterThan(now()->subMinutes(3))) {
+                    return;
+                }
+                DB::table(NhlPreparedPredictionStorage::BUILDS)->where('id', $row->id)->update([
+                    'status' => 'queued', 'updated_at' => now()]);
+                app(\Illuminate\Bus\UniqueLock::class)->release($job);
+            });
+        } finally {
+            $lock->release();
+        }
     }
 
     /** Advance one bounded canonical calculation page under a build-local commit fence. */

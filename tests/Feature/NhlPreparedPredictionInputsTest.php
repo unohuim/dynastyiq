@@ -1840,3 +1840,63 @@ it('retains ordinary recent game allowances while removing unrelated older refer
     expect($reader->checkpointState()['pastAllowances'])->toBe([55 => ['B' => 1.25]])
         ->and($reader->checkpointState()['allowanceSources'])->toBe([55 => ['B' => 'train']]);
 });
+
+it('recovers a silent running admission under its execution lock without changing saved work', function (): void {
+    $id = ($this->build)(['status' => 'running', 'phase' => 'history', 'cursor' => 865,
+        'checkpoint' => '[]', 'updated_at' => now()->subMinutes(10)]);
+    $job = new BuildNhlPreparedPredictionInputsJob($id, true);
+    $unique = app(\Illuminate\Bus\UniqueLock::class);
+    expect($unique->acquire($job))->toBeTrue();
+    $before = DB::table(NhlPreparedPredictionStorage::BUILDS)->find($id);
+    (new ReflectionMethod($this->inputs, 'recoverAbandonedAdmission'))->invoke($this->inputs, $before, true);
+    $after = DB::table(NhlPreparedPredictionStorage::BUILDS)->find($id);
+    expect($after->status)->toBe('queued')->and($after->cursor)->toBe(865)
+        ->and($after->checkpoint)->toBe('[]')->and($after->phase)->toBe('history')
+        ->and($after->scope_key)->toBe($before->scope_key)->and($after->source_signature)->toBe($before->source_signature)
+        ->and($unique->acquire($job))->toBeTrue();
+});
+
+it('never recovers a running build whose normal execution lock is owned', function (): void {
+    $id = ($this->build)(['status' => 'running', 'cursor' => 865, 'updated_at' => now()->subMinutes(10)]);
+    $job = new BuildNhlPreparedPredictionInputsJob($id, true);
+    $unique = app(\Illuminate\Bus\UniqueLock::class);
+    $unique->acquire($job);
+    $lock = Cache::lock($job->middleware()[0]->getLockKey($job), 180);
+    expect($lock->get())->toBeTrue();
+    $before = DB::table(NhlPreparedPredictionStorage::BUILDS)->find($id);
+    (new ReflectionMethod($this->inputs, 'recoverAbandonedAdmission'))->invoke($this->inputs, $before, true);
+    expect(DB::table(NhlPreparedPredictionStorage::BUILDS)->find($id))->toEqual($before)
+        ->and($unique->acquire($job))->toBeFalse();
+    $lock->release();
+});
+
+it('retains healthy or intentionally inactive admission identities', function (array $changes): void {
+    $id = ($this->build)(array_replace(['status' => 'running', 'cursor' => 865,
+        'updated_at' => now()->subMinutes(10)], $changes));
+    $job = new BuildNhlPreparedPredictionInputsJob($id, true);
+    $unique = app(\Illuminate\Bus\UniqueLock::class);
+    $unique->acquire($job);
+    $before = DB::table(NhlPreparedPredictionStorage::BUILDS)->find($id);
+    (new ReflectionMethod($this->inputs, 'recoverAbandonedAdmission'))->invoke($this->inputs, $before, true);
+    expect(DB::table(NhlPreparedPredictionStorage::BUILDS)->find($id))->toEqual($before)
+        ->and($unique->acquire($job))->toBeFalse();
+})->with(['recent progress' => [['updated_at' => '2026-12-29 11:59:00']], 'paused' => [['status' => 'paused']],
+    'waiting on dependency' => [['status' => 'waiting']], 'queued' => [['status' => 'queued']],
+    'failed' => [['status' => 'failed']], 'published' => [['status' => 'prepared']],
+    'superseded' => [['status' => 'superseded']], 'stale' => [['stale' => true]],
+    'claimed' => [['claim_token' => 'live-page']]]);
+
+it('rechecks persisted progress rather than recovering from an outdated admission read', function (array $changes): void {
+    $id = ($this->build)(['status' => 'running', 'cursor' => 865, 'updated_at' => now()->subMinutes(10)]);
+    $job = new BuildNhlPreparedPredictionInputsJob($id, true);
+    $unique = app(\Illuminate\Bus\UniqueLock::class);
+    $unique->acquire($job);
+    $old = DB::table(NhlPreparedPredictionStorage::BUILDS)->find($id);
+    DB::table(NhlPreparedPredictionStorage::BUILDS)->where('id', $id)->update($changes);
+    $before = DB::table(NhlPreparedPredictionStorage::BUILDS)->find($id);
+    (new ReflectionMethod($this->inputs, 'recoverAbandonedAdmission'))->invoke($this->inputs, $old, true);
+    expect(DB::table(NhlPreparedPredictionStorage::BUILDS)->find($id))->toEqual($before)
+        ->and($unique->acquire($job))->toBeFalse();
+})->with(['new progress' => [['cursor' => 866, 'updated_at' => '2026-12-29 12:00:00']],
+    'new claim' => [['claim_token' => 'new-page']], 'pause' => [['status' => 'paused']],
+    'publication' => [['status' => 'prepared']], 'source supersession' => [['stale' => true]]]);
