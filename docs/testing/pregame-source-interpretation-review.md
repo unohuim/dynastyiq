@@ -1,5 +1,37 @@
 # Pregame source interpretation corrections
 
+## Verified summary-only recovery
+
+Live PostgreSQL observations showed repair transactions still regenerating unit
+links after roughly three minutes for saved-total discrepancies. Fresh unit
+audits pass for most of those games. The repair owner now has a narrow
+summary-only branch: on_ice must be a real failure without unknown history, and
+fresh units, shot facts and individual summaries must all be complete/pass with
+no blocked, unknown or contradictory evidence. Units must contain real records.
+The existing unit audit already performs the same physical graph and exposure
+checks as on_ice before the latter compares saved totals; no message parsing
+or weaker grade is introduced.
+
+The existing summary calculator and canonical game-summary validation run in
+one transaction, retaining game ownership, source notifications and all final
+quality checks. Raw PBP/shifts, physical unit intervals and event links stay
+untouched. Other findings retain full rebuilding. Processing version 9 reflects
+the actual repair-path change, not documentation or a quality override.
+
+Coverage matrix: confirmed admin repair POST -> real summary DB correction ->
+authenticated health GET; unchanged native input/interval/link rows; ten
+unsafe prerequisite cases retain full repair; validator failure rolls back the
+real calculated total and cannot publish success. Endpoint/verb auth/scope
+requirements retain existing guest/unauthorised/super-admin and shared-inventory tests on the same repair
+and read endpoints; no new route, scope or frontend component is introduced.
+Requirements: fresh structural proof, shared calculator, unchanged native
+records, atomic validation, final independent grades and retained fallback.
+The initial focused eleven-case run passes (59 assertions); the final
+contradictory-proof guard adds one case. The reviewed health/monitor/priority
+suites pass 313 cases and retain the same 25 previously established Tier Two
+fixture failures, with no new failure. Tier Two health has 174 literal tests /
+192 expanded cases. Actual live timing is checked after deployment.
+
 ## Known training-source backlog and further expiry endpoints
 
 The broader saved assessment has 3,629 / 3,936 training games passing all four

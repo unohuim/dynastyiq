@@ -1764,3 +1764,88 @@ describe('penalty stoppages at changing strength', function (): void {
         $this->assertDatabaseMissing('event_unit_shifts', ['event_id' => $fixture['event'], 'unit_shift_id' => $fixture['shifts'][101]]);
     });
 });
+
+
+it('recalculates only saved on ice totals after fresh prerequisite passes and exposes the repaired result', function (): void {
+    ($this->graph)();
+    DB::table('nhl_player_game_strength_summaries')->where('nhl_player_id', 101)->update(['sf' => 9]);
+    $native = [DB::table('nhl_unit_shifts')->get()->toArray(), DB::table('event_unit_shifts')->get()->toArray(),
+        DB::table('nhl_shifts')->get()->toArray(), DB::table('play_by_plays')->get()->toArray()];
+    $finding = fn (string $type): array => ['game_id' => 2026020001, 'date' => '2026-12-01', 'home' => 'BOS', 'away' => 'TOR',
+        'checked_at' => now()->toIso8601String(), 'coverage' => 'complete', 'records' => 2, 'blocked' => false,
+        'repairable' => true, 'unchecked' => [], 'prerequisites' => [], 'check_version' => 1,
+        'quality' => $type === 'on_ice' && (int) DB::table('nhl_player_game_strength_summaries')->where('nhl_player_id', 101)->value('sf') !== 1 ? 'fail' : 'pass',
+        'issues' => $type === 'on_ice' && (int) DB::table('nhl_player_game_strength_summaries')->where('nhl_player_id', 101)->value('sf') !== 1
+            ? ['Player/strength 101:EV: sf stored 9 versus reconstructed 1.'] : [], 'issue_count' => 0];
+    $this->mock(NhlTierTwoFactAudit::class)->shouldReceive('assess')->andReturnUsing(fn ($id, $type) => $finding($type));
+    $this->mock(\App\Services\NhlGameImportRebuilder::class)->shouldNotReceive('rebuildOnIce');
+    $this->mock(\App\Services\ValidateNhlGameSummary::class)->shouldReceive('validate')->once()->with(2026020001)
+        ->andReturn(new \App\Models\NhlGameValidation(['status' => \App\Models\NhlGameValidation::STATUS_APPROVED]));
+    $f = $finding('on_ice');
+    $this->health->publish('20262027', 2, 'on_ice', $f);
+    $r = $this->actingAs($this->admin)->postJson($this->base.'/repair', ['season' => '20262027', 'fact_type' => 'on_ice',
+        'game_id' => 2026020001, 'checked_at' => $f['checked_at'], 'confirmed' => true])->assertAccepted();
+    $this->health->performRepair('20262027', 2, 2026020001, 'on_ice', $r->json('repair.id'));
+    $this->assertDatabaseHas('nhl_player_game_strength_summaries', ['nhl_player_id' => 101, 'sf' => 1, 'toi' => 60]);
+    expect([DB::table('nhl_unit_shifts')->get()->toArray(), DB::table('event_unit_shifts')->get()->toArray(),
+        DB::table('nhl_shifts')->get()->toArray(), DB::table('play_by_plays')->get()->toArray()])->toEqual($native);
+    ($this->read)(['fact_type' => 'on_ice'])->assertJsonPath('summary.confirmed_pct', 100)
+        ->assertJsonPath('games.0.repair.status', 'completed');
+    Http::assertNothingSent();
+});
+
+
+it('retains the full graph repair when a summary prerequisite is not freshly verified', function (string $case): void {
+    ($this->game)();
+    $base = ['game_id' => 2026020001, 'date' => '2026-12-01', 'home' => 'BOS', 'away' => 'TOR',
+        'checked_at' => now()->toIso8601String(), 'coverage' => 'complete', 'records' => 2, 'blocked' => false,
+        'repairable' => true, 'unchecked' => [], 'prerequisites' => [], 'check_version' => 1, 'quality' => 'pass', 'issues' => [], 'issue_count' => 0];
+    $findings = array_fill_keys(['on_ice', 'units', 'shot_facts', 'game_summaries'], $base);
+    $findings['on_ice']['quality'] = 'fail';
+    $findings['on_ice']['issues'] = ['Player/strength 101:EV: sf stored 9 versus reconstructed 1.'];
+    match ($case) {
+        'partial units' => $findings['units']['coverage'] = 'partial',
+        'unknown units' => $findings['units']['quality'] = 'unchecked',
+        'blocked units' => $findings['units']['blocked'] = true,
+        'empty units' => $findings['units']['records'] = 0,
+        'contradictory unit findings' => $findings['units']['issues'] = ['Unresolved event.'],
+        'failed shot facts' => $findings['shot_facts']['quality'] = 'fail',
+        'unknown shot facts' => $findings['shot_facts']['unchecked'] = ['Unknown strength.'],
+        'failed individual summaries' => $findings['game_summaries']['quality'] = 'fail',
+        'partial individual summaries' => $findings['game_summaries']['coverage'] = 'partial',
+        'unknown on ice history' => $findings['on_ice']['unchecked'] = ['Unknown history.'],
+    };
+    $this->mock(NhlTierTwoFactAudit::class)->shouldReceive('assess')->andReturnUsing(fn ($id, $type) => $findings[$type]);
+    $this->mock(\App\Services\NhlGameImportRebuilder::class)->shouldReceive('rebuildOnIce')->once()->with(2026020001)->andReturn(1);
+    $this->mock(\App\Services\SumNhlGameUnits::class)->shouldNotReceive('sum');
+    $f = $findings['on_ice'];
+    $this->health->publish('20262027', 2, 'on_ice', $f);
+    $r = $this->health->admitRepair('20262027', 2, 'on_ice', 2026020001, $f['checked_at']);
+    $this->health->performRepair('20262027', 2, 2026020001, 'on_ice', $r['id']);
+    expect($this->health->repairState(2026020001, 'on_ice')['status'])->toBe('completed')
+        ->and($this->health->cache()->get($this->health->key('20262027', 2))['rows'][2026020001]['on_ice']['quality'])->toBe('fail');
+    Http::assertNothingSent();
+})->with(['partial units', 'unknown units', 'blocked units', 'empty units', 'contradictory unit findings', 'failed shot facts',
+    'unknown shot facts', 'failed individual summaries', 'partial individual summaries', 'unknown on ice history']);
+
+it('rolls back a summary only correction when canonical game validation fails', function (): void {
+    ($this->graph)();
+    DB::table('nhl_player_game_strength_summaries')->where('nhl_player_id', 101)->update(['sf' => 9]);
+    $base = ['game_id' => 2026020001, 'date' => '2026-12-01', 'home' => 'BOS', 'away' => 'TOR',
+        'checked_at' => now()->toIso8601String(), 'coverage' => 'complete', 'records' => 2, 'blocked' => false,
+        'repairable' => true, 'unchecked' => [], 'prerequisites' => [], 'check_version' => 1, 'quality' => 'pass', 'issues' => [], 'issue_count' => 0];
+    $this->mock(NhlTierTwoFactAudit::class)->shouldReceive('assess')->andReturnUsing(fn ($id, $type) => [
+        ...$base, ...($type === 'on_ice' ? ['quality' => 'fail', 'issues' => ['Saved totals differ.']] : []),
+    ]);
+    $this->mock(\App\Services\NhlGameImportRebuilder::class)->shouldNotReceive('rebuildOnIce');
+    $this->mock(\App\Services\ValidateNhlGameSummary::class)->shouldReceive('validate')->once()->andReturn(
+        new \App\Models\NhlGameValidation(['status' => \App\Models\NhlGameValidation::STATUS_FAILED, 'mismatch_count' => 1]));
+    $f = [...$base, 'quality' => 'fail', 'issues' => ['Saved totals differ.']];
+    $this->health->publish('20262027', 2, 'on_ice', $f);
+    $r = $this->health->admitRepair('20262027', 2, 'on_ice', 2026020001, $f['checked_at']);
+    expect(fn () => $this->health->performRepair('20262027', 2, 2026020001, 'on_ice', $r['id']))
+        ->toThrow(\App\Exceptions\NhlGameSummaryValidationFailed::class);
+    $this->assertDatabaseHas('nhl_player_game_strength_summaries', ['nhl_player_id' => 101, 'sf' => 9]);
+    expect($this->health->repairState(2026020001, 'on_ice')['status'])->not->toBe('completed')
+        ->and($this->health->cache()->get($this->health->key('20262027', 2))['rows'][2026020001]['on_ice']['quality'])->toBe('fail');
+});

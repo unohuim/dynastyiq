@@ -19,7 +19,7 @@ class NhlTierTwoFactHealth
     public const TYPES = NhlTierTwoFactAudit::TYPES;
 
     /** Bump when canonical repair processing changes, never for documentation-only deployments. */
-    public const REPAIR_PROCESSING_VERSION = 8;
+    public const REPAIR_PROCESSING_VERSION = 9;
 
     /** Shared app/worker evidence is independent of each host's default cache. */
     public function cache(): Repository
@@ -476,7 +476,18 @@ class NhlTierTwoFactHealth
                 if ($fact === 'game_summaries') {
                     app(SumNHLPlayByPlay::class)->summarize($gameId);
                 }
-                app(NhlGameImportRebuilder::class)->rebuildOnIce($gameId);
+                if ($fact === 'on_ice' && $this->summaryInputsVerified($gameId, $before)) {
+                    DB::transaction(function () use ($gameId): void {
+                        app()->make(SumNhlGameUnits::class, ['gameId' => $gameId])->sum();
+                        $validation = app(ValidateNhlGameSummary::class)->validate($gameId);
+                        if ($validation->status === \App\Models\NhlGameValidation::STATUS_FAILED) {
+                            throw new \App\Exceptions\NhlGameSummaryValidationFailed(
+                                "NHL game {$gameId} summary validation failed with {$validation->mismatch_count} deltas.");
+                        }
+                    });
+                } else {
+                    app(NhlGameImportRebuilder::class)->rebuildOnIce($gameId);
+                }
             }
             app(NhlPregameDependencies::class)->changed($gameId);
         }
@@ -497,6 +508,29 @@ class NhlTierTwoFactHealth
         }
         $this->cache()->put($key, [...$state, 'status' => 'completed', 'updated_at' => now()->toIso8601String(),
             'message' => 'Derived facts rebuilt and rechecked. Remaining findings stay visible.'], now()->addDays(2));
+    }
+
+    /**
+     * The unit audit shares all graph/exposure checks with on-ice auditing and
+     * returns before summary comparisons. Its fresh pass isolates saved totals.
+     * All inputs are checked under the existing exclusive game-import ownership.
+     */
+    private function summaryInputsVerified(int $gameId, array $before): bool
+    {
+        if (($before['quality'] ?? null) !== 'fail' || ($before['blocked'] ?? true)
+            || ($before['unchecked'] ?? []) !== []) {
+            return false;
+        }
+        foreach (['units', 'shot_facts', 'game_summaries'] as $type) {
+            $finding = app(NhlTierTwoFactAudit::class)->assess($gameId, $type);
+            if (($finding['coverage'] ?? null) !== 'complete' || ($finding['quality'] ?? null) !== 'pass'
+                || ($finding['blocked'] ?? true) || ($finding['unchecked'] ?? []) !== [] || ($finding['issues'] ?? []) !== []
+                || ($type === 'units' && (int) ($finding['records'] ?? 0) <= 0)) {
+                return false;
+            }
+        }
+
+        return true;
     }
 
     /** Preserve failed repair evidence and its retry cooldown without inventing success. */
