@@ -69,3 +69,24 @@ APP_ENV=testing DB_CONNECTION=sqlite DB_DATABASE=:memory: CACHE_STORE=array QUEU
 Normal deployment and read-only production observations are recorded separately
 below when observed. Authored or passing fixture tests do not prove today's five
 games have published inputs or establish full-season parity/performance.
+
+## Read-only production observation
+
+Normal push deployed code `cfde7037` to both app and Horizon. Horizon's replacement
+supervisors started at **2026-12-31 01:58:10 UTC**; no manual restart, queue move,
+source mutation or repair admission was performed for this verification.
+
+Existing draft **5369** initially retained its legacy collection checkpoint at
+600, waiting on source game **2023020606**. A normal source publication woke that
+same ID at 01:58:56. The worker adopted checkpoint reconciliation version 1 and
+materialized per-game contribution evidence: 150 at 01:59:37, 325 at 02:00:17,
+450 at 02:00:54, 575 at 02:01:35 and **750 at 02:02:14**. The initial counter change
+reflects one-time legacy contribution-ledger materialization, not publication or
+a claim that all old cached game facts were refetched. At 02:02:14, the original
+source remained pending and the draft had passed its former stop without replacement.
+Background source activity continued; a corrected-source publication after ledger
+adoption has not yet been observed, so production correction-retention proof remains
+limited to this observation rather than a manufactured correction.
+
+The five Dec 30 Toronto target games were **0/5 ready at 01:58:08 UTC**. Collection
+progress is not final readiness, fitting completion or full numerical parity.
