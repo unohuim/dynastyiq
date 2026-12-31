@@ -724,3 +724,31 @@ failures** (`/tmp/diq-source-recovery-v13.xml`). Health/monitor/priority suites:
 source regression 79/127; timeline 101/350; Tier Two health 177/195. Focused
 source/timeline run passes all 477 cases. Processing version 13 permits canonical
 reassessment; no source-statistic overrides, migrations or worker operations.
+
+## Unique independently supported nonactor replacement
+
+NYI/OTT `2023020302` event 208 reports Sanderson instead of Hamonic. Hamonic
+has strict interior exposure at the shot; Sanderson has no touching exposure
+and his next interval starts 33 seconds later. All 814 stored intervals match
+independent TV/TH reports and every official participant TOI total agrees. The
+other reported participants are valid, including the named shooter and goalie.
+A bounded one-for-one same-team, same-position-group nonactor correction now
+requires that complete evidence. The original report roster remains accessible
+through confirmed and unchanged in metadata. Only counted attribution through
+load consumes the proof; no native event link, interval, player TOI, source actor
+or original roster is rewritten. This extends the existing abstraction.
+
+Coverage/requirements matrix: frozen whole-game capture and counted-roster read;
+original source accessor preserved; real combined summation repeated twice;
+independent units and on_ice audits pass with original graph/TOI unchanged;
+16 invalid capture variants; 12 stale/malformed/history-changed read variants;
+concurrent source fencing; JSON-key-order/observation-clock stability and duplicate
+capture. Invalid evidence retains the source conflict. Reads fetch nothing,
+create no units and dispatch no work. No endpoints, auth/scope or frontend changes.
+
+Executed ten-suite source/engine checks: **1,502 passed, the same six baseline
+fixture failures** (`/tmp/diq-source-recovery-v14-final.xml`). Health/monitor/priority:
+**316 passed, the same 25 baseline fixture failures**. Failure-name sets were
+compared against the prior runs. The event-roster file has 74 literal / 151 expanded
+cases, all passing. No migrations or prediction runs; processing version 14
+permits canonical reassessment after this counted-attribution correction.

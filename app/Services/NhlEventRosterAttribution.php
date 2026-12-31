@@ -11,7 +11,7 @@ use Illuminate\Support\Facades\DB;
 /** Apply existing independent event-roster evidence without manufacturing shared ice time. */
 class NhlEventRosterAttribution
 {
-    /** Capture source-supported exclusions only during canonical game processing. */
+    /** Capture independent nonactor absence and unique replacement evidence during canonical game processing. */
     public function captureExclusions(int $gameId): void
     {
         $game = DB::table('nhl_games')->where('nhl_game_id', $gameId)->first();
@@ -26,6 +26,9 @@ class NhlEventRosterAttribution
         $fingerprint = VerifyNhlHtmlPlayByPlay::participantRosterFingerprint($boxes);
         $independentReports = null;
         $corroboratedGoals = $this->captureGoalRosters($events, $raw, $boxes, $source, $game, $independentReports);
+        if ($corroboratedGoals !== []) {
+            $source = DB::table('nhl_game_source_statuses')->where('nhl_game_id', $gameId)->where('source', 'html-pbp')->first();
+        }
         $candidates = [];
         foreach ($events as $event) {
             if (isset($corroboratedGoals[(int) $event->id])) {
@@ -47,7 +50,11 @@ class NhlEventRosterAttribution
             return;
         }
         $independent = collect($reports['rows'])->map(fn ($row) => (object) $row);
-        $proofs = [];
+        $proofs = $replacements = [];
+        $wholeAgreement = ($source->url ?? null) === 'https://www.nhl.com/scores/htmlreports/'.$game->season_id.'/PL'.substr((string) $gameId, -6).'.HTM'
+            && $boxes->every(fn ($box) => $this->exposureIntervals($raw->where('nhl_player_id', $box->nhl_player_id))
+                === $this->exposureIntervals($independent->where('nhl_player_id', $box->nhl_player_id)));
+        $timeline = $wholeAgreement ? NhlPenaltyTimeline::forGame($events, $game, $raw) : null;
         foreach ($candidates as $eventId => $ids) {
             $verified = array_values(array_filter($ids, function ($id) use ($raw, $independent): bool {
                 $stored = $this->exposureIntervals($raw->where('nhl_player_id', $id));
@@ -57,13 +64,23 @@ class NhlEventRosterAttribution
             }));
             if ($verified !== []) {
                 $proofs[$eventId] = $verified;
+                $event = $events->firstWhere('id', $eventId);
+                $state = $timeline?->forEvent($eventId);
+                $roster = $this->confirmed($event, $source, $fingerprint, $teams, $game, $raw);
+                if (count($verified) === 1 && ($state['quality'] ?? null) === 'pass'
+                    && ($state['teams'][(int) $event->event_owner_team_id] ?? null) === 'EV' && $roster !== null) {
+                    $pair = $this->replacementCandidate($event, $roster, $raw, $boxes, $game, $verified[0]);
+                    if ($pair !== null) {
+                        $replacements[$eventId] = $pair;
+                    }
+                }
             }
         }
         if ($proofs === []) {
             return;
         }
         $signature = $this->exclusionInputSignature($raw, $boxes);
-        DB::transaction(function () use ($gameId, $game, $events, $source, $reports, $proofs, $signature): void {
+        DB::transaction(function () use ($gameId, $game, $events, $source, $reports, $proofs, $replacements, $signature): void {
             $freshRaw = DB::table('nhl_shifts')->where('nhl_game_id', $gameId)->get();
             $freshBoxes = DB::table('nhl_boxscores')->where('nhl_game_id', $gameId)->get();
             $freshSource = DB::table('nhl_game_source_statuses')->where('nhl_game_id', $gameId)->where('source', 'html-pbp')->first();
@@ -95,7 +112,21 @@ class NhlEventRosterAttribution
                 if (is_array($previous)) {
                     ksort($previous);
                 }
-                if ($proof !== $previous) {
+                $changed = $proof !== $previous;
+                if (isset($replacements[$event->id])) {
+                    [$removed, $added] = $replacements[$event->id];
+                    $replacement = [...array_diff_key($proof, ['players' => true]), 'version' => 'shift_supported_replacement_v1',
+                        'removed_player_id' => $removed, 'added_player_id' => $added,
+                        'roster_signature' => $this->reportRosterSignature($metadata['html_on_ice'])];
+                    $priorReplacement = $metadata['html_roster_replacement'] ?? null;
+                    ksort($replacement);
+                    if (is_array($priorReplacement)) {
+                        ksort($priorReplacement);
+                    }
+                    $changed = $changed || $replacement !== $priorReplacement;
+                    $metadata['html_roster_replacement'] = $replacement;
+                }
+                if ($changed) {
                     $metadata['html_roster_exclusions'] = $proof;
                     DB::table('play_by_plays')->where('id', $event->id)->update(['metadata' => json_encode($metadata, JSON_THROW_ON_ERROR)]);
                 }
@@ -460,6 +491,125 @@ class NhlEventRosterAttribution
         return array_fill_keys(array_values(array_filter($proof['players'], fn ($id) => is_int($id) && in_array($id, $eligible, true))), true);
     }
 
+    /**
+     * Identify one same-team, same-position-group nonactor substitution supported by all other raw participants.
+     *
+     * @param array<int,bool> $roster Authenticated original report population.
+     * @return array{int,int}|null Removed and added NHL player IDs.
+     */
+    private function replacementCandidate(object $event, array $roster, Collection $raw, Collection $boxes, object $game, int $removed): ?array
+    {
+        if (! in_array($event->type_desc_key, ['shot-on-goal', 'missed-shot', 'blocked-shot'], true)
+            || $event->situation_code !== '1551' || $event->strength !== 'EV'
+            || ($event->period_type ?? null) !== 'REG' || (int) $event->period < 1 || (int) $event->period > 3
+            || ($event->withdrawn_at ?? null) !== null || app(NhlPbpEventNormalizer::class)->isPenaltyShotAttempt($event)
+            || ! in_array($removed, $this->absentReportedSkaters($event, $roster, $raw, $boxes, $game), true)) {
+            return null;
+        }
+        $interior = [];
+        foreach ($raw as $shift) {
+            if ((int) $shift->period === (int) $event->period && $shift->shift_start_seconds < $event->seconds_in_game
+                && $shift->shift_end_seconds > $event->seconds_in_game) {
+                $interior[(int) $shift->nhl_player_id] = true;
+            }
+        }
+        $missing = array_keys(array_diff_key($interior, $roster));
+        if (count($missing) !== 1) {
+            return null;
+        }
+        $added = $missing[0];
+        foreach (['nhl_player_id', 'shooting_player_id', 'scoring_player_id', 'assist1_player_id', 'assist2_player_id',
+            'goalie_in_net_player_id', 'blocking_player_id', 'hitting_player_id', 'hittee_player_id',
+            'fo_winning_player_id', 'fo_losing_player_id', 'committed_by_player_id', 'drawn_by_player_id'] as $field) {
+            if (in_array((int) ($event->{$field} ?? 0), [$removed, $added], true)) {
+                return null;
+            }
+        }
+        $positions = $boxes->keyBy('nhl_player_id');
+        $from = $positions[$removed] ?? null;
+        $to = $positions[$added] ?? null;
+        $group = static fn ($p) => in_array($p, ['D', 'LD', 'RD'], true) ? 'D'
+            : (in_array($p, ['C', 'L', 'R', 'LW', 'RW', 'F'], true) ? 'F' : null);
+        if ($from === null || $to === null || (int) $from->nhl_team_id !== (int) $to->nhl_team_id
+            || (int) $from->toi_seconds <= 0 || (int) $to->toi_seconds <= 0
+            || $group($from->position) === null || $group($from->position) !== $group($to->position)) {
+            return null;
+        }
+        $corrected = $roster;
+        unset($corrected[$removed]);
+        $corrected[$added] = true;
+        $teams = $boxes->mapWithKeys(fn ($b) => [(int) $b->nhl_player_id => (int) $b->nhl_team_id])->all();
+        $shooter = (int) ($event->shooting_player_id ?? 0);
+        $goalie = (int) ($event->goalie_in_net_player_id ?? 0);
+        $blocker = (int) ($event->blocking_player_id ?? 0);
+        $owner = (int) $event->event_owner_team_id;
+        $opponent = $owner === (int) $game->home_team_id ? (int) $game->away_team_id : (int) $game->home_team_id;
+        $goalies = [];
+        foreach ($corrected as $id => $_) {
+            $position = $positions[$id]->position ?? null;
+            if ($position === 'G') {
+                $goalies[$teams[$id] ?? 0][] = $id;
+            } elseif ($group($position) === null) {
+                return null;
+            }
+        }
+        if (! in_array($owner, [(int) $game->home_team_id, (int) $game->away_team_id], true)
+            || count($goalies[$owner] ?? []) !== 1 || count($goalies[$opponent] ?? []) !== 1
+            || ($goalie > 0 && $goalies[$opponent][0] !== $goalie)
+            || ! isset($corrected[$shooter]) || ($teams[$shooter] ?? null) !== $owner
+            || ($positions[$shooter]->position ?? 'G') === 'G'
+            || ($event->type_desc_key !== 'blocked-shot' && (! isset($corrected[$goalie])
+                || ($teams[$goalie] ?? null) !== $opponent || ($positions[$goalie]->position ?? null) !== 'G'))
+            || ($event->type_desc_key === 'blocked-shot' && (! isset($corrected[$blocker])
+                || ($teams[$blocker] ?? null) !== $opponent || ($positions[$blocker]->position ?? 'G') === 'G'))
+            || count($this->supportedTeams($event, $corrected, $teams, $raw)) !== 2) {
+            return null;
+        }
+
+        return [$removed, $added];
+    }
+
+    /** Bind a correction to the original authenticated report population, retaining that original evidence. */
+    private function reportRosterSignature(array $evidence): string
+    {
+        $players = array_map(fn ($p) => [(int) $p['nhl_player_id'], (int) $p['team_id']], $evidence['players']);
+        sort($players);
+
+        return hash('sha256', json_encode([$evidence['source_url'], $evidence['report_sha256'], $players], JSON_THROW_ON_ERROR));
+    }
+
+    /** Read only a current, independently captured unique substitution; invalid proof retains the original conflict. */
+    private function replacementRoster(object $event, array $roster, array $metadata, object $game,
+        Collection $raw, Collection $boxes, NhlPenaltyTimeline $timeline): array
+    {
+        $proof = $metadata['html_roster_replacement'] ?? null;
+        if (! is_array($proof) || ($proof['version'] ?? null) !== 'shift_supported_replacement_v1'
+            || ($proof['game_id'] ?? null) !== (int) $game->nhl_game_id || ($proof['event_id'] ?? null) !== (int) $event->id
+            || ($proof['event_fingerprint'] ?? null) !== VerifyNhlHtmlPlayByPlay::participantFingerprint($event)
+            || ! is_int($proof['removed_player_id'] ?? null) || ! is_int($proof['added_player_id'] ?? null)
+            || ($metadata['html_on_ice']['source_url'] ?? null) !== 'https://www.nhl.com/scores/htmlreports/'.$game->season_id.'/PL'.substr((string) $game->nhl_game_id, -6).'.HTM'
+            || ($proof['roster_signature'] ?? null) !== $this->reportRosterSignature($metadata['html_on_ice'])) {
+            return $roster;
+        }
+        $source = DB::table('nhl_game_source_statuses')->where('nhl_game_id', $game->nhl_game_id)->where('source', 'html-toi')->first();
+        $details = json_decode($source->details ?? '{}', true) ?: [];
+        if (($source->status ?? null) !== 'available' || ! $this->officialExposureMatches($raw, $boxes, $game)
+            || ($proof['input_signature'] ?? null) !== $this->exclusionInputSignature($raw, $boxes)
+            || ($proof['reports_signature'] ?? null) !== $this->exclusionReportSignature($details['roster_exclusion_reports'] ?? [], $game)
+            || $this->replacementCandidate($event, $roster, $raw, $boxes, $game, $proof['removed_player_id'])
+                !== [$proof['removed_player_id'], $proof['added_player_id']]) {
+            return $roster;
+        }
+        $state = $timeline->forEvent((int) $event->id);
+        if (($state['quality'] ?? null) !== 'pass' || ($state['teams'][(int) $event->event_owner_team_id] ?? null) !== 'EV') {
+            return $roster;
+        }
+        unset($roster[$proof['removed_player_id']]);
+        $roster[$proof['added_player_id']] = true;
+
+        return $roster;
+    }
+
     /** Exclude neither a named event actor, a goalie, a boundary participant nor a player lacking recorded ice time. */
     private function absentReportedSkaters(object $event, array $roster, Collection $raw, Collection $boxes, object $game): array
     {
@@ -695,6 +845,10 @@ class NhlEventRosterAttribution
                 continue;
             }
             $roster = $this->confirmed($event, $source, $fingerprint, $teams, $game, $raw);
+            if ($roster !== null) {
+                $metadata = is_string($event->metadata ?? null) ? json_decode($event->metadata, true) : ($event->metadata ?? []);
+                $roster = $this->replacementRoster($event, $roster, $metadata, $game, $raw, $boxes, $timeline);
+            }
             $state = $timeline->forEvent((int) $event->id);
             if ($roster === null || ($state['quality'] ?? null) !== 'pass') {
                 continue;

@@ -956,3 +956,181 @@ describe('independently corroborated even strength goal rosters', function (): v
     });
 
 });
+
+describe('uniquely corroborated nonactor roster replacements', function (): void {
+    beforeEach(function (): void {
+        $this->replacementCase = json_decode(file_get_contents(__DIR__.'/../Fixtures/nhl-roster-replacement.json'), true, flags: JSON_THROW_ON_ERROR);
+        $this->replacementGame = 2023020302;
+        $case = $this->replacementCase;
+        DB::table('nhl_games')->insert($case['game']);
+        foreach ($case['players'] as $player) {
+            Player::withoutEvents(fn () => Player::create($player));
+        }
+        foreach (['boxes' => 'nhl_boxscores', 'plays' => 'play_by_plays', 'raw' => 'nhl_shifts'] as $key => $table) {
+            foreach (array_chunk($case[$key], 30) as $page) {
+                DB::table($table)->insert(array_map(function ($row) use ($key): array {
+                    if ($key !== 'plays') {
+                        unset($row['id']);
+                    }
+                    return $row;
+                }, $page));
+            }
+        }
+        $source = $case['source'];
+        unset($source['id']);
+        DB::table('nhl_game_source_statuses')->insert($source);
+        $mapping = [];
+        foreach ($case['graph']['units'] as $unit) {
+            $mapping[$unit['id']] = app(ResolveNhlUnit::class)->resolve($unit['unit_type'],
+                json_decode($unit['composition_player_ids'], true), $unit['team_abbrev'])->id;
+        }
+        foreach (array_chunk($case['graph']['shifts'], 30) as $page) {
+            DB::table('nhl_unit_shifts')->insert(array_map(function ($row) use ($mapping): array {
+                $row['unit_id'] = $mapping[$row['unit_id']];
+                return $row;
+            }, $page));
+        }
+        foreach (array_chunk($case['graph']['links'], 50) as $page) {
+            DB::table('event_unit_shifts')->insert(array_map(function ($row): array {
+                unset($row['id']);
+                return $row;
+            }, $page));
+        }
+        $this->replacementEvent = (int) DB::table('play_by_plays')->where('nhl_game_id', $this->replacementGame)->where('nhl_event_id', '208')->value('id');
+        $this->replacementReports = $case['toi'];
+        $this->mock(\App\Services\ImportNhlHtmlToiShifts::class)->shouldReceive('readReports')->andReturnUsing(fn () => $this->replacementReports);
+        Http::fake(['*GS*.HTM' => Http::response('', 503)]);
+        $this->replacementCapture = fn () => app(NhlEventRosterAttribution::class)->captureExclusions($this->replacementGame);
+        $this->replacementMetadata = fn () => json_decode(DB::table('play_by_plays')->find($this->replacementEvent)->metadata, true);
+        $this->replacementLoad = fn () => app(NhlEventRosterAttribution::class)->load($this->replacementGame,
+            DB::table('play_by_plays')->where('nhl_game_id', $this->replacementGame)->get());
+    });
+
+    it('corrects the unique independently witnessed Hamonic Sanderson swap without rewriting the report or raw intervals', function (): void {
+        $raw = DB::table('nhl_shifts')->where('nhl_game_id', $this->replacementGame)->orderBy('id')->get()->toJson();
+        $original = ($this->replacementMetadata)()['html_on_ice'];
+        ($this->replacementCapture)();
+        $metadata = ($this->replacementMetadata)();
+        expect($metadata)->toHaveKey('html_roster_replacement')->and($metadata['html_on_ice'])->toBe($original)
+            ->and($metadata['html_roster_replacement']['removed_player_id'])->toBe(8482105)
+            ->and($metadata['html_roster_replacement']['added_player_id'])->toBe(8474612);
+        $event = DB::table('play_by_plays')->find($this->replacementEvent);
+        $boxes = DB::table('nhl_boxscores')->where('nhl_game_id', $this->replacementGame)->get();
+        $source = DB::table('nhl_game_source_statuses')->where('nhl_game_id', $this->replacementGame)->where('source', 'html-pbp')->first();
+        $reported = app(NhlEventRosterAttribution::class)->confirmed($event, $source,
+            VerifyNhlHtmlPlayByPlay::participantRosterFingerprint($boxes),
+            $boxes->mapWithKeys(fn ($b) => [(int) $b->nhl_player_id => (int) $b->nhl_team_id])->all(),
+            DB::table('nhl_games')->where('nhl_game_id', $this->replacementGame)->first(),
+            DB::table('nhl_shifts')->where('nhl_game_id', $this->replacementGame)->get());
+        expect($reported)->toHaveKey(8482105)->not->toHaveKey(8474612);
+        $roster = ($this->replacementLoad)()[$this->replacementEvent]['players'];
+        expect($roster)->toHaveKey(8474612)->not->toHaveKey(8482105)
+            ->and(DB::table('nhl_shifts')->where('nhl_game_id', $this->replacementGame)->orderBy('id')->get()->toJson())->toBe($raw);
+    });
+
+    it('recalculates both counter populations and passes independent graph and on ice checks with the unique replacement', function (): void {
+        ($this->replacementCapture)();
+        $raw = DB::table('nhl_shifts')->where('nhl_game_id', $this->replacementGame)->orderBy('id')->get()->toJson();
+        $shifts = DB::table('nhl_unit_shifts')->where('nhl_game_id', $this->replacementGame)->orderBy('id')->get()->toJson();
+        $links = DB::table('event_unit_shifts')->whereIn('unit_shift_id', DB::table('nhl_unit_shifts')->where('nhl_game_id', $this->replacementGame)->select('id'))->orderBy('id')->get()->toJson();
+        $this->mock(NhlTierOneHealth::class)->shouldReceive('assessGame')->andReturnUsing(fn ($game, $ignoreRepairId = null, $onlySource = null) =>
+            ['sources' => [$onlySource => ['coverage' => 'complete', 'quality' => 'pass', 'issues' => [], 'unchecked' => []]]]);
+        foreach ([1, 2] as $iteration) {
+            app()->make(SumNhlGameUnits::class, ['gameId' => $this->replacementGame])->sum();
+            foreach (['units', 'on_ice'] as $type) {
+                $audit = app(NhlTierTwoFactAudit::class)->assess($this->replacementGame, $type);
+                expect($audit['quality'])->toBe('pass')->and($audit['coverage'])->toBe('complete')
+                    ->and($audit['issues'])->toBe([])->and($audit['unchecked'])->toBe([]);
+            }
+        }
+        expect(DB::table('nhl_shifts')->where('nhl_game_id', $this->replacementGame)->orderBy('id')->get()->toJson())->toBe($raw)
+            ->and(DB::table('nhl_unit_shifts')->where('nhl_game_id', $this->replacementGame)->orderBy('id')->get()->toJson())->toBe($shifts)
+            ->and(DB::table('event_unit_shifts')->whereIn('unit_shift_id', DB::table('nhl_unit_shifts')->where('nhl_game_id', $this->replacementGame)->select('id'))->orderBy('id')->get()->toJson())->toBe($links);
+    });
+
+    it('retains the original roster conflict when a unique nonactor replacement is not fully corroborated', function (string $case): void {
+        $event = DB::table('play_by_plays')->find($this->replacementEvent);
+        $metadata = json_decode($event->metadata, true);
+        $eventChanges = [];
+        match ($case) {
+            'missing reports' => $this->replacementReports = ['reports' => [], 'rows' => []],
+            'wrong report URL' => $this->replacementReports['reports']['toiHome']['url'] = 'https://invalid.example/TH.HTM',
+            'bad report digest' => $this->replacementReports['reports']['toiAway']['sha256'] = 'unknown',
+            'independent interval changed' => $this->replacementReports['rows'][0]['shift_end_seconds']++,
+            'official total changed' => DB::table('nhl_boxscores')->where('nhl_game_id', $this->replacementGame)->where('nhl_player_id', 8474612)->increment('toi_seconds'),
+            'removed player is shooter' => $eventChanges = ['shooting_player_id' => 8482105],
+            'added player is shooter' => $eventChanges = ['shooting_player_id' => 8474612],
+            'wrong position group' => DB::table('nhl_boxscores')->where('nhl_game_id', $this->replacementGame)->where('nhl_player_id', 8482105)->update(['position' => 'C']),
+            'goalie replacement' => DB::table('nhl_boxscores')->where('nhl_game_id', $this->replacementGame)->where('nhl_player_id', 8482105)->update(['position' => 'G']),
+            'not even strength' => $eventChanges = ['strength' => 'PP'],
+            'no named shooter' => $eventChanges = ['shooting_player_id' => null],
+            'no opposing goalie' => $eventChanges = ['goalie_in_net_player_id' => null],
+            'penalty shot' => $metadata['is_penalty_shot_attempt'] = true,
+            'wrong population' => $eventChanges = ['situation_code' => '1451'],
+            'shootout' => $eventChanges = ['period_type' => 'SO'],
+            'withdrawn' => $eventChanges = ['withdrawn_at' => now()],
+        };
+        if ($eventChanges !== []) {
+            DB::table('play_by_plays')->where('id', $this->replacementEvent)->update($eventChanges);
+            $metadata['html_on_ice']['fingerprint'] = VerifyNhlHtmlPlayByPlay::participantFingerprint(DB::table('play_by_plays')->find($this->replacementEvent));
+        }
+        DB::table('play_by_plays')->where('id', $this->replacementEvent)->update(['metadata' => json_encode($metadata)]);
+        ($this->replacementCapture)();
+        expect(($this->replacementMetadata)())->not->toHaveKey('html_roster_replacement');
+    })->with(['missing reports', 'wrong report URL', 'bad report digest', 'independent interval changed', 'official total changed',
+        'removed player is shooter', 'added player is shooter', 'wrong position group', 'goalie replacement', 'not even strength',
+        'no named shooter', 'no opposing goalie', 'penalty shot', 'wrong population', 'shootout', 'withdrawn']);
+
+    it('invalidates a saved replacement after a proof source or history change without fetching or repairing', function (string $case): void {
+        ($this->replacementCapture)();
+        expect(($this->replacementMetadata)())->toHaveKey('html_roster_replacement');
+        $metadata = ($this->replacementMetadata)();
+        match ($case) {
+            'version' => $metadata['html_roster_replacement']['version'] = 'unknown',
+            'game' => $metadata['html_roster_replacement']['game_id']++,
+            'event' => $metadata['html_roster_replacement']['event_id']++,
+            'event fingerprint' => $metadata['html_roster_replacement']['event_fingerprint'] = str_repeat('0', 64),
+            'source signature' => $metadata['html_roster_replacement']['input_signature'] = str_repeat('0', 64),
+            'roster signature' => $metadata['html_roster_replacement']['roster_signature'] = str_repeat('0', 64),
+            'added identity' => $metadata['html_roster_replacement']['added_player_id'] = 8474613,
+            'removed identity type' => $metadata['html_roster_replacement']['removed_player_id'] = '8482105',
+            'missing reports' => DB::table('nhl_game_source_statuses')->where('nhl_game_id', $this->replacementGame)->where('source', 'html-toi')->delete(),
+            'official exposure' => DB::table('nhl_boxscores')->where('nhl_game_id', $this->replacementGame)->where('nhl_player_id', 8474612)->increment('toi_seconds'),
+            'raw exposure' => DB::table('nhl_shifts')->where('nhl_game_id', $this->replacementGame)->where('nhl_player_id', 8474612)->limit(1)->increment('shift_start_seconds'),
+            'new penalty history' => DB::table('play_by_plays')->insert(['nhl_game_id' => $this->replacementGame, 'nhl_event_id' => 'new',
+                'period' => 2, 'period_type' => 'REG', 'seconds_in_game' => 1540, 'type_desc_key' => 'penalty', 'duration' => 2,
+                'penalty_type_code' => 'MIN', 'event_owner_team_id' => 9, 'committed_by_player_id' => 8480801]),
+        };
+        DB::table('play_by_plays')->where('id', $this->replacementEvent)->update(['metadata' => json_encode($metadata)]);
+        $before = DB::table('play_by_plays')->where('nhl_game_id', $this->replacementGame)->orderBy('id')->get()->toJson();
+        expect(($this->replacementLoad)())->not->toHaveKey($this->replacementEvent)
+            ->and(DB::table('play_by_plays')->where('nhl_game_id', $this->replacementGame)->orderBy('id')->get()->toJson())->toBe($before);
+        Http::assertNothingSent();
+        Bus::assertNothingDispatched();
+    })->with(['version', 'game', 'event', 'event fingerprint', 'source signature', 'roster signature', 'added identity',
+        'removed identity type', 'missing reports', 'official exposure', 'raw exposure', 'new penalty history']);
+
+    it('keeps a replacement stable across observation clocks JSON ordering and duplicate capture', function (): void {
+        ($this->replacementCapture)();
+        $metadata = ($this->replacementMetadata)();
+        $metadata['html_roster_replacement'] = array_reverse($metadata['html_roster_replacement'], true);
+        DB::table('play_by_plays')->where('id', $this->replacementEvent)->update(['metadata' => json_encode($metadata)]);
+        DB::table('nhl_shifts')->where('nhl_game_id', $this->replacementGame)->update(['updated_at' => now()->addMinute()]);
+        $before = ($this->replacementMetadata)();
+        ($this->replacementCapture)();
+        expect(($this->replacementMetadata)())->toBe($before)
+            ->and(($this->replacementLoad)())->toHaveKey($this->replacementEvent);
+        Http::assertNothingSent();
+    });
+
+    it('rejects a concurrent raw source change before publishing a replacement', function (): void {
+        $reports = $this->replacementReports;
+        $this->mock(\App\Services\ImportNhlHtmlToiShifts::class)->shouldReceive('readReports')->andReturnUsing(function () use ($reports): array {
+            DB::table('nhl_shifts')->where('nhl_game_id', $this->replacementGame)->where('nhl_player_id', 8474612)->limit(1)->increment('shift_start_seconds');
+            return $reports;
+        });
+        expect(fn () => ($this->replacementCapture)())->toThrow(\DomainException::class, 'sources changed during roster exclusion verification');
+        expect(($this->replacementMetadata)())->not->toHaveKey('html_roster_replacement');
+    });
+
+});

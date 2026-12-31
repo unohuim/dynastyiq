@@ -19,7 +19,7 @@ class NhlTierTwoFactHealth
     public const TYPES = NhlTierTwoFactAudit::TYPES;
 
     /** Bump when canonical repair processing changes, never for documentation-only deployments. */
-    public const REPAIR_PROCESSING_VERSION = 13;
+    public const REPAIR_PROCESSING_VERSION = 14;
 
     /** Shared app/worker evidence is independent of each host's default cache. */
     public function cache(): Repository
