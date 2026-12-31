@@ -134,6 +134,13 @@ final class NhlPreparedPredictionInputs
             $this->verifyManifests($population, json_decode($published->metadata ?? '{}', true, flags: JSON_THROW_ON_ERROR));
         }
 
+        if ($urgent) {
+            DB::afterCommit(function () use ($reference, $population, $game): void {
+                app(NhlPregameDependencies::class)->requestPreparedSources($reference, (int) $game->nhl_game_id);
+                app(NhlPregameDependencies::class)->requestPreparedSources($population, (int) $game->nhl_game_id);
+            });
+        }
+
         return $population;
     }
 
@@ -223,6 +230,7 @@ final class NhlPreparedPredictionInputs
                         'status' => 'waiting', 'phase' => 'sources', 'metadata' => json_encode($metadata, JSON_THROW_ON_ERROR),
                         'last_error' => 'Waiting for verified source data: '.implode(', ', array_keys($versions)).'. Collected games retained.',
                         'claim_token' => null, 'lease_expires_at' => null, 'updated_at' => now()]);
+                    DB::afterCommit(fn () => app(NhlPregameDependencies::class)->requestPreparedSources($id));
 
                     return true;
                 }
@@ -418,6 +426,10 @@ final class NhlPreparedPredictionInputs
                     }
                 }
 
+                if ($waitingSources !== []) {
+                    DB::afterCommit(fn () => app(NhlPregameDependencies::class)->requestPreparedSources($id));
+                }
+
                 return $waitingSources !== [] || ($step['complete'] && ! isset($metadata['test_admission']));
             });
         } catch (NhlPreparedSourcePending $pending) {
@@ -427,11 +439,18 @@ final class NhlPreparedPredictionInputs
                     return true;
                 }
                 $model = NhlModelRun::query()->findOrFail($build->model_run_id);
-                $waiting = $this->pendingSources($model, $build, true) !== [];
+                $waitingSources = $this->pendingSources($model, $build, true);
+                $waiting = $waitingSources !== [];
+                $metadata = json_decode($build->metadata ?? '{}', true, flags: JSON_THROW_ON_ERROR);
+                $metadata['waiting_source_game_ids'] = $waitingSources;
                 DB::table(NhlPreparedPredictionStorage::BUILDS)->where('id', $id)->update([
                     'status' => $waiting ? 'waiting' : 'queued', 'phase' => $waiting ? 'sources' : $build->phase,
                     'claim_token' => null, 'lease_expires_at' => null,
+                    'metadata' => json_encode($metadata, JSON_THROW_ON_ERROR),
                     'last_error' => $waiting ? $pending->getMessage() : null, 'updated_at' => now()]);
+                if ($waiting) {
+                    DB::afterCommit(fn () => app(NhlPregameDependencies::class)->requestPreparedSources($id));
+                }
 
                 // If verification won the rollback race, release this delivery instead of losing its wakeup.
                 return $waiting;

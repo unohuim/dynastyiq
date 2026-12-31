@@ -12,6 +12,8 @@ when_not_to_use:
   - Changing metric formulas, statistical windows, prediction inputs or model ownership.
   - Treating a repaired job, reconstructed lineage or a local bounds check as proof of a calculation.
 rules:
+  - An active urgent prepared reference/population feeds its exact pending historical source games into the same enabled Tier One/Two monitor demand queues. Validate model definition, owning target, completed regular-season scope and frozen cutoff. Request only missing, failed or mutation-stale checks; retain in-flight dirty tokens. Rotate at most ten source games per notification so later blockers cannot starve. Urgent admission and newly committed source waits publish these requests after commit; inspection and operational input reads do not calculate or dispatch source maintenance.
+  - Priority requests notify the existing monitor dispatcher without changing worker capacity, per-dataset leases, manual/automatic repair gates or every-fifth-turn scan fairness. A missed queue notification is reported; persisted pending requests remain recoverable by the existing scheduler. Paused monitors/builds and superseded statistical definitions cannot be resumed by demand.
   - Canonical source notifications mark durable publication pending; verified semantic changes publish revisions and supersede affected prepared populations under NhlPreparedPredictionInputs.yaml. A changed fully verified source/fact proof may queue opted-in preparation after commit; unchanged checker observations cannot repeatedly dispatch it. This does not clear or rewrite historical prediction revisions.
   - Repair status lookups during proof assessment are batched in groups of at most 500 keys and memoized only within that delivery-local dependency reader. Cache misses are retained as empty statuses, not repeatedly fetched per metric/window. Demand coalescing and source proof rules remain unchanged; no process-wide/global repair-state cache or weaker confirmation policy is introduced.
   - Aggregate missing-history counts cannot identify repair dependencies. Group source-game identities once per snapshot or league population, with compact window membership; do not create an edge per metric or duplicate statistical values. Retain explicit Train definitions, entity/team identity, context version, owner, cutoff and calculation signature. The migration is additive and does not backfill during deployment.
@@ -28,6 +30,7 @@ public_interface:
   - NhlPregameDependencies.manifest
   - NhlPregameDependencies.proof
   - NhlPregameDependencies.referenceProof
+  - NhlPregameDependencies.requestPreparedSources
   - NhlPregameDependencies.flushRequests
   - NhlPregameDependencies.changed
   - NhlPregameDependencies.published

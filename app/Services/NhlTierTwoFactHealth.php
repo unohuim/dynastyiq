@@ -18,6 +18,9 @@ class NhlTierTwoFactHealth
 {
     public const TYPES = NhlTierTwoFactAudit::TYPES;
 
+    /** Bump when canonical repair processing changes, never for documentation-only deployments. */
+    public const REPAIR_PROCESSING_VERSION = 1;
+
     /** Shared app/worker evidence is independent of each host's default cache. */
     public function cache(): Repository
     {
@@ -371,8 +374,22 @@ class NhlTierTwoFactHealth
 
                 return null;
             }
+            $evidence = $this->repairEvidence($gameId, $fact);
+            $attemptKey = $this->repairAttemptKey($gameId, $fact);
+            $previous = $this->cache()->get($attemptKey, []);
+            $same = ($previous['processing_version'] ?? null) === self::REPAIR_PROCESSING_VERSION
+                && ($previous['source_signature'] ?? null) === $evidence['source_signature']
+                && ($previous['result_signature'] ?? null) === $evidence['result_signature'];
+            if ($monitorId !== null && $same
+                && (($previous['status'] ?? null) === 'completed' && ! ($previous['checks_passed'] ?? false)
+                    || ($previous['status'] ?? null) === 'failed' && ($previous['attempt_count'] ?? 0) >= 3)) {
+                return null;
+            }
             $state = ['id' => (string) Str::uuid(), 'game_id' => $gameId, 'fact_type' => $fact, 'status' => 'queued',
                 'updated_at' => now()->toIso8601String(), 'monitor_id' => $monitorId, 'error' => null];
+            $this->cache()->forever($attemptKey, [...$evidence,
+                'repair_id' => $state['id'], 'processing_version' => self::REPAIR_PROCESSING_VERSION,
+                'attempt_count' => $same ? (int) ($previous['attempt_count'] ?? 0) + 1 : 1, 'status' => 'queued']);
             $this->cache()->put($key, $state, now()->addDays(2));
             $this->cache()->put('nhl-tier-two-repair-slot:'.$fact, $key, now()->addMinutes(20));
             try {
@@ -413,6 +430,11 @@ class NhlTierTwoFactHealth
         if ($game === null || $this->importBusy($gameId)) {
             throw new \DomainException('The game is unavailable or an existing import owns it.');
         }
+        $attemptKey = $this->repairAttemptKey($gameId, $fact);
+        $attempt = $this->cache()->get($attemptKey, []);
+        if (($attempt['repair_id'] ?? null) === $id) {
+            $this->cache()->forever($attemptKey, [...$attempt, ...$this->repairEvidence($gameId, $fact), 'status' => 'running']);
+        }
         $before = app(NhlTierTwoFactAudit::class)->assess($gameId, $fact);
         if ($before['blocked']) {
             $this->publish($season, $type, $fact, $before);
@@ -434,8 +456,17 @@ class NhlTierTwoFactHealth
         if (($this->cache()->get($key)['id'] ?? null) !== $id) {
             return;
         }
+        $passed = true;
         foreach ($fact === 'shot_facts' ? ['shot_facts'] : ['game_summaries', 'units', 'on_ice'] as $recheck) {
-            $this->publish($season, $type, $recheck, app(NhlTierTwoFactAudit::class)->assess($gameId, $recheck));
+            $finding = app(NhlTierTwoFactAudit::class)->assess($gameId, $recheck);
+            $passed = $passed && $finding['coverage'] === 'complete' && $finding['quality'] === 'pass';
+            $this->publish($season, $type, $recheck, $finding);
+        }
+        $attempt = $this->cache()->get($attemptKey, []);
+        if (($attempt['repair_id'] ?? null) === $id) {
+            $after = $this->repairEvidence($gameId, $fact);
+            $this->cache()->forever($attemptKey, [...$attempt,
+                'result_signature' => $after['result_signature'], 'status' => 'completed', 'checks_passed' => $passed]);
         }
         $this->cache()->put($key, [...$state, 'status' => 'completed', 'updated_at' => now()->toIso8601String(),
             'message' => 'Derived facts rebuilt and rechecked. Remaining findings stay visible.'], now()->addDays(2));
@@ -449,6 +480,11 @@ class NhlTierTwoFactHealth
         if (($state['id'] ?? null) === $id && ! in_array($state['status'], ['completed', 'cancelled'], true)) {
             $this->cache()->put($key, [...$state, 'status' => 'failed', 'error' => mb_substr($message, 0, 1000),
                 'updated_at' => now()->toIso8601String()], now()->addDays(2));
+            $attemptKey = $this->repairAttemptKey($gameId, $fact);
+            $attempt = $this->cache()->get($attemptKey, []);
+            if (($attempt['repair_id'] ?? null) === $id) {
+                $this->cache()->forever($attemptKey, [...$attempt, 'status' => 'failed']);
+            }
         }
     }
 
@@ -495,6 +531,106 @@ class NhlTierTwoFactHealth
             'unassessed' => $total === null ? null : max(0, $total - $findings->count()),
             'coverage_pct' => $pct($complete), 'confirmed_pct' => $pct($pass),
             'latest_date' => $findings->where('coverage', '<>', 'missing')->max('date'), 'last_checked_at' => $findings->max('checked_at')];
+    }
+
+    /** Keep bounded attempt history separate from public repair status and its short display lifetime. */
+    private function repairAttemptKey(int $gameId, string $fact): string
+    {
+        return $this->repairKey($gameId, $fact).':attempt:'.($fact === 'units' ? 'on_ice' : $fact);
+    }
+
+    /**
+     * Hash one game's stored inputs and outputs, excluding repair clocks and surrogate identities.
+     * No provider calls or statistical calculations occur here; this runs only at repair admission/execution.
+     *
+     * @return array{source_signature:string,result_signature:string}
+     */
+    private function repairEvidence(int $gameId, string $fact): array
+    {
+        $canonical = function (mixed $value) use (&$canonical): mixed {
+            if (is_object($value)) {
+                $value = (array) $value;
+            }
+            if (! is_array($value)) {
+                return $value;
+            }
+            foreach (['created_at', 'updated_at', 'checked_at', 'fetched_at', 'verified_at'] as $field) {
+                unset($value[$field]);
+            }
+            foreach ($value as $key => $child) {
+                if (in_array($key, ['metadata', 'details'], true) && is_string($child)) {
+                    $child = json_decode($child, true, flags: JSON_THROW_ON_ERROR);
+                }
+                if ($key === 'metadata' && is_array($child)) {
+                    unset($child['penalty_state']);
+                    if (isset($child['html_on_ice'])) {
+                        unset($child['html_on_ice']['event_id']);
+                    }
+                }
+                $value[$key] = $canonical($child);
+            }
+            if (! array_is_list($value)) {
+                ksort($value);
+            }
+
+            return $value;
+        };
+        $rows = static function (iterable $values) use ($canonical): array {
+            $out = [];
+            foreach ($values as $value) {
+                $row = (array) $value;
+                unset($row['id']);
+                $out[] = json_encode($canonical($row), JSON_THROW_ON_ERROR | JSON_PRESERVE_ZERO_FRACTION);
+            }
+            sort($out, SORT_STRING);
+
+            return $out;
+        };
+        $sources = [];
+        $sources[] = $rows(DB::table('nhl_games')->where('nhl_game_id', $gameId)->get([
+            'nhl_game_id', 'game_state', 'game_type', 'season_id', 'home_team_id', 'away_team_id',
+            'home_team_abbrev', 'away_team_abbrev', 'game_date', 'start_time_utc', 'home_team_score', 'away_team_score',
+        ]));
+        $plays = DB::table('play_by_plays')->where('nhl_game_id', $gameId)->get()->map(function ($play): array {
+            $row = (array) $play;
+            unset($row['strength']); // Derived by the penalty timeline, not a provider source revision.
+
+            return $row;
+        });
+        $sources[] = $rows($plays);
+        foreach (['nhl_shifts', 'nhl_boxscores', 'nhl_game_source_statuses'] as $table) {
+            $sources[] = $rows(DB::table($table)->where('nhl_game_id', $gameId)->get());
+        }
+        $sources[] = $rows(DB::table('players')->whereIn('nhl_id', DB::table('nhl_boxscores')
+            ->where('nhl_game_id', $gameId)->select('nhl_player_id'))->get(['nhl_id', 'position', 'pos_type']));
+        $results = [];
+        $tables = $fact === 'shot_facts' ? ['nhl_shot_attempts_facts'] : [
+            'nhl_game_summaries', 'nhl_player_game_strength_summaries',
+            'nhl_unit_game_strength_summaries', 'nhl_unit_game_summaries',
+        ];
+        foreach ($tables as $table) {
+            $values = DB::table($table)->where('nhl_game_id', $gameId)->get()->map(function ($row): array {
+                $value = (array) $row;
+                unset($value['play_by_play_id'], $value['previous_play_by_play_id'], $value['player_id']);
+
+                return $value;
+            });
+            $results[] = $rows($values);
+        }
+        if ($fact !== 'shot_facts') {
+            $results[] = $rows(DB::table('nhl_unit_shifts')->where('nhl_game_id', $gameId)->get());
+            $results[] = $rows(DB::table('event_unit_shifts as link')->join('play_by_plays as p', 'p.id', '=', 'link.event_id')
+                ->join('nhl_unit_shifts as s', 's.id', '=', 'link.unit_shift_id')->where('p.nhl_game_id', $gameId)
+                ->get(['p.nhl_event_id', 's.nhl_game_id as shift_game_id', 's.unit_id', 's.period', 's.start_game_seconds', 's.end_game_seconds']));
+            $results[] = $rows(DB::table('nhl_unit_players as up')->join('players as p', 'p.id', '=', 'up.player_id')
+                ->whereIn('up.unit_id', DB::table('nhl_unit_shifts')->where('nhl_game_id', $gameId)->select('unit_id')
+                    ->union(DB::table('nhl_unit_game_strength_summaries')->where('nhl_game_id', $gameId)->select('unit_id'))
+                    ->union(DB::table('nhl_unit_game_summaries')->where('nhl_game_id', $gameId)->select('unit_id')))
+                ->get(['up.unit_id', 'p.nhl_id']));
+        }
+
+        return ['source_signature' => hash('sha256', json_encode($sources, JSON_THROW_ON_ERROR)),
+            'result_signature' => hash('sha256', json_encode($results, JSON_THROW_ON_ERROR))];
     }
 
     /** Group related graph repairs so separate cards cannot rebuild the same game concurrently. */

@@ -353,6 +353,85 @@ class NhlPregameDependencies
             : ($this->evidence[$key]['rows'][$gameId][$dataset] ?? null);
     }
 
+    /** Prioritize exact verified-source waits of an active urgent build on existing enabled monitors. */
+    public function requestPreparedSources(int $buildId, ?int $targetGameId = null): void
+    {
+        if (! app(NhlPreparedPredictionStorage::class)->available()) {
+            return;
+        }
+        $build = DB::table(NhlPreparedPredictionStorage::BUILDS)->find($buildId);
+        $metadata = json_decode($build->metadata ?? '{}', true, flags: JSON_THROW_ON_ERROR);
+        if ($build === null || $build->stale || ! ($metadata['urgent'] ?? false)
+            || ! in_array($build->kind, ['reference', 'pregame'], true)
+            || ! in_array($build->status, ['queued', 'running', 'waiting'], true)) {
+            return;
+        }
+        $model = \App\Models\NhlModelRun::find($build->model_run_id);
+        if ($model === null || $model->status !== 'complete' || $model->train_season_ids === [] || $model->train_season_ids === null
+            || app(NhlPreparedPredictionInputs::class)->definition($model) !== $build->definition_hash) {
+            return;
+        }
+        $targetGameId ??= $build->nhl_game_id ?? DB::table(NhlPreparedPredictionStorage::BUILDS)
+            ->where('reference_id', $buildId)->where('kind', 'pregame')->where('stale', false)
+            ->where('metadata->urgent', true)->whereIn('status', ['queued', 'running', 'waiting'])
+            ->orderByDesc('id')->value('nhl_game_id');
+        $target = $targetGameId === null ? null : DB::table('nhl_games')->where('nhl_game_id', $targetGameId)->first();
+        if ($target === null || max($model->train_season_ids) >= $target->season_id) {
+            return;
+        }
+        $ownsTarget = $build->kind === 'pregame' ? (int) $build->nhl_game_id === (int) $target->nhl_game_id
+            : DB::table(NhlPreparedPredictionStorage::BUILDS)->where('reference_id', $buildId)
+                ->where('model_run_id', $build->model_run_id)->where('kind', 'pregame')->where('stale', false)
+                ->where('nhl_game_id', $target->nhl_game_id)->where('metadata->urgent', true)
+                ->whereIn('status', ['queued', 'running', 'waiting'])->exists();
+        if (! $ownsTarget) {
+            return;
+        }
+        $ids = array_values(array_unique(array_map('intval', $metadata['waiting_source_game_ids'] ?? [])));
+        if ($ids === []) {
+            return;
+        }
+        sort($ids, SORT_NUMERIC);
+        // Rotate bounded requests: a persistent first-page failure cannot hide later source games.
+        $cache = app(NhlTierOneHealth::class)->cache();
+        $key = 'pregame-prepared-demand-turn:'.$buildId;
+        $cache->add($key, 0, now()->addDays(7));
+        $offset = (((int) $cache->increment($key) - 1) * 10) % count($ids);
+        $ids = array_slice([...array_slice($ids, $offset), ...array_slice($ids, 0, $offset)], 0, 10);
+        $sources = DB::table('nhl_games as game')->join(NhlPreparedPredictionStorage::SOURCES.' as source',
+            'source.nhl_game_id', '=', 'game.nhl_game_id')->whereIn('game.nhl_game_id', $ids)
+            ->whereNotNull('source.pending_token')->where('game.game_type', 2)->whereIn('game.game_state', ['OFF', 'FINAL'])
+            ->where('game.start_time_utc', '<', $build->source_cutoff_at)
+            ->whereBetween('game.season_id', [min($model->train_season_ids), $build->season_id])
+            ->get(['game.nhl_game_id', 'source.changed_at']);
+        $datasets = [1 => NhlTierOneHealth::SOURCES, 2 => NhlTierTwoFactHealth::TYPES];
+        $needed = [1 => [], 2 => []];
+        foreach ($sources as $source) {
+            foreach ($datasets as $tier => $types) {
+                foreach ($types as $type) {
+                    $finding = $this->finding((int) $source->nhl_game_id, $tier, $type);
+                    if (! $this->verified($finding, $source->changed_at)) {
+                        $this->request($tier, $type, (int) $source->nhl_game_id, $target, 'prepared', 'ALL', $buildId);
+                        $needed[$tier][$type] = true;
+                    }
+                }
+            }
+        }
+        $this->flushRequests();
+        DB::afterCommit(function () use ($needed): void {
+            foreach ([1 => NhlTierOneMonitoring::class, 2 => NhlTierTwoFactHealth::class] as $tier => $service) {
+                if ($needed[$tier] !== []) {
+                    try {
+                        app($service)->dispatchDue(array_keys($needed[$tier]));
+                    } catch (\Throwable $error) {
+                        // Durable priority survives a missed queue notification; the existing scheduler retries.
+                        report($error);
+                    }
+                }
+            }
+        });
+    }
+
     /** One coalesced demand per source game; existing controls and repair admission still own execution. */
     private function request(int $tier, string $dataset, int $gameId, object $target, string $window, string $strength, int $manifestId): string
     {
