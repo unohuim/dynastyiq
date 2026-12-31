@@ -14,6 +14,7 @@ when_not_to_use:
   - Certifying shot facts, shift units, on-ice summaries, pregame context or prediction accuracy.
   - Treating provider availability checks or completed import attempts as proof of stored source correctness.
 rules:
+  - Explicit internal shift-conflict refresh may admit the existing source-only worker for a completed regular-season game even when saved Tier One shifts pass, but only with a recent failed Tier Two raw-interval/roster conflict for that exact game. Preserve the passing finding. Revalidate assessment identity, game scope, conflict freshness and import ownership under existing admission fencing; coalesce active requests. Ordinary repair and HTTP admission retain their existing failure requirement. Mark the source pending before transformation, recheck the refreshed source and ask the existing Tier Two graph-repair admission to rebuild only if its fresh audit still requires it. No monitor is enabled, no quality gate is bypassed and no provider or calculation enters a read request.
   - Cross-tier inspection can focus a validated completed game within the selected season/type and shared workspace inventory. Filter cached finding rows only, retain inventory/summary denominators and report the focused identity even when evidence is absent. Never substitute another game or initiate checking/imports on GET; root-source repair remains an explicitly confirmed action.
   - Existing provider status and pipeline progress abstractions describe availability and attempts, not a model-independent assessment of saved sources. Reuse them as evidence without overwriting their meaning; the minimal additional surface is a prepared source assessment plus explicitly confirmed recovery.
   - Retain global super-admin and lifecycle middleware. GET serves prepared evidence and bounded metadata only; it never contacts providers, audits event history, dispatches jobs or repairs records.
@@ -44,6 +45,7 @@ public_interface:
   - NhlTierOneHealth.advance
   - NhlTierOneHealth.payload
   - NhlTierOneHealth.repair
+  - NhlTierOneHealth.refreshShiftConflict
 example_usage: |
   A super admin opens Game Imports, selects Sources and assesses one season.
   PBP may be present but unchecked because older imports lack a snapshot manifest.

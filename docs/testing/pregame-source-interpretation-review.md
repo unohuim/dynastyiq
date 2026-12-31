@@ -83,3 +83,31 @@ Combined local command:
 ```sh
 APP_ENV=testing DB_CONNECTION=sqlite DB_DATABASE=:memory: CACHE_STORE=array QUEUE_CONNECTION=sync php -d memory_limit=768M vendor/bin/pest tests/Feature/NhlSourceInterpretationRegressionTest.php tests/Unit/NhlPenaltyTimelineTest.php tests/Unit/NhlPenaltyRosterExposureTest.php tests/Feature/NhlGameValidationTest.php tests/Feature/NhlEventRosterAttributionTest.php tests/Feature/NhlStrengthOnIceStatsTest.php tests/Feature/NhlPreparedSourceRepairPriorityTest.php tests/Feature/NhlPreparedPredictionInputsTest.php tests/Feature/NhlPregameEngineInputsTest.php tests/Feature/NhlCustomGamePredictionTest.php --compact
 ```
+
+## Explicit shift-conflict refresh follow-up
+
+The user authorized ongoing investigation, supported code changes/checks/pushes
+and the previously proposed eight-game source refresh plan. Manual production
+admissions remain limited to those eight games; already-passing games are skipped.
+The active five-game target remains December 30 even though the clock crossed
+Toronto midnight. No unrelated prediction run, migration, worker operation or
+monitor-setting change is included.
+
+`NhlTierOneHealth.refreshShiftConflict` reuses the existing source repair job and
+its game lock. Only an exact completed regular-season scope with recent failed
+Tier Two raw-shift evidence qualifies. The new entrypoint is internal: no HTTP
+parameter or permission changes. Ordinary healthy-source repair remains rejected,
+and passing Tier One evidence is retained. Duplicate requests coalesce; stale or
+future evidence, unrelated counters, blocked prerequisites and active imports are
+rejected. Worker execution marks source dependencies changed, imports shifts,
+rechecks sources and asks existing Tier Two admission for a graph rebuild only if
+its fresh finding needs one. No fabricated source finding is published.
+
+Coverage: direct admission -> existing queued job assertion -> retained prepared
+source read; worker source-import dispatch -> fresh fact audit -> conditional
+canonical graph admission. Existing route auth/scope is unchanged; frontend N/A.
+The new test file now has 35 literal tests / 40 expanded cases. Both changed test
+files remain above the minimum test count. This follow-up's Tier One baseline had
+134 passing cases and two existing failures; the source-regression plus Tier One
+run has 174 passing cases and exactly the same two failures (536 assertions).
+PHP syntax and YAML/whitespace checks were run before push.

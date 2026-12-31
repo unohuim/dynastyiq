@@ -30,7 +30,10 @@ and SQL strength summaries; provider clocks and penalty-state rules are preserve
 Coincidental minors are excluded from PP-goal termination; supported opposing minor/major clocks follow NHL timing rules.
 Canonical shift imports can select API candidate intervals independently corroborated
 by the complete TV/TH player timeline and official totals; report identities remain
-in the existing source status. Derived-only repairs do not refresh raw shifts.
+in the existing source status. Derived-only repairs do not refresh raw shifts. Explicit internal shift-conflict
+refresh uses the existing source job with a recent saved Tier Two conflict,
+then rechecks and requests the existing derived repair without falsifying Tier One
+quality. Authority: `imports/NhlTierOneSourceHealth.yaml`.
 Source-confirmed exact terminal-penalty expiry attempts and faceoffs retain event-only ending strength;
 exposure still expires normally. Bounded evidence can cover a terminal named major,
 a delayed-call confirmation or paired regulation-period markers. A witnessed

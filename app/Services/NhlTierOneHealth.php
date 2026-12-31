@@ -260,14 +260,32 @@ class NhlTierOneHealth
     /** Validate a displayed finding before admitting a source-only, per-game repair. */
     public function repair(string $season, int $type, string $assessmentId, int $gameId, string $source, ?int $monitorId = null): array
     {
+        return $this->admitRepair($season, $type, $assessmentId, $gameId, $source, $monitorId);
+    }
+
+    /** Explicit source refresh for a saved derived conflict, without inventing a Tier One failure. */
+    public function refreshShiftConflict(string $season, int $type, string $assessmentId, int $gameId): array
+    {
+        abort_unless($type === 2 && DB::table('nhl_games')->where('nhl_game_id', $gameId)
+            ->where('season_id', $season)->where('game_type', 2)->whereIn('game_state', ['FINAL', 'OFF'])->exists(),
+            422, 'Choose a completed regular-season game in this source scope.');
+        abort_unless($this->hasShiftConflict($season, $type, $gameId), 422, 'A recent saved raw-shift conflict is required.');
+
+        return $this->admitRepair($season, $type, $assessmentId, $gameId, 'shifts', null, true);
+    }
+
+    /** Retain identical source admission, import ownership and queue fencing for both explicit intents. */
+    private function admitRepair(string $season, int $type, string $assessmentId, int $gameId, string $source, ?int $monitorId = null, bool $shiftConflict = false): array
+    {
         $saved = $this->cache()->get($this->key($season, $type));
         abort_unless(($saved['id'] ?? null) === $assessmentId, 409, 'The assessment changed. Refresh Sources before repairing.');
         $finding = $saved['rows'][$gameId]['sources'][$source] ?? null;
         abort_unless(in_array($source, self::REPAIRABLE, true) && $finding !== null
-            && ($finding['coverage'] !== 'complete' || $finding['quality'] !== 'pass'), 422, 'Choose a repairable source finding.');
+            && ($finding['coverage'] !== 'complete' || $finding['quality'] !== 'pass'
+                || $shiftConflict && $this->hasShiftConflict($season, $type, $gameId)), 422, 'Choose a repairable source finding.');
         $key = 'nhl-tier-one-repair:'.$gameId;
 
-        return $this->cache()->lock($key.':lock', 10)->block(3, function () use ($key, $season, $type, $gameId, $source, $assessmentId, $monitorId): array {
+        return $this->cache()->lock($key.':lock', 10)->block(3, function () use ($key, $season, $type, $gameId, $source, $assessmentId, $monitorId, $shiftConflict): array {
             $prior = $this->cache()->get($key);
             if (in_array($prior['status'] ?? null, ['queued', 'running'], true)
                 && ($prior['updated_at'] ?? '') > now()->subMinutes(15)->toIso8601String()) {
@@ -276,7 +294,9 @@ class NhlTierOneHealth
             $current = $this->cache()->get($this->key($season, $type));
             $finding = $current['rows'][$gameId]['sources'][$source] ?? null;
             abort_unless(($current['id'] ?? null) === $assessmentId, 409, 'The assessment changed. Refresh Sources before repairing.');
-            abort_unless($finding !== null && ($finding['coverage'] !== 'complete' || $finding['quality'] !== 'pass'),
+            abort_if($shiftConflict && ! $this->hasShiftConflict($season, $type, $gameId), 409, 'The saved shift conflict changed. Refresh the finding.');
+            abort_unless($finding !== null && ($finding['coverage'] !== 'complete' || $finding['quality'] !== 'pass'
+                || $shiftConflict && $this->hasShiftConflict($season, $type, $gameId)),
                 422, 'This source no longer has the displayed finding. Refresh Sources.');
             $this->assertGameIdle($gameId);
             if ($monitorId !== null) {
@@ -286,6 +306,7 @@ class NhlTierOneHealth
             }
             $state = ['id' => (string) Str::uuid(), 'game_id' => $gameId, 'source' => $source,
                 'status' => 'queued', 'updated_at' => now()->toIso8601String(), 'error' => null,
+                ...($shiftConflict ? ['reason' => 'tier_two_shift_conflict'] : []),
                 ...($monitorId === null ? [] : ['monitor_id' => $monitorId])];
             $this->cache()->forever($key, $state);
             try {
@@ -297,6 +318,28 @@ class NhlTierOneHealth
 
             return $state;
         });
+    }
+
+    /** Only recent saved raw-interval disagreements justify an otherwise healthy shift refresh. */
+    private function hasShiftConflict(string $season, int $type, int $gameId): bool
+    {
+        $two = app(NhlTierTwoFactHealth::class);
+        $row = $two->cache()->get($two->key($season, $type), [])['rows'][$gameId] ?? [];
+        foreach (['on_ice', 'units'] as $dataset) {
+            $finding = $row[$dataset] ?? [];
+            if (($finding['quality'] ?? null) !== 'fail' || ($finding['blocked'] ?? false)
+                || strtotime($finding['checked_at'] ?? '') < now()->subMinutes(30)->timestamp
+                || strtotime($finding['checked_at'] ?? '') > now()->timestamp) {
+                continue;
+            }
+            foreach ($finding['issues'] ?? [] as $issue) {
+                if (preg_match('/^Player \d+ (?:lacks raw shift coverage|in the NHL event roster lacks raw shift coverage|raw shift participation disagrees with the NHL event roster|has an event link outside every raw shift)/', $issue)) {
+                    return true;
+                }
+            }
+        }
+
+        return false;
     }
 
     /** Admit at most one automatic repair per source; failed or unchanged games cool down for fifteen minutes. */
@@ -367,6 +410,9 @@ class NhlTierOneHealth
             ->whereIn('game_state', ['FINAL', 'OFF'])->first();
         abort_if($game === null, 409, 'The game is no longer eligible for this source repair.');
         $this->cache()->forever($repairKey, [...$state, 'status' => 'running', 'updated_at' => now()->toIso8601String()]);
+        if (($state['reason'] ?? null) === 'tier_two_shift_conflict') {
+            app(NhlPregameDependencies::class)->changed($gameId);
+        }
         match ($source) {
             'pbp' => app(ImportNHLPlayByPlay::class)->import($gameId),
             'boxscore' => app(ImportNhlBoxscore::class)->import($gameId),
@@ -382,6 +428,15 @@ class NhlTierOneHealth
         $this->publishSources($season, $type, [$gameId => $row]);
         $this->cache()->forever($repairKey, [...$state, 'status' => 'completed', 'updated_at' => now()->toIso8601String(),
             'message' => 'Source refreshed and rechecked. Remaining findings are still shown.']);
+        if (($state['reason'] ?? null) === 'tier_two_shift_conflict') {
+            $two = app(NhlTierTwoFactHealth::class);
+            $finding = app(NhlTierTwoFactAudit::class)->assess($gameId, 'on_ice');
+            $two->publish($season, $type, 'on_ice', $finding);
+            if (($finding['repairable'] ?? false) && ! ($finding['blocked'] ?? false)
+                && ($finding['coverage'] !== 'complete' || $finding['quality'] !== 'pass')) {
+                $two->admitRepair($season, $type, 'on_ice', $gameId, $finding['checked_at']);
+            }
+        }
     }
 
     /** Failed source work remains visible and never evicts the last assessment. */

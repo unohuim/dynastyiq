@@ -258,3 +258,83 @@ it('shares persisted major expiry proof with the existing event exposure reader'
     expect($event->strength)->toBe('PP')->and($event->seconds_in_game)->toBe(1260)
         ->and(app(App\Services\NhlPbpEventNormalizer::class)->usesEndingExposure($event))->toBeTrue();
 });
+
+beforeEach(function (): void {
+    $this->prepareShiftRefresh = function (array $override = []): array {
+        ($this->prepareShift)();
+        $cache = Illuminate\Support\Facades\Cache::store('array');
+        $one = $this->partialMock(App\Services\NhlTierOneHealth::class);
+        $one->shouldReceive('cache')->andReturn($cache);
+        $two = $this->partialMock(App\Services\NhlTierTwoFactHealth::class);
+        $two->shouldReceive('cache')->andReturn($cache);
+        $source = ['coverage' => 'complete', 'quality' => 'pass', 'checked_at' => now()->toIso8601String()];
+        $cache->forever($one->key('20232024', 2), ['id' => 'shift-assessment', 'rows' => [2023021013 => ['sources' => ['shifts' => $source]]]]);
+        $finding = ['coverage' => 'partial', 'quality' => 'fail', 'blocked' => false, 'repairable' => true,
+            'checked_at' => now()->toIso8601String(), 'issues' => ['Player 8479314 in the NHL event roster lacks raw shift coverage for event 588.'], ...$override];
+        $cache->forever($two->key('20232024', 2), ['rows' => [2023021013 => ['on_ice' => $finding]]]);
+
+        return [$one, $two, $finding];
+    };
+});
+
+it('admits a witnessed shift refresh without relabelling healthy Tier One evidence', function (): void {
+    [$one] = ($this->prepareShiftRefresh)();
+    $state = $one->refreshShiftConflict('20232024', 2, 'shift-assessment', 2023021013);
+    expect($state['status'])->toBe('queued')->and($state['reason'])->toBe('tier_two_shift_conflict')
+        ->and($one->cache()->get($one->key('20232024', 2))['rows'][2023021013]['sources']['shifts']['quality'])->toBe('pass');
+    Bus::assertDispatched(App\Jobs\RepairNhlTierOneSourceJob::class, fn ($job) => $job->gameId === 2023021013 && $job->source === 'shifts');
+});
+
+it('keeps ordinary healthy-source repair admission closed', function (): void {
+    [$one] = ($this->prepareShiftRefresh)();
+    expect(fn () => $one->repair('20232024', 2, 'shift-assessment', 2023021013, 'shifts'))->toThrow(Symfony\Component\HttpKernel\Exception\HttpException::class);
+    Bus::assertNotDispatched(App\Jobs\RepairNhlTierOneSourceJob::class);
+});
+
+it('rejects a shift refresh with no current raw-interval conflict', function (array $change): void {
+    [$one] = ($this->prepareShiftRefresh)($change);
+    expect(fn () => $one->refreshShiftConflict('20232024', 2, 'shift-assessment', 2023021013))->toThrow(Symfony\Component\HttpKernel\Exception\HttpException::class);
+    Bus::assertNotDispatched(App\Jobs\RepairNhlTierOneSourceJob::class);
+})->with([
+    'passed' => [['quality' => 'pass']],
+    'unrelated counters' => [['issues' => ['Unit 123 has a counter disagreement.']]],
+    'blocked prerequisites' => [['blocked' => true]],
+    'stale' => [['checked_at' => '2026-12-31T02:00:00Z']],
+    'future check' => [['checked_at' => '2026-12-31T05:00:00Z']],
+]);
+
+it('rejects the wrong season for an explicit shift refresh', function (): void {
+    [$one] = ($this->prepareShiftRefresh)();
+    expect(fn () => $one->refreshShiftConflict('20242025', 2, 'shift-assessment', 2023021013))->toThrow(Symfony\Component\HttpKernel\Exception\HttpException::class);
+    Bus::assertNotDispatched(App\Jobs\RepairNhlTierOneSourceJob::class);
+});
+
+it('rejects a shift refresh while a canonical import owns the game', function (): void {
+    [$one] = ($this->prepareShiftRefresh)();
+    DB::table('nhl_import_progress')->insert(['season_id' => '20232024', 'game_date' => '2024-03-09', 'game_id' => '2023021013',
+        'game_type' => 2, 'import_type' => 'shifts', 'status' => 'running']);
+    expect(fn () => $one->refreshShiftConflict('20232024', 2, 'shift-assessment', 2023021013))->toThrow(Symfony\Component\HttpKernel\Exception\HttpException::class);
+    Bus::assertNotDispatched(App\Jobs\RepairNhlTierOneSourceJob::class);
+});
+
+it('coalesces duplicate explicit shift requests into one canonical job', function (): void {
+    [$one] = ($this->prepareShiftRefresh)();
+    $first = $one->refreshShiftConflict('20232024', 2, 'shift-assessment', 2023021013);
+    expect($one->refreshShiftConflict('20232024', 2, 'shift-assessment', 2023021013)['id'])->toBe($first['id']);
+    Bus::assertDispatchedTimes(App\Jobs\RepairNhlTierOneSourceJob::class, 1);
+});
+
+it('rechecks facts after a shift refresh and admits the existing graph repair only if required', function (bool $passed): void {
+    [$one, $two, $finding] = ($this->prepareShiftRefresh)();
+    $state = $one->refreshShiftConflict('20232024', 2, 'shift-assessment', 2023021013);
+    $this->mock(App\Services\NhlPregameDependencies::class)->shouldReceive('changed')->once()->with(2023021013);
+    $this->mock(ImportNhlShifts::class)->shouldReceive('import')->once()->with('2023021013')->andReturn(19);
+    $one->shouldReceive('assessGame')->once()->andReturn(['game_id' => 2023021013, 'sources' => []]);
+    $one->shouldReceive('publishSources')->once();
+    $fresh = [...$finding, 'coverage' => $passed ? 'complete' : 'partial', 'quality' => $passed ? 'pass' : 'fail'];
+    $this->mock(App\Services\NhlTierTwoFactAudit::class)->shouldReceive('assess')->once()->with(2023021013, 'on_ice')->andReturn($fresh);
+    $two->shouldReceive('publish')->once()->with('20232024', 2, 'on_ice', $fresh);
+    $two->shouldReceive('admitRepair')->times($passed ? 0 : 1);
+    $one->performRepair('20232024', 2, 2023021013, 'shifts', $state['id']);
+    expect($one->cache()->get('nhl-tier-one-repair:2023021013')['status'])->toBe('completed');
+})->with([true, false]);

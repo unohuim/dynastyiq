@@ -1232,6 +1232,7 @@ under `strengths.PP.units` and `strengths.PK.units`; EV retains `F` and `D` grou
 
 **Notes:**
 
+- Explicit internal source repair state may carry `reason=tier_two_shift_conflict`; it identifies a saved Tier Two raw-shift conflict requiring source refresh despite passing Tier One coverage. Existing source repair lifecycle values and public admission parameters are unchanged.
 - Source names are `pbp`, `boxscore`, `shifts`, `right-rail`, `html-pbp`, and `html-toi`.
 - Empty or unavailable PBP or boxscore source statuses skip the core game import pipeline before PBP dispatch.
 - Empty or unavailable shifts source statuses remain visible as source gaps, but shift-derived on-ice stages may continue and use `html-toi` fallback coverage when official TV/TH reports are parseable.
