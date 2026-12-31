@@ -399,3 +399,13 @@ its rollback/retry coverage does not claim PostgreSQL concurrency validation.
 Routine monitoring controls previously paused during source repair were all
 restored (50/50) at 2026-12-30 23:33:12 UTC. Existing production preparation was
 left running; no checkpoints, jobs or source errors were forcibly cleared.
+
+Deployment observation at **2026-12-31 00:09:33 UTC**: both application and Horizon
+checkouts contain `5c1c7c98`; the normal deployment recorded the new migration,
+and PostgreSQL reports `nhl_prepared_component_hash_lookup` valid. No manual
+migration command was issued. Today's last saved-input probe remained **0/5
+ready**. Current reference `3815` retains cursor **450 / 3,936**, waiting for
+source verification of game `2023020473` (pending since 00:05:23 UTC). This is an
+observed source wait, not proof that the new historical write path has stalled
+or that today's preparation is ready. No elapsed-time improvement is certified
+while that source wait remains active.
