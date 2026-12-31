@@ -618,3 +618,33 @@ recorded baselines; no new regression fails. Per-file literal/expanded counts:
 - `tests/Feature/NhlSourceInterpretationRegressionTest.php`: 77 / 110.
 - `tests/Unit/NhlPenaltyTimelineTest.php`: 84 / 246.
 - `tests/Feature/NhlTierTwoFactHealthTest.php`: 175 / 193.
+
+## Pulled-goalie populations and named bench-minor clocks
+
+Fresh NHL landing and GS reports confirm OTT/CAR `2024020280` goals 784 and
+800 are PP and COL/NYI `2025020430` goal 1116 is EV. EDM/ANA `2024021232`
+revealed a unique stacked minor at a named faceoff with the opposing net empty;
+complete numerical populations now select the same unique clock as ordinary
+5v4. OTT/CAR has an explicit provider servedByPlayerId on its bench minor, which
+can identify the continuing clock without inventing a committing player.
+COL/NYI's named giveaway is at exact minor expiry, followed three seconds later
+by the opposing named EV empty-net goal. BUF/SJS `2024020331` retains five
+skaters and an empty net on its final-second restart; both final markers confirm
+that population. Bounded event proofs preserve original exposure boundaries.
+
+Coverage matrix: four frozen whole-game replays of every ordinary event; both
+home/away stacked-minor, bench-server, turnover-expiry and final-restart cases;
+six invalid bench identities, ten invalid turnover proofs and 19 invalid final
+restart cases. Existing unknown assessments and actual outstanding minors remain
+protected. No endpoints, authorization or frontend behavior changed. Local
+focused run: **403 passed / 2,274 assertions**. Wider ten-suite run: **1,396
+passed, the same six baseline fixture failures** (`/tmp/diq-source-recovery-v11.xml`).
+Changed test files contain 91 literal / 289 expanded timeline cases and 78 literal
+/ 114 expanded source-regression cases. Repair processing version 11 permits
+canonical reassessment with corrected interpretation.
+
+Operational observation: readings during in-flight repairs are provisional;
+only final independent checks certify a repair. New admissions pause locally
+during deployment until the normal deployment restarts Horizon, so an older
+in-flight worker does not consume a newly admitted implementation version.
+No production worker operation or configuration change is performed.

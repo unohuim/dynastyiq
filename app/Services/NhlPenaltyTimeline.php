@@ -128,7 +128,8 @@ class NhlPenaltyTimeline
                 $assessmentTransitions[(int) $play->id] = $transition['penalty'];
                 $assessmentTransitions[$transition['faceoff_id']] = $transition['faceoff'];
             }
-            $endpoint = $this->overtimeGoalExpiryEndpoint($play, $ordered, $index, $beforeExpiry, $state, $expiring)
+            $endpoint = $this->emptyNetFinalRestart($play, $ordered, $index, $state)
+                ?? $this->overtimeGoalExpiryEndpoint($play, $ordered, $index, $beforeExpiry, $state, $expiring)
                 ?? $this->terminalGameExpiryEndpoint($play, $ordered, $index, $beforeExpiry, $state, $expiring)
                 ?? $this->minorExpiryEndpoint($play, $confirmation, $beforeExpiry, $state, $expiring, $periodBoundary);
             $this->events[(int) $play->id] = $assessmentTransitions[(int) $play->id] ?? $endpoint ?? $this->eventState($play, $state);
@@ -764,17 +765,59 @@ class NhlPenaltyTimeline
             && $faceoff->fo_winning_player_id !== $faceoff->fo_losing_player_id;
     }
 
-    /** Confirm only an attacking-empty-net ordinary attempt at one named terminal minor's exact expiry. */
+    /** Confirm a last-second restart without assuming a pulled goalie has been replaced. */
+    private function emptyNetFinalRestart(object $play, Collection $ordered, int $index, array $state): ?array
+    {
+        $goal = $ordered->get($index - 1);
+        $end = $ordered->get($index + 1);
+        $finished = $ordered->get($index + 2);
+        $code = $play->situation_code ?? '';
+        if ($this->issues !== [] || $play->type_desc_key !== 'faceoff' || (int) $play->period !== 3
+            || (int) $play->seconds_in_game !== 3599 || ! in_array($code, ['1550', '0551'], true)
+            || ! in_array((int) $play->event_owner_team_id, [$this->homeId, $this->awayId], true)
+            || (int) ($play->fo_winning_player_id ?? 0) <= 0 || (int) ($play->fo_losing_player_id ?? 0) <= 0
+            || $play->fo_winning_player_id === $play->fo_losing_player_id
+            || $state !== [$this->homeId => 'EV', $this->awayId => 'EV']
+            || ! empty($this->active[$this->homeId]) || ! empty($this->active[$this->awayId])
+            || ! empty($this->waiting[$this->homeId]) || ! empty($this->waiting[$this->awayId])
+            || $goal === null || $goal->type_desc_key !== 'goal' || (int) $goal->period !== 3
+            || (int) $goal->seconds_in_game !== 3599 || (int) ($goal->scoring_player_id ?? 0) <= 0
+            || (int) ($goal->goalie_in_net_player_id ?? 0) !== 0
+            || $this->normalizer->isPenaltyShotAttempt($goal)
+            || (int) $goal->event_owner_team_id !== ($code === '1550' ? $this->awayId : $this->homeId)
+            || $goal->situation_code !== ($code === '1550' ? '1560' : '0651')
+            || $end === null || $end->type_desc_key !== 'period-end'
+            || $finished === null || $finished->type_desc_key !== 'game-end'
+            || $ordered->get($index + 3) !== null) {
+            return null;
+        }
+        foreach ([$end, $finished] as $marker) {
+            if ((int) $marker->period !== 3 || (int) $marker->seconds_in_game !== 3600
+                || $marker->situation_code !== $code || ! empty($marker->event_owner_team_id)) {
+                return null;
+            }
+        }
+
+        return ['teams' => $state, 'quality' => 'pass', 'issues' => []];
+    }
+
+    /** Confirm a named empty-net attempt or turnover at one terminal minor's exact expiry. */
     private function emptyNetExpiryConfirmed(object $play, object $next, array $expiring): bool
     {
         $owner = (int) ($play->event_owner_team_id ?? 0);
         $penalty = $expiring[0]['penalty'] ?? null;
+        $attempt = in_array($play->type_desc_key, ['shot-on-goal', 'missed-shot', 'blocked-shot'], true)
+            && (int) ($play->shooting_player_id ?? 0) > 0;
+        $turnover = $play->type_desc_key === 'giveaway' && (int) ($play->nhl_player_id ?? 0) > 0
+            && $next->type_desc_key === 'goal' && (int) ($next->scoring_player_id ?? 0) > 0
+            && (int) ($next->goalie_in_net_player_id ?? 0) === 0
+            && (int) $next->event_owner_team_id === ($owner === $this->homeId ? $this->awayId : $this->homeId)
+            && (int) $next->seconds_in_game <= (int) $play->seconds_in_game + 5;
         if (count($expiring) !== 1 || $penalty === null || ! $penalty['minor'] || $penalty['remaining'] !== []
             || ! is_numeric($penalty['player']) || (int) $penalty['player'] <= 0
             || ! in_array($owner, [$this->homeId, $this->awayId], true) || $expiring[0]['team'] === $owner
             || ! in_array((int) ($play->period ?? 0), [1, 2, 3], true) || (int) $next->period !== (int) $play->period
-            || ! in_array($play->type_desc_key, ['shot-on-goal', 'missed-shot', 'blocked-shot'], true)
-            || (int) ($play->shooting_player_id ?? 0) <= 0
+            || (! $attempt && ! $turnover)
             || ! in_array($next->type_desc_key, ['goal', 'shot-on-goal', 'missed-shot', 'blocked-shot'], true)
             || (int) $next->seconds_in_game <= (int) $play->seconds_in_game
             || (int) $next->seconds_in_game > (int) $play->seconds_in_game + 60
@@ -1149,7 +1192,11 @@ class NhlPenaltyTimeline
                 $this->issues['unsupported_penalty_assessment'] = true;
                 continue;
             }
-            $key = $play->committed_by_player_id ?? ('event-'.$play->id);
+            $metadata = $this->metadata($play);
+            $server = $metadata['details']['servedByPlayerId'] ?? null;
+            // A bench minor has a named server rather than a committing player.
+            $key = $play->committed_by_player_id ?? ($type === 'BEN' && $minutes === 2
+                && is_int($server) && $server > 0 ? $server : ('event-'.$play->id));
             for ($index = 0; $index < ($minutes === 4 ? 2 : 1); $index++) {
                 $segments[$team][] = ['seconds' => $minutes === 5 ? 300 : 120, 'minor' => $minutes !== 5, 'player' => $key, 'coincidental' => false];
             }
@@ -1265,7 +1312,7 @@ class NhlPenaltyTimeline
     {
         if ($faceoff === null || $faceoff->type_desc_key !== 'faceoff' || (int) ($faceoff->period ?? 0) > 3
             || (int) ($faceoff->seconds_in_game ?? -1) !== $second
-            || ! preg_match('/^1[3-5][3-5]1$/', (string) ($faceoff->situation_code ?? ''))
+            || ! preg_match('/^(?:1[3-5][3-5]1|0[4-6][3-5]1|1[3-5][4-6]0)$/', (string) ($faceoff->situation_code ?? ''))
             || (int) ($faceoff->fo_winning_player_id ?? 0) <= 0 || (int) ($faceoff->fo_losing_player_id ?? 0) <= 0
             || $faceoff->fo_winning_player_id === $faceoff->fo_losing_player_id
             || ! empty($this->active[$this->homeId]) || ! empty($this->active[$this->awayId])
@@ -1277,8 +1324,8 @@ class NhlPenaltyTimeline
         foreach ([true, false] as $isHome) {
             $remaining = $isHome ? $home : $away;
             $other = $isHome ? $away : $home;
-            $expected = 5 - (int) $code[$isHome ? 2 : 1];
-            $opposing = 5 - (int) $code[$isHome ? 1 : 2];
+            $expected = 6 - (int) $code[$isHome ? 2 : 1] - (int) $code[$isHome ? 3 : 0];
+            $opposing = 6 - (int) $code[$isHome ? 1 : 2] - (int) $code[$isHome ? 0 : 3];
             if ($expected !== 1 || $opposing !== 0 || $other !== [] || count($remaining) < 2
                 || collect($remaining)->pluck('player')->unique()->count() <= 1) {
                 continue;

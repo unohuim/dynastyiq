@@ -838,3 +838,16 @@ it('replays MIN BUF with its overtime winner at the carryover minor expiry', fun
     }
     expect($timeline->at(30, 3705))->toBe('PP')->and($timeline->at(30, 3706))->toBe('EV');
 });
+
+it('replays every ordinary event through corroborated pulled goalie and bench minor boundaries', function (int $id): void {
+    $case = $this->recorded['penalties'][$id];
+    $plays = collect($case['events'])->map(fn ($p) => (object) $p);
+    $timeline = new NhlPenaltyTimeline($plays, $case['home'], $case['away']);
+    foreach ($plays as $event) {
+        if (in_array($event->type_desc_key, ['goal', 'shot-on-goal', 'missed-shot', 'blocked-shot', 'faceoff'], true)
+            && $event->period_type !== 'SO' && ! app(\App\Services\NhlPbpEventNormalizer::class)->isPenaltyShotAttempt($event)) {
+            expect($timeline->forEvent($event->id)['quality'], 'NHL event '.$event->nhl_event_id)->toBe('pass');
+        }
+    }
+    ($this->assertRecordedPenalty)($id);
+})->with([2024021232, 2024020280, 2025020430, 2024020331]);
