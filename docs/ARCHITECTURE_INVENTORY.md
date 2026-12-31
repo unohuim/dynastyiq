@@ -28,8 +28,14 @@ Stoppage participation retains verified ending exposure across same-clock penalt
 changes. Same-period horn attempts retain the ending goalie in both PHP audits
 and SQL strength summaries; provider clocks and penalty-state rules are preserved.
 Coincidental minors are excluded from PP-goal termination; supported opposing minor/major clocks follow NHL timing rules.
-Source-confirmed exact minor-expiry attempts and faceoffs retain event-only ending strength;
-exposure still expires normally. Penalty HTML rosters require the complete positive preceding
+Canonical shift imports can select API candidate intervals independently corroborated
+by the complete TV/TH player timeline and official totals; report identities remain
+in the existing source status. Derived-only repairs do not refresh raw shifts.
+Source-confirmed exact terminal-penalty expiry attempts and faceoffs retain event-only ending strength;
+exposure still expires normally. Bounded evidence can cover a terminal named major,
+a delayed-call confirmation or paired regulation-period markers. A witnessed
+five-on-three goal release can retain the continuing double-minor.
+Penalty HTML rosters require the complete positive preceding
 raw roster, including outgoing participants; mixed incoming rosters cannot certify it.
 Internal-boundary goalie shots share PHP/SQL preceding-skater consensus guards.
 Strength summarization prepares team/clock consensus and original event/shift

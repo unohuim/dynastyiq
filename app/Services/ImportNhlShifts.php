@@ -136,6 +136,7 @@ class ImportNhlShifts
             $candidateShifts,
             $boxscoreTargets
         );
+        $normalizedShifts = $this->reconcileWithToiReports($normalizedShifts, $candidateShifts, $boxscoreTargets, $nhlGame);
         $normalizedShifts = $this->trimOvertimeShiftsAfterGameEnd($normalizedShifts, $nhlGame);
         $normalizedShifts = $this->removeGoalieEmptyNetArtifacts($normalizedShifts, $nhlGame);
         $normalizedShifts = $this->removeImpossibleOverCapSkaterArtifacts($normalizedShifts, $nhlGame, $boxscoreTargets);
@@ -1214,6 +1215,92 @@ class ImportNhlShifts
         return collect($resolvedShifts)
             ->filter(fn (array $resolvedShift): bool => isset($allowedPlayerIds[(int) $resolvedShift['player_id']]))
             ->all();
+    }
+
+    /**
+     * Select an independently witnessed alternative, never a duration-only guess.
+     * Every report interval must already exist in this game's API candidates, and
+     * the complete nonoverlapping player timeline must match official totals.
+     *
+     * @param array<int,array<string,mixed>> $normalized
+     * @param array<int,array<string,mixed>> $candidates
+     * @param array<int,array{shifts:int,toi:int,is_goalie:bool}> $targets
+     * @return array<int,array<string,mixed>>
+     */
+    private function reconcileWithToiReports(array $normalized, array $candidates, array $targets, NhlGame $game): array
+    {
+        $identity = static fn (array $row): string => implode('|', [
+            $row['player_id'], $row['shift']['teamAbbrev'] ?? '', $row['shift']['period'] ?? 0,
+            $row['shift_start_seconds'], $row['shift_end_seconds'],
+        ]);
+        $current = collect($normalized)->groupBy('player_id');
+        $raw = collect($candidates)->groupBy('player_id');
+        $needed = [];
+        foreach ($raw as $id => $rows) {
+            if (($targets[$id]['toi'] ?? 0) > 0
+                && $rows->map($identity)->unique()->sort()->values()->all()
+                    !== $current->get($id, collect())->map($identity)->unique()->sort()->values()->all()) {
+                $needed[] = (int) $id;
+            }
+        }
+        if ($needed === []) {
+            return $normalized;
+        }
+        $evidence = app(ImportNhlHtmlToiShifts::class)->readReports($game);
+        $reports = collect($evidence['rows'])->groupBy('nhl_player_id');
+        $selected = [];
+        foreach ($needed as $id) {
+            $rows = $reports->get($id, collect());
+            $target = $targets[$id];
+            if ($rows->isEmpty() || (! $target['is_goalie'] && $rows->count() !== $target['shifts'])) {
+                continue;
+            }
+            $matched = [];
+            $valid = true;
+            foreach ($rows->sortBy('shift_start_seconds') as $row) {
+                $start = (int) $row['shift_start_seconds'];
+                $end = (int) $row['shift_end_seconds'];
+                $period = (int) $row['period'];
+                $matches = $raw->get($id)->filter(fn (array $candidate): bool =>
+                    (int) ($row['nhl_game_id'] ?? 0) === (int) $game->nhl_game_id
+                    && (int) ($candidate['shift']['gameId'] ?? $game->nhl_game_id) === (int) $game->nhl_game_id
+                    && ($candidate['shift']['teamAbbrev'] ?? null) === ($row['team_abbrev'] ?? null)
+                    && (int) $candidate['shift']['period'] === $period
+                    && (int) $candidate['shift_start_seconds'] === $start
+                    && (int) $candidate['shift_end_seconds'] === $end
+                    && (int) $candidate['shift_duration_seconds'] === $end - $start);
+                if ($period < 1 || $start < ($period - 1) * 1200 || $end > $period * 1200
+                    || $end <= $start || (int) $row['shift_duration_seconds'] !== $end - $start || $matches->isEmpty()
+                    || ($matched !== [] && $start < $matched[array_key_last($matched)]['shift_end_seconds'])) {
+                    $valid = false;
+                    break;
+                }
+                $matched[] = $matches->sortBy('shift_number')->first();
+            }
+            if ($valid && $this->shiftDurationTotal($matched) === $target['toi']
+                && collect($matched)->map($identity)->sort()->values()->all()
+                    !== $current->get($id, collect())->map($identity)->sort()->values()->all()) {
+                $selected[$id] = $matched;
+            }
+        }
+        if ($selected === []) {
+            return $normalized;
+        }
+        $selectedIds = array_keys($selected);
+        sort($selectedIds, SORT_NUMERIC);
+        NhlGameSourceStatus::query()->updateOrCreate([
+            'nhl_game_id' => (int) $game->nhl_game_id, 'source' => NhlGameSourceStatus::SOURCE_HTML_TOI,
+        ], [
+            'status' => NhlGameSourceStatus::STATUS_AVAILABLE, 'reason' => 'tv_th_reconciliation',
+            'url' => collect($evidence['reports'])->first()['url'] ?? null,
+            'details' => ['reports' => $evidence['reports'], 'selected_player_ids' => $selectedIds],
+            'checked_at' => now(),
+        ]);
+
+        return collect($normalized)->reject(fn (array $row): bool => isset($selected[$row['player_id']]))
+            ->merge(collect($selected)->flatten(1))->sortBy([
+                ['player_id', 'asc'], ['shift_start_seconds', 'asc'], ['shift_end_seconds', 'asc'],
+            ])->values()->all();
     }
 
     /**

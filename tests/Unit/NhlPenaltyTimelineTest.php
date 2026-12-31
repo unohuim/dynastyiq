@@ -315,7 +315,8 @@ it('does not invent an expiry endpoint outside its supported proof', function (s
     match ($mutation) {
         'early' => $plays[1]->seconds_in_game = 179,
         'late' => $plays[1]->seconds_in_game = 181,
-        'major' => [$plays[0]->duration = 5, $plays[1]->seconds_in_game = 360, $plays[2]->seconds_in_game = 364, $plays[0]->penalty_type_code = 'MAJ'],
+        'unnamed major' => [$plays[0]->duration = 5, $plays[1]->seconds_in_game = 360, $plays[2]->seconds_in_game = 364,
+            $plays[0]->penalty_type_code = 'MAJ', $plays[0]->committed_by_player_id = null],
         'successive' => $plays[0]->duration = 4,
         'empty net' => $plays[1]->situation_code = '0451',
         'confirmation conflicts' => $plays[2]->situation_code = '1451',
@@ -327,7 +328,7 @@ it('does not invent an expiry endpoint outside its supported proof', function (s
         'penalty shot' => $plays[1]->metadata = ['is_penalty_shot_attempt' => true],
     };
     expect(($this->timeline)($plays)->forEvent(20))->not->toHaveKey('expiry_endpoint');
-})->with(['early', 'late', 'major', 'successive', 'empty net', 'confirmation conflicts',
+})->with(['early', 'late', 'unnamed major', 'successive', 'empty net', 'confirmation conflicts',
     'confirmation wrong period', 'confirmation penalty', 'invalid owner', 'penalty shot']);
 
 

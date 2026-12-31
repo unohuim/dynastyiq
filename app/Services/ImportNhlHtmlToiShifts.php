@@ -83,6 +83,27 @@ class ImportNhlHtmlToiShifts
     }
 
     /**
+     * Read independent game-time shift evidence without importing or publishing it.
+     *
+     * @return array{rows:array, reports:array}
+     */
+    public function readReports(NhlGame $game): array
+    {
+        $rows = $reports = [];
+        foreach ($this->fallbackReportUrls($game) as $side => $url) {
+            $html = $this->fetchHtml($url);
+            $team = $side === 'toiAway' ? $game->away_team_abbrev : $game->home_team_abbrev;
+            $parsed = $this->parseReport($html, strtoupper((string) $team), (int) $game->nhl_game_id);
+            if ($parsed !== []) {
+                $rows = [...$rows, ...$parsed];
+                $reports[$side] = ['url' => $url, 'sha256' => hash('sha256', $html)];
+            }
+        }
+
+        return compact('rows', 'reports');
+    }
+
+    /**
      * Build standard NHL TV/TH HTML report URLs when right-rail is incomplete.
      *
      * @return array{toiAway:string,toiHome:string}

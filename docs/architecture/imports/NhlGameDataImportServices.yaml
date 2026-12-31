@@ -63,6 +63,7 @@ rules:
   - Individual skater blocks count active non-shootout blocked-shot events credited to blocking_player_id. The optional provider reason must not be required to identify a block. Explicit teammate-blocked events retain their separate teammate-block total. The shooter's blocked attempt remains an offensive SAT and is distinct from the defending player's block credit. Official boxscore totals remain comparison targets rather than substitutes for missing PBP counts.
   - Player game summaries are naturally identified by nhl_game_id plus nhl_player_id.
   - Raw shift imports must update player game summary time on ice and shift counts for the same game and player.
+  - When normalization selects between API shift alternatives, independently parsed game-time TV/TH reports may identify the complete player timeline. Require every interval to exist in the same game/team/player API candidates, exact interval and duration arithmetic, nonoverlap, official total TOI and official skater shift count. Keep goalie count semantics unchanged. Select whole witnessed timelines rather than deleting an arbitrary same-duration interval to fit totals. Missing, inconsistent or unsupported reports retain existing normalization and visible findings; later empty-net, overtime and over-cap guards still apply. Record report content identities and selected players in the existing source status. This runs only during canonical shift import, not during derived-only repairs, source audits or predictions.
   - Raw shift imports must ignore provider shift rows whose team abbreviation is not one of the stored game home or away teams.
   - Play-by-play and shiftcharts are the processing sources for derived game summaries; official boxscore rows are validation and reconciliation targets, not substitute source rows except for documented goalie-facing stat reconciliation, limited preseason scoring payload reconciliation, and tiny skater TOI-only reconciliation.
   - Import services must not copy official boxscore values into derived summaries solely to silence validation deltas, except for goalie-facing totals whose PBP events can omit goalieInNetId, when a preseason game has an explicitly limited scoring payload for boxscore-owned skater fields, when a skater has only a time-on-ice delta under 20 seconds, shift count matches, and raw shiftcharts are available, or when summary validation marks an auditable shiftchart mismatch after all documented reconciliation attempts.
@@ -170,6 +171,7 @@ public_interface:
   - SumNHLPlayByPlay
   - ImportNhlShifts
   - ImportNhlHtmlToiShifts
+  - ImportNhlHtmlToiShifts.readReports
   - ImportNhlBoxscore
   - CompareNhlPbPBoxscore
   - ValidateNhlGameSummary

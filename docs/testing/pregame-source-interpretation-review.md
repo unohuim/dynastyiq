@@ -1,0 +1,85 @@
+# Pregame source interpretation corrections
+
+## Scope and files
+
+- `app/Services/ImportNhlShifts.php`: choose a whole independently witnessed player timeline from existing API candidates instead of an arbitrary duration-matching alternative.
+- `app/Services/ImportNhlHtmlToiShifts.php`: read existing TV/TH report format without importing or publishing; return content identities with parsed rows.
+- `app/Services/NhlPenaltyTimeline.php`: bounded exact-expiry evidence for a named terminal major, a delayed-call confirmation and a paired regulation-period transition; independently witnessed terminal-minor release beside a continuing double-minor.
+- `app/Services/NhlTierTwoFactHealth.php`: processing version 2 permits the existing automatic attempt guard to reconsider changed canonical processing.
+- `tests/Feature/NhlSourceInterpretationRegressionTest.php`: recorded-source replays, canonical import/persistence, parser integration and rejection cases.
+- `tests/Unit/NhlPenaltyTimelineTest.php`: exact terminal-major exclusion now tests missing identity; a supported named terminal major is covered by the recorded regression.
+- `tests/Fixtures/nhl-source-reconciliation.json`: fixed factual NHL API and report evidence fetched read-only on December 31, 2026. Tests never request it remotely.
+- Canonical authority updates: `docs/architecture/imports/NhlGameDataImportServices.yaml`, `docs/architecture/imports/NhlPenaltyTimeline.yaml`, `docs/ENUMS.md`; derived summary in `docs/ARCHITECTURE_INVENTORY.md`.
+
+No migration, table, dependency, public API, queue, authorization, UI or prediction formula change.
+
+## Recorded outcomes and limits
+
+| Game | Correction or retained finding |
+| --- | --- |
+| 2023021013 CGY at FLA | Tkachuk: TV/TH identifies which same-duration shift to retain. |
+| 2023020667 BOS at STL | Geekie: retain the witnessed faceoff shift. |
+| 2025020287 BUF at DET | Chiarot: retain the witnessed interval beginning at 08:22. |
+| 2024021073 BUF at BOS | Zacha: retain the witnessed first interval. |
+| 2025021215 WPG at CBJ | Hellebuyck: choose the full final-period API alternative matching the report and official total. |
+| 2025021042 EDM at STL | Parayko: choose the report-supported later interval, avoiding unreported participation. |
+| 2025020594 MIN at WPG | Namestnikov: choose the report-supported interval ending before the late goal. |
+| 2023020113 BUF at NJD | Event 509: source-supported terminal-major expiry; exposure still ends at its integer boundary. |
+| 2023020606 FLA at COL | Goal 909: immediate faceoff and next play uniquely support terminal-minor release; the double-minor continues. |
+| 2024020671 OTT at PIT | Event 551: a delayed-call signal confirms the post-expiry state without assessing that pending penalty. |
+| 2025020846 WSH at DET | Event 355: paired period markers and the next named opening faceoff confirm the expiry state. |
+| 2024020894 MIN at DET | UNRESOLVED: recorded assessments imply PP where the event report says EV. Keep unknown quality; do not invent a goal termination. |
+
+ARI at NSH `2023020218` remains a separate unresolved NHL event-roster versus shift-report conflict. No rule is added to waive it. BUF at DAL `2025020628` needs its previously identified source refresh; no manual production operation was performed. VGK at NYR `2025020458` was waiting on fresh source verification rather than a failed Tier Two check at investigation time.
+
+These are local replay outcomes, not certificates that production games have been repaired. Shift-selection corrections require the existing canonical shift import (then dependent facts). An on-ice-only rebuild cannot recover intervals already removed from stored shifts. Existing automation retains its control, import ownership and quality gates. This code approval does not authorize manual production imports or repairs.
+
+## Minimum coverage matrix
+
+| Category | Status | Evidence |
+| --- | --- | --- |
+| A — request validation/auth | Not applicable | No endpoint, permission or admission change. Existing route contracts remain under their existing suites. |
+| B — normalization | COVERED | Seven named recorded shift tests; foreign game/team, interval, duration, duplicate and incomplete report rejection. |
+| C — persistence | COVERED | Canonical shift import asserts exact saved intervals and official totals; repeated import; persisted goal release; persisted major-expiry evidence read by the existing exposure reader. |
+| D/E — public API / HTTP reads | Not applicable | No response fields or HTTP read implementation changed. Provider-shaped input -> canonical service -> DB -> independent saved-row reader is exercised. |
+| F — queue lifecycle | COVERED for retained contract | Existing 49-case prepared source priority/attempt-guard suite; no queue implementation change beyond processing version. |
+| G — frontend | Not applicable | No frontend files, state, motion or DOM change. |
+| Penalty rule preservation | COVERED | Existing timeline, penalty-roster, event-roster, strength and validation suites; unknown MIN/DET remains unknown. |
+| Incomplete evidence | COVERED | Missing next-period marker, missing faceoff identity, empty-net confirmation and malformed report rejection. |
+| Prediction boundary | COVERED | Existing prepared-input, engine-input and adopted calculator suites. No input calculation moved into prediction requests. |
+
+## Requirements checklist
+
+1. SATISFIED — seven supported shift alternatives use independent interval evidence plus official totals; no synthetic exposure.
+2. SATISFIED — four supported penalty corrections require bounded identity/clock/numerical proof.
+3. SATISFIED — preserve delayed-call EV, empty-net, goal release, goalie and cross-period protections outside supported evidence.
+4. SATISFIED — keep unresolved source contradictions visible; preserve original provider clocks and numerical fields.
+5. SATISFIED — document optional internal evidence and processing version in canonical authority.
+6. SATISFIED — source imports, derived rebuilding, checks and prediction calculation retain their separate responsibilities.
+7. UNSATISFIED — a justified reconciliation for MIN/DET remains outstanding. The replay explicitly asserts unknown quality rather than manufacturing a pass. This change does not resolve all historical blockers.
+
+## Authorization and frontend checklists
+
+Endpoint × verb auth/scope: not applicable; no route/controller/policy or scope is changed. Source scope is exercised by `rejects another games report evidence`, `rejects another teams report evidence`, and `does not manufacture an interval absent from the API candidates`.
+
+Frontend component checklist: not applicable. No frontend production build was necessary or run.
+
+## Test counts and execution
+
+- New feature file: **28 literal tests / 28 cases**.
+- Modified timeline file: **76 literal tests / 159 expanded cases**.
+- Both meet the minimum file count. Frozen time, isolated SQLite/cache, fake bus and fake provider input prevent live dependencies; there are no global test helpers.
+- The seven shift regressions all fail against the original importer loaded through an isolated temporary PHPUnit bootstrap; all pass with this change.
+- Initial recorded penalty replays exposed all five disagreements. Four now pass; MIN/DET remains explicitly unknown.
+- Before changes: relevant import/strength/penalty/event-roster suites had **579 passing cases and six failures**.
+- Final combined ten-suite run: **1,079 passing cases, six failures, 3,192 assertions**. Exact failing class/name pairs match the baseline; no additional failures.
+- The new source tests plus timeline suite pass **187 cases / 344 assertions** independently.
+- Baseline failures: four existing incomplete PBP import fixtures in `NhlGameValidationTest`; two existing mock/foreign-key fixture failures in `NhlStrengthOnIceStatsTest`. These are not waived or claimed green.
+- PHP syntax, canonical YAML parsing, fixture JSON parsing and Git whitespace validation were run.
+- No full CI, frontend build, migration, production test execution, manual import/repair, source flag clearing or worker operation was run.
+
+Combined local command:
+
+```sh
+APP_ENV=testing DB_CONNECTION=sqlite DB_DATABASE=:memory: CACHE_STORE=array QUEUE_CONNECTION=sync php -d memory_limit=768M vendor/bin/pest tests/Feature/NhlSourceInterpretationRegressionTest.php tests/Unit/NhlPenaltyTimelineTest.php tests/Unit/NhlPenaltyRosterExposureTest.php tests/Feature/NhlGameValidationTest.php tests/Feature/NhlEventRosterAttributionTest.php tests/Feature/NhlStrengthOnIceStatsTest.php tests/Feature/NhlPreparedSourceRepairPriorityTest.php tests/Feature/NhlPreparedPredictionInputsTest.php tests/Feature/NhlPregameEngineInputsTest.php tests/Feature/NhlCustomGamePredictionTest.php --compact
+```
