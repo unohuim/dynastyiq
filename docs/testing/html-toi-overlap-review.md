@@ -91,3 +91,13 @@ previous partial collection cannot certify the corrected reference. Today's
 five actual saved-engine-input checks still returned **0/5 ready**. Other
 historical sources remain pending, so this observation is not a completion or
 full-readiness claim.
+
+Further monitoring at **01:17:44 UTC** confirmed a separate unresolved progress
+problem: reference 4816 reached **325 / 3,936**, then source game `2025020704`
+changed and superseded it at 01:17:14. Replacement **4827** restarted collection
+and reached **75 / 3,936** by 01:17:41. Earlier reference 4704 was similarly
+superseded at 100 games by source game `2024020973`. LAK–SEA remains verified and
+not pending. Routine background source repair therefore continues to invalidate
+partial model-wide references; this fix does not certify that long-running
+preparation can finish while that churn continues. Changing reference restart or
+checkpoint reuse rules requires a separately approved implementation plan.
