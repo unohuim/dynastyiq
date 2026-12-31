@@ -22,7 +22,7 @@ watch(() => props.models, values => {
 const number = value => value == null ? '—' : Number(value).toLocaleString();
 const working = id => props.fleet.available === true
     ? (props.fleet.workers ?? []).filter(worker => worker.state === 'busy' && worker.prepared_build_id === id) : null;
-const phase = value => ({ sources: 'Verifying repaired source facts', queued: 'Queued', reference: 'Train reference', collect: 'Reading Train facts', fit: 'Fitting defensive references',
+const phase = value => ({ sources: 'Verifying repaired source facts', queued: 'Queued', reference: 'Train reference', collect: 'Collecting verified Train games', reduce: 'Combining saved Train contributions', fit: 'Fitting defensive references',
     history: 'Preparing bucket histories', targets: 'Finalizing histories', complete: 'Prepared', confidence: 'Preparing confidence evidence',
     goalies: 'Preparing goalie ratings', matchup: 'Preparing Matchup facts', engine_inputs: 'Saving finished engine inputs', pregame: 'Waiting for saved Pregame inputs' }[value] ?? value);
 const status = build => build.stale || build.status === 'superseded' ? 'Outdated' : build.status === 'prepared' ? 'Prepared'
@@ -99,6 +99,11 @@ onBeforeUnmount(() => { disposed = true; });
                             <div v-for="build in row.builds ?? []" :key="build.id" :data-prepared-build="build.id" class="border-l-2 border-cyan-400/30 pl-2">
                                 <div class="flex flex-wrap items-center gap-x-2"><span class="text-slate-100">{{ build.kind === 'reference' ? 'Model reference' : build.kind === 'engine' ? 'Engine inputs' : 'Historical inputs' }} #{{ build.id }}</span><span :class="build.stale || build.status === 'failed' ? 'text-amber-200' : 'text-cyan-200'">{{ status(build) }}</span></div>
                                 <p>{{ phase(build.phase) }} · {{ number(build.cursor) }}{{ build.total == null ? ' processed' : ` / ${number(build.total)}` }}</p>
+                                <p v-if="build.progress && Object.keys(build.progress).length" class="text-[10px] text-slate-400">
+                                    {{ number(build.progress.collected_games) }} Train collected · {{ number(build.progress.history_games) }} history saved ·
+                                    {{ number(build.progress.pending_games) }} sources waiting · {{ number(build.progress.changed_games) }} changes pending ·
+                                    {{ number(build.progress.fit_rebuilds) }} fits · {{ number(build.progress.history_replays) }} history replays
+                                </p>
                                 <p class="text-slate-500">Cutoff {{ build.source_cutoff_at }} · Updated {{ build.updated_at }}</p>
                                 <p v-if="working(build.id) === null" class="text-slate-500">Worker activity unavailable</p>
                                 <p v-else class="text-slate-400">{{ working(build.id).length }} executing<span v-for="worker in working(build.id)" :key="worker.id"> · {{ worker.server }} / {{ worker.pid }}</span></p>

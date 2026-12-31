@@ -282,3 +282,34 @@ it('names the finished engine assembly task', async () => {
     expect(host.textContent).toContain('Engine inputs #12');
     expect(host.textContent).toContain('Saving finished engine inputs');
 });
+
+
+it('shows retained collection, waiting sources and dependent recalculations separately', async () => {
+    mount({ builds: [build({ kind: 'reference', phase: 'reduce', progress: {
+        collected_games: 325, history_games: 40, pending_games: 2, changed_games: 1, fit_rebuilds: 1, history_replays: 0,
+    } })] });
+    await open();
+    const text = host.querySelector('[data-prepared-build]').textContent;
+    expect(text).toContain('Combining saved Train contributions');
+    expect(text).toContain('325 Train collected');
+    expect(text).toContain('40 history saved');
+    expect(text).toContain('2 sources waiting');
+    expect(text).toContain('1 changes pending');
+    expect(text).toContain('1 fits');
+});
+
+it('updates retained progress without replacing or closing the selected build', async () => {
+    mount({ builds: [build({ progress: { collected_games: 325, pending_games: 1 } })] });
+    await open();
+    props.models = [row({ builds: [build({ progress: { collected_games: 326, pending_games: 0 } })] })];
+    await settle();
+    expect(host.querySelector('[data-prepared-build]').textContent).toContain('326 Train collected');
+    expect(host.querySelector('[data-prepared-build]').textContent).toContain('0 sources waiting');
+    expect(button('Inspect Sep2026 prediction inputs').getAttribute('aria-expanded')).toBe('true');
+    expect(mocks.put).not.toHaveBeenCalled();
+});
+
+it('keeps unreported retained progress absent instead of displaying fabricated zeros', async () => {
+    mount({ builds: [build()] }); await open();
+    expect(host.querySelector('[data-prepared-build]').textContent).not.toContain('Train collected');
+});

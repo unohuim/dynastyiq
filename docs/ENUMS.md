@@ -15,7 +15,7 @@ Prepared build `kind` is `reference`, `pregame` or `engine`. The engine build re
 `running`, `waiting`, `paused`, `prepared`, `failed` or `superseded`. A separate `stale` boolean
 invalidates statistical compatibility; `superseded` identifies replaced evidence and is presented as `Outdated`. Older stale records also display as outdated. `running` records resumable progress, not an OS worker claim.
 `waiting` children resume on reference publication rather than polling forever.
-Phase labels are `queued`, `reference`, `collect`, `fit`, `history`, `targets`,
+Phase labels are `queued`, `reference`, `collect`, `reduce`, `fit`, `history`, `targets`,
 `complete`, `confidence`, `goalies`, `matchup`, `sources`, `engine_inputs` and `pregame`. Progress is local to the phase;
 unknown totals remain null. Published data may remain usable while an explicit
 Test-cutoff admission cursor queues its historical targets.
@@ -28,8 +28,12 @@ publish a new revision. Build metadata may retain `waiting_source_game_ids`,
 `fit_complete`, `fit_signature`, `reused_fit_id` and the historical `test_admission`
 request. Reusing a fit does not permit reusing corrected chronological history.
 
+Draft metadata `source_reconciliation_pending` contains unique canonical game IDs awaiting reconciliation. Checkpoint `forecastWork.reconciliation_version=1` uses `collected_train` and `fit_sources` maps of game IDs to semantic fit identities, plus `history_sources` identities for consumed history. `train_contribution` stores the fit identity, published revision and canonical home/away fit records under `train:{game_id}`. `history_seed` stores compact reference state or `base_build_id` pointing to an immutable prepared parent. These internal identities do not certify source quality.
+
+Admin build `progress` optionally exposes integer `collected_games`, `history_games`, `pending_games`, `changed_games`, `fit_rebuilds` and `history_replays`. Collection and history counters describe retained work, not additional verified games. `reduce` means assembling the existing fit from retained contributions in canonical order. No partner payload fields change.
+
 Component link `role` is `checkpoint`, `game_facts`, `appearance`, `player_history`,
-`global_part`, `history_global`, `game_allowance`, `team_form`, `goalies` or
+`global_part`, `history_global`, `game_allowance`, `team_form`, `goalies`, `train_contribution`, `history_seed` or
 `game_manifest`, `engine_template` or `engine_player`. Final-input metadata records
 `engine_input_version`, `lineup_identity`, `context_stamp`, per-player `context_evidence`,
 `record`, `boxscore`, `overrides` and `urgent`. `verified` on game manifests means required prepared team forms
@@ -3736,7 +3740,7 @@ as `official_full_appearance`. These labels do not enable a goalie scoring layer
 ### Operational prediction activity
 
 - `nhl_game_prediction_runs.trigger_source`: `admin`, `automation`, `api`, `lineup`, `injury`.
-- `nhl_game_prediction_run_games.phase`: `queued`, `preparing`, `evidence`, `lineups`, `context`, `collect`, `fit`, `history`, `player_history`, `player_references`, `refresh_lineups`, `refresh_targets`, `targets`, `matchup`, `calculating`, `retrying`, `completed`, `unavailable`, `failed`.
+- `nhl_game_prediction_run_games.phase`: `queued`, `preparing`, `evidence`, `lineups`, `context`, `collect`, `reduce`, `fit`, `history`, `player_history`, `player_references`, `refresh_lineups`, `refresh_targets`, `targets`, `matchup`, `calculating`, `retrying`, `completed`, `unavailable`, `failed`.
 - Item lifecycle `status` remains `queued`, `running`, `completed`, `unavailable`, `failed`; phase describes the bounded operation, not a separate lifecycle.
 - `generation` starts at one and increases on abandoned-delivery recovery. `attempts` counts claimed deliveries including successful checkpoint continuations; `failures` counts retryable exceptions; `recoveries` counts abandoned-delivery replacements. Queue waits never increment `recoveries` or `generation`; recovery requires running work with a recorded expired worker claim and stale heartbeat. These are operational counters, not model-confidence metrics.
 

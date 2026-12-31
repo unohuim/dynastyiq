@@ -70,7 +70,7 @@ final class NhlPreparedPredictionInputs
     }
 
     /** Hash compact source publications in a worker, never scan historical summaries during prediction. */
-    private function sourceSignature(NhlModelRun $model, string $season, string $cutoff, bool $views = false, ?string $viewDate = null): string
+    private function sourceSignature(NhlModelRun $model, string $season, string $cutoff, bool $views = false, ?string $viewDate = null, ?array &$manifest = null): string
     {
         $rows = DB::table('nhl_games as game')->leftJoin(NhlPreparedPredictionStorage::SOURCES.' as source',
             'source.nhl_game_id', '=', 'game.nhl_game_id')
@@ -92,6 +92,10 @@ final class NhlPreparedPredictionInputs
             $rows->each(function ($row) use ($viewDate): void {
                 $row->matchup_member = $viewDate !== null && substr((string) $row->game_date, 0, 10) < $viewDate;
             });
+        }
+
+        if ($manifest !== null) {
+            $manifest = $rows->mapWithKeys(fn ($row): array => [(int) $row->nhl_game_id => hash('sha256', json_encode($row, JSON_THROW_ON_ERROR))])->all();
         }
 
         return hash('sha256', json_encode($rows, JSON_THROW_ON_ERROR));
@@ -140,6 +144,14 @@ final class NhlPreparedPredictionInputs
         $source = $this->sourceSignature($model, $season, $cutoff, $kind === 'pregame', $target?->game_date);
         $scope = hash('sha256', json_encode([$kind, $definition, $season, $reference, $target?->game_type ?? 2, $cutoff], JSON_THROW_ON_ERROR));
         $id = DB::transaction(function () use ($model, $kind, $definition, $season, $cutoff, $reference, $game, $source, $scope): int {
+            if (DB::getDriverName() === 'pgsql') {
+                DB::select('SELECT pg_advisory_xact_lock(?, ?)', [hexdec(substr($scope, 0, 7)), hexdec(substr($scope, 7, 7))]);
+            }
+            $draft = DB::table(NhlPreparedPredictionStorage::BUILDS)->where('scope_key', $scope)->where('stale', false)
+                ->whereIn('status', ['queued', 'running', 'waiting', 'paused'])->orderBy('id')->lockForUpdate()->first();
+            if ($draft !== null) {
+                return (int) $draft->id;
+            }
             DB::table(NhlPreparedPredictionStorage::BUILDS)->insertOrIgnore(['model_run_id' => $model->id,
                 'kind' => $kind, 'scope_key' => $scope, 'definition_hash' => $definition, 'source_signature' => $source,
                 'source_cutoff_at' => $cutoff, 'season_id' => $season, 'reference_id' => $reference,
@@ -181,7 +193,10 @@ final class NhlPreparedPredictionInputs
                 if (! $this->buildEnabled($model) && ! data_get(json_decode($build->metadata ?? '{}', true), 'urgent')) {
                     return true;
                 }
-                $pending = $this->pendingSources($model, $build);
+                $draft = in_array($build->kind, ['reference', 'pregame'], true);
+                $pageManifest = [];
+                $pageSource = $this->sourceSignature($model, $build->season_id, $build->source_cutoff_at, $build->kind === 'pregame', $viewDate, $pageManifest);
+                $pending = $draft ? [] : $this->pendingSources($model, $build);
                 if ($pending !== []) {
                     $metadata = json_decode($build->metadata ?? '{}', true, flags: JSON_THROW_ON_ERROR);
                     $metadata['waiting_source_game_ids'] = $pending;
@@ -193,10 +208,21 @@ final class NhlPreparedPredictionInputs
                     return true;
                 }
                 if ($this->definition($model) !== $build->definition_hash
-                    || $this->sourceSignature($model, $build->season_id, $build->source_cutoff_at, $build->kind === 'pregame', $viewDate) !== $build->source_signature) {
+                    || (! $draft && $pageSource !== $build->source_signature)) {
                     DB::table(NhlPreparedPredictionStorage::BUILDS)->where('id', $id)
                         ->update(['stale' => true, 'status' => 'superseded', 'claim_token' => null, 'lease_expires_at' => null,
                             'last_error' => 'Source evidence changed; replacement preparation retains the Test-season request.', 'updated_at' => now()]);
+
+                    return true;
+                }
+                $versions = $this->sourceVersions($id);
+                if ($versions !== [] && count(array_filter($versions, fn ($row): bool => $row['pending'])) === count($versions)) {
+                    $metadata = json_decode($build->metadata ?? '{}', true, flags: JSON_THROW_ON_ERROR);
+                    $metadata['waiting_source_game_ids'] = array_keys($versions);
+                    DB::table(NhlPreparedPredictionStorage::BUILDS)->where('id', $id)->update([
+                        'status' => 'waiting', 'phase' => 'sources', 'metadata' => json_encode($metadata, JSON_THROW_ON_ERROR),
+                        'last_error' => 'Waiting for verified source data: '.implode(', ', array_keys($versions)).'. Collected games retained.',
+                        'claim_token' => null, 'lease_expires_at' => null, 'updated_at' => now()]);
 
                     return true;
                 }
@@ -262,8 +288,48 @@ final class NhlPreparedPredictionInputs
                         }
                     }
                 }
+                if ($build->reference_id !== null) {
+                    $reference = DB::table(NhlPreparedPredictionStorage::BUILDS)->find($build->reference_id);
+                    if ($reference === null || $reference->stale || $reference->status === 'failed') {
+                        throw new DomainException('The matching Train reference needs repair before this preparation can continue.');
+                    }
+                    if ($reference->status !== 'prepared') {
+                        DB::table(NhlPreparedPredictionStorage::BUILDS)->where('id', $id)->update([
+                            'status' => 'waiting', 'phase' => 'reference', 'updated_at' => now()]);
+
+                        return true;
+                    }
+                }
+                $seedLink = DB::table(NhlPreparedPredictionStorage::LINKS)->where('build_id', $id)->where('role', 'history_seed')->exists();
+                if (! $seedLink) {
+                    $base = $build->reference_id === null ? $reader->fitOnlyCheckpointState()
+                        : ['base_build_id' => (int) $reference->id];
+                    $storage->put($id, 'history_seed', 'base', $base);
+                }
+                $beforeReconciliation = $reader->checkpointState();
+                $fitReady = $build->kind === 'reference' && ! isset($beforeReconciliation['forecastWork']['reconciliation_version'])
+                    && (($metadata['fit_complete'] ?? false) || isset($metadata['reused_fit_id']))
+                    && ($metadata['fit_signature'] ?? null) === $this->fitSignature($model);
+                $reconciled = $reader->reconcileDurableSources($id, $build->kind === 'reference', $versions,
+                    $fitReady, $build->source_signature === $pageSource);
+                if ($reconciled) {
+                    foreach (['fit_complete', 'confidence_complete', 'confidence_cursor', 'confidence_processed', 'confidence_total',
+                        'goalies_complete', 'matchup_complete', 'matchup_cursor', 'prepared_team_ids', 'team_issues'] as $key) {
+                        unset($metadata[$key]);
+                    }
+                }
+                if (($metadata['source_reconciliation_pending'] ?? []) !== []) {
+                    foreach (['matchup_complete', 'matchup_cursor', 'prepared_team_ids', 'team_issues'] as $key) {
+                        unset($metadata[$key]);
+                    }
+                }
                 $step = $reader->advanceQueuedForecast();
-                if ($build->kind === 'reference' && ! in_array($step['phase'], ['collect', 'fit'], true)) {
+                if ($build->kind === 'reference' && (in_array($step['phase'], ['collect', 'reduce', 'fit'], true)
+                    || ! $reader->durableFitCurrent())) {
+                    unset($metadata['fit_complete']);
+                }
+                $waitingSources = $step['waiting_source_game_ids'] ?? [];
+                if ($build->kind === 'reference' && ! in_array($step['phase'], ['collect', 'reduce', 'fit'], true) && $waitingSources === [] && $reader->durableFitCurrent() && ! ($metadata['fit_complete'] ?? false)) {
                     $metadata['fit_complete'] = true;
                     $metadata['fit_signature'] = $this->fitSignature($model);
                 }
@@ -293,8 +359,8 @@ final class NhlPreparedPredictionInputs
                 $metadata['source_quality_gaps'] = count($readerState['metadata']['source_quality_gaps'] ?? []);
                 $metadata['source_examples'] = array_slice($readerState['metadata']['source_quality_gaps'] ?? [], 0, 10, true);
                 $total = match ($step['phase']) {
-                    'collect' => count($readerState['forecastWork']['training'] ?? []),
-                    'history' => count($readerState['forecastWork']['history'] ?? []),
+                    'collect', 'reduce' => count($readerState['forecastWork']['training'] ?? []),
+                    'history' => count($versions),
                     'fit' => isset($readerState['forecastWork']['defense']['fitKeys']) ? count($readerState['forecastWork']['defense']['fitKeys']) : null,
                     'confidence' => $metadata['confidence_total'] ?? null,
                     'matchup' => $metadata['matchup_total'] ?? null,
@@ -303,21 +369,41 @@ final class NhlPreparedPredictionInputs
                 if ($step['phase'] === 'fit') {
                     $step['cursor'] = (int) ($readerState['forecastWork']['defense']['fitCursor'] ?? 0);
                 }
-                $pending = $this->pendingSources($model, $build, (bool) $step['complete']);
-                if ($pending !== []) {
-                    throw new NhlPreparedSourcePending($pending[0]);
+                $latest = $this->sourceVersions($id);
+                foreach ($step['consumed_source_game_ids'] ?? [] as $gameId) {
+                    if ($latest[$gameId]['pending'] ?? true) {
+                        throw new NhlPreparedSourcePending((int) $gameId);
+                    }
                 }
+                if ($step['complete']) {
+                    $waitingSources = $this->pendingSources($model, $build, true);
+                    if ($waitingSources !== []) {
+                        $step['complete'] = false;
+                    }
+                }
+                $metadata['waiting_source_game_ids'] = $waitingSources;
+                $metadata['progress'] = $step['progress'] ?? [];
+                unset($metadata['source_reconciliation_pending']);
                 $checkpoint = $storage->checkpoint($id, $readerState);
-                if ($this->definition($model->fresh()) !== $build->definition_hash
-                    || $this->sourceSignature($model, $build->season_id, $build->source_cutoff_at, $build->kind === 'pregame', $viewDate) !== $build->source_signature) {
-                    throw new DomainException('Source evidence changed during prepared input calculation.');
+                if ($this->definition($model->fresh()) !== $build->definition_hash) {
+                    throw new DomainException('Model definition changed during prepared input calculation.');
+                }
+                $endManifest = [];
+                if ($this->sourceSignature($model, $build->season_id, $build->source_cutoff_at, $build->kind === 'pregame', $viewDate, $endManifest) !== $pageSource) {
+                    foreach (array_unique([...array_keys($pageManifest), ...array_keys($endManifest)]) as $sourceGame) {
+                        if (($pageManifest[$sourceGame] ?? null) !== ($endManifest[$sourceGame] ?? null)) {
+                            throw new NhlPreparedSourcePending((int) $sourceGame);
+                        }
+                    }
+                    throw new DomainException('Prepared source identity could not be reconciled.');
                 }
                 DB::table(NhlPreparedPredictionStorage::BUILDS)->where('id', $id)->where('claim_token', $token)->update([
-                    'status' => $step['complete'] ? 'prepared' : 'running',
-                    'phase' => $step['phase'], 'cursor' => $step['cursor'], 'total' => $total,
+                    'status' => $step['complete'] ? 'prepared' : ($waitingSources !== [] ? 'waiting' : 'running'),
+                    'phase' => $waitingSources !== [] ? 'sources' : $step['phase'], 'cursor' => $step['cursor'], 'total' => $total,
+                    'source_signature' => $pageSource,
                     'checkpoint' => json_encode($checkpoint, JSON_THROW_ON_ERROR), 'metadata' => json_encode($metadata, JSON_THROW_ON_ERROR),
                     'claim_token' => null, 'lease_expires_at' => null,
-                    'last_error' => null,
+                    'last_error' => $waitingSources === [] ? null : 'Waiting for verified source data: '.implode(', ', $waitingSources).'. Collected games retained.',
                     'published_at' => $step['complete'] ? now() : null, 'updated_at' => now()]);
                 if ($step['complete'] && $build->kind === 'pregame') {
                     $this->verifyManifests($id, $metadata);
@@ -332,7 +418,7 @@ final class NhlPreparedPredictionInputs
                     }
                 }
 
-                return $step['complete'] && ! isset($metadata['test_admission']);
+                return $waitingSources !== [] || ($step['complete'] && ! isset($metadata['test_admission']));
             });
         } catch (NhlPreparedSourcePending $pending) {
             return DB::transaction(function () use ($id, $pending): bool {
@@ -865,6 +951,41 @@ final class NhlPreparedPredictionInputs
         return ['content_hash' => hash('sha256', json_encode($content, JSON_THROW_ON_ERROR)), 'fit_hash' => $fit];
     }
 
+    /**
+     * Read published game identities for worker reconciliation, never calculate historical values.
+     *
+     * @return array<int,array{game:object,fit:string,history:string,pending:bool,revision:string}>
+     */
+    public function sourceVersions(int $buildId, ?array $ids = null): array
+    {
+        $build = DB::table(NhlPreparedPredictionStorage::BUILDS)->find($buildId);
+        $model = NhlModelRun::findOrFail($build->model_run_id);
+        $rows = DB::table('nhl_games as game')->leftJoin(NhlPreparedPredictionStorage::SOURCES.' as source',
+            'source.nhl_game_id', '=', 'game.nhl_game_id')->where('game.game_type', 2)
+            ->whereIn('game.game_state', ['OFF', 'FINAL'])->where('game.season_id', '>=', min($model->train_season_ids))
+            ->where('game.season_id', '<=', $build->season_id)->where('game.start_time_utc', '<', $build->source_cutoff_at)
+            ->when($ids !== null, fn ($query) => $query->whereIn('game.nhl_game_id', $ids))
+            ->orderBy('game.start_time_utc')->orderBy('game.nhl_game_id')
+            ->get(['game.nhl_game_id', 'game.season_id', 'game.game_type', 'game.game_state', 'game.game_date',
+                'game.start_time_utc', 'game.home_team_id', 'game.away_team_id', 'game.home_team_abbrev', 'game.away_team_abbrev',
+                'game.home_team_score', 'game.away_team_score', 'game.home_pp_opportunities', 'game.away_pp_opportunities',
+                'game.home_pp_goals', 'game.away_pp_goals', 'source.fit_hash as prepared_fit_hash', 'source.content_hash as prepared_content_hash', 'source.revision as prepared_revision', 'source.pending_token']);
+        $versions = [];
+        foreach ($rows as $row) {
+            $fit = hash('sha256', json_encode([$row->home_team_id, $row->away_team_id, $row->prepared_fit_hash], JSON_THROW_ON_ERROR));
+            $history = hash('sha256', json_encode([$row->nhl_game_id, $row->season_id, $row->start_time_utc,
+                $row->game_date, $row->home_team_id, $row->away_team_id, $row->home_team_score, $row->away_team_score,
+                $row->home_pp_opportunities, $row->away_pp_opportunities, $row->home_pp_goals, $row->away_pp_goals,
+                $row->prepared_content_hash], JSON_THROW_ON_ERROR));
+            $pending = $row->pending_token !== null;
+            $revision = $row->prepared_revision ?? self::INITIAL_REVISION;
+            unset($row->prepared_fit_hash, $row->prepared_content_hash, $row->prepared_revision, $row->pending_token);
+            $versions[(int) $row->nhl_game_id] = ['game' => $row, 'fit' => $fit, 'history' => $history, 'pending' => $pending, 'revision' => $revision];
+        }
+
+        return $versions;
+    }
+
     /** Select only pending source games actually preceding this reference or population. */
     private function pendingSources(NhlModelRun $model, object $build, bool $publication = false): array
     {
@@ -918,8 +1039,23 @@ final class NhlPreparedPredictionInputs
                     ->where(fn ($query) => $query->where('kind', 'pregame')->orWhere(fn ($reference) => $reference
                         ->whereRaw('? = 2', [(int) $game->game_type])->whereIn('model_run_id', NhlModelRun::query()
                         ->where('model_family', 'sat')->get(['id', 'train_season_ids'])->filter(fn ($model) => $model->train_season_ids && min($model->train_season_ids) <= (string) $game->season_id)->pluck('id'))));
-                $affected->update(['stale' => true, 'status' => 'superseded', 'claim_token' => null, 'lease_expires_at' => null,
-                    'last_error' => 'Source game '.$gameId.' changed; replacement preparation requested.', 'updated_at' => now()]);
+                foreach ($affected->orderBy('id')->get() as $candidate) {
+                    if (in_array($candidate->kind, ['reference', 'pregame'], true)
+                        && in_array($candidate->status, ['queued', 'running', 'waiting', 'paused'], true)) {
+                        $metadata = json_decode($candidate->metadata ?? '{}', true, flags: JSON_THROW_ON_ERROR);
+                        if ($candidate->kind === 'reference' && $source->fit_hash !== $content['fit_hash']) {
+                            unset($metadata['fit_complete']);
+                        }
+                        $metadata['source_reconciliation_pending'] = array_values(array_unique([
+                            ...($metadata['source_reconciliation_pending'] ?? []), $gameId]));
+                        DB::table(NhlPreparedPredictionStorage::BUILDS)->where('id', $candidate->id)->update([
+                            'metadata' => json_encode($metadata, JSON_THROW_ON_ERROR), 'updated_at' => now()]);
+                    } else {
+                        DB::table(NhlPreparedPredictionStorage::BUILDS)->where('id', $candidate->id)->update([
+                            'stale' => true, 'status' => 'superseded', 'claim_token' => null, 'lease_expires_at' => null,
+                            'last_error' => 'Source game '.$gameId.' changed; replacement preparation requested.', 'updated_at' => now()]);
+                    }
+                }
             }
 
             return $changed || $source->pending_token !== null;
@@ -937,7 +1073,8 @@ final class NhlPreparedPredictionInputs
                         foreach ($waiting as $build) {
                             $dependency = $build->kind === 'engine'
                                 ? DB::table(NhlPreparedPredictionStorage::BUILDS)->find($build->reference_id) : $build;
-                            if ($dependency !== null && $this->pendingSources($model, $dependency, $build->kind === 'engine') === []) {
+                            if ($dependency !== null && (in_array($build->kind, ['reference', 'pregame'], true)
+                                || $this->pendingSources($model, $dependency, $build->kind === 'engine') === [])) {
                                 DB::table(NhlPreparedPredictionStorage::BUILDS)->where('id', $build->id)->where('status', 'waiting')
                                     ->where('stale', false)->update(['status' => 'queued', 'last_error' => null, 'updated_at' => now()]);
                                 BuildNhlPreparedPredictionInputsJob::dispatch((int) $build->id, (bool) data_get(json_decode($build->metadata ?? '{}', true), 'urgent'))->afterCommit();
@@ -1160,7 +1297,14 @@ final class NhlPreparedPredictionInputs
         $definition = $this->definition($model);
         $out['builds'] = DB::table(NhlPreparedPredictionStorage::BUILDS)->where('model_run_id', $model->id)
             ->orderByDesc('id')->limit(12)->get(['id', 'reference_id', 'kind', 'status', 'stale', 'phase', 'cursor', 'total', 'definition_hash',
-                'nhl_game_id', 'source_cutoff_at', 'last_error', 'published_at', 'updated_at'])->map(function ($row) use ($definition, $model): object {
+                'nhl_game_id', 'source_cutoff_at', 'last_error', 'published_at', 'updated_at', 'metadata'])->map(function ($row) use ($definition, $model): object {
+                    $metadata = json_decode($row->metadata ?? '{}', true, flags: JSON_THROW_ON_ERROR);
+                    $row->progress = array_intersect_key($metadata['progress'] ?? [], array_flip([
+                        'collected_games', 'history_games', 'pending_games', 'changed_games', 'fit_rebuilds', 'history_replays']));
+                    if (($metadata['source_reconciliation_pending'] ?? []) !== []) {
+                        $row->progress['changed_games'] = max($row->progress['changed_games'] ?? 0, count($metadata['source_reconciliation_pending']));
+                    }
+                    unset($row->metadata);
                     $row->stale = $row->stale || $row->definition_hash !== $definition;
                     if ($row->stale) {
                         $row->status = 'superseded';

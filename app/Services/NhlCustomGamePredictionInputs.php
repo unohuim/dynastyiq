@@ -70,6 +70,9 @@ class NhlCustomGamePredictionInputs
 
     private bool $preparedReading = false;
 
+    /** Published identities observed for this worker delivery; never a serialized source cache. */
+    private array $durableSources = [];
+
     private array $preparedConfidence = [];
 
     private array $preparedGoalieConfidence = [];
@@ -80,6 +83,7 @@ class NhlCustomGamePredictionInputs
     public function checkpointState(): array
     {
         $state = array_intersect_key(get_object_vars($this), get_class_vars(self::class));
+        unset($state['durableSources']);
         if (($state['forecastWork']['defense'] ?? null) instanceof NhlCustomGameDefense) {
             $state['forecastWork']['defense'] = $state['forecastWork']['defense']->checkpointState();
         }
@@ -140,7 +144,233 @@ class NhlCustomGamePredictionInputs
             'defense' => $defense, 'history' => $history, 'historical_games' => [],
             'training' => $state === null ? array_values(array_filter($history,
                 fn ($game): bool => in_array((string) $game->season_id, $this->metadata['train_seasons'], true))) : [],
-            'targets' => [], 'lineups' => [], 'contexts' => [], 'inputs' => [], 'errors' => []];
+            'targets' => [], 'lineups' => [], 'contexts' => [], 'inputs' => [], 'errors' => [],
+            'history_sources' => $state['forecastWork']['history_sources'] ?? []];
+    }
+
+    /**
+     * Reconcile a mutable draft against published per-game identities without discarding collected facts.
+     *
+     * @param array<int,array{game:object,fit:string,history:string,pending:bool,revision:string}> $sources
+     * @return bool Whether dependent histories/diagnostics were reset.
+     */
+    public function reconcileDurableSources(int $buildId, bool $reference, array $sources, bool $fitReady = false, bool $historyCompatible = true): bool
+    {
+        $this->durableBuildId = $buildId;
+        $this->durableSources = $sources;
+        $work = &$this->forecastWork;
+        $work['durable_reference'] = $reference;
+        $work['collected_train'] ??= [];
+        $work['fit_sources'] ??= [];
+        $work['history_sources'] ??= [];
+        $training = array_filter($sources, fn ($row): bool => in_array((string) $row['game']->season_id, $this->metadata['train_seasons'], true));
+        if (! in_array($work['phase'], ['reduce', 'fit'], true)) {
+            $work['training'] = array_values(array_map(fn ($row): object => $row['game'], $training));
+        }
+        $work['collected_train'] = array_intersect_key($work['collected_train'], $training);
+        $fitSources = array_map(fn ($row): string => $row['fit'], $training);
+        $reset = false;
+        if (! isset($work['reconciliation_version'])) {
+            $work['reconciliation_version'] = 1;
+            if ($reference && $fitReady) {
+                $work['collected_train'] = $work['fit_sources'] = $fitSources;
+            } elseif ($reference) {
+                // Legacy partial aggregates have no per-game proof. Reuse their immutable game facts.
+                $work['phase'] = 'collect';
+                $work['cursor'] = 0;
+            }
+            if (($fitReady || ! $reference) && $work['history_sources'] === []) {
+                if (! $historyCompatible) {
+                    $this->resetDurableHistory();
+                    $work = &$this->forecastWork;
+                    $work['history_replays'] = (int) ($work['history_replays'] ?? 0) + 1;
+                    $reset = true;
+                } else {
+                    $boundary = $this->metadata['prepared_history_cursor'] ?? null;
+                    foreach ($sources as $id => $source) {
+                        if ($boundary !== null && [(string) $source['game']->start_time_utc, $id] <= $boundary) {
+                            $work['history_sources'][$id] = $source['history'];
+                        }
+                    }
+                }
+            }
+        }
+        $fitChanged = $reference && $work['fit_sources'] !== [] && $work['fit_sources'] !== $fitSources;
+        $historyChanged = false;
+        foreach ($work['history_sources'] as $id => $hash) {
+            if (! isset($sources[$id]) || $sources[$id]['history'] !== $hash) {
+                $historyChanged = true;
+                break;
+            }
+        }
+        // A late imported earlier game also changes every subsequent chronological window.
+        $boundary = $this->metadata['prepared_history_cursor'] ?? null;
+        foreach ($sources as $id => $source) {
+            if ($boundary !== null && ! isset($work['history_sources'][$id])
+                && [(string) $source['game']->start_time_utc, $id] <= $boundary) {
+                $historyChanged = true;
+                break;
+            }
+        }
+        if (($historyChanged || $fitChanged) && ! in_array($work['phase'], ['collect', 'reduce', 'fit'], true)) {
+            $this->resetDurableHistory();
+            $work = &$this->forecastWork;
+            $work['history_replays'] = (int) ($work['history_replays'] ?? 0) + 1;
+            if ($fitChanged) {
+                $work['phase'] = 'collect';
+                $work['cursor'] = count($work['collected_train']);
+            }
+            $reset = true;
+        }
+        if ($work['phase'] === 'history' || $work['phase'] === 'complete') {
+            $remaining = array_filter($sources, fn ($row, $id): bool => ! isset($work['history_sources'][$id]), ARRAY_FILTER_USE_BOTH);
+            $work['history'] = array_values(array_map(fn ($row): object => $row['game'], $remaining));
+            $work['cursor'] = 0;
+            if ($remaining !== []) {
+                $work['phase'] = 'history';
+            }
+        }
+
+        return $reset;
+    }
+
+    /** A fit is reusable only while its complete recorded Train manifest still matches published inputs. */
+    public function durableFitCurrent(): bool
+    {
+        if (! ($this->forecastWork['durable_reference'] ?? false)) {
+            return true;
+        }
+        $train = array_filter($this->durableSources, fn ($row): bool => in_array((string) $row['game']->season_id, $this->metadata['train_seasons'], true));
+
+        return ! array_filter($train, fn ($row): bool => $row['pending'])
+            && ($this->forecastWork['fit_sources'] ?? []) === array_map(fn ($row): string => $row['fit'], $train);
+    }
+
+    /** Restore a compact seed or a verified immutable parent without copying its entire checkpoint. */
+    private function durableHistorySeed(): array
+    {
+        $storage = app(NhlPreparedPredictionStorage::class);
+        $seed = $storage->get($this->durableBuildId, 'history_seed', 'base');
+        if (! isset($seed['base_build_id'])) {
+            return $seed;
+        }
+        $base = DB::table(NhlPreparedPredictionStorage::BUILDS)->find($seed['base_build_id']);
+        if ($base === null || $base->stale || $base->status !== 'prepared' || $base->checkpoint === null) {
+            throw new DomainException('The chronological replay seed is no longer a verified prepared reference.');
+        }
+
+        return $storage->state((int) $base->id, json_decode($base->checkpoint, true, flags: JSON_THROW_ON_ERROR));
+    }
+
+    /** Restore only dependent chronological state; immutable game facts and Train contributions remain owned. */
+    private function resetDurableHistory(): void
+    {
+        $storage = app(NhlPreparedPredictionStorage::class);
+        $seed = $this->durableHistorySeed();
+        $work = $this->forecastWork;
+        $defense = $work['defense'];
+        $id = $this->durableBuildId;
+        $sources = $this->durableSources;
+        $this->restoreCheckpointState($seed);
+        $this->durableBuildId = $id;
+        $this->durableSources = $sources;
+        $this->forecastWork = $work;
+        $this->forecastWork['defense'] = $defense;
+        $this->metadata['defense_fit'] = $defense->snapshot();
+        $this->forecastWork['phase'] = 'history';
+        $this->forecastWork['cursor'] = 0;
+        $this->forecastWork['history_sources'] = $seed['forecastWork']['history_sources'] ?? [];
+        if (! ($work['durable_reference'] ?? false) && $this->forecastWork['history_sources'] === []) {
+            $boundary = $seed['metadata']['prepared_history_cursor'] ?? null;
+            foreach ($sources as $gameId => $source) {
+                if ($boundary !== null && [(string) $source['game']->start_time_utc, $gameId] <= $boundary) {
+                    $this->forecastWork['history_sources'][$gameId] = $source['history'];
+                }
+            }
+        }
+        unset($this->metadata['source_quality_gaps']);
+        DB::table(NhlPreparedPredictionStorage::LINKS)->where('build_id', $id)
+            ->whereIn('role', ['player_history', 'history_global', 'game_allowance'])->delete();
+    }
+
+    /** Collect verified games independently, then reduce their retained contributions in canonical order. */
+    private function advanceDurableCollection(int $size): void
+    {
+        $work = &$this->forecastWork;
+        $storage = app(NhlPreparedPredictionStorage::class);
+        $pending = $page = [];
+        $stored = DB::table(NhlPreparedPredictionStorage::LINKS)->where('build_id', $this->durableBuildId)
+            ->where('role', 'train_contribution')->where('part', 0)->pluck('entity_id')->flip()->all();
+        foreach ($work['training'] as $game) {
+            $id = (int) $game->nhl_game_id;
+            $source = $this->durableSources[$id];
+            if ($source['pending']) {
+                $pending[] = $id;
+            } elseif ((($work['collected_train'][$id] ?? null) !== $source['fit'] || ! isset($stored[$id])) && count($page) < $size) {
+                $page[] = $game;
+            }
+        }
+        if ($page !== []) {
+            $records = array_values(iterator_to_array($this->trainingDefenseRecords($page), false));
+            $versions = app(NhlPreparedPredictionInputs::class)->sourceVersions($this->durableBuildId, array_column($page, 'nhl_game_id'));
+            $writes = [];
+            foreach ($page as $index => $game) {
+                $id = (int) $game->nhl_game_id;
+                if ($versions[$id]['pending'] ?? true) {
+                    throw new \App\Exceptions\NhlPreparedSourcePending($id);
+                }
+                $work['collected_train'][$id] = $versions[$id]['fit'];
+                $stored[$id] = true;
+                $this->durableSources[$id] = $versions[$id];
+                $writes[] = ['slot' => 'train:'.$id, 'value' => ['fit' => $versions[$id]['fit'], 'revision' => $versions[$id]['revision'],
+                    'records' => array_slice($records, $index * 2, 2)], 'entity' => $id,
+                    'boundary' => (string) $game->start_time_utc, 'source_game' => $id];
+                $work['consumed_source_game_ids'][] = $id;
+            }
+            $storage->putMany($this->durableBuildId, 'train_contribution', $writes);
+        }
+        $current = [];
+        foreach ($work['training'] as $game) {
+            $id = (int) $game->nhl_game_id;
+            if (isset($stored[$id]) && ($work['collected_train'][$id] ?? null) === $this->durableSources[$id]['fit'] && ! $this->durableSources[$id]['pending']) {
+                $current[$id] = $work['collected_train'][$id];
+            }
+        }
+        $work['cursor'] = count($current);
+        if (count($current) === count($work['training'])) {
+            $work['fit_sources'] = $current;
+            $work['defense']->beginFit();
+            $work['fit_rebuilds'] = (int) ($work['fit_rebuilds'] ?? 0) + 1;
+            $work['phase'] = 'reduce';
+            $work['cursor'] = 0;
+        } elseif ($page === []) {
+            $work['waiting_source_game_ids'] = $pending;
+        }
+    }
+
+    /** Reduce retained game contributions using the existing order and equations; no historical source scan. */
+    private function advanceDurableReduction(int $size): void
+    {
+        $work = &$this->forecastWork;
+        $page = array_slice($work['training'], $work['cursor'], $size);
+        $requests = [];
+        foreach ($page as $game) {
+            $requests[$game->nhl_game_id] = ['build_id' => $this->durableBuildId, 'role' => 'train_contribution',
+                'slot' => hash('sha256', 'train:'.$game->nhl_game_id)];
+        }
+        $records = app(NhlPreparedPredictionStorage::class)->many($requests);
+        foreach ($page as $game) {
+            $record = $records[$game->nhl_game_id];
+            if ($record['fit'] !== $work['fit_sources'][$game->nhl_game_id]) {
+                throw new DomainException('Retained Train contribution revision does not match its fit manifest.');
+            }
+            $work['defense']->collectFit($record['records']);
+        }
+        $work['cursor'] += count($page);
+        if ($work['cursor'] >= count($work['training'])) {
+            $work['phase'] = 'fit';
+            $work['cursor'] = 0;
+        }
     }
 
     /** Refresh conversion/confidence provenance while retaining a separately matched Train fit. */
@@ -915,7 +1145,13 @@ class NhlCustomGamePredictionInputs
         if ($this->durableBuildId !== null && $work['phase'] === 'history') {
             $size = min($size, max(1, (int) config('nhl-custom-prediction.history_batch_games', 5)));
         }
-        if ($work['phase'] === 'player_history') {
+        $work['waiting_source_game_ids'] = $work['consumed_source_game_ids'] = [];
+        $reference = $this->durableBuildId !== null && ($work['durable_reference'] ?? false);
+        if ($reference && $work['phase'] === 'collect') {
+            $this->advanceDurableCollection($size);
+        } elseif ($reference && $work['phase'] === 'reduce') {
+            $this->advanceDurableReduction($size);
+        } elseif ($work['phase'] === 'player_history') {
             $page = array_slice($work['added_player_games'], $work['cursor'], $size);
             if ($page !== []) {
                 $records = $this->playerRecords($page, $work['added_player_ids']);
@@ -955,16 +1191,46 @@ class NhlCustomGamePredictionInputs
                 $work['phase'] = 'history';
             }
         } elseif ($work['phase'] === 'history') {
+            if ($reference && ! $this->durableFitCurrent()) {
+                $work['waiting_source_game_ids'] = array_keys(array_filter($this->durableSources,
+                    fn ($source): bool => $source['pending'] && in_array((string) $source['game']->season_id, $this->metadata['train_seasons'], true)));
+                if ($work['waiting_source_game_ids'] === []) {
+                    $work['phase'] = 'collect';
+                }
+
+                return $this->durableProgress();
+            }
             $page = array_slice($work['history'], $work['cursor'], $size);
+            if ($this->durableBuildId !== null) {
+                $ready = [];
+                foreach ($page as $game) {
+                    if ($this->durableSources[$game->nhl_game_id]['pending'] ?? true) {
+                        $work['waiting_source_game_ids'] = [(int) $game->nhl_game_id];
+                        break;
+                    }
+                    $ready[] = $game;
+                }
+                $page = $ready;
+                if ($page !== []) {
+                    $work['waiting_source_game_ids'] = [];
+                }
+            }
             $processed = 0;
             $started = hrtime(true);
             $budget = max(1, (int) config('nhl-custom-prediction.history_page_seconds', 10)) * 1_000_000_000;
             if ($page !== []) {
                 $records = $this->records($page);
+                $versions = $this->durableBuildId === null ? [] : app(NhlPreparedPredictionInputs::class)
+                    ->sourceVersions($this->durableBuildId, array_column($page, 'nhl_game_id'));
                 foreach ($page as $game) {
                     $this->pastAllowances[$game->nhl_game_id] = $this->allowances($game, $defense);
                     $this->advance($game, $records[$game->nhl_game_id], in_array((string) $game->season_id, $this->metadata['train_seasons'], true));
                     if ($this->durableBuildId !== null) {
+                        if ($versions[$game->nhl_game_id]['pending'] ?? true) {
+                            throw new \App\Exceptions\NhlPreparedSourcePending((int) $game->nhl_game_id);
+                        }
+                        $work['history_sources'][$game->nhl_game_id] = $versions[$game->nhl_game_id]['history'];
+                        $work['consumed_source_game_ids'][] = (int) $game->nhl_game_id;
                         $this->metadata['prepared_history_cursor'] = [(string) $game->start_time_utc, (int) $game->nhl_game_id];
                         $this->metadata['latest_result_date'] = (string) $game->game_date;
                         app(NhlPreparedPredictionInputs::class)->saveHistoryBoundary($this->durableBuildId, $this, $game,
@@ -982,7 +1248,7 @@ class NhlCustomGamePredictionInputs
                 $this->pruneForecastReferences();
             }
             $work['cursor'] += $processed;
-            if ($work['cursor'] >= count($work['history'])) {
+            if ($work['cursor'] >= count($work['history']) && $work['waiting_source_game_ids'] === []) {
                 $work['phase'] = 'targets';
                 $work['cursor'] = 0;
                 unset($work['history']);
@@ -1018,8 +1284,30 @@ class NhlCustomGamePredictionInputs
             }
         }
 
-        return ['complete' => $work['phase'] === 'complete', 'phase' => $work['phase'], 'cursor' => $work['cursor'],
-            'inputs' => $work['inputs'], 'errors' => $work['errors'], 'metadata' => $this->metadata];
+        return $this->durableProgress();
+    }
+
+    /** Expose committed work counters without treating queued allocations as executing workers. */
+    private function durableProgress(): array
+    {
+        $work = $this->forecastWork;
+        $changed = [];
+        foreach ($this->durableSources as $id => $source) {
+            if ((isset($work['collected_train'][$id]) && $work['collected_train'][$id] !== $source['fit'])
+                || (isset($work['history_sources'][$id]) && $work['history_sources'][$id] !== $source['history'])) {
+                $changed[$id] = true;
+            }
+        }
+
+        return ['complete' => $work['phase'] === 'complete', 'phase' => $work['phase'], 'cursor' => ($this->durableBuildId !== null && $work['phase'] === 'history') ? count($work['history_sources'] ?? []) : $work['cursor'],
+            'inputs' => $work['inputs'], 'errors' => $work['errors'], 'metadata' => $this->metadata,
+            'waiting_source_game_ids' => $work['waiting_source_game_ids'] ?? [],
+            'consumed_source_game_ids' => $work['consumed_source_game_ids'] ?? [],
+            'progress' => ['collected_games' => count($work['collected_train'] ?? []),
+                'history_games' => count($work['history_sources'] ?? []),
+                'pending_games' => count(array_filter($this->durableSources, fn ($source): bool => $source['pending'])),
+                'changed_games' => count($changed),
+                'fit_rebuilds' => $work['fit_rebuilds'] ?? 0, 'history_replays' => $work['history_replays'] ?? 0]];
     }
 
     /** Read saved model-owned context and same-game player links; never calculate it in the request. */
