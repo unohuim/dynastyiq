@@ -28,12 +28,26 @@ publish a new revision. Build metadata may retain `waiting_source_game_ids`,
 `fit_complete`, `fit_signature`, `reused_fit_id` and the historical `test_admission`
 request. Reusing a fit does not permit reusing corrected chronological history.
 
-Draft metadata `source_reconciliation_pending` contains unique canonical game IDs awaiting reconciliation. Checkpoint `forecastWork.reconciliation_version=1` uses `collected_train` and `fit_sources` maps of game IDs to semantic fit identities, plus `history_sources` identities for consumed history. `train_contribution` stores the fit identity, published revision and canonical home/away fit records under `train:{game_id}`. `history_seed` stores compact reference state or `base_build_id` pointing to an immutable prepared parent. These internal identities do not certify source quality.
+`history_snapshot` stores immutable source/game identities and `facts` requests in
+existing component storage. Its build metadata contains `captured_at` and `games`;
+the component also retains its source `signature` for a full Train reference, or
+the initial `membership` for an incrementally pinned population. Later historical
+updates are recorded in `deferred_source_game_ids`; these are follow-up work, not
+unfinished calculations in the current snapshot. `allow_historical_refresh=true`
+is internal explicit correction-pass metadata, set before that pass starts;
+ordinary maintenance must not enable it on a frozen build.
+`retained_history_recovery` records `through_game`, `restored` and `completed_at`
+only after an atomic, validated recovery. Admin build summaries expose
+`history_snapshot` and `deferred_source_game_ids`; their existing changes-pending
+counter includes deferred corrections. These fields do not certify latest-source
+freshness and do not change partner prediction payloads.
+
+Draft metadata `source_reconciliation_pending` contains unique canonical game IDs awaiting reconciliation. Checkpoint `forecastWork.reconciliation_version=1` uses `collected_train` and `fit_sources` maps of game IDs to semantic fit identities, plus `history_sources` identities for consumed history. `train_contribution` stores the fit identity, published revision and canonical home/away fit records under `train:{game_id}`. `history_seed` stores compact reference state or `base_build_id` pointing to an immutable prepared parent. These internal identities do not certify source quality. `history_checkpoint` retains a `history_checkpoint_v1` manifest binding a definition, fitted-source hash, full historical-prefix hash/count, UTC boundary with game-ID tie-break and field-version restore map. `history_state` links immutable field versions to existing payloads. These are internal draft recovery records, not published input certificates. `forecastWork.history_rewind` and optional progress `history_rewind` record `source_game_ids`, `resume_boundary` and `fit_changed` after reconciliation.
 
 Admin build `progress` optionally exposes integer `collected_games`, `history_games`, `pending_games`, `changed_games`, `fit_rebuilds` and `history_replays`. Collection and history counters describe retained work, not additional verified games. `reduce` means assembling the existing fit from retained contributions in canonical order. No partner payload fields change.
 
 Component link `role` is `checkpoint`, `game_facts`, `appearance`, `player_history`,
-`global_part`, `history_global`, `game_allowance`, `team_form`, `goalies`, `train_contribution`, `history_seed` or
+`global_part`, `history_global`, `history_checkpoint`, `history_state`, `history_snapshot`, `game_allowance`, `team_form`, `goalies`, `train_contribution`, `history_seed` or
 `game_manifest`, `engine_template` or `engine_player`. Final-input metadata records
 `engine_input_version`, `lineup_identity`, `context_stamp`, per-player `context_evidence`,
 `record`, `boxscore`, `overrides` and `urgent`. `verified` on game manifests means required prepared team forms

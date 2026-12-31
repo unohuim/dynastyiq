@@ -1427,11 +1427,14 @@ it('can safely repeat and reverse the additive lookup migration without changing
 
 
 beforeEach(function (): void {
-    $this->retainedDraft = function (): array {
+    $this->retainedDraft = function (bool $freeze = false): array {
         $fixture = ($this->preparedFixture)();
         config(['nhl-custom-prediction.batch_games' => 1, 'nhl-custom-prediction.history_batch_games' => 1]);
         $population = $this->inputs->request($this->model, $fixture['game']);
         $reference = (int) DB::table(NhlPreparedPredictionStorage::BUILDS)->find($population)->reference_id;
+        // Explicit correction-pass fixtures continue exercising immediate source reconciliation.
+        DB::table(NhlPreparedPredictionStorage::BUILDS)->whereIn('id', [$reference, $population])->update([
+            'metadata' => json_encode(['allow_historical_refresh' => ! $freeze], JSON_THROW_ON_ERROR)]);
 
         return [...$fixture, 'reference' => $reference, 'population' => $population];
     };
@@ -1448,7 +1451,8 @@ beforeEach(function (): void {
                 return;
             }
         }
-        throw new RuntimeException('The deterministic fixture did not publish within its bounded page budget.');
+        throw new RuntimeException('The deterministic fixture did not publish within its bounded page budget: '.json_encode([
+            'phase' => $row->phase, 'status' => $row->status, 'error' => $row->last_error], JSON_THROW_ON_ERROR));
     };
     $this->correctDraftSource = function (array $fixture, int $gameId, bool $fit = false): void {
         $game = DB::table('nhl_games')->where('nhl_game_id', $gameId)->first();
@@ -1900,3 +1904,424 @@ it('rechecks persisted progress rather than recovering from an outdated admissio
 })->with(['new progress' => [['cursor' => 866, 'updated_at' => '2026-12-29 12:00:00']],
     'new claim' => [['claim_token' => 'new-page']], 'pause' => [['status' => 'paused']],
     'publication' => [['status' => 'prepared']], 'source supersession' => [['stale' => true]]]);
+
+it('resumes at the verified prefix before a corrected historical game and preserves earlier database rows', function (int $changed, int $prefixCount): void {
+    $f = ($this->retainedDraft)();
+    for ($page = 0; $page < 60; $page++) {
+        $this->inputs->advance($f['reference']);
+        $state = ($this->draftState)($f['reference']);
+        if (count($state['forecastWork']['history_sources'] ?? []) === 3) {
+            break;
+        }
+    }
+    expect(count($state['forecastWork']['history_sources']))->toBe(3);
+    $prefixIds = array_slice([2024020001, 2024020002, 2024020003], 0, $prefixCount);
+    $kept = DB::table(NhlPreparedPredictionStorage::LINKS)->where('build_id', $f['reference'])
+        ->whereIn('role', ['player_history', 'history_global', 'game_allowance', 'history_checkpoint'])
+        ->where(fn ($q) => $q->whereIn('source_game_id', $prefixIds)
+            ->orWhere(fn ($allowance) => $allowance->where('role', 'game_allowance')->whereIn('entity_id', $prefixIds)))
+        ->orderBy('id')->get()->map(fn ($r) => (array) $r)->all();
+    ($this->correctDraftSource)($f, $changed);
+    $this->inputs->advance($f['reference']);
+    $after = ($this->draftState)($f['reference']);
+    expect(count($after['forecastWork']['history_sources']))->toBe($prefixCount + 1)
+        ->and($after['forecastWork']['consumed_source_game_ids'])->toBe([$changed])
+        ->and($after['forecastWork']['history_rewind']['source_game_ids'])->toBe([$changed]);
+    $same = DB::table(NhlPreparedPredictionStorage::LINKS)->where('build_id', $f['reference'])
+        ->whereIn('id', array_column($kept, 'id'))->orderBy('id')->get()->map(fn ($r) => (array) $r)->all();
+    expect($same)->toBe($kept);
+    ($this->finishDraft)($f['reference']);
+    ($this->finishDraft)($f['population']);
+    $legacy = app(NhlCustomGamePredictionInputs::class);
+    $legacy->beginQueuedForecast($this->model->id, '2025-10-03', [$f['game']->nhl_game_id => $f['lineup']], $f['game']->nhl_game_id);
+    for ($page = 0; $page < 100; $page++) {
+        if ($legacy->advanceQueuedForecast()['complete']) {
+            break;
+        }
+    }
+    $expected = $legacy->checkpointState()['forecastWork']['inputs'][$f['game']->nhl_game_id];
+    $actual = $this->inputs->forecast($this->model, $f['game']);
+    expect($this->contract->compare($this->contract->values($expected), $this->contract->values($actual['input'])))
+        ->toMatchArray(['matches' => true, 'mismatch_count' => 0])
+        ->and($this->contract->outcomes($actual['prediction']))
+        ->toBe($this->contract->outcomes(app(NhlCustomGamePredictionEngine::class)->predict($expected)));
+})->with(['first game' => [2024020001, 0], 'middle game' => [2024020002, 1], 'last game' => [2024020003, 2]]);
+
+it('retains resume payloads through later current checkpoint replacement without copying their content', function (): void {
+    $id = ($this->build)(['status' => 'running']);
+    $game = ($this->game)();
+    $history = [$game->nhl_game_id => 'history-a'];
+    $fit = [2024020001 => 'fit-a'];
+    $state = ['train' => [101 => ['EV' => ['games' => 7]]], 'recent' => [101 => [['game_id' => 55]]],
+        'metadata' => ['prepared_history_cursor' => [$game->start_time_utc, $game->nhl_game_id]],
+        'forecastWork' => ['history_sources' => $history, 'fit_sources' => $fit]];
+    $paths = $this->storage->checkpoint($id, $state);
+    $components = DB::table(NhlPreparedPredictionStorage::COMPONENTS)->count();
+    $definition = DB::table(NhlPreparedPredictionStorage::BUILDS)->find($id)->definition_hash;
+    $this->storage->retainHistoryCheckpoint($id, $paths, $game, $history, $fit, $definition);
+    expect(DB::table(NhlPreparedPredictionStorage::COMPONENTS)->count())->toBe($components + 1);
+    $this->storage->checkpoint($id, ['train' => [101 => ['EV' => ['games' => 8]]]]);
+    $sources = [$game->nhl_game_id => ['game' => $game, 'history' => 'history-a', 'pending' => false]];
+    expect($this->storage->historyCheckpointBefore($id, $sources, $fit, ['2025-10-02 00:00:00', 2025020002]))->toBe($state);
+});
+
+it('refuses a resume point whose source or fitted reference no longer matches', function (string $change): void {
+    $id = ($this->build)(['status' => 'running']);
+    $game = ($this->game)();
+    $history = [$game->nhl_game_id => 'history-a'];
+    $fit = [2024020001 => 'fit-a'];
+    $state = ['metadata' => ['prepared_history_cursor' => [$game->start_time_utc, $game->nhl_game_id]],
+        'forecastWork' => ['history_sources' => $history, 'fit_sources' => $fit]];
+    $paths = $this->storage->checkpoint($id, $state);
+    $definition = DB::table(NhlPreparedPredictionStorage::BUILDS)->find($id)->definition_hash;
+    $this->storage->retainHistoryCheckpoint($id, $paths, $game, $history, $fit, $definition);
+    $sources = [$game->nhl_game_id => ['game' => $game, 'history' => 'history-a', 'pending' => false]];
+    $before = ['2025-10-02 00:00:00', 2025020002];
+    switch ($change) {
+        case 'changed history': $sources[$game->nhl_game_id]['history'] = 'corrected'; break;
+        case 'pending history': $sources[$game->nhl_game_id]['pending'] = true; break;
+        case 'removed history': $sources = []; break;
+        case 'late imported history': $sources[2024020999] = ['game' => (object) ['start_time_utc' => '2025-01-01'], 'history' => 'late', 'pending' => false]; break;
+        case 'changed fit': $fit[2024020001] = 'corrected-fit'; break;
+        case 'different definition': DB::table(NhlPreparedPredictionStorage::BUILDS)->where('id', $id)->update(['definition_hash' => 'changed']); break;
+        case 'stale draft': DB::table(NhlPreparedPredictionStorage::BUILDS)->where('id', $id)->update(['stale' => true]); break;
+        case 'same boundary': $before = [$game->start_time_utc, $game->nhl_game_id]; break;
+        case 'earlier boundary': $before = ['2025-09-01', 1]; break;
+        case 'another build': $id = ($this->build)(['status' => 'running']); break;
+    }
+    expect($this->storage->historyCheckpointBefore($id, $sources, $fit, $before))->toBeNull();
+})->with(['changed history', 'pending history', 'removed history', 'late imported history', 'changed fit',
+    'different definition', 'stale draft', 'same boundary', 'earlier boundary', 'another build']);
+
+it('distinguishes changed Train membership from a history-only timestamp correction', function (string $change): void {
+    $f = ($this->retainedDraft)();
+    for ($page = 0; $page < 60; $page++) {
+        $this->inputs->advance($f['reference']);
+        $state = ($this->draftState)($f['reference']);
+        if (count($state['forecastWork']['history_sources'] ?? []) === 3) {
+            break;
+        }
+    }
+    $expectedPrefix = 1;
+    if ($change === 'late inserted game') {
+        $row = (array) DB::table('nhl_games')->where('nhl_game_id', 2024020002)->first();
+        $row['nhl_game_id'] = 2024020010;
+        $row['start_time_utc'] = '2024-10-02 20:00:00';
+        DB::table('nhl_games')->insert($row);
+        $f['sourceReads']->fixtures[2024020010] = $f['sourceReads']->fixtures[2024020002];
+        $changed = 2024020010;
+        $firstReplayed = 2024020010;
+    } else {
+        $changed = 2024020002;
+        $firstReplayed = $change === 'removed game' ? 2024020003 : 2024020002;
+        if ($change === 'removed game') {
+            DB::table('nhl_games')->where('nhl_game_id', $changed)->update(['game_state' => 'FUT']);
+        } elseif ($change === 'earlier timestamp') {
+            DB::table('nhl_games')->where('nhl_game_id', $changed)->update(['start_time_utc' => '2024-11-02 22:00:00']);
+        } else {
+            DB::table('nhl_games')->where('nhl_game_id', $changed)->update(['start_time_utc' => '2024-11-02 23:30:00']);
+            $firstReplayed = 2024020002;
+        }
+    }
+    $this->inputs->advance($f['reference']);
+    $after = ($this->draftState)($f['reference']);
+    if (in_array($change, ['late inserted game', 'removed game'], true)) {
+        expect($after['forecastWork']['history_rewind']['fit_changed'])->toBeTrue()
+            ->and(count($after['forecastWork']['history_sources']))->toBe(0)
+            ->and($f['sourceReads']->games[2024020001])->toBe(1);
+
+        return;
+    }
+    expect(count($after['forecastWork']['history_sources']))->toBe($expectedPrefix + 1)
+        ->and($after['forecastWork']['consumed_source_game_ids'])->toBe([$firstReplayed])
+        ->and($after['forecastWork']['history_rewind']['source_game_ids'])->toContain($changed)
+        ->and($this->storage->get($f['reference'], 'history_global', 'global:2024020001'))->toHaveKeys(['metadata', 'parts']);
+})->with(['late inserted game', 'removed game', 'earlier timestamp', 'later timestamp']);
+
+it('anchors a compatible legacy running checkpoint before advancing without restarting its history', function (): void {
+    $f = ($this->retainedDraft)();
+    for ($page = 0; $page < 60; $page++) {
+        $this->inputs->advance($f['reference']);
+        $state = ($this->draftState)($f['reference']);
+        if (count($state['forecastWork']['history_sources'] ?? []) === 2) {
+            break;
+        }
+    }
+    DB::table(NhlPreparedPredictionStorage::LINKS)->where('build_id', $f['reference'])
+        ->whereIn('role', ['history_checkpoint', 'history_state'])->delete();
+    $before = DB::table(NhlPreparedPredictionStorage::LINKS)->where('build_id', $f['reference'])
+        ->where('role', 'history_global')->where('entity_id', 2024020002)->value('component_hash');
+    $this->inputs->advance($f['reference']);
+    expect(count(($this->draftState)($f['reference'])['forecastWork']['history_sources']))->toBe(3);
+    $this->assertDatabaseHas(NhlPreparedPredictionStorage::LINKS, ['build_id' => $f['reference'],
+        'role' => 'history_checkpoint', 'entity_id' => 2024020002]);
+    expect(DB::table(NhlPreparedPredictionStorage::LINKS)->where('build_id', $f['reference'])
+        ->where('role', 'history_global')->where('entity_id', 2024020002)->value('component_hash'))->toBe($before);
+});
+
+it('rolls back new resume links when a source change races the committed page fence', function (): void {
+    $f = ($this->retainedDraft)();
+    for ($page = 0; $page < 60; $page++) {
+        $this->inputs->advance($f['reference']);
+        $state = ($this->draftState)($f['reference']);
+        if (count($state['forecastWork']['history_sources'] ?? []) === 1) {
+            break;
+        }
+    }
+    $before = DB::table(NhlPreparedPredictionStorage::LINKS)->where('build_id', $f['reference'])
+        ->whereIn('role', ['history_checkpoint', 'history_state'])->orderBy('id')->get()->map(fn ($r) => (array) $r)->all();
+    $f['sourceReads']->onRead = function () use ($f): void {
+        unset($f['sourceReads']->onRead);
+        DB::table('nhl_games')->where('nhl_game_id', 2024020002)->increment('home_team_score');
+    };
+    // Force the next game through its source reader to exercise the real publication fence.
+    DB::table(NhlPreparedPredictionStorage::LINKS)->where('role', 'game_facts')->where('entity_id', 2024020002)->delete();
+    $this->inputs->advance($f['reference']);
+    $after = DB::table(NhlPreparedPredictionStorage::LINKS)->where('build_id', $f['reference'])
+        ->whereIn('role', ['history_checkpoint', 'history_state'])->orderBy('id')->get()->map(fn ($r) => (array) $r)->all();
+    expect($after)->toBe($before)->and(count(($this->draftState)($f['reference'])['forecastWork']['history_sources']))->toBe(1);
+});
+
+it('reuses the verified population prefix for late results removals and timestamp corrections', function (string $change): void {
+    $f = ($this->retainedDraft)();
+    foreach ([2025020010 => '2025-10-01 12:00:00', 2025020011 => '2025-10-02 23:00:00'] as $id => $clock) {
+        $row = (array) DB::table('nhl_games')->where('nhl_game_id', 2025020001)->first();
+        $row['nhl_game_id'] = $id;
+        $row['start_time_utc'] = $clock;
+        $row['game_date'] = substr($clock, 0, 10);
+        DB::table('nhl_games')->insert($row);
+        $f['sourceReads']->fixtures[$id] = $f['sourceReads']->fixtures[2025020001];
+    }
+    ($this->finishDraft)($f['reference']);
+    for ($page = 0; $page < 60; $page++) {
+        $this->inputs->advance($f['population']);
+        $state = ($this->draftState)($f['population']);
+        if (count($state['forecastWork']['history_sources'] ?? []) === 6) {
+            break;
+        }
+    }
+    expect(count($state['forecastWork']['history_sources']))->toBe(6);
+    if ($change === 'late result') {
+        $row = (array) DB::table('nhl_games')->where('nhl_game_id', 2025020001)->first();
+        $row['nhl_game_id'] = 2025020012;
+        $row['start_time_utc'] = '2025-10-01 20:00:00';
+        DB::table('nhl_games')->insert($row);
+        $f['sourceReads']->fixtures[2025020012] = $f['sourceReads']->fixtures[2025020001];
+        $replayed = 2025020012;
+    } elseif ($change === 'removed result') {
+        DB::table('nhl_games')->where('nhl_game_id', 2025020001)->update(['game_state' => 'FUT']);
+        $replayed = 2025020011;
+    } else {
+        $clock = $change === 'earlier timestamp' ? '2025-10-01 18:00:00' : '2025-10-02 23:30:00';
+        DB::table('nhl_games')->where('nhl_game_id', 2025020001)->update(['start_time_utc' => $clock]);
+        $replayed = $change === 'earlier timestamp' ? 2025020001 : 2025020011;
+    }
+    $kept = DB::table(NhlPreparedPredictionStorage::LINKS)->where('build_id', $f['population'])
+        ->where('role', 'history_global')->where('entity_id', 2025020010)->first();
+    $this->inputs->advance($f['population']);
+    $after = ($this->draftState)($f['population']);
+    expect(count($after['forecastWork']['history_sources']))->toBe(5)
+        ->and($after['forecastWork']['consumed_source_game_ids'])->toBe([$replayed])
+        ->and($after['forecastWork']['history_rewind']['fit_changed'])->toBeFalse()
+        ->and(DB::table(NhlPreparedPredictionStorage::LINKS)->find($kept->id))->toEqual($kept);
+})->with(['late result', 'removed result', 'earlier timestamp', 'later timestamp']);
+
+it('chooses the earliest of multiple corrected games while retaining the earlier verified database prefix', function (): void {
+    $f = ($this->retainedDraft)();
+    for ($page = 0; $page < 60; $page++) {
+        $this->inputs->advance($f['reference']);
+        $state = ($this->draftState)($f['reference']);
+        if (count($state['forecastWork']['history_sources'] ?? []) === 3) {
+            break;
+        }
+    }
+    $kept = DB::table(NhlPreparedPredictionStorage::LINKS)->where('build_id', $f['reference'])
+        ->where('role', 'history_global')->where('entity_id', 2024020001)->first();
+    ($this->correctDraftSource)($f, 2024020003);
+    ($this->correctDraftSource)($f, 2024020002);
+    $this->inputs->advance($f['reference']);
+    $after = ($this->draftState)($f['reference']);
+    expect($after['forecastWork']['history_rewind']['resume_boundary'][1])->toBe(2024020001)
+        ->and($after['forecastWork']['consumed_source_game_ids'])->toBe([2024020002])
+        ->and(DB::table(NhlPreparedPredictionStorage::LINKS)->find($kept->id))->toEqual($kept);
+});
+
+it('keeps completed history when only a not yet processed games summary changes', function (): void {
+    $f = ($this->retainedDraft)();
+    for ($page = 0; $page < 60; $page++) {
+        $this->inputs->advance($f['reference']);
+        $state = ($this->draftState)($f['reference']);
+        if (count($state['forecastWork']['history_sources'] ?? []) === 2) {
+            break;
+        }
+    }
+    $replays = $state['forecastWork']['history_replays'] ?? 0;
+    ($this->correctDraftSource)($f, 2024020003);
+    $this->inputs->advance($f['reference']);
+    $after = ($this->draftState)($f['reference']);
+    expect(count($after['forecastWork']['history_sources']))->toBe(3)
+        ->and($after['forecastWork']['history_replays'] ?? 0)->toBe($replays)
+        ->and($after['forecastWork']['consumed_source_game_ids'])->toBe([2024020003]);
+});
+
+it('refuses corrupt or missing resume state rather than returning fabricated historical values', function (string $change): void {
+    $id = ($this->build)(['status' => 'running']);
+    $game = ($this->game)();
+    $history = [$game->nhl_game_id => 'history-a'];
+    $fit = [2024020001 => 'fit-a'];
+    $state = ['metadata' => ['prepared_history_cursor' => [$game->start_time_utc, $game->nhl_game_id]],
+        'forecastWork' => ['history_sources' => $history, 'fit_sources' => $fit]];
+    $paths = $this->storage->checkpoint($id, $state);
+    $definition = DB::table(NhlPreparedPredictionStorage::BUILDS)->find($id)->definition_hash;
+    $this->storage->retainHistoryCheckpoint($id, $paths, $game, $history, $fit, $definition);
+    $part = DB::table(NhlPreparedPredictionStorage::LINKS)->where('build_id', $id)->where('role', 'history_state')->first();
+    if ($change === 'corrupt payload') {
+        DB::table(NhlPreparedPredictionStorage::COMPONENTS)->where('hash', $part->component_hash)->update(['payload' => 'broken']);
+    } else {
+        DB::table(NhlPreparedPredictionStorage::LINKS)->where('id', $part->id)->delete();
+    }
+    $sources = [$game->nhl_game_id => ['game' => $game, 'history' => 'history-a', 'pending' => false]];
+    expect(fn () => $this->storage->historyCheckpointBefore($id, $sources, $fit, ['2025-10-02 00:00:00', 2025020002]))
+        ->toThrow(DomainException::class);
+})->with(['corrupt payload', 'missing state field']);
+
+it('freezes completed Train evidence and defers historical corrections without losing any committed history', function (bool $fit): void {
+    $f = ($this->retainedDraft)(true);
+    for ($page = 0; $page < 60; $page++) {
+        $this->inputs->advance($f['reference']);
+        $row = DB::table(NhlPreparedPredictionStorage::BUILDS)->find($f['reference']);
+        if ($row->checkpoint && count(($this->draftState)($row->id)['forecastWork']['history_sources'] ?? []) === 2) {
+            break;
+        }
+    }
+    $before = ($this->draftState)($f['reference']);
+    $links = DB::table(NhlPreparedPredictionStorage::LINKS)->where('build_id', $f['reference'])
+        ->whereIn('role', ['player_history', 'history_global', 'game_allowance'])->orderBy('id')->get();
+    ($this->correctDraftSource)($f, 2024020001, $fit);
+    $changed = DB::table(NhlPreparedPredictionStorage::BUILDS)->find($f['reference']);
+    expect(json_decode($changed->metadata, true)['deferred_source_game_ids'])->toBe([2024020001])
+        ->and($changed->stale)->toBeFalsy();
+    $this->inputs->advance($f['reference']);
+    $after = ($this->draftState)($f['reference']);
+    expect(count($after['forecastWork']['history_sources']))->toBe(3)
+        ->and($after['forecastWork']['fit_sources'])->toBe($before['forecastWork']['fit_sources'])
+        ->and($after['forecastWork']['history_replays'] ?? 0)->toBe($before['forecastWork']['history_replays'] ?? 0);
+    foreach ($links as $link) {
+        expect(DB::table(NhlPreparedPredictionStorage::LINKS)->find($link->id))->toEqual($link);
+    }
+})->with(['history-only correction' => false, 'Train-fit correction' => true]);
+
+it('continues reading frozen facts while the live historical source is being repaired', function (): void {
+    $f = ($this->retainedDraft)(true);
+    for ($page = 0; $page < 60; $page++) {
+        $this->inputs->advance($f['reference']);
+        $row = DB::table(NhlPreparedPredictionStorage::BUILDS)->find($f['reference']);
+        if (data_get(json_decode($row->metadata, true), 'history_snapshot')) {
+            break;
+        }
+    }
+    $this->inputs->sourcesChanged(2024020003);
+    ($this->finishDraft)($f['reference']);
+    expect(DB::table(NhlPreparedPredictionStorage::BUILDS)->find($f['reference'])->status)->toBe('prepared')
+        ->and(($this->source)(2024020003)->pending_token)->not->toBeNull();
+    expect(count(($this->draftState)($f['reference'])['forecastWork']['history_sources']))->toBe(3);
+});
+
+it('reattaches retained boundary evidence and restores a later checkpoint without scanning historical sources', function (): void {
+    $f = ($this->retainedDraft)(true);
+    $first = null;
+    for ($page = 0; $page < 60; $page++) {
+        $this->inputs->advance($f['reference']);
+        $row = DB::table(NhlPreparedPredictionStorage::BUILDS)->find($f['reference']);
+        if (! $row->checkpoint) {
+            continue;
+        }
+        $state = ($this->draftState)($f['reference']);
+        $count = count($state['forecastWork']['history_sources'] ?? []);
+        if ($count === 1) {
+            $first = $state;
+        }
+        if ($count === 3) {
+            break;
+        }
+    }
+    expect($first)->not->toBeNull();
+    $expected = $state;
+    $reads = $f['sourceReads']->calls;
+    $paths = $this->storage->checkpoint($f['reference'], $first);
+    DB::table(NhlPreparedPredictionStorage::LINKS)->where('build_id', $f['reference'])
+        ->whereIn('role', ['player_history', 'history_global', 'game_allowance'])->where('boundary', '>', '2024-11-01 23:00:00')->delete();
+    DB::table(NhlPreparedPredictionStorage::BUILDS)->where('id', $f['reference'])->update([
+        'checkpoint' => json_encode($paths), 'status' => 'running', 'phase' => 'history', 'cursor' => 1]);
+    $result = app(\App\Services\NhlPreparedPredictionHistory::class)->recover($f['reference'], 2024020003);
+    $actual = ($this->draftState)($f['reference']);
+    expect($result)->toMatchArray(['processed' => 3, 'remaining' => 0, 'restored' => 2])
+        ->and($f['sourceReads']->calls)->toBe($reads);
+    foreach (['train', 'seasons', 'recent', 'league', 'teamTrain', 'teamSeason', 'teamRecent', 'pkDefenseSeasons', 'trainOpponents'] as $field) {
+        expect($actual[$field])->toBe($expected[$field]);
+    }
+    expect(DB::table(NhlPreparedPredictionStorage::LINKS)->where('build_id', $f['reference'])->where('role', 'history_global')->count())->toBe(3);
+});
+
+it('refuses missing or corrupt retained payloads without adding replacement values', function (bool $corrupt): void {
+    $id = ($this->build)();
+    $records = [['slot' => 'old-record', 'value' => ['exact' => 42], 'entity' => 101]];
+    $this->storage->putMany($id, 'player_history', $records);
+    $hash = DB::table(NhlPreparedPredictionStorage::LINKS)->where('build_id', $id)->where('role', 'player_history')->value('component_hash');
+    DB::table(NhlPreparedPredictionStorage::LINKS)->where('build_id', $id)->where('role', 'player_history')->delete();
+    if ($corrupt) {
+        DB::table(NhlPreparedPredictionStorage::COMPONENTS)->where('hash', $hash)->update(['payload' => 'bad']);
+    } else {
+        DB::table(NhlPreparedPredictionStorage::COMPONENTS)->where('hash', $hash)->delete();
+    }
+    expect(fn () => $this->storage->reattachRetained($id, 'player_history', $records))->toThrow(DomainException::class);
+    expect(DB::table(NhlPreparedPredictionStorage::LINKS)->where('build_id', $id)->where('role', 'player_history')->count())->toBe(0);
+})->with(['missing' => false, 'corrupt' => true]);
+
+it('does not run retained recovery concurrently with the existing preparation delivery', function (): void {
+    $id = ($this->build)(['status' => 'running']);
+    $job = new BuildNhlPreparedPredictionInputsJob($id, true);
+    $lock = Cache::lock($job->middleware()[0]->getLockKey($job), 900);
+    expect($lock->get())->toBeTrue();
+    try {
+        expect(fn () => app(\App\Services\NhlPreparedPredictionHistory::class)->recover($id, 2024020003))
+            ->toThrow(DomainException::class, 'executing a page');
+    } finally {
+        $lock->release();
+    }
+});
+
+it('keeps the published frozen reference and its population available after later historical repairs', function (): void {
+    $f = ($this->retainedDraft)(true);
+    ($this->finishDraft)($f['reference']);
+    ($this->finishDraft)($f['population']);
+    $before = ($this->draftState)($f['population']);
+    ($this->correctDraftSource)($f, 2024020001, true);
+    foreach ([$f['reference'], $f['population']] as $id) {
+        $row = DB::table(NhlPreparedPredictionStorage::BUILDS)->find($id);
+        expect($row->status)->toBe('prepared')->and($row->stale)->toBeFalsy()
+            ->and(json_decode($row->metadata, true)['deferred_source_game_ids'])->toBe([2024020001]);
+    }
+    $population = $this->inputs->request($this->model, $f['game']);
+    expect((int) DB::table(NhlPreparedPredictionStorage::BUILDS)->find($population)->reference_id)->toBe($f['reference'])
+        ->and(($this->draftState)($f['population']))->toBe($before);
+});
+
+it('pins a populations committed game and keeps advancing after its historical source changes', function (): void {
+    $f = ($this->retainedDraft)(true);
+    ($this->finishDraft)($f['reference']);
+    for ($page = 0; $page < 30; $page++) {
+        $this->inputs->advance($f['population']);
+        $row = DB::table(NhlPreparedPredictionStorage::BUILDS)->find($f['population']);
+        if (data_get(json_decode($row->metadata, true), 'history_snapshot')) {
+            break;
+        }
+    }
+    $before = ($this->draftState)($f['population']);
+    ($this->correctDraftSource)($f, 2025020001);
+    ($this->finishDraft)($f['population']);
+    $after = ($this->draftState)($f['population']);
+    expect($after['forecastWork']['history_sources'])->toBe($before['forecastWork']['history_sources'])
+        ->and($after['train'])->toBe($before['train'])
+        ->and($after['forecastWork']['history_replays'] ?? 0)->toBe($before['forecastWork']['history_replays'] ?? 0);
+});

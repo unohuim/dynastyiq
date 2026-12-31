@@ -5233,3 +5233,6 @@ Event-count attribution can also consume a unique same-team nonactor replacement
 - Canonical NHL boxscore import retains source-backed solo-goalie SA correction evidence; shared PHP/SQL exposure handling assigns named regulation-horn hits to ending shifts. See `imports/NhlGameDataImportServices.yaml`.
 
 - Durable Pregame preparation omits duplicated historical allowance maps from checkpoint loading/export; saved per-game allowance components remain authoritative. See `stats/NhlPreparedPredictionInputs.yaml`.
+
+- Prepared-history correction recovery retains immutable field versions and sealed page resume manifests in existing storage. It validates and reuses an unaffected prefix, preserving earlier rows while rebuilding the affected suffix. See `stats/NhlPreparedPredictionInputs.yaml`.
+- Completed fitted references and consumed population pages pin retained source/fact identities. Later historical changes are deferred without rewinding active progress or invalidating that snapshot's descendants. Approved legacy recovery reconstructs counts and reattaches byte-identical retained boundary components under the existing execution fence. See `stats/NhlPreparedPredictionInputs.yaml`.

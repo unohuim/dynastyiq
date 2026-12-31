@@ -19,6 +19,45 @@ final class NhlPreparedPredictionStorage
 
     private ?bool $installed = null;
 
+    /** Reattach only byte-identical retained components; missing evidence aborts the recovery transaction. */
+    public function reattachRetained(int $buildId, string $role, array $records): void
+    {
+        $links = $expected = [];
+        foreach ($records as $record) {
+            $slot = hash('sha256', $record['slot']);
+            $parts = str_split(json_encode($record['value'], JSON_THROW_ON_ERROR | JSON_PRESERVE_ZERO_FRACTION), self::PART_BYTES);
+            foreach ($parts as $part => $payload) {
+                $hash = hash('sha256', $payload);
+                $expected[$hash] = $payload;
+                $links[] = ['build_id' => $buildId, 'role' => $role, 'slot' => $slot, 'part' => $part,
+                    'entity_id' => $record['entity'] ?? null, 'source_game_id' => $record['source_game'] ?? null,
+                    'boundary' => $record['boundary'] ?? null, 'component_hash' => $hash];
+            }
+        }
+        foreach (array_chunk(array_keys($expected), 250) as $page) {
+            $saved = DB::table(self::COMPONENTS)->whereIn('hash', $page)->get()->keyBy('hash');
+            foreach ($page as $hash) {
+                $row = $saved->get($hash);
+                if ($row === null || $row->payload !== $expected[$hash] || (int) $row->bytes !== strlen($expected[$hash])) {
+                    throw new DomainException('Retained '.$role.' evidence is missing or corrupt; recovery was not applied.');
+                }
+            }
+        }
+        foreach (array_chunk($links, 250) as $page) {
+            $existing = DB::table(self::LINKS)->where('build_id', $buildId)->where('role', $role)
+                ->whereIn('slot', array_column($page, 'slot'))->get()->keyBy(fn ($row): string => $row->slot.':'.$row->part);
+            foreach ($page as $link) {
+                $prior = $existing->get($link['slot'].':'.$link['part']);
+                if ($prior !== null && ($prior->component_hash !== $link['component_hash']
+                    || (string) $prior->boundary !== (string) $link['boundary']
+                    || $prior->entity_id !== $link['entity_id'] || $prior->source_game_id !== $link['source_game_id'])) {
+                    throw new DomainException('Existing '.$role.' evidence conflicts with retained recovery.');
+                }
+            }
+            DB::table(self::LINKS)->insertOrIgnore($page);
+        }
+    }
+
     /** A deployment without the complete additive schema cannot certify ready Pregame inputs. */
     public function available(): bool
     {
@@ -251,6 +290,135 @@ final class NhlPreparedPredictionStorage
         }
 
         return $state;
+    }
+
+    /**
+     * Retain an immutable resume point using existing component payloads, not another full state copy.
+     * Only changed field versions need new links; the small manifest owns the complete restore map.
+     *
+     * @param array<int,array<int|string>> $paths
+     * @param array<int,string> $historySources
+     * @param array<int,string> $fitSources
+     */
+    public function retainHistoryCheckpoint(int $buildId, array $paths, object $game, array $historySources, array $fitSources, string $definition): void
+    {
+        if ($historySources === []) {
+            return;
+        }
+        $current = DB::table(self::LINKS)->where('build_id', $buildId)->where('role', 'checkpoint')
+            ->orderBy('part')->get(['slot', 'part', 'component_hash'])->groupBy('slot');
+        $versions = $restore = [];
+        foreach ($paths as $path) {
+            if (in_array($path[0], ['pastAllowances', 'allowanceSources'], true)) {
+                continue;
+            }
+            $slot = hash('sha256', json_encode($path, JSON_THROW_ON_ERROR));
+            $parts = $current->get($slot);
+            if ($parts === null || $parts->isEmpty()) {
+                throw new DomainException('A history resume point lacks a checkpoint field.');
+            }
+            $version = hash('sha256', json_encode([$slot, $parts->pluck('component_hash')->all()], JSON_THROW_ON_ERROR));
+            $versions[$version] = $parts;
+            $restore[] = ['path' => $path, 'slot' => $version];
+        }
+        $existing = [];
+        foreach (array_chunk(array_keys($versions), 200) as $page) {
+            foreach (DB::table(self::LINKS)->where('build_id', $buildId)->where('role', 'history_state')
+                ->whereIn('slot', $page)->where('part', 0)->pluck('slot') as $slot) {
+                $existing[$slot] = true;
+            }
+        }
+        $links = [];
+        foreach ($versions as $slot => $parts) {
+            if (isset($existing[$slot])) {
+                continue;
+            }
+            foreach ($parts as $part) {
+                $links[] = ['build_id' => $buildId, 'role' => 'history_state', 'slot' => $slot,
+                    'part' => (int) $part->part, 'component_hash' => $part->component_hash];
+            }
+        }
+        foreach (array_chunk($links, 300) as $page) {
+            DB::table(self::LINKS)->insertOrIgnore($page);
+        }
+        $this->put($buildId, 'history_checkpoint', 'game:'.$game->nhl_game_id, [
+            'version' => 'history_checkpoint_v1', 'definition' => $definition,
+            'boundary' => [(string) $game->start_time_utc, (int) $game->nhl_game_id],
+            'history_count' => count($historySources), 'history_hash' => $this->historyIdentity($historySources),
+            'fit_hash' => $this->historyIdentity($fitSources), 'paths' => $restore,
+        ], (int) $game->nhl_game_id, (string) $game->start_time_utc, (int) $game->nhl_game_id);
+    }
+
+    /**
+     * Restore only this draft's verified prefix strictly before the earliest affected game.
+     * Pending, inserted, removed, reordered or corrected prefix sources cannot certify an old snapshot.
+     *
+     * @param array<int,array<string,mixed>> $sources
+     * @param array<int,string> $fitSources
+     * @param array{string,int} $before
+     * @return array<string,mixed>|null
+     */
+    public function historyCheckpointBefore(int $buildId, array $sources, array $fitSources, array $before): ?array
+    {
+        $build = DB::table(self::BUILDS)->find($buildId);
+        if ($build === null || $build->stale || ! in_array($build->status, ['queued', 'running', 'waiting'], true)) {
+            return null;
+        }
+        $rows = DB::table(self::LINKS)->where('build_id', $buildId)->where('role', 'history_checkpoint')->where('part', 0)
+            ->where(fn ($q) => $q->where('boundary', '<', $before[0])
+                ->orWhere(fn ($tie) => $tie->where('boundary', $before[0])->where('entity_id', '<', $before[1])))
+            ->orderByDesc('boundary')->orderByDesc('entity_id')->get(['slot', 'boundary', 'entity_id']);
+        foreach ($rows as $row) {
+            $manifest = $this->many(['value' => ['build_id' => $buildId, 'role' => 'history_checkpoint', 'slot' => $row->slot]])['value'];
+            $boundary = [(string) $row->boundary, (int) $row->entity_id];
+            if (($manifest['version'] ?? null) !== 'history_checkpoint_v1' || ($manifest['definition'] ?? null) !== $build->definition_hash
+                || ($manifest['boundary'] ?? null) !== $boundary || ($manifest['fit_hash'] ?? null) !== $this->historyIdentity($fitSources)) {
+                continue;
+            }
+            $prefix = [];
+            $pending = false;
+            foreach ($sources as $id => $source) {
+                if ([(string) $source['game']->start_time_utc, (int) $id] <= $boundary) {
+                    $prefix[$id] = $source['history'];
+                    $pending = $pending || $source['pending'];
+                }
+            }
+            if ($pending || count($prefix) !== ($manifest['history_count'] ?? null)
+                || $this->historyIdentity($prefix) !== ($manifest['history_hash'] ?? null)) {
+                continue;
+            }
+            $requests = [];
+            foreach ($manifest['paths'] as $index => $field) {
+                $requests[$index] = ['build_id' => $buildId, 'role' => 'history_state', 'slot' => $field['slot']];
+            }
+            $values = $this->many($requests);
+            $state = [];
+            foreach ($manifest['paths'] as $index => $field) {
+                $target = &$state;
+                foreach ($field['path'] as $key) {
+                    $target = &$target[$key];
+                }
+                $target = $values[$index];
+                unset($target);
+            }
+            if ($this->historyIdentity($state['forecastWork']['history_sources'] ?? []) !== $this->historyIdentity($prefix)
+                || $this->historyIdentity($state['forecastWork']['fit_sources'] ?? []) !== $this->historyIdentity($fitSources)
+                || ($state['metadata']['prepared_history_cursor'] ?? null) !== $boundary) {
+                throw new DomainException('A history resume manifest disagrees with its complete state.');
+            }
+
+            return $state;
+        }
+
+        return null;
+    }
+
+    /** Stable semantic map identity; JSON key order cannot masquerade as a source correction. */
+    private function historyIdentity(array $sources): string
+    {
+        ksort($sources, SORT_NUMERIC);
+
+        return hash('sha256', json_encode($sources, JSON_THROW_ON_ERROR));
     }
 
     /** Persist known structural partitions without coercing an empty array into missing state. */

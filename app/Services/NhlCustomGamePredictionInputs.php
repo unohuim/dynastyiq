@@ -201,10 +201,11 @@ class NhlCustomGamePredictionInputs
         }
         $fitChanged = $reference && $work['fit_sources'] !== [] && $work['fit_sources'] !== $fitSources;
         $historyChanged = false;
+        $affected = [];
         foreach ($work['history_sources'] as $id => $hash) {
             if (! isset($sources[$id]) || $sources[$id]['history'] !== $hash) {
                 $historyChanged = true;
-                break;
+                $affected[(int) $id] = true;
             }
         }
         // A late imported earlier game also changes every subsequent chronological window.
@@ -213,12 +214,39 @@ class NhlCustomGamePredictionInputs
             if ($boundary !== null && ! isset($work['history_sources'][$id])
                 && [(string) $source['game']->start_time_utc, $id] <= $boundary) {
                 $historyChanged = true;
-                break;
+                $affected[(int) $id] = true;
             }
         }
         if (($historyChanged || $fitChanged) && ! in_array($work['phase'], ['collect', 'reduce', 'fit'], true)) {
-            $this->resetDurableHistory();
+            if ($fitChanged) {
+                foreach ($work['fit_sources'] as $gameId => $hash) {
+                    if (($fitSources[$gameId] ?? null) !== $hash) {
+                        $affected[(int) $gameId] = true;
+                    }
+                }
+                foreach ($fitSources as $gameId => $hash) {
+                    if (! isset($work['fit_sources'][$gameId])) {
+                        $affected[(int) $gameId] = true;
+                    }
+                }
+            }
+            $before = null;
+            foreach (array_keys($affected) as $gameId) {
+                $game = $sources[$gameId]['game'] ?? DB::table('nhl_games')->where('nhl_game_id', $gameId)->first();
+                $oldTime = DB::table(NhlPreparedPredictionStorage::LINKS)->where('build_id', $buildId)
+                    ->where('role', 'history_global')->where('source_game_id', $gameId)->value('boundary');
+                $time = $game->start_time_utc ?? $oldTime;
+                if ($time === null) {
+                    throw new DomainException('A changed historical game lacks the ordering needed for safe replay.');
+                }
+                $time = $oldTime === null ? $time : min($time, $oldTime);
+                $point = [(string) $time, (int) $gameId];
+                $before = $before === null || $point < $before ? $point : $before;
+            }
+            $this->resetDurableHistory($before, $fitChanged);
             $work = &$this->forecastWork;
+            $work['history_rewind'] = ['source_game_ids' => array_keys($affected),
+                'resume_boundary' => $this->metadata['prepared_history_cursor'] ?? null, 'fit_changed' => $fitChanged];
             $work['history_replays'] = (int) ($work['history_replays'] ?? 0) + 1;
             if ($fitChanged) {
                 $work['phase'] = 'collect';
@@ -267,10 +295,13 @@ class NhlCustomGamePredictionInputs
     }
 
     /** Restore only dependent chronological state; immutable game facts and Train contributions remain owned. */
-    private function resetDurableHistory(): void
+    private function resetDurableHistory(?array $before = null, bool $fitChanged = false): void
     {
         $storage = app(NhlPreparedPredictionStorage::class);
-        $seed = $this->durableHistorySeed();
+        $seed = $before === null || $fitChanged ? null : $storage->historyCheckpointBefore((int) $this->durableBuildId,
+            $this->durableSources, $this->forecastWork['fit_sources'] ?? [], $before);
+        $restoredPrefix = $seed !== null;
+        $seed ??= $this->durableHistorySeed();
         $work = $this->forecastWork;
         $defense = $work['defense'];
         $id = $this->durableBuildId;
@@ -292,9 +323,14 @@ class NhlCustomGamePredictionInputs
                 }
             }
         }
-        unset($this->metadata['source_quality_gaps']);
+        if (! $restoredPrefix) {
+            unset($this->metadata['source_quality_gaps']);
+        }
         DB::table(NhlPreparedPredictionStorage::LINKS)->where('build_id', $id)
-            ->whereIn('role', ['player_history', 'history_global', 'game_allowance'])->delete();
+            ->whereIn('role', ['player_history', 'history_global', 'game_allowance', 'history_checkpoint'])
+            ->when($before !== null, fn ($q) => $q->where(fn ($range) => $range->where('boundary', '>', $before[0])
+                ->orWhere(fn ($tie) => $tie->where('boundary', $before[0])->whereRaw('COALESCE(source_game_id, entity_id) >= ?', [$before[1]]))))
+            ->delete();
     }
 
     /** Collect verified games independently, then reduce their retained contributions in canonical order. */
@@ -417,6 +453,29 @@ class NhlCustomGamePredictionInputs
     public function durableAllowance(int $gameId): array
     {
         return ['values' => $this->pastAllowances[$gameId], 'sources' => $this->allowanceSources[$gameId] ?? []];
+    }
+
+    /** Compare a retained vocabulary's actual input values with a corrected game's current sources. */
+    public function retainedFactsMatch(object $game, array $facts): bool
+    {
+        return $this->rawRecords([$game])[(int) $game->nhl_game_id] == $facts;
+    }
+
+    /** Reconstruct committed accumulators from immutable facts using the adopted equations only. */
+    public function advanceRetainedGame(object $game, array $record, string $history): void
+    {
+        $id = (int) $game->nhl_game_id;
+        $this->pastAllowances[$id] = $this->allowances($game, $this->forecastWork['defense']);
+        $this->advance($game, $record, in_array((string) $game->season_id, $this->metadata['train_seasons'], true));
+        $this->forecastWork['history_sources'][$id] = $history;
+        $this->metadata['prepared_history_cursor'] = [(string) $game->start_time_utc, $id];
+        $this->metadata['latest_result_date'] = (string) $game->game_date;
+    }
+
+    /** Retained per-game allowances are no longer needed in the reconstruction's transient memory. */
+    public function releaseRetainedAllowances(): void
+    {
+        $this->pastAllowances = $this->allowanceSources = [];
     }
 
     /** Share chronological team/league state at an actual source boundary, never a later target outcome. */
@@ -1311,7 +1370,8 @@ class NhlCustomGamePredictionInputs
                 'history_games' => count($work['history_sources'] ?? []),
                 'pending_games' => count(array_filter($this->durableSources, fn ($source): bool => $source['pending'])),
                 'changed_games' => count($changed),
-                'fit_rebuilds' => $work['fit_rebuilds'] ?? 0, 'history_replays' => $work['history_replays'] ?? 0]];
+                'fit_rebuilds' => $work['fit_rebuilds'] ?? 0, 'history_replays' => $work['history_replays'] ?? 0,
+                'history_rewind' => $work['history_rewind'] ?? null]];
     }
 
     /** Read saved model-owned context and same-game player links; never calculate it in the request. */

@@ -71,8 +71,17 @@ final class NhlPreparedPredictionInputs
     }
 
     /** Hash compact source publications in a worker, never scan historical summaries during prediction. */
-    private function sourceSignature(NhlModelRun $model, string $season, string $cutoff, bool $views = false, ?string $viewDate = null, ?array &$manifest = null): string
+    private function sourceSignature(NhlModelRun $model, string $season, string $cutoff, bool $views = false, ?string $viewDate = null, ?array &$manifest = null, ?int $buildId = null): string
     {
+        if ($buildId !== null) {
+            $own = DB::table(NhlPreparedPredictionStorage::BUILDS)->find($buildId);
+            if ($own->kind === 'reference' && data_get(json_decode($own->metadata ?? '{}', true), 'history_snapshot')) {
+                $saved = app(NhlPreparedPredictionStorage::class)->get($buildId, 'history_snapshot', 'sources');
+                $manifest = array_map(fn ($s): string => $s['history'], $saved['sources']);
+
+                return $saved['signature'];
+            }
+        }
         $rows = DB::table('nhl_games as game')->leftJoin(NhlPreparedPredictionStorage::SOURCES.' as source',
             'source.nhl_game_id', '=', 'game.nhl_game_id')
             ->when(! $views, fn ($query) => $query->where('game.game_type', 2)
@@ -82,8 +91,21 @@ final class NhlPreparedPredictionInputs
             ->orderBy('game.start_time_utc')->orderBy('game.nhl_game_id')
             ->get(['game.nhl_game_id', 'game.game_date', 'game.start_time_utc', 'game.home_team_id', 'game.away_team_id',
                 'game.home_team_score', 'game.away_team_score', 'game.home_pp_opportunities', 'game.away_pp_opportunities',
-                'game.home_pp_goals', 'game.away_pp_goals', 'source.revision'])
-            ->map(function ($row): object {
+                'game.home_pp_goals', 'game.away_pp_goals', 'source.revision']);
+        if ($buildId !== null) {
+            $snapshot = app(NhlPreparedPredictionHistory::class)->snapshot($buildId);
+            $rows = $rows->map(function ($row) use ($snapshot): object {
+                $source = $snapshot[$row->nhl_game_id] ?? null;
+                if ($source !== null) {
+                    foreach (array_keys((array) $row) as $field) {
+                        $row->{$field} = $field === 'revision' ? $source['revision'] : $source['game']->{$field};
+                    }
+                }
+
+                return $row;
+            });
+        }
+        $rows = $rows->map(function ($row): object {
                 $row->revision = $row->revision === self::INITIAL_REVISION ? null : $row->revision;
 
                 return $row;
@@ -100,6 +122,14 @@ final class NhlPreparedPredictionInputs
         }
 
         return hash('sha256', json_encode($rows, JSON_THROW_ON_ERROR));
+    }
+
+    /** Capture current publication identity for an explicitly approved retained-history recovery. */
+    public function currentSourceSignature(int $buildId): string
+    {
+        $build = DB::table(NhlPreparedPredictionStorage::BUILDS)->find($buildId);
+
+        return $this->sourceSignature(NhlModelRun::findOrFail($build->model_run_id), $build->season_id, $build->source_cutoff_at);
     }
 
     /** Admit one shared reference and one statistical population; this is never called by a GET. */
@@ -159,6 +189,13 @@ final class NhlPreparedPredictionInputs
             if ($draft !== null) {
                 return (int) $draft->id;
             }
+            if ($kind === 'reference') {
+                $frozen = DB::table(NhlPreparedPredictionStorage::BUILDS)->where('scope_key', $scope)->where('stale', false)
+                    ->where('status', 'prepared')->whereNotNull('metadata->history_snapshot')->orderByDesc('id')->first();
+                if ($frozen !== null) {
+                    return (int) $frozen->id;
+                }
+            }
             DB::table(NhlPreparedPredictionStorage::BUILDS)->insertOrIgnore(['model_run_id' => $model->id,
                 'kind' => $kind, 'scope_key' => $scope, 'definition_hash' => $definition, 'source_signature' => $source,
                 'source_cutoff_at' => $cutoff, 'season_id' => $season, 'reference_id' => $reference,
@@ -182,6 +219,27 @@ final class NhlPreparedPredictionInputs
         }
 
         return $id;
+    }
+
+    /** Retain only a complete committed chronological prefix whose current publications still match. */
+    private function retainHistoryResume(object $build, array $state, array $versions, array $paths): void
+    {
+        $history = $state['forecastWork']['history_sources'] ?? [];
+        $boundary = $state['metadata']['prepared_history_cursor'] ?? null;
+        if ($history === [] || $boundary === null || ! isset($versions[$boundary[1]])) {
+            return;
+        }
+        foreach ($history as $id => $hash) {
+            if (! isset($versions[$id]) || $versions[$id]['pending'] || $versions[$id]['history'] !== $hash) {
+                return;
+            }
+        }
+        $game = $versions[$boundary[1]]['game'];
+        if ([(string) $game->start_time_utc, (int) $game->nhl_game_id] !== $boundary) {
+            throw new DomainException('The saved history cursor disagrees with its source game.');
+        }
+        app(NhlPreparedPredictionStorage::class)->retainHistoryCheckpoint((int) $build->id, $paths, $game,
+            $history, $state['forecastWork']['fit_sources'] ?? [], $build->definition_hash);
     }
 
     /**
@@ -234,7 +292,7 @@ final class NhlPreparedPredictionInputs
                 }
                 $draft = in_array($build->kind, ['reference', 'pregame'], true);
                 $pageManifest = [];
-                $pageSource = $this->sourceSignature($model, $build->season_id, $build->source_cutoff_at, $build->kind === 'pregame', $viewDate, $pageManifest);
+                $pageSource = $this->sourceSignature($model, $build->season_id, $build->source_cutoff_at, $build->kind === 'pregame', $viewDate, $pageManifest, $id);
                 $pending = $draft ? [] : $this->pendingSources($model, $build);
                 if ($pending !== []) {
                     $metadata = json_decode($build->metadata ?? '{}', true, flags: JSON_THROW_ON_ERROR);
@@ -347,6 +405,11 @@ final class NhlPreparedPredictionInputs
                     $storage->put($id, 'history_seed', 'base', $base);
                 }
                 $beforeReconciliation = $reader->checkpointState();
+                if ($build->kind === 'reference' && ($beforeReconciliation['forecastWork']['phase'] ?? null) === 'history'
+                    && app(NhlPreparedPredictionHistory::class)->freeze($id, $beforeReconciliation, $versions, $pageSource)) {
+                    $metadata = json_decode(DB::table(NhlPreparedPredictionStorage::BUILDS)->where('id', $id)->value('metadata'), true, flags: JSON_THROW_ON_ERROR);
+                    $versions = $this->sourceVersions($id);
+                }
                 $fitReady = $build->kind === 'reference' && ! isset($beforeReconciliation['forecastWork']['reconciliation_version'])
                     && (($metadata['fit_complete'] ?? false) || isset($metadata['reused_fit_id']))
                     && ($metadata['fit_signature'] ?? null) === $this->fitSignature($model);
@@ -362,6 +425,10 @@ final class NhlPreparedPredictionInputs
                     foreach (['matchup_complete', 'matchup_cursor', 'prepared_team_ids', 'team_issues'] as $key) {
                         unset($metadata[$key]);
                     }
+                }
+                if (! $reconciled && $paths !== null
+                    && ! DB::table(NhlPreparedPredictionStorage::LINKS)->where('build_id', $id)->where('role', 'history_checkpoint')->exists()) {
+                    $this->retainHistoryResume($build, $beforeReconciliation, $versions, $paths);
                 }
                 $step = $reader->advanceQueuedForecast();
                 if ($build->kind === 'reference' && (in_array($step['phase'], ['collect', 'reduce', 'fit'], true)
@@ -423,13 +490,20 @@ final class NhlPreparedPredictionInputs
                 }
                 $metadata['waiting_source_game_ids'] = $waitingSources;
                 $metadata['progress'] = $step['progress'] ?? [];
+                if ($build->kind === 'pregame') {
+                    $metadata = app(NhlPreparedPredictionHistory::class)->pinConsumed($id, $readerState, $latest,
+                        $step['consumed_source_game_ids'] ?? [], $metadata);
+                }
                 unset($metadata['source_reconciliation_pending']);
                 $checkpoint = $storage->checkpoint($id, $readerState);
+                if (($step['consumed_source_game_ids'] ?? []) !== []) {
+                    $this->retainHistoryResume($build, $readerState, $latest, $checkpoint);
+                }
                 if ($this->definition($model->fresh()) !== $build->definition_hash) {
                     throw new DomainException('Model definition changed during prepared input calculation.');
                 }
                 $endManifest = [];
-                if ($this->sourceSignature($model, $build->season_id, $build->source_cutoff_at, $build->kind === 'pregame', $viewDate, $endManifest) !== $pageSource) {
+                if ($this->sourceSignature($model, $build->season_id, $build->source_cutoff_at, $build->kind === 'pregame', $viewDate, $endManifest, $id) !== $pageSource) {
                     foreach (array_unique([...array_keys($pageManifest), ...array_keys($endManifest)]) as $sourceGame) {
                         if (($pageManifest[$sourceGame] ?? null) !== ($endManifest[$sourceGame] ?? null)) {
                             throw new NhlPreparedSourcePending((int) $sourceGame);
@@ -562,6 +636,18 @@ final class NhlPreparedPredictionInputs
             return [];
         }
         $storage = app(NhlPreparedPredictionStorage::class);
+        $snapshot = app(NhlPreparedPredictionHistory::class)->snapshot($buildId);
+        $frozen = $mutable = [];
+        foreach ($games as $game) {
+            if (isset($snapshot[$game->nhl_game_id]['facts'])) {
+                $frozen[$game->nhl_game_id] = $snapshot[$game->nhl_game_id]['facts'];
+            } else {
+                $mutable[] = $game;
+            }
+        }
+        if ($frozen !== []) {
+            return $storage->many($frozen) + ($mutable === [] ? [] : $this->gameFacts($buildId, $mutable, $filter, $read, $expression));
+        }
         foreach ($games as $game) {
             $this->baselineSource((int) $game->nhl_game_id);
         }
@@ -599,7 +685,7 @@ final class NhlPreparedPredictionInputs
     }
 
     /** Keep exact historical boundaries without copying frozen Train arrays into every player snapshot. */
-    public function saveHistoryBoundary(int $buildId, NhlCustomGamePredictionInputs $reader, object $game, array $players): void
+    public function saveHistoryBoundary(int $buildId, NhlCustomGamePredictionInputs $reader, object $game, array $players, ?\Closure $retain = null): void
     {
         $storage = app(NhlPreparedPredictionStorage::class);
         $states = $appearances = [];
@@ -614,16 +700,25 @@ final class NhlPreparedPredictionInputs
             unset($states[$id]['recent']);
         }
         // Share each appearance once; rolling windows retain identities rather than twenty copies of bucket maps.
-        $appearanceRequests = $this->sharedParts($buildId, 'appearance', $appearances);
+        $appearanceRequests = $this->sharedParts($buildId, 'appearance', $appearances, $retain !== null);
         $records = [];
         foreach ($states as $id => $state) {
             $state['recent_components'] = array_map(fn ($hash): array => $appearanceRequests[$hash], $state['recent_components']);
             $records[] = ['slot' => 'player:'.$id.':'.$game->nhl_game_id, 'value' => $state,
                 'entity' => (int) $id, 'boundary' => (string) $game->start_time_utc, 'source_game' => (int) $game->nhl_game_id];
         }
-        $storage->putMany($buildId, 'player_history', $records);
-        $storage->put($buildId, 'game_allowance', 'allowance:'.$game->nhl_game_id,
-            $reader->durableAllowance((int) $game->nhl_game_id), (int) $game->nhl_game_id, (string) $game->start_time_utc);
+        if ($retain === null) {
+            $storage->putMany($buildId, 'player_history', $records);
+        } else {
+            $retain('player_history', $records);
+        }
+        $allowance = ['slot' => 'allowance:'.$game->nhl_game_id, 'value' => $reader->durableAllowance((int) $game->nhl_game_id),
+            'entity' => (int) $game->nhl_game_id, 'boundary' => (string) $game->start_time_utc];
+        if ($retain === null) {
+            $storage->putMany($buildId, 'game_allowance', [$allowance]);
+        } else {
+            $retain('game_allowance', [$allowance]);
+        }
         $global = $reader->durableGlobalState();
         $leaves = [];
         foreach (['teamSeason', 'teamRecent', 'pkDefenseSeasons'] as $field) {
@@ -642,18 +737,23 @@ final class NhlPreparedPredictionInputs
             $slot = 'global:'.hash('sha256', json_encode($leaf['value'], JSON_THROW_ON_ERROR | JSON_PRESERVE_ZERO_FRACTION));
             $parts[hash('sha256', $slot)] = ['slot' => $slot, 'value' => $leaf['value']];
         }
-        $requests = $this->sharedParts($buildId, 'global_part', $parts);
+        $requests = $this->sharedParts($buildId, 'global_part', $parts, $retain !== null);
         $manifest = ['metadata' => $global['metadata'], 'parts' => []];
         foreach ($leaves as $leaf) {
             $hash = hash('sha256', 'global:'.hash('sha256', json_encode($leaf['value'], JSON_THROW_ON_ERROR | JSON_PRESERVE_ZERO_FRACTION)));
             $manifest['parts'][] = ['path' => $leaf['path'], 'request' => $requests[$hash]];
         }
-        $storage->put($buildId, 'history_global', 'global:'.$game->nhl_game_id, $manifest,
-            (int) $game->nhl_game_id, (string) $game->start_time_utc, (int) $game->nhl_game_id);
+        $record = ['slot' => 'global:'.$game->nhl_game_id, 'value' => $manifest, 'entity' => (int) $game->nhl_game_id,
+            'boundary' => (string) $game->start_time_utc, 'source_game' => (int) $game->nhl_game_id];
+        if ($retain === null) {
+            $storage->putMany($buildId, 'history_global', [$record]);
+        } else {
+            $retain('history_global', [$record]);
+        }
     }
 
     /** Reuse immutable, content-addressed team parts instead of copying the entire league each game. */
-    private function sharedParts(int $buildId, string $role, array $parts): array
+    private function sharedParts(int $buildId, string $role, array $parts, bool $retainedOnly = false): array
     {
         $owners = [];
         foreach (array_chunk(array_keys($parts), 200) as $page) {
@@ -665,6 +765,9 @@ final class NhlPreparedPredictionInputs
         $requests = $missing = [];
         foreach ($parts as $hash => $part) {
             if (! isset($owners[$hash])) {
+                if ($retainedOnly) {
+                    throw new DomainException('Retained '.$role.' data is unavailable. Recovery was not applied.');
+                }
                 $missing[] = $part;
                 $owners[$hash] = $buildId;
             }
@@ -1034,7 +1137,9 @@ final class NhlPreparedPredictionInputs
             $versions[(int) $row->nhl_game_id] = ['game' => $row, 'fit' => $fit, 'history' => $history, 'pending' => $pending, 'revision' => $revision];
         }
 
-        return $versions;
+        $versions = app(NhlPreparedPredictionHistory::class)->versions($buildId, $versions);
+
+        return $ids === null ? $versions : array_intersect_key($versions, array_flip($ids));
     }
 
     /** Select only pending source games actually preceding this reference or population. */
@@ -1042,11 +1147,14 @@ final class NhlPreparedPredictionInputs
     {
         $collecting = ! $publication && $build->kind === 'reference' && in_array($build->phase, ['queued', 'collect'], true);
 
+        $frozen = array_keys(app(NhlPreparedPredictionHistory::class)->snapshot((int) $build->id));
+
         return DB::table(NhlPreparedPredictionStorage::SOURCES.' as source')->join('nhl_games as game',
             'game.nhl_game_id', '=', 'source.nhl_game_id')->whereNotNull('source.pending_token')
             ->whereIn('game.game_state', ['OFF', 'FINAL'])->where('game.start_time_utc', '<', $build->source_cutoff_at)
             ->where('game.season_id', '<=', $build->season_id)
             ->where('game.season_id', '>=', min($model->train_season_ids))
+            ->when($frozen !== [], fn ($q) => $q->whereNotIn('game.nhl_game_id', $frozen))
             ->when($build->kind !== 'pregame', fn ($q) => $q->where('game.game_type', 2))
             ->when($collecting, fn ($q) => $q->whereIn('game.nhl_game_id', DB::table('nhl_games')
                 ->whereIn('season_id', $model->train_season_ids)->where('game_type', 2)->whereIn('game_state', ['OFF', 'FINAL'])
@@ -1091,6 +1199,9 @@ final class NhlPreparedPredictionInputs
                         ->whereRaw('? = 2', [(int) $game->game_type])->whereIn('model_run_id', NhlModelRun::query()
                         ->where('model_family', 'sat')->get(['id', 'train_season_ids'])->filter(fn ($model) => $model->train_season_ids && min($model->train_season_ids) <= (string) $game->season_id)->pluck('id'))));
                 foreach ($affected->orderBy('id')->get() as $candidate) {
+                    if (app(NhlPreparedPredictionHistory::class)->defer($candidate, $game)) {
+                        continue;
+                    }
                     if (in_array($candidate->kind, ['reference', 'pregame'], true)
                         && in_array($candidate->status, ['queued', 'running', 'waiting', 'paused'], true)) {
                         $metadata = json_decode($candidate->metadata ?? '{}', true, flags: JSON_THROW_ON_ERROR);
@@ -1354,6 +1465,11 @@ final class NhlPreparedPredictionInputs
                         'collected_games', 'history_games', 'pending_games', 'changed_games', 'fit_rebuilds', 'history_replays']));
                     if (($metadata['source_reconciliation_pending'] ?? []) !== []) {
                         $row->progress['changed_games'] = max($row->progress['changed_games'] ?? 0, count($metadata['source_reconciliation_pending']));
+                    }
+                    $row->history_snapshot = $metadata['history_snapshot'] ?? null;
+                    $row->deferred_source_game_ids = $metadata['deferred_source_game_ids'] ?? [];
+                    if ($row->deferred_source_game_ids !== []) {
+                        $row->progress['changed_games'] = max($row->progress['changed_games'] ?? 0, count($row->deferred_source_game_ids));
                     }
                     unset($row->metadata);
                     $row->stale = $row->stale || $row->definition_hash !== $definition;
