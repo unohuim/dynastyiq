@@ -825,3 +825,16 @@ it('replays MTL TBL with the exact five on three expiry goal and shorthanded emp
         }
     }
 });
+
+
+it('replays MIN BUF with its overtime winner at the carryover minor expiry', function (): void {
+    ($this->assertRecordedPenalty)(2025020754);
+    $case = $this->recorded['penalties'][2025020754];
+    $timeline = new NhlPenaltyTimeline(collect($case['events'])->map(fn ($p) => (object) $p), 7, 30);
+    foreach ($case['events'] as $row) {
+        if ($row['period_type'] !== 'SO' && in_array($row['type_desc_key'], ['goal', 'shot-on-goal', 'missed-shot', 'blocked-shot', 'faceoff'], true)) {
+            expect($timeline->forEvent($row['id'])['quality'])->toBe('pass');
+        }
+    }
+    expect($timeline->at(30, 3705))->toBe('PP')->and($timeline->at(30, 3706))->toBe('EV');
+});

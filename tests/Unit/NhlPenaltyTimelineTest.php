@@ -812,3 +812,53 @@ it('rejects incomplete shorthanded empty net expiry goal evidence', function (st
     expect(($this->timeline)($plays)->forEvent(20))->not->toHaveKey('expiry_endpoint');
 })->with(['unknown scorer', 'reported opposing goalie', 'late goal', 'major', 'unnamed penalty', 'successive minor',
     'missing faceoff player', 'same faceoff players', 'later faceoff', 'faceoff empty net', 'no faceoff', 'earlier uncertainty']);
+
+
+it('retains the named four on three overtime winner at a terminal minor expiry', function (bool $homeScores): void {
+    $owner = $homeScores ? 1 : 2;
+    $other = $homeScores ? 2 : 1;
+    $plays = [($this->penalty)(10, 3586, $other),
+        ($this->play)(20, 'goal', 3706, $owner, ['period_type' => 'OT', 'situation_code' => $homeScores ? '1341' : '1431',
+            'scoring_player_id' => 5001, 'goalie_in_net_player_id' => 5002]),
+        ($this->play)(21, 'period-end', 3706, 0, ['period_type' => 'OT', 'situation_code' => '1331']),
+        ($this->play)(22, 'game-end', 3706, 0, ['period_type' => 'OT', 'situation_code' => '0440'])];
+    $original = serialize($plays);
+    $timeline = ($this->timeline)($plays);
+    expect($timeline->forEvent(20)['quality'])->toBe('pass')->and($timeline->forEvent(20)['teams'][$owner])->toBe('PP')
+        ->and($timeline->at($owner, 3705))->toBe('PP')->and($timeline->at($owner, 3706))->toBe('EV')
+        ->and($timeline->forEvent(20)['expiry_endpoint']['confirmation_event_id'])->toBe(22)
+        ->and(serialize($plays))->toBe($original);
+})->with(['home scores' => true, 'away scores' => false]);
+
+it('rejects unsupported overtime expiry winners instead of treating all four on three goals as verified', function (string $case): void {
+    $plays = [($this->penalty)(10, 3586, 2),
+        ($this->play)(20, 'goal', 3706, 1, ['period_type' => 'OT', 'situation_code' => '1341', 'scoring_player_id' => 5001, 'goalie_in_net_player_id' => 5002]),
+        ($this->play)(21, 'period-end', 3706, 0, ['period_type' => 'OT', 'situation_code' => '1331']),
+        ($this->play)(22, 'game-end', 3706, 0, ['period_type' => 'OT', 'situation_code' => '0440'])];
+    match ($case) {
+        'late goal' => $plays[1]->seconds_in_game = 3707,
+        'unknown scorer' => $plays[1]->scoring_player_id = null,
+        'unknown goalie' => $plays[1]->goalie_in_net_player_id = null,
+        'not overtime' => $plays[1]->period_type = 'REG',
+        'ordinary shot' => $plays[1]->type_desc_key = 'shot-on-goal',
+        'penalty shot' => $plays[1]->metadata = ['is_penalty_shot_attempt' => true],
+        'five on four' => $plays[1]->situation_code = '1451',
+        'empty net' => $plays[1]->situation_code = '0341',
+        'wrong owner' => $plays[1]->event_owner_team_id = 2,
+        'unnamed minor' => $plays[0]->committed_by_player_id = null,
+        'major' => [$plays[0]->seconds_in_game = 3406, $plays[0]->duration = 5, $plays[0]->penalty_type_code = 'MAJ'],
+        'successive minor' => $plays[0]->duration = 4,
+        'missing end' => array_pop($plays),
+        'late period marker' => $plays[2]->seconds_in_game = 3707,
+        'different period marker' => $plays[2]->period = 3,
+        'missing period marker' => $plays[2]->type_desc_key = 'stoppage',
+        'unsettled period marker' => $plays[2]->situation_code = '1341',
+        'unsettled game marker' => $plays[3]->situation_code = '0340',
+        'later play' => $plays[] = ($this->play)(23, 'hit', 3707, 1, ['period_type' => 'OT', 'situation_code' => '1331']),
+        'earlier uncertainty' => array_unshift($plays, ($this->penalty)(5, 10, 1, 3)),
+    };
+    expect(($this->timeline)($plays)->forEvent(20))->not->toHaveKey('expiry_endpoint');
+})->with(['late goal', 'unknown scorer', 'unknown goalie', 'not overtime', 'ordinary shot', 'penalty shot',
+    'five on four', 'empty net', 'wrong owner', 'unnamed minor', 'major', 'successive minor', 'missing end',
+    'late period marker', 'different period marker', 'missing period marker', 'unsettled period marker',
+    'unsettled game marker', 'later play', 'earlier uncertainty']);

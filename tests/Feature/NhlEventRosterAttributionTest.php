@@ -723,3 +723,236 @@ it('excludes an independently absent nonactor on a goal without excluding its na
     app(NhlEventRosterAttribution::class)->captureExclusions($this->gameId);
     expect(($this->readExclusions)())->toBe($role === 'nonactor' ? [209 => true] : []);
 })->with(['nonactor', 'scoring_player_id', 'assist1_player_id', 'assist2_player_id']);
+
+describe('independently corroborated even strength goal rosters', function (): void {
+    beforeEach(function (): void {
+        $this->goalCase = json_decode(file_get_contents(__DIR__.'/../Fixtures/nhl-goal-roster-corroboration.json'), true, flags: JSON_THROW_ON_ERROR);
+        $this->goalGameId = 2025020982;
+        $this->goalEventId = 3254285;
+        $game = array_intersect_key($this->goalCase['game'], array_flip(['nhl_game_id', 'season_id', 'game_type', 'game_date',
+            'game_dow', 'game_month', 'game_state', 'home_team_id', 'away_team_id', 'home_team_abbrev', 'away_team_abbrev',
+            'home_team_score', 'away_team_score', 'home_team_sog', 'away_team_sog', 'start_time_utc']));
+        DB::table('nhl_games')->insert($game);
+        foreach ($this->goalCase['players'] as $player) {
+            Player::withoutEvents(fn () => Player::create($player));
+        }
+        foreach (['boxes' => 'nhl_boxscores', 'plays' => 'play_by_plays', 'raw' => 'nhl_shifts'] as $key => $table) {
+            foreach (array_chunk($this->goalCase[$key], 30) as $page) {
+                DB::table($table)->insert(array_map(function ($row) use ($key): array {
+                    if ($key !== 'plays') {
+                        unset($row['id']);
+                    }
+
+                    return $row;
+                }, $page));
+            }
+        }
+        $source = $this->goalCase['source'];
+        unset($source['id']);
+        DB::table('nhl_game_source_statuses')->insert($source);
+        $mapping = [];
+        foreach ($this->goalCase['graph']['units'] as $unit) {
+            $mapping[$unit['id']] = app(ResolveNhlUnit::class)->resolve($unit['unit_type'],
+                json_decode($unit['composition_player_ids'], true), $unit['team_abbrev'])->id;
+        }
+        foreach (array_chunk($this->goalCase['graph']['shifts'], 30) as $page) {
+            DB::table('nhl_unit_shifts')->insert(array_map(function ($row) use ($mapping): array {
+                $row['unit_id'] = $mapping[$row['unit_id']];
+
+                return $row;
+            }, $page));
+        }
+        foreach (array_chunk($this->goalCase['graph']['links'], 50) as $page) {
+            DB::table('event_unit_shifts')->insert(array_map(function ($row): array {
+                unset($row['id']);
+
+                return $row;
+            }, $page));
+        }
+        $this->goalHtml = $this->goalCase['gs_html'];
+        $this->goalHttpStatus = 200;
+        Http::fake(['https://www.nhl.com/scores/htmlreports/20252026/GS020982.HTM' =>
+            fn () => Http::response($this->goalHtml, $this->goalHttpStatus)]);
+        $this->mock(\App\Services\ImportNhlHtmlToiShifts::class)->shouldReceive('readReports')->andReturn($this->goalCase['toi']);
+        $this->goalCapture = fn () => app(NhlEventRosterAttribution::class)->captureExclusions($this->goalGameId);
+        $this->goalLoad = fn () => app(NhlEventRosterAttribution::class)->load($this->goalGameId,
+            DB::table('play_by_plays')->where('nhl_game_id', $this->goalGameId)->get());
+        $this->goalMetadata = fn () => json_decode(DB::table('play_by_plays')->find($this->goalEventId)->metadata, true);
+        $this->changeGoalSummary = function (int $column, string $text): void {
+            $document = new \DOMDocument();
+            @$document->loadHTML($this->goalHtml);
+            foreach ((new \DOMXPath($document))->query('//tr') as $row) {
+                $cells = [];
+                foreach ($row->childNodes as $cell) {
+                    if ($cell->nodeType === XML_ELEMENT_NODE && strtolower($cell->nodeName) === 'td') {
+                        $cells[] = $cell;
+                    }
+                }
+                if (count($cells) === 10 && trim($cells[0]->textContent) === '4' && trim($cells[2]->textContent) === '19:59') {
+                    $cells[$column]->nodeValue = $text;
+                }
+            }
+            $this->goalHtml = $document->saveHTML();
+        };
+
+    });
+
+    it('captures official goal corroboration without editing the reported roster or raw ice time', function (): void {
+        $raw = DB::table('nhl_shifts')->where('nhl_game_id', $this->goalGameId)->get()->toArray();
+        $original = ($this->goalMetadata)()['html_on_ice'];
+        ($this->goalCapture)();
+        expect(($this->goalMetadata)())->toHaveKey('html_goal_roster')
+            ->and(($this->goalMetadata)()['html_on_ice'])->toBe($original)
+            ->and(DB::table('nhl_shifts')->where('nhl_game_id', $this->goalGameId)->get()->toArray())->toEqual($raw);
+        $rosters = ($this->goalLoad)();
+        expect($rosters)->toHaveKey($this->goalEventId)
+            ->and(array_keys($rosters[$this->goalEventId]['players']))->toContain(8477500, 8476419)
+            ->and(array_keys($rosters[$this->goalEventId]['players']))->not->toContain(8475231, 8477960);
+    });
+
+    it('recalculates the frozen whole game from corroborated goal counts while retaining physical evidence', function (): void {
+        ($this->goalCapture)();
+        $native = [DB::table('nhl_shifts')->where('nhl_game_id', $this->goalGameId)->get()->toArray(),
+            DB::table('nhl_unit_shifts')->where('nhl_game_id', $this->goalGameId)->get()->toArray(),
+            DB::table('event_unit_shifts')->whereIn('unit_shift_id', DB::table('nhl_unit_shifts')
+                ->where('nhl_game_id', $this->goalGameId)->select('id'))->get()->toArray()];
+        app()->make(SumNhlGameUnits::class, ['gameId' => $this->goalGameId])->sum();
+        $this->mock(NhlTierOneHealth::class)->shouldReceive('assessGame')->andReturnUsing(fn ($game, $ignoreRepairId = null, $onlySource = null) =>
+            ['sources' => [$onlySource => ['coverage' => 'complete', 'quality' => 'pass', 'issues' => [], 'unchecked' => []]]]);
+        foreach (['units', 'on_ice'] as $type) {
+            $finding = app(NhlTierTwoFactAudit::class)->assess($this->goalGameId, $type);
+            expect($finding['issues'])->toBe([])->and($finding['unchecked'])->toBe([])
+                ->and($finding['coverage'])->toBe('complete')->and($finding['quality'])->toBe('pass');
+        }
+        $totals = DB::table('nhl_player_game_strength_summaries')->where('nhl_game_id', $this->goalGameId)
+            ->orderBy('nhl_player_id')->orderBy('strength')->get()->toArray();
+        app()->make(SumNhlGameUnits::class, ['gameId' => $this->goalGameId])->sum();
+        expect(DB::table('nhl_player_game_strength_summaries')->where('nhl_game_id', $this->goalGameId)
+            ->orderBy('nhl_player_id')->orderBy('strength')->get()->toArray())->toEqual($totals)
+            ->and([DB::table('nhl_shifts')->where('nhl_game_id', $this->goalGameId)->get()->toArray(),
+                DB::table('nhl_unit_shifts')->where('nhl_game_id', $this->goalGameId)->get()->toArray(),
+                DB::table('event_unit_shifts')->whereIn('unit_shift_id', DB::table('nhl_unit_shifts')
+                    ->where('nhl_game_id', $this->goalGameId)->select('id'))->get()->toArray()])->toEqual($native);
+        Http::assertSentCount(1);
+    });
+
+    it('declines incomplete or contradictory independent goal evidence', function (string $case): void {
+        match ($case) {
+            'missing report' => $this->goalHttpStatus = 404,
+            'error document' => $this->goalHtml = '<html>Unavailable</html>',
+            'missing goal row' => ($this->changeGoalSummary)(3, 'SO'),
+            'wrong goal clock' => ($this->changeGoalSummary)(2, '00:01'),
+            'wrong goal owner' => ($this->changeGoalSummary)(4, 'BOS'),
+            'wrong scorer' => ($this->changeGoalSummary)(5, '44 J.PAGEAU(1)'),
+            'wrong assist' => ($this->changeGoalSummary)(6, '14 B.HORVAT(1)'),
+            'missing roster member' => ($this->changeGoalSummary)(8, '3, 6, 14, 27, 30'),
+            'duplicate roster member' => ($this->changeGoalSummary)(8, '3, 6, 14, 27, 30, 30'),
+            'unknown roster member' => ($this->changeGoalSummary)(8, '3, 6, 14, 27, 30, 99'),
+            'official plus minus differs' => DB::table('nhl_boxscores')->where('nhl_game_id', $this->goalGameId)
+                ->where('nhl_player_id', 8475231)->increment('plus_minus'),
+            'official goals differ' => DB::table('nhl_boxscores')->where('nhl_game_id', $this->goalGameId)
+                ->where('nhl_player_id', 8477500)->increment('goals'),
+            'official assists differ' => DB::table('nhl_boxscores')->where('nhl_game_id', $this->goalGameId)
+                ->where('nhl_player_id', 8476419)->increment('assists'),
+            'official points differ' => DB::table('nhl_boxscores')->where('nhl_game_id', $this->goalGameId)
+                ->where('nhl_player_id', 8477500)->increment('points'),
+            'official ice time differs' => DB::table('nhl_boxscores')->where('nhl_game_id', $this->goalGameId)
+                ->where('nhl_player_id', 8477500)->increment('toi_seconds'),
+            'official participant missing' => DB::table('nhl_boxscores')->where('nhl_game_id', $this->goalGameId)
+                ->where('nhl_player_id', 8475231)->delete(),
+            'independent shift differs' => $this->goalCase['toi']['rows'][0]['shift_start_seconds']++,
+            'scorer changed without provider metadata' => DB::table('play_by_plays')->where('id', $this->goalEventId)->update(['scoring_player_id' => 8475231]),
+            'goal withdrawn' => DB::table('play_by_plays')->where('id', $this->goalEventId)->update(['withdrawn_at' => now()]),
+        };
+        if ($case === 'independent shift differs') {
+            $this->mock(\App\Services\ImportNhlHtmlToiShifts::class)->shouldReceive('readReports')->andReturn($this->goalCase['toi']);
+        }
+        ($this->goalCapture)();
+        expect(($this->goalMetadata)())->not->toHaveKey('html_goal_roster')
+            ->and(($this->goalLoad)())->not->toHaveKey($this->goalEventId);
+    })->with(['missing report', 'error document', 'missing goal row', 'wrong goal clock', 'wrong goal owner', 'wrong scorer',
+        'wrong assist', 'missing roster member', 'duplicate roster member', 'unknown roster member', 'official plus minus differs',
+        'official goals differ', 'official assists differ', 'official points differ', 'official ice time differs',
+        'official participant missing', 'independent shift differs', 'scorer changed without provider metadata', 'goal withdrawn']);
+
+
+    it('invalidates saved goal corroboration when bound sources change without fetching or rewriting evidence', function (string $case): void {
+        ($this->goalCapture)();
+        $changeProof = function (Closure $change): void {
+            $metadata = ($this->goalMetadata)();
+            $change($metadata['html_goal_roster']);
+            DB::table('play_by_plays')->where('id', $this->goalEventId)->update(['metadata' => json_encode($metadata)]);
+        };
+        $changeSource = function (Closure $change): void {
+            $row = DB::table('nhl_game_source_statuses')->where('nhl_game_id', $this->goalGameId)->where('source', 'html-pbp')->first();
+            $details = json_decode($row->details, true);
+            $change($details);
+            DB::table('nhl_game_source_statuses')->where('id', $row->id)->update(['details' => json_encode($details)]);
+        };
+        match ($case) {
+            'proof version' => $changeProof(function (&$p): void { $p['version'] = 'unsupported'; }),
+            'proof game' => $changeProof(function (&$p): void { $p['game_id']++; }),
+            'proof event' => $changeProof(function (&$p): void { $p['event_id']++; }),
+            'proof event signature' => $changeProof(function (&$p): void { $p['event_fingerprint'] = str_repeat('0', 64); }),
+            'proof input signature' => $changeProof(function (&$p): void { $p['input_signature'] = str_repeat('0', 64); }),
+            'foreign summary URL' => $changeSource(function (&$d): void { $d['goal_summary_report']['url'] = 'https://example.test/GS.HTM'; }),
+            'summary digest changed' => $changeSource(function (&$d): void { $d['goal_summary_report']['sha256'] = str_repeat('c', 64); }),
+            'summary player changed' => $changeSource(function (&$d): void { $d['goal_summary_report']['goals'][0]['players'][0] = 8475231; }),
+            'summary actor changed' => $changeSource(function (&$d): void { $d['goal_summary_report']['goals'][0]['scorer'] = 8475231; }),
+            'summary artifact missing' => $changeSource(function (&$d): void { unset($d['goal_summary_report']); }),
+            'PBP digest changed' => $changeSource(function (&$d): void { $d['report_sha256'] = str_repeat('c', 64); }),
+            'TOI unavailable' => DB::table('nhl_game_source_statuses')->where('nhl_game_id', $this->goalGameId)
+                ->where('source', 'html-toi')->update(['status' => 'unavailable']),
+            'official statistic changed' => DB::table('nhl_boxscores')->where('nhl_game_id', $this->goalGameId)
+                ->where('nhl_player_id', 8475231)->increment('plus_minus'),
+            'raw interval changed' => DB::table('nhl_shifts')->where('nhl_game_id', $this->goalGameId)->where('nhl_player_id', 8477500)
+                ->where('period', 1)->limit(1)->update(['shift_start_seconds' => DB::raw('shift_start_seconds + 1'), 'shift_end_seconds' => DB::raw('shift_end_seconds + 1')]),
+            'scorer changed' => DB::table('play_by_plays')->where('id', $this->goalEventId)->update(['scoring_player_id' => 8475231]),
+        };
+        $metadata = DB::table('play_by_plays')->find($this->goalEventId)->metadata;
+        Bus::fake();
+        expect(($this->goalLoad)())->not->toHaveKey($this->goalEventId)
+            ->and(DB::table('play_by_plays')->find($this->goalEventId)->metadata)->toBe($metadata);
+        Http::assertSentCount(1);
+        Bus::assertNothingDispatched();
+    })->with(['proof version', 'proof game', 'proof event', 'proof event signature', 'proof input signature', 'foreign summary URL',
+        'summary digest changed', 'summary player changed', 'summary actor changed', 'summary artifact missing', 'PBP digest changed',
+        'TOI unavailable', 'official statistic changed', 'raw interval changed', 'scorer changed']);
+
+    it('retains valid goal corroboration across observation clocks and JSON object key order', function (): void {
+        ($this->goalCapture)();
+        $metadata = ($this->goalMetadata)();
+        $metadata['html_goal_roster'] = array_reverse($metadata['html_goal_roster'], true);
+        DB::table('play_by_plays')->where('id', $this->goalEventId)->update(['metadata' => json_encode($metadata)]);
+        $row = DB::table('nhl_game_source_statuses')->where('nhl_game_id', $this->goalGameId)->where('source', 'html-pbp')->first();
+        $details = json_decode($row->details, true);
+        $details['goal_summary_report'] = array_reverse($details['goal_summary_report'], true);
+        foreach ($details['goal_summary_report']['goals'] as &$goal) {
+            $goal = array_reverse($goal, true);
+        }
+        unset($goal);
+        DB::table('nhl_game_source_statuses')->where('id', $row->id)->update(['details' => json_encode($details), 'checked_at' => now()->addHour()]);
+        DB::table('nhl_shifts')->where('nhl_game_id', $this->goalGameId)->update(['updated_at' => now()->addHour()]);
+        expect(($this->goalLoad)())->toHaveKey($this->goalEventId);
+        $before = DB::table('play_by_plays')->find($this->goalEventId)->metadata;
+        ($this->goalCapture)();
+        expect(DB::table('play_by_plays')->find($this->goalEventId)->metadata)->toBe($before)
+            ->and(($this->goalLoad)())->toHaveKey($this->goalEventId);
+        Http::assertSentCount(2);
+    });
+
+    it('fences actual source changes during independent goal report acquisition', function (): void {
+        Http::fake(['https://www.nhl.com/scores/htmlreports/20252026/GS020982.HTM' => function () {
+            DB::table('nhl_shifts')->where('nhl_game_id', $this->goalGameId)->where('nhl_player_id', 8477500)->where('period', 1)->limit(1)
+                ->update(['shift_start_seconds' => DB::raw('shift_start_seconds + 1'), 'shift_end_seconds' => DB::raw('shift_end_seconds + 1')]);
+
+            return Http::response($this->goalHtml);
+        }]);
+        expect(fn () => ($this->goalCapture)())->toThrow(\DomainException::class, 'sources changed during goal-roster corroboration');
+        expect(($this->goalMetadata)())->not->toHaveKey('html_goal_roster');
+        $details = json_decode(DB::table('nhl_game_source_statuses')->where('nhl_game_id', $this->goalGameId)
+            ->where('source', 'html-pbp')->value('details'), true);
+        expect($details)->not->toHaveKey('goal_summary_report');
+    });
+
+});

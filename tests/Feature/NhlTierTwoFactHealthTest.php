@@ -1849,3 +1849,23 @@ it('rolls back a summary only correction when canonical game validation fails', 
     expect($this->health->repairState(2026020001, 'on_ice')['status'])->not->toBe('completed')
         ->and($this->health->cache()->get($this->health->key('20262027', 2))['rows'][2026020001]['on_ice']['quality'])->toBe('fail');
 });
+
+it('offers a derived unit recovery while retaining unchecked quality', function (): void {
+    [$event, $players, $units] = ($this->graph)();
+    DB::table('players')->where('nhl_id', 201)->update(['position' => 'G', 'pos_type' => 'G']);
+    $goalie = app(ResolveNhlUnit::class)->resolve('G', [201], 'TOR');
+    foreach (['nhl_unit_shifts', 'nhl_unit_game_strength_summaries', 'nhl_unit_game_summaries'] as $table) {
+        DB::table($table)->where('nhl_game_id', 2026020001)->where('unit_id', $units[201]->id)->update(['unit_id' => $goalie->id]);
+    }
+    DB::table('play_by_plays')->insert(['nhl_game_id' => 2026020001, 'nhl_event_id' => 'start', 'period' => 1,
+        'period_type' => 'REG', 'seconds_in_game' => 0, 'sort_order' => 0, 'type_desc_key' => 'period-start', 'situation_code' => '1551']);
+    $finding = app(NhlTierTwoFactAudit::class)->assess(2026020001, 'on_ice');
+    expect($finding['coverage'])->toBe('complete')->and($finding['quality'])->toBe('unchecked')
+        ->and($finding['blocked'])->toBeFalse()->and($finding['issues'])->toBe([])
+        ->and($finding['repairable'])->toBeTrue();
+    $this->health->publish('20262027', 2, 'on_ice', $finding);
+    $this->actingAs($this->admin)->postJson($this->base.'/repair', ['season' => '20262027', 'fact_type' => 'on_ice',
+        'game_id' => 2026020001, 'checked_at' => $finding['checked_at'], 'confirmed' => true])->assertAccepted();
+    Bus::assertDispatched(RepairNhlTierTwoFactsJob::class);
+    ($this->read)(['fact_type' => 'on_ice'])->assertJsonPath('games.0.quality', 'unchecked');
+});

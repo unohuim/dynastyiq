@@ -3911,3 +3911,7 @@ Permission Gates are `automation-commands-view`, `automation-commands-edit`,
 `automation-commands-run`, `automation-commands-approve`,
 `automation-commands-cancel` and `automation-commands-output`; each currently
 requires the global super-admin role. Discord roles never grant these abilities.
+
+### Corroborated ordinary EV goal roster proof
+
+`play_by_plays.metadata.html_goal_roster` uses version `goal_summary_roster_v1` and fields `game_id`, internal `event_id`, `event_fingerprint`, and `input_signature`. The signature binds actual source content, whole-game scoring evidence and independent shift-report identities, excluding observation clocks and JSON key order. Existing `html-pbp.details.goal_summary_report` retains canonical `url`, `sha256`, and bounded `goals` (period, period-relative second, team ID, strength, scorer, two nullable assists and sorted NHL player IDs); `html-toi.details.goal_roster_reports` retains canonical TV/TH report identities. These are verification evidence, not new statistical tables or partner fields. Rules belong to `NhlEventRosterAttribution.yaml`.

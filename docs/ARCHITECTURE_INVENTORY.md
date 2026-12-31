@@ -5223,3 +5223,5 @@ endpoint using fixed-watermark cursors. Reads never publish or calculate facts.
 The foundation requires its migration; no detectors, webhook notifications,
 backfill or production activation are included. Partial/failed evaluations cannot
 withdraw omitted facts. Full delivery scope remains in `planning/diq-props.md`.
+
+Pregame source repair retains measured intervals while independently corroborated full-game GS/PL scoring evidence can resolve ordinary EV goal counting conflicts. Canonical Tier Two recovery also exposes derived-only unknown unit classifications without certifying them; penalty-timeline rules cover bounded terminal overtime goal expiry. See the event-roster, penalty timeline and Tier Two architecture YAML authorities.

@@ -128,7 +128,8 @@ class NhlPenaltyTimeline
                 $assessmentTransitions[(int) $play->id] = $transition['penalty'];
                 $assessmentTransitions[$transition['faceoff_id']] = $transition['faceoff'];
             }
-            $endpoint = $this->terminalGameExpiryEndpoint($play, $ordered, $index, $beforeExpiry, $state, $expiring)
+            $endpoint = $this->overtimeGoalExpiryEndpoint($play, $ordered, $index, $beforeExpiry, $state, $expiring)
+                ?? $this->terminalGameExpiryEndpoint($play, $ordered, $index, $beforeExpiry, $state, $expiring)
                 ?? $this->minorExpiryEndpoint($play, $confirmation, $beforeExpiry, $state, $expiring, $periodBoundary);
             $this->events[(int) $play->id] = $assessmentTransitions[(int) $play->id] ?? $endpoint ?? $this->eventState($play, $state);
             if ($adjustment !== null) {
@@ -700,6 +701,43 @@ class NhlPenaltyTimeline
         return ['teams' => $before, 'quality' => 'pass', 'issues' => [], 'expiry_endpoint' => [
             'team_id' => $expiring[0]['team'], 'scheduled_expiry_second' => $second,
             'event_id' => (int) $play->id, 'confirmation_event_id' => (int) $next->id,
+        ]];
+    }
+
+    /** Retain one named 4v3 overtime winner only when exact-clock terminal markers confirm expiry. */
+    private function overtimeGoalExpiryEndpoint(object $goal, Collection $ordered, int $index,
+        array $before, array $after, array $expiring): ?array
+    {
+        $owner = (int) ($goal->event_owner_team_id ?? 0);
+        $periodEnd = $ordered->get($index + 1);
+        $gameEnd = $ordered->get($index + 2);
+        $penalty = $expiring[0]['penalty'] ?? null;
+        if ($this->issues !== [] || $goal->type_desc_key !== 'goal' || (int) $goal->period !== 4
+            || ($goal->period_type ?? null) !== 'OT' || (int) $goal->seconds_in_game <= 3600 || (int) $goal->seconds_in_game > 3900
+            || ! in_array($owner, [$this->homeId, $this->awayId], true)
+            || $goal->situation_code !== ($owner === $this->homeId ? '1341' : '1431')
+            || (int) ($goal->scoring_player_id ?? 0) <= 0 || (int) ($goal->goalie_in_net_player_id ?? 0) <= 0
+            || $this->normalizer->isPenaltyShotAttempt($goal) || count($expiring) !== 1 || $penalty === null
+            || $expiring[0]['team'] === $owner || ! $penalty['minor'] || ($penalty['coincidental'] ?? false)
+            || $penalty['remaining'] !== [] || ! is_numeric($penalty['player']) || (int) $penalty['player'] <= 0
+            || ($before[$owner] ?? null) !== 'PP' || ($after[$owner] ?? null) !== 'EV'
+            || ! empty($this->active[$this->homeId]) || ! empty($this->active[$this->awayId])
+            || ! empty($this->waiting[$this->homeId]) || ! empty($this->waiting[$this->awayId])
+            || $periodEnd === null || $gameEnd === null || $periodEnd->type_desc_key !== 'period-end'
+            || $gameEnd->type_desc_key !== 'game-end' || $periodEnd->situation_code !== '1331'
+            || ! in_array($gameEnd->situation_code, ['1331', '0440'], true) || $ordered->count() !== $index + 3) {
+            return null;
+        }
+        foreach ([$periodEnd, $gameEnd] as $marker) {
+            if ((int) $marker->period !== 4 || ($marker->period_type ?? null) !== 'OT'
+                || (int) $marker->seconds_in_game !== (int) $goal->seconds_in_game || ! empty($marker->event_owner_team_id)) {
+                return null;
+            }
+        }
+
+        return ['teams' => $before, 'quality' => 'pass', 'issues' => [], 'expiry_endpoint' => [
+            'team_id' => $expiring[0]['team'], 'scheduled_expiry_second' => (int) $goal->seconds_in_game,
+            'event_id' => (int) $goal->id, 'confirmation_event_id' => (int) $gameEnd->id,
         ]];
     }
 

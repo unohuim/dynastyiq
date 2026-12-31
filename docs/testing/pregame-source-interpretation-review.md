@@ -571,3 +571,50 @@ files remain above the minimum test count. This follow-up's Tier One baseline ha
 134 passing cases and two existing failures; the source-regression plus Tier One
 run has 174 passing cases and exactly the same two failures (536 assertions).
 PHP syntax and YAML/whitespace checks were run before push.
+
+## Full-game goal corroboration and terminal overtime expiry
+
+The NYI/LAK `2025020982` official GS and PL goal rosters agree with all skater
+scoring and plus/minus totals, while raw shifts and independent TV/TH reports
+agree on measured intervals and every participant TOI total. The conflict is
+counted goal participation versus rounded shift clocks. Canonical capture now
+binds this complete evidence before accepting a disputed ordinary 5v5 EV goal
+roster. Real same-period exposure, named scorer/opposing goalie and known
+penalty history remain required. Raw shifts, native links, TOI and original PL
+rosters remain unchanged. Recalculation and independent Tier Two audits are
+exercised on the frozen full-game graph, twice, with no second fetch or write.
+Missing, contradictory, stale or concurrently changed evidence cannot qualify.
+This extends the existing event-count attribution abstraction only.
+
+MIN/BUF `2025020754` ends with an overtime PP goal at the exact terminal minor
+expiry. Strict same-clock terminal markers corroborate event-only ending
+strength; measured exposure still ends at the original expiry. Both owners and
+unsupported actors, clock histories, populations and ending markers are tested.
+A complete full-game replay protects all other ordinary event strengths.
+
+Derived-only unknown unit classifications can now offer canonical recovery when
+source checks and penalty history are known; quality remains unchecked until
+fresh final checks pass. The regression exercises the real audit, persisted
+finding, authorized repair POST, dispatch and subsequent saved GET. Existing
+auth/scope and source-blocker suites are retained. Repair processing version 10
+permits an evidence-guarded retry after these implementation changes.
+
+Coverage matrix: goal attribution (valid whole-game proof, 19 rejected capture
+variants, 15 invalidated saved proofs, concurrent source fence, JSON key order,
+idempotent real summation and independent audits); OT boundary (two owners,
+20 unsupported variants, frozen game replay); derived repair eligibility
+(unknown quality retained through audit/publication/POST/GET). No routes or
+authorization changes; no frontend components. Existing endpoint authorization
+coverage remains applicable. Requirements: preserve raw evidence, reject weak
+proof, separate event counts from measured exposure, no prediction runs, and
+use canonical repairs only.
+
+Executed ten source/engine suites: **1,349 passed, six unchanged baseline fixture
+failures** (`/tmp/diq-source-recovery-v10.xml`). Executed health/monitor/priority
+suites: **314 passed, 25 unchanged baseline fixture failures**
+(`/tmp/diq-health-recovery-v10.xml`). Failed test-name sets match the previously
+recorded baselines; no new regression fails. Per-file literal/expanded counts:
+- `tests/Feature/NhlEventRosterAttributionTest.php`: 68 / 119.
+- `tests/Feature/NhlSourceInterpretationRegressionTest.php`: 77 / 110.
+- `tests/Unit/NhlPenaltyTimelineTest.php`: 84 / 246.
+- `tests/Feature/NhlTierTwoFactHealthTest.php`: 175 / 193.

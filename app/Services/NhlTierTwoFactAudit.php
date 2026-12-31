@@ -297,6 +297,7 @@ class NhlTierTwoFactAudit
             $play->metadata = [...$metadata, 'penalty_state' => ['version' => NhlPenaltyTimeline::VERSION, 'quality' => 'pass',
                 ...array_intersect_key($state, array_flip(['expiry_endpoint', 'expiry_adjustment', 'assessment_expiry_endpoint', 'goal_expiry_endpoint', 'manpower_corroboration']))]];
         }
+        $sourceUnconfirmed = $unknown !== [];
         [$records, $complete] = match ($type) {
             'shot_facts' => $this->shots($gameId, $plays, $issues),
             'game_summaries' => $this->summaries($gameId, $plays, $issues, $unknown),
@@ -313,7 +314,8 @@ class NhlTierTwoFactAudit
             'quality' => $issues !== [] ? 'fail' : ($unknown !== [] || ! $complete ? 'unchecked' : 'pass'),
             'records' => $records, 'issue_count' => count($issues), 'issues' => array_slice(array_values(array_unique($issues)), 0, 30),
             'unchecked' => array_slice(array_values(array_unique($unknown)), 0, 20),
-            'blocked' => $blocked !== [], 'prerequisites' => $prerequisites, 'repairable' => $blocked === [] && (! $complete || $issues !== []),
+            'blocked' => $blocked !== [], 'prerequisites' => $prerequisites, 'repairable' => $blocked === [] && (! $complete || $issues !== []
+                || (! $sourceUnconfirmed && $unknown !== [] && in_array($type, ['units', 'on_ice'], true))),
             'check_version' => 1];
     }
 
