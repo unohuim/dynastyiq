@@ -113,7 +113,8 @@ class NhlPenaltyTimeline
                 $assessmentTransitions[(int) $play->id] = $transition['penalty'];
                 $assessmentTransitions[$transition['faceoff_id']] = $transition['faceoff'];
             }
-            $endpoint = $this->minorExpiryEndpoint($play, $confirmation, $beforeExpiry, $state, $expiring, $periodBoundary);
+            $endpoint = $this->terminalGameExpiryEndpoint($play, $ordered, $index, $beforeExpiry, $state, $expiring)
+                ?? $this->minorExpiryEndpoint($play, $confirmation, $beforeExpiry, $state, $expiring, $periodBoundary);
             $this->events[(int) $play->id] = $assessmentTransitions[(int) $play->id] ?? $endpoint ?? $this->eventState($play, $state);
             if ($adjustment !== null) {
                 $this->events[(int) $play->id]['expiry_adjustment'] = $adjustment;
@@ -339,6 +340,52 @@ class NhlPenaltyTimeline
         return ['teams' => $before, 'quality' => 'pass', 'issues' => [], 'expiry_endpoint' => [
             'team_id' => $expiring[0]['team'], 'scheduled_expiry_second' => $second,
             'event_id' => (int) $play->id, 'confirmation_event_id' => (int) $next->id,
+        ]];
+    }
+
+    /**
+     * Retain a final-second attempt only when both final markers witness one named minor's expiry.
+     * The attacking goalie must remain absent; no penalty clock or positive exposure is extended.
+     *
+     * @param array<int,string> $before Strength before the exact scheduled expiry.
+     * @param array<int,string> $after Strength after the exact scheduled expiry.
+     * @param array<int,array{team:int,penalty:array}> $expiring Exact-clock expirations.
+     * @return array<string,mixed>|null
+     */
+    private function terminalGameExpiryEndpoint(object $play, Collection $ordered, int $index, array $before, array $after, array $expiring): ?array
+    {
+        $periodEnd = $ordered->get($index + 1);
+        $gameEnd = $ordered->get($index + 2);
+        if ($this->issues !== [] || count($expiring) !== 1 || $before === $after
+            || (int) $play->period !== 3 || (int) $play->seconds_in_game !== 3599
+            || ! in_array($play->type_desc_key, ['shot-on-goal', 'missed-shot', 'blocked-shot'], true)
+            || $this->normalizer->isPenaltyShotAttempt($play)
+            || ! in_array((int) $play->event_owner_team_id, [$this->homeId, $this->awayId], true)
+            || ! empty($this->active[$this->homeId]) || ! empty($this->active[$this->awayId])
+            || ! empty($this->waiting[$this->homeId]) || ! empty($this->waiting[$this->awayId])
+            || ! $expiring[0]['penalty']['minor'] || $expiring[0]['penalty']['remaining'] !== []
+            || ! is_numeric($expiring[0]['penalty']['player']) || (int) $expiring[0]['penalty']['player'] <= 0
+            || $periodEnd === null || $gameEnd === null
+            || $periodEnd->type_desc_key !== 'period-end' || $gameEnd->type_desc_key !== 'game-end') {
+            return null;
+        }
+        $code = $play->situation_code ?? '';
+        $expected = $before[$this->homeId] === 'PP' ? '1460' : '0641';
+        $settled = $before[$this->homeId] === 'PP' ? '1560' : '0651';
+        if ($code !== $expected) {
+            return null;
+        }
+        foreach ([$periodEnd, $gameEnd] as $marker) {
+            if ((int) $marker->period !== 3 || (int) $marker->seconds_in_game !== 3600
+                || $marker->situation_code !== $settled
+                || $this->normalizer->manpowerStrength($marker->situation_code, $this->homeId, $this->homeId, $this->awayId) !== $after[$this->homeId]) {
+                return null;
+            }
+        }
+
+        return ['teams' => $before, 'quality' => 'pass', 'issues' => [], 'expiry_endpoint' => [
+            'team_id' => $expiring[0]['team'], 'scheduled_expiry_second' => (int) $play->seconds_in_game,
+            'event_id' => (int) $play->id, 'confirmation_event_id' => (int) $gameEnd->id,
         ]];
     }
 

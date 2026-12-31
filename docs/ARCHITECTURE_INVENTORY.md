@@ -38,7 +38,9 @@ then rechecks and requests the existing derived repair without falsifying Tier O
 quality. Authority: `imports/NhlTierOneSourceHealth.yaml`.
 Source-confirmed exact terminal-penalty expiry attempts and faceoffs retain event-only ending strength;
 exposure still expires normally. Bounded evidence can cover a terminal named major,
-a delayed-call confirmation or paired regulation-period markers. A witnessed
+a delayed-call confirmation or paired regulation-period markers. A final-second
+ordinary attempt with the attacking net empty requires adjacent matching
+period-end and game-end proof; its timed exposure is never extended. A witnessed
 five-on-three goal release can retain the continuing double-minor.
 Penalty HTML rosters require the complete positive preceding
 raw roster, including outgoing participants; mixed incoming rosters cannot certify it.

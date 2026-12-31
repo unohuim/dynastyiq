@@ -1,5 +1,48 @@
 # Pregame source interpretation corrections
 
+## Terminal regulation-game expiry follow-up
+
+Fresh NHL PBP for WSH at EDM `2024020754` records Ekholm's ordinary missed
+shot at 19:59 as six-on-four with Edmonton's net empty. Carlson's named minor
+expires at that exact integer second. The immediately adjacent period-end and
+game-end records both show six-on-five with the same empty net at 20:00.
+The canonical timeline now accepts only that bounded endpoint proof. Timed
+exposure still expires at 19:59; no goal release, source clock or goalie
+substitution is inferred. Missing/conflicting markers, unnamed penalties,
+intervening plays and goals remain unconfirmed. Existing `expiry_endpoint`
+metadata and the shared exposure reader are reused. Processing version 3 lets
+existing monitors reconsider prior failed repairs using the corrected code.
+
+Coverage matrix: recorded source -> timeline -> unchanged source assertions;
+canonical persistence -> independently loaded row -> shared exposure reader;
+home/away symmetry; rejection of missing final markers, conflicting populations,
+goalie substitution, unnamed penalty, intervening play and goal. The existing
+timeline/roster/strength suites exercise delayed penalties, goalie pulls,
+penalty shots, penalty expiry and event attribution. No route/auth/scope or
+frontend changes; corresponding matrices and component checks are not applicable.
+Requirements are satisfied for this endpoint and retained exposure boundary;
+MIN/DET and ARI/NSH contradictions remain unresolved and visible.
+
+The modified source regression file has **44 literal tests / 50 expanded cases**.
+Before implementation the targeted selection had two failing regressions and
+five passing rejection cases. After implementation four focused suites pass
+**322 cases / 571 assertions**. Adding event-roster and strength integration
+suites produces **496 passing cases and two failures / 1,060 assertions**;
+the exact two failures match the previously recorded mock/foreign-key baseline
+in `NhlStrengthOnIceStatsTest`. No new integration failure was introduced.
+The initial test invocation exposed one incorrect test call to `at`; it was
+corrected to its public two-argument contract before the passing rerun.
+
+Local command: `APP_ENV=testing DB_CONNECTION=sqlite DB_DATABASE=:memory:
+CACHE_STORE=array QUEUE_CONNECTION=sync php -d memory_limit=768M vendor/bin/pest
+tests/Feature/NhlSourceInterpretationRegressionTest.php
+tests/Unit/NhlPenaltyTimelineTest.php tests/Unit/NhlPenaltyRosterExposureTest.php
+tests/Feature/NhlPreparedSourceRepairPriorityTest.php
+tests/Feature/NhlEventRosterAttributionTest.php
+tests/Feature/NhlStrengthOnIceStatsTest.php --compact`.
+No migration or worker operation is required. No manual production repair was
+admitted for this game; existing monitoring handles the updated implementation.
+
 ## Scope and files
 
 - `app/Services/ImportNhlShifts.php`: choose a whole independently witnessed player timeline from existing API candidates instead of an arbitrary duration-matching alternative.

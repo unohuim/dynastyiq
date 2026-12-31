@@ -120,6 +120,102 @@ it('replays the WSH DET expiry immediately before the period boundary', function
     ($this->assertRecordedPenalty)(2025020846);
 });
 
+it('retains the witnessed power play attempt at a terminal game expiry with the attacking net empty', function (): void {
+    ($this->assertRecordedPenalty)(2024020754);
+    $c = $this->recorded['penalties'][2024020754];
+    $timeline = new NhlPenaltyTimeline(collect($c['events'])->map(fn ($p) => (object) $p), $c['home'], $c['away']);
+    expect($timeline->at($c['home'], 3598))->toBe('PP')
+        ->and($timeline->at($c['home'], 3599))->toBe('EV')
+        ->and($timeline->forEvent(1074)['expiry_endpoint']['confirmation_event_id'])->toBe(559);
+});
+
+it('requires both final markers to confirm an empty net expiry endpoint', function (string $type): void {
+    $c = $this->recorded['penalties'][2024020754];
+    $plays = collect($c['events'])->reject(fn ($p) => $p['type_desc_key'] === $type)->map(fn ($p) => (object) $p);
+    $timeline = new NhlPenaltyTimeline($plays, $c['home'], $c['away']);
+    expect($timeline->forEvent(1074)['quality'])->toBe('unknown');
+})->with(['period-end', 'game-end']);
+
+it('rejects conflicting final evidence for the empty net expiry', function (): void {
+    $c = $this->recorded['penalties'][2024020754];
+    $plays = collect($c['events'])->map(function ($p) {
+        if ($p['type_desc_key'] === 'game-end') {
+            $p['situation_code'] = '1460';
+        }
+
+        return (object) $p;
+    });
+    expect((new NhlPenaltyTimeline($plays, $c['home'], $c['away']))->forEvent(1074)['quality'])->toBe('unknown');
+});
+
+it('does not infer an expiry endpoint across a goalie substitution', function (): void {
+    $c = $this->recorded['penalties'][2024020754];
+    $plays = collect($c['events'])->map(function ($p) {
+        if (in_array($p['type_desc_key'], ['period-end', 'game-end'], true)) {
+            $p['situation_code'] = '1551';
+        }
+
+        return (object) $p;
+    });
+    expect((new NhlPenaltyTimeline($plays, $c['home'], $c['away']))->forEvent(1074)['quality'])->toBe('unknown');
+});
+
+it('does not infer an empty net endpoint without the named expiring penalty', function (): void {
+    $c = $this->recorded['penalties'][2024020754];
+    $plays = collect($c['events'])->map(function ($p) {
+        if ($p['nhl_event_id'] === 1056) {
+            $p['committed_by_player_id'] = null;
+        }
+
+        return (object) $p;
+    });
+    expect((new NhlPenaltyTimeline($plays, $c['home'], $c['away']))->forEvent(1074)['quality'])->toBe('unknown');
+});
+
+it('does not reinterpret a terminal empty net goal using non-goal expiry evidence', function (): void {
+    $c = $this->recorded['penalties'][2024020754];
+    $plays = collect($c['events'])->map(function ($p) {
+        if ($p['nhl_event_id'] === 1074) {
+            $p['type_desc_key'] = 'goal';
+        }
+
+        return (object) $p;
+    });
+    expect((new NhlPenaltyTimeline($plays, $c['home'], $c['away']))->forEvent(1074)['quality'])->toBe('unknown');
+});
+
+it('persists terminal expiry proof for the shared exposure reader', function (): void {
+    ($this->persistRecordedPenalty)(2024020754);
+    $event = DB::table('play_by_plays')->where('nhl_game_id', 2024020754)->where('nhl_event_id', 1074)->first();
+    expect($event->strength)->toBe('PP')
+        ->and(app(App\Services\NhlPbpEventNormalizer::class)->usesEndingExposure($event))->toBeTrue();
+});
+
+it('applies the same terminal expiry proof to the away attacking team', function (): void {
+    $c = $this->recorded['penalties'][2024020754];
+    $plays = collect($c['events'])->map(function ($p) {
+        $p['situation_code'] = strrev($p['situation_code']);
+
+        return (object) $p;
+    });
+    $timeline = new NhlPenaltyTimeline($plays, $c['away'], $c['home']);
+    expect($timeline->forEvent(1074)['quality'])->toBe('pass')
+        ->and($timeline->forEvent(1074)['teams'][$c['home']])->toBe('PP')
+        ->and($timeline->at($c['home'], 3599))->toBe('EV');
+});
+
+it('does not skip an intervening play to find terminal expiry proof', function (): void {
+    $c = $this->recorded['penalties'][2024020754];
+    $plays = collect($c['events'])->map(function ($p) {
+        if ($p['type_desc_key'] === 'period-end') {
+            $p['type_desc_key'] = 'hit';
+        }
+
+        return (object) $p;
+    });
+    expect((new NhlPenaltyTimeline($plays, $c['home'], $c['away']))->forEvent(1074)['quality'])->toBe('unknown');
+});
+
 it('does not select a report with missing player exposure', function (): void {
     ($this->prepareShift)();
     $this->reportRows = [];
