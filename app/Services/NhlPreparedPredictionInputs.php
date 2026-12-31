@@ -134,12 +134,11 @@ final class NhlPreparedPredictionInputs
             $this->verifyManifests($population, json_decode($published->metadata ?? '{}', true, flags: JSON_THROW_ON_ERROR));
         }
 
-        if ($urgent) {
-            DB::afterCommit(function () use ($reference, $population, $game): void {
-                app(NhlPregameDependencies::class)->requestPreparedSources($reference, (int) $game->nhl_game_id);
-                app(NhlPregameDependencies::class)->requestPreparedSources($population, (int) $game->nhl_game_id);
-            });
-        }
+        DB::afterCommit(function () use ($reference, $population, $game): void {
+            // An existing urgent consumer keeps its priority even when a routine worker readmits it.
+            app(NhlPregameDependencies::class)->requestPreparedSources($reference, (int) $game->nhl_game_id);
+            app(NhlPregameDependencies::class)->requestPreparedSources($population, (int) $game->nhl_game_id);
+        });
 
         return $population;
     }

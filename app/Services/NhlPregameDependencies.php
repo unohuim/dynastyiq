@@ -627,6 +627,16 @@ class NhlPregameDependencies
                         }
                         $one->cache()->put($key, $signature, now()->addDays(14));
                         $this->invalidateHealthConsumers($gameId);
+                        if (app(NhlPreparedPredictionStorage::class)->available()) {
+                            $waiting = DB::table(NhlPreparedPredictionStorage::BUILDS)
+                                ->where('stale', false)->where('status', 'waiting')->where('phase', 'sources')
+                                ->where('metadata->urgent', true)
+                                ->whereJsonContains('metadata->waiting_source_game_ids', $gameId)
+                                ->orderBy('id')->limit(10)->pluck('id');
+                            foreach ($waiting as $buildId) {
+                                $this->requestPreparedSources((int) $buildId);
+                            }
+                        }
                     }
                 }
                 $pilot = $workspace->pilot();

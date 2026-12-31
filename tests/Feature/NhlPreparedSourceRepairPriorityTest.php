@@ -245,16 +245,16 @@ it('preserves the reserved ordinary scan turn while prediction demands exist', f
     expect((new NhlPregameDependencies())->pending($this->monitor->fresh()->pending_games, 1, 5))->toBe([]);
 });
 
-it('connects repeated urgent admission to an existing waiting reference without replacing it', function (): void {
+it('connects repeated worker admission to an existing urgent waiting reference without replacing it', function (bool $urgent): void {
     $service = app(NhlPreparedPredictionInputs::class);
     $population = $service->request($this->model, $this->target, urgent: true);
     $reference = DB::table(NhlPreparedPredictionStorage::BUILDS)->where('id', $population)->value('reference_id');
     DB::table(NhlPreparedPredictionStorage::BUILDS)->where('id', $reference)->update(['status' => 'waiting',
         'metadata' => json_encode(['urgent' => true, 'waiting_source_game_ids' => [2025020001]])]);
-    expect($service->request($this->model, $this->target, urgent: true))->toBe($population)
+    expect($service->request($this->model, $this->target, urgent: $urgent))->toBe($population)
         ->and($this->monitor->fresh()->pending_games)->toHaveKey(2025020001)
         ->and(DB::table(NhlPreparedPredictionStorage::BUILDS)->where('id', $reference)->value('status'))->toBe('waiting');
-});
+})->with([true, false]);
 
 it('does not automatically repeat a completed failed check on unchanged evidence', function (): void {
     ($this->finishAttempt)();
@@ -483,4 +483,15 @@ it('does not mistake a replacement pending token for changed repair evidence', f
     ]);
     expect(($this->admit)())->toBeNull();
     Bus::assertDispatchedTimes(RepairNhlTierTwoFactsJob::class, 1);
+});
+
+it('requests remaining fresh source checks after a verified repair step without another prediction request', function (): void {
+    $one = app(NhlTierOneHealth::class);
+    $key = $one->key('20252026', 2);
+    $saved = $one->cache()->get($key);
+    $saved['rows'][2025020001]['sources']['pbp']['checked_at'] = now()->subHours(3)->toIso8601String();
+    $one->cache()->forever($key, $saved);
+    (new NhlPregameDependencies())->published(2025020001);
+    expect($this->sourceMonitor->fresh()->pending_games)->toHaveKey(2025020001)
+        ->and($this->monitor->fresh()->pending_games)->toHaveKey(2025020001);
 });

@@ -7,7 +7,7 @@
   statistical definition, source period/type/state and cutoff; rotate ten source
   games per notification and preserve existing dirty tokens and scan fairness.
 - `app/Services/NhlPreparedPredictionInputs.php`: publish priority requests after
-  urgent worker admission or a committed source wait, retaining source IDs on rollback.
+  worker admission of an urgent draft or a committed source wait, retaining source IDs on rollback. Changed verification proof requests remaining checks for waiting urgent consumers without another prediction request.
 - `app/Services/NhlTierTwoFactHealth.php`: retain automatic attempt evidence by game
   and operation in the existing shared cache, separately from public repair status.
 - `tests/Feature/NhlPreparedSourceRepairPriorityTest.php`: deterministic regression,
@@ -81,7 +81,7 @@ contract changed. No production frontend build was run for this backend change.
 
 ## Test counts and execution
 
-New file: **43 literal it(...) declarations**, **47 expanded cases**. It exceeds the
+New file: **44 literal it(...) declarations**, **49 expanded cases**. It exceeds the
 20-test minimum. Frozen clock, deterministic UUID sequence, fake bus, isolated array
 cache, local in-memory SQLite and stray-HTTP prevention are used.
 
@@ -89,7 +89,7 @@ cache, local in-memory SQLite and stray-HTTP prevention are used.
   **469 passed, 1,669 assertions**. That added case is also included in the final
   combined run below.
 - Final combined run of the new file, dependency, Tier Two, prepared-input,
-  engine-input and calculator suites: **552 passed, 149 failed, 1,839 assertions**. The exact 149 failing names match the unchanged baseline; no additional failing cases. All 470 focused prediction/preparation/new-priority cases pass in this run.
+  engine-input and calculator suites: **554 passed, 149 failed, 1,844 assertions**. The exact 149 failing names match the unchanged baseline; no additional failing cases. All 472 focused prediction/preparation/new-priority cases pass in this run.
 - Before this change, the four existing source/dependency/prepared suites produced
   **274 passed, 149 failed**. Exact JUnit failing names are compared with the final
   combined run. The separate 29 prediction-test repairs remain passing; those are
@@ -117,3 +117,15 @@ prerequisites. Recheck the affected datasets and observe normal publication and
 prepared-reference progress. No direct source flag clearing, forced readiness,
 other manual repair admission, queue cancellation, monitor toggle, prediction
 execution or worker operation is authorized by this scope.
+
+## Production verification observed
+
+The three explicitly approved canonical repairs completed after deployment of
+`0d48014a`. Fresh checks on December 31, 2026 at 03:50 UTC found all six Tier One
+and all four Tier Two checks passing for each game. Normal source publication
+cleared each pending token; no flags were cleared directly.
+
+The follow-up covers routine re-admission retaining an existing urgent draft's
+priority and changed verified proof requesting remaining checks without another
+prediction request. The final combined run has exactly the same 149 failing
+class/name pairs as the pre-change baseline, with no additional failures.
