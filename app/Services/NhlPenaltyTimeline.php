@@ -1361,7 +1361,9 @@ class NhlPenaltyTimeline
             $independent = $this->independentMixedAssessment($group, $homePlayers->all(), $awayPlayers->all(), $next, $second);
             $simple = ((empty($this->active[$this->homeId]) && empty($this->active[$this->awayId])) || $independent)
                 && empty($this->waiting[$this->homeId]) && empty($this->waiting[$this->awayId])
-                && $homePlayers->count() === 1 && $awayPlayers->count() === 1
+                && (($homePlayers->count() === 1 && $awayPlayers->count() === 1) || $independent)
+                && ($homePlayers->count() === 1 || $this->equivalentMinorOrder($this->homeId, collect($home)->groupBy('player'), $second))
+                && ($awayPlayers->count() === 1 || $this->equivalentMinorOrder($this->awayId, collect($away)->groupBy('player'), $second))
                 && collect($home)->pluck('minor')->unique()->count() === 1
                 && collect($away)->pluck('minor')->unique()->count() === 1
                 && $home[array_key_first($home)]['minor'] !== $away[array_key_first($away)]['minor'];
@@ -1382,7 +1384,8 @@ class NhlPenaltyTimeline
         }
         foreach ([$this->homeId => $home, $this->awayId => $away] as $team => $rows) {
             $byPlayer = collect($rows)->sortBy('minor')->groupBy('player');
-            if ($byPlayer->count() > 1 && count($this->active[$team] ?? []) + $byPlayer->count() > 2) {
+            if ($byPlayer->count() > 1 && count($this->active[$team] ?? []) + $byPlayer->count() > 2
+                && ! $this->equivalentMinorOrder((int) $team, $byPlayer, $second)) {
                 $this->issues['penalty_start_order_unconfirmed'] = true;
             }
             foreach ($byPlayer as $parts) {
@@ -1395,6 +1398,57 @@ class NhlPenaltyTimeline
             }
             $this->startWaiting((int) $team, $second);
         }
+    }
+
+    /**
+     * Equal named single minors have the same numerical clocks under either queue order.
+     * Decline if a player's existing or later segment could make that equivalence false.
+     *
+     * @param Collection<int|string,Collection<int,array>> $byPlayer
+     */
+    private function equivalentMinorOrder(int $team, Collection $byPlayer, int $second): bool
+    {
+        if ($byPlayer->count() !== 2) {
+            return false;
+        }
+        $players = array_map('intval', $byPlayer->keys()->all());
+        if (count(array_unique($players)) !== 2 || min($players) <= 0) {
+            return false;
+        }
+        foreach ($byPlayer as $parts) {
+            if ($parts->count() !== 1 || ! $parts->first()['minor']
+                || $parts->first()['seconds'] !== 120 || $parts->first()['coincidental']) {
+                return false;
+            }
+        }
+        $horizon = $second + 240;
+        foreach ($this->active[$team] ?? [] as $penalty) {
+            if (in_array((int) $penalty['player'], $players, true)) {
+                return false;
+            }
+            $horizon += max(0, $penalty['end'] - $second)
+                + array_sum(array_column($penalty['remaining'], 'seconds'));
+        }
+        foreach ($this->waiting[$team] ?? [] as $penalty) {
+            if (in_array((int) $penalty['player'], $players, true)) {
+                return false;
+            }
+            $horizon += array_sum(array_column($penalty['remaining'], 'seconds'));
+        }
+        foreach ($this->plays as $play) {
+            if (($play->withdrawn_at ?? null) !== null || $play->type_desc_key !== 'penalty'
+                || (int) $play->event_owner_team_id !== $team || (int) $play->seconds_in_game <= $second
+                || (int) $play->seconds_in_game > $horizon) {
+                continue;
+            }
+            $metadata = $this->metadata($play);
+            $player = $play->committed_by_player_id ?? ($metadata['details']['servedByPlayerId'] ?? null);
+            if ($player === null || in_array((int) $player, $players, true)) {
+                return false;
+            }
+        }
+
+        return true;
     }
 
     /** Verify independent named clocks and the resulting recorded faceoff before the late-game differential rule. */
@@ -1410,18 +1464,19 @@ class NhlPenaltyTimeline
             return false;
         }
         foreach ([$this->homeId => $homePlayers, $this->awayId => $awayPlayers] as $team => $newPlayers) {
-            if (count($newPlayers) !== 1 || ! is_numeric($newPlayers[0]) || (int) $newPlayers[0] <= 0
+            if (! in_array(count($newPlayers), [1, 2], true)
+                || collect($newPlayers)->contains(fn ($player) => ! is_numeric($player) || (int) $player <= 0)
                 || ! empty($this->waiting[$team]) || count($this->active[$team] ?? []) > 1) {
                 return false;
             }
             foreach ($this->active[$team] ?? [] as $penalty) {
                 if ($penalty['remaining'] !== [] || ! is_numeric($penalty['player']) || (int) $penalty['player'] <= 0
-                    || (int) $penalty['player'] === (int) $newPlayers[0]) {
+                    || in_array((int) $penalty['player'], array_map('intval', $newPlayers), true)) {
                     return false;
                 }
             }
             $recordedSkaters = (int) $next->situation_code[$team === $this->homeId ? 2 : 1];
-            if ($recordedSkaters !== 4 - count($this->active[$team] ?? [])) {
+            if ($recordedSkaters !== 5 - min(2, count($newPlayers) + count($this->active[$team] ?? []))) {
                 return false;
             }
         }

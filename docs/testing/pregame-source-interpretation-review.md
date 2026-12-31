@@ -779,3 +779,27 @@ against v14. Artifacts: /tmp/diq-source-v15-final.xml,
 The initial combined ten-suite run exceeded its local 768 MiB PHP budget;
 source and engine groups were then run separately successfully within their
 respective process budgets. Processing version 15 permits canonical repair.
+
+## Numerically equivalent named minor queues
+
+BOS/DET 2023020161 and OTT/DET 2023020412 have two simultaneously
+assessed, distinct named single 120-second minors. Their serving order cannot
+change numerical manpower when neither player has existing or later segments
+within a conservative full-clearance horizon. Mixed opposing-major handling
+still requires independently named same-clock faceoff counts. Source order,
+assessments, penalty minutes and player identities remain untouched.
+
+Coverage/requirements: both full recorded games pass every event; swapping
+the two source penalty orders produces identical event states and every second
+of numerical strength; ten rejection variants preserve player-dependent
+uncertainty. Existing uncorroborated mixed-major cases remain unknown.
+No endpoint, authorization, UI or schema changes. Source/timeline suite:
+525 passed; remaining eight engine/source suites retain the six baseline
+failures. Processing version 16 allows canonical repairs after deployment.
+
+Executed v16 evidence: /tmp/diq-equal-minors-regression-final.xml
+(525 passed), /tmp/diq-engine-recovery-v16.xml (1,026 passed, six baseline
+failures), /tmp/diq-health-recovery-v16.xml (316 passed, 25 baseline failures).
+Exact failure-name sets match v14/v15. Source regression file has 87 literal
+cases / 175 expanded; timeline remains 101 / 350. Frontend and auth/scope
+matrices are unchanged and not applicable to these importer-only changes.

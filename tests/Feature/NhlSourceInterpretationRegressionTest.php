@@ -1015,3 +1015,78 @@ it('retains ordinary hit and restart boundary rules outside the witnessed horn',
 })->with(array_map(fn (array $change): array => [$change], [['seconds_in_game' => 3599], ['time_remaining' => '00:01'],
     ['period_type' => 'OT'], ['period_type' => 'SO'], ['period' => 4, 'seconds_in_game' => 4800],
     ['hitting_player_id' => null], ['hittee_player_id' => null], ['type_desc_key' => 'faceoff']]));
+
+
+it('confirms recorded numerical manpower when equal single minors differ only in serving order', function (int $gameId): void {
+    ($this->assertRecordedPenalty)($gameId);
+    $case = $this->recorded['penalties'][$gameId];
+    $plays = collect($case['events'])->map(fn ($p) => (object) $p);
+    $original = serialize($plays);
+    $timeline = new NhlPenaltyTimeline($plays, $case['home'], $case['away']);
+    expect($plays->filter(fn ($p) => ($timeline->forEvent($p->id)['quality'] ?? null) !== 'pass')->count())->toBe(0)
+        ->and(serialize($plays))->toBe($original);
+})->with([2023020161, 2023020412]);
+
+it('produces identical full game strengths under both equal minor serving orders', function (int $gameId): void {
+    $case = $this->recorded['penalties'][$gameId];
+    $plays = collect($case['events'])->map(fn ($p) => (object) $p);
+    $a = new NhlPenaltyTimeline($plays, $case['home'], $case['away']);
+    $second = $gameId === 2023020161 ? 3528 : 830;
+    $minorTeam = $gameId === 2023020161 ? 6 : 9;
+    $penalties = $plays->filter(fn ($p) => $p->type_desc_key === 'penalty' && $p->seconds_in_game === $second
+        && $p->event_owner_team_id === $minorTeam)->values();
+    expect($penalties)->toHaveCount(2);
+    $permuted = $plays->map(function ($p) use ($penalties) {
+        $copy = clone $p;
+        if ($p->id === $penalties[0]->id) {
+            $copy->sort_order = $penalties[1]->sort_order;
+        } elseif ($p->id === $penalties[1]->id) {
+            $copy->sort_order = $penalties[0]->sort_order;
+        }
+
+        return $copy;
+    });
+    $b = new NhlPenaltyTimeline($permuted, $case['home'], $case['away']);
+    foreach ($plays as $p) {
+        expect($b->forEvent($p->id))->toBe($a->forEvent($p->id));
+    }
+    foreach (range(0, 3600) as $clock) {
+        expect($b->at($case['home'], $clock))->toBe($a->at($case['home'], $clock));
+    }
+})->with([2023020161, 2023020412]);
+
+it('retains order uncertainty if player specific penalty segments can differ', function (string $change): void {
+    $rows = [101 => collect([['seconds' => 120, 'minor' => true, 'coincidental' => false, 'player' => 101]]),
+        102 => collect([['seconds' => 120, 'minor' => true, 'coincidental' => false, 'player' => 102]])];
+    $plays = collect([(object) ['id' => 1, 'period' => 1, 'seconds_in_game' => 0, 'type_desc_key' => 'period-start']]);
+    if (in_array($change, ['later named penalty', 'later unknown penalty', 'penalty at conservative boundary'], true)) {
+        $plays->push((object) ['id' => 2, 'period' => 1, 'seconds_in_game' => $change === 'penalty at conservative boundary' ? 340 : 110,
+            'type_desc_key' => 'penalty', 'event_owner_team_id' => 1, 'duration' => 2, 'penalty_type_code' => 'MIN',
+            'committed_by_player_id' => $change === 'later unknown penalty' ? null : 101]);
+    }
+    $timeline = new NhlPenaltyTimeline($plays, 1, 2);
+    if ($change === 'double minor') {
+        $rows[101]->push($rows[101]->first());
+    }
+    if ($change === 'major') {
+        $rows[101] = collect([['seconds' => 300, 'minor' => false, 'coincidental' => false, 'player' => 101]]);
+    }
+    if ($change === 'unequal duration') {
+        $rows[101] = collect([['seconds' => 119, 'minor' => true, 'coincidental' => false, 'player' => 101]]);
+    }
+    if ($change === 'coincidental') {
+        $rows[101] = collect([['seconds' => 120, 'minor' => true, 'coincidental' => true, 'player' => 101]]);
+    }
+    if ($change === 'unknown player') {
+        $rows['event-2'] = $rows[102];
+        unset($rows[102]);
+    }
+    if ($change === 'existing active player') {
+        (new ReflectionProperty($timeline, 'active'))->setValue($timeline, [1 => [['player' => 101, 'end' => 150, 'remaining' => []]]]);
+    }
+    if ($change === 'existing waiting player') {
+        (new ReflectionProperty($timeline, 'waiting'))->setValue($timeline, [1 => [['player' => 101, 'remaining' => []]]]);
+    }
+    expect((new ReflectionMethod($timeline, 'equivalentMinorOrder'))->invoke($timeline, 1, collect($rows), 100))->toBeFalse();
+})->with(['double minor', 'major', 'unequal duration', 'coincidental', 'unknown player', 'existing active player',
+    'existing waiting player', 'later named penalty', 'later unknown penalty', 'penalty at conservative boundary']);
