@@ -5229,3 +5229,5 @@ Pregame source repair retains measured intervals while independently corroborate
 Canonical shift imports independently exclude unsupported zero-TOI goalie artifacts only with full-game source agreement and covering same-team goalie exposure. Tier Two retains graph checks for zero-counter final annotations without inventing post-game exposure; counted events still require consensus. See NHL game import and Tier Two YAML authorities.
 
 Event-count attribution can also consume a unique same-team nonactor replacement backed by complete raw/TV/TH/official-TOI agreement. Original report accessors and physical native graphs remain unchanged. The bounded proof and invalidation authority is stats/NhlEventRosterAttribution.yaml.
+
+- Canonical NHL boxscore import retains source-backed solo-goalie SA correction evidence; shared PHP/SQL exposure handling assigns named regulation-horn hits to ending shifts. See `imports/NhlGameDataImportServices.yaml`.

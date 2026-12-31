@@ -26,6 +26,7 @@ class ImportNhlBoxscore
         $response = $this->getAPIData('nhl', 'boxscore', ['gameId' => $nhlGameId]);
 
         if (is_array($response)) {
+            $response = $this->reconcileGoalieShotTotals((int) $nhlGameId, $response);
             app(NhlStartingGoalieSelector::class)->lockBoxscoreStarters((int) $nhlGameId, $response);
             if ($response !== []) {
                 $this->persistTeamPowerPlay((int) $nhlGameId);
@@ -140,6 +141,188 @@ class ImportNhlBoxscore
         app(NhlPublicGamePage::class)->refreshAfterCommit((int) $nhlGameId);
 
         return $playerCount;
+    }
+
+    /**
+     * Correct only independently proven stale goalie SA aliases during canonical import.
+     * Retain provider counters in source evidence; saves, GA, decisions and TOI never change.
+     *
+     * @param array<string,mixed> $response
+     * @return array<string,mixed>
+     */
+    private function reconcileGoalieShotTotals(int $gameId, array $response): array
+    {
+        if (($response['id'] ?? null) !== $gameId || ($response['gameType'] ?? null) !== 2
+            || ! in_array($response['gameState'] ?? null, ['OFF', 'FINAL'], true)
+            || data_get($response, 'periodDescriptor.periodType') === 'SO') {
+            return $response;
+        }
+        $candidates = [];
+        foreach (['homeTeam', 'awayTeam'] as $side) {
+            $goalies = data_get($response, 'playerByGameStats.'.$side.'.goalies', []);
+            $active = array_filter($goalies, fn ($g) => $this->toiToSeconds($g['toi'] ?? '00:00') > 0);
+            if (count($active) !== 1) {
+                continue;
+            }
+            $key = array_key_first($active);
+            $g = $active[$key];
+            if (! is_int($g['shotsAgainst'] ?? null) || ! is_int($g['saves'] ?? null)
+                || ! is_int($g['goalsAgainst'] ?? null) || $g['saves'] < 0 || $g['goalsAgainst'] < 0
+                || $g['shotsAgainst'] >= $g['saves'] + $g['goalsAgainst']) {
+                continue;
+            }
+            foreach ($goalies as $otherKey => $other) {
+                if ($otherKey !== $key && ((int) ($other['saves'] ?? 0) !== 0
+                    || (int) ($other['goalsAgainst'] ?? 0) !== 0 || (int) ($other['shotsAgainst'] ?? 0) !== 0)) {
+                    continue 2;
+                }
+            }
+            if (($g['saveShotsAgainst'] ?? null) !== $g['saves'].'/'.$g['shotsAgainst']) {
+                continue;
+            }
+            $opponent = $side === 'homeTeam' ? 'awayTeam' : 'homeTeam';
+            if (data_get($response, $opponent.'.sog') !== $g['saves'] + $g['goalsAgainst']
+                || data_get($response, $opponent.'.score') !== $g['goalsAgainst']) {
+                continue;
+            }
+            $candidates[$side] = $key;
+        }
+        if ($candidates === []) {
+            return $response;
+        }
+        $game = NhlGame::find($gameId);
+        $state = DB::table('nhl_pbp_processing_states')->where('nhl_game_id', $gameId)->first();
+        $snapshot = json_decode($state->pending_payload ?? '{}', true);
+        if (! $game || (int) $game->game_type !== 2 || ! in_array($game->game_state, ['OFF', 'FINAL'], true)
+            || $state === null || (int) $state->pending_version <= 0
+            || (int) $state->pending_version !== (int) $state->processed_version
+            || $state->removal_candidate !== null || $state->last_error !== null
+            || ($snapshot['id'] ?? null) !== $gameId
+            || ! in_array($snapshot['gameState'] ?? null, ['OFF', 'FINAL'], true)
+            || data_get($snapshot, 'periodDescriptor.periodType') === 'SO') {
+            return $response;
+        }
+        foreach (['homeTeam', 'awayTeam'] as $side) {
+            if ((int) data_get($response, $side.'.id') !== (int) ($side === 'homeTeam' ? $game->home_team_id : $game->away_team_id)
+                || data_get($response, $side.'.id') !== data_get($snapshot, $side.'.id')
+                || data_get($response, $side.'.sog') !== data_get($snapshot, $side.'.sog')
+                || data_get($response, $side.'.score') !== data_get($snapshot, $side.'.score')) {
+                return $response;
+            }
+        }
+        $plays = \App\Models\PlayByPlay::where('nhl_game_id', $gameId)->orderBy('sort_order')->get();
+        $accepted = collect($snapshot['plays'] ?? []);
+        $ids = $accepted->pluck('eventId')->map('strval');
+        if ($ids->isEmpty() || $ids->duplicates()->isNotEmpty() || $ids->contains('')
+            || $ids->sort()->values()->all() !== $plays->pluck('nhl_event_id')->map('strval')->sort()->values()->all()) {
+            return $response;
+        }
+        $accepted = $accepted->keyBy('eventId');
+        foreach ($plays as $play) {
+            $event = $accepted->get($play->nhl_event_id);
+            if (! is_array($event) || ($play->metadata['event'] ?? null) != $event
+                || $play->type_desc_key !== ($event['typeDescKey'] ?? null)
+                || (int) $play->period !== (int) data_get($event, 'periodDescriptor.number')
+                || $play->period_type !== data_get($event, 'periodDescriptor.periodType')
+                || $play->time_in_period !== ($event['timeInPeriod'] ?? null)) {
+                return $response;
+            }
+            foreach (['event_owner_team_id' => 'eventOwnerTeamId', 'shooting_player_id' => 'shootingPlayerId',
+                'scoring_player_id' => 'scoringPlayerId', 'goalie_in_net_player_id' => 'goalieInNetId'] as $stored => $raw) {
+                if ((int) $play->{$stored} !== (int) data_get($event, 'details.'.$raw, 0)) {
+                    return $response;
+                }
+            }
+        }
+        $end = $plays->where('type_desc_key', 'game-end')->values();
+        if ($end->count() !== 1 || (int) $end[0]->seconds_in_game < 3600
+            || (int) $plays->max('seconds_in_game') !== (int) $end[0]->seconds_in_game) {
+            return $response;
+        }
+        $duration = (int) $end[0]->seconds_in_game;
+        $normalizer = app(NhlPbpEventNormalizer::class);
+        $timeline = new NhlPenaltyTimeline($plays, (int) $game->home_team_id, (int) $game->away_team_id);
+        $proofs = [];
+        foreach ($candidates as $side => $key) {
+            $g = $response['playerByGameStats'][$side]['goalies'][$key];
+            $goalieId = (int) ($g['playerId'] ?? 0);
+            $team = (int) $response[$side]['id'];
+            $opponent = (int) $response[$side === 'homeTeam' ? 'awayTeam' : 'homeTeam']['id'];
+            if ($goalieId <= 0 || $this->toiToSeconds($g['toi'] ?? '00:00') !== $duration) {
+                continue;
+            }
+            $raw = DB::table('nhl_shifts')->where('nhl_game_id', $gameId)->where('nhl_player_id', $goalieId)
+                ->orderBy('shift_start_seconds')->get();
+            $cursor = 0;
+            foreach ($raw as $r) {
+                if ((int) $r->shift_start_seconds !== $cursor || (int) $r->shift_end_seconds <= $cursor
+                    || (int) $r->shift_duration_seconds !== (int) $r->shift_end_seconds - $cursor
+                    || $r->team_abbrev !== $response[$side]['abbrev']) {
+                    continue 2;
+                }
+                $cursor = (int) $r->shift_end_seconds;
+            }
+            if ($cursor !== $duration) {
+                continue;
+            }
+            $counts = ['EV' => [0, 0], 'PP' => [0, 0], 'PK' => [0, 0]];
+            foreach ($plays as $play) {
+                if (! $normalizer->isShotOnGoal($play) || (int) $play->event_owner_team_id !== $opponent) {
+                    continue;
+                }
+                $stateAtShot = $timeline->forEvent((int) $play->id);
+                $strength = $stateAtShot['teams'][$opponent] ?? null;
+                if ($normalizer->isPenaltyShotAttempt($play) || (int) $play->goalie_in_net_player_id !== $goalieId
+                    || ($stateAtShot['quality'] ?? null) !== 'pass' || ! isset($counts[$strength ?? ''])) {
+                    continue 2;
+                }
+                $counts[$strength][0]++;
+                $counts[$strength][1] += $play->type_desc_key === 'goal' ? 1 : 0;
+            }
+            $shots = array_sum(array_column($counts, 0));
+            $goals = array_sum(array_column($counts, 1));
+            if ($shots !== $g['saves'] + $g['goalsAgainst'] || $goals !== $g['goalsAgainst']) {
+                continue;
+            }
+            $normalized = $g;
+            foreach (['EV' => 'evenStrength', 'PP' => 'powerPlay', 'PK' => 'shorthanded'] as $strength => $prefix) {
+                $pair = $g[$prefix.'ShotsAgainst'] ?? null;
+                if (! is_string($pair) || ! preg_match('/^(\d+)\/(\d+)$/', $pair, $match)
+                    || ! is_int($g[$prefix.'GoalsAgainst'] ?? null)
+                    || $g[$prefix.'GoalsAgainst'] !== $counts[$strength][1]
+                    || (int) $match[1] !== $counts[$strength][0] - $counts[$strength][1]
+                    || (int) $match[2] > $counts[$strength][0]) {
+                    continue 2;
+                }
+                $normalized[$prefix.'ShotsAgainst'] = $match[1].'/'.$counts[$strength][0];
+            }
+            $normalized['shotsAgainst'] = $shots;
+            $normalized['saveShotsAgainst'] = $g['saves'].'/'.$shots;
+            $normalized['savePctg'] = $shots > 0 ? $g['saves'] / $shots : 0.0;
+            $response['playerByGameStats'][$side]['goalies'][$key] = $normalized;
+            $fields = ['shotsAgainst', 'saves', 'goalsAgainst', 'saveShotsAgainst', 'savePctg', 'toi',
+                'evenStrengthShotsAgainst', 'powerPlayShotsAgainst', 'shorthandedShotsAgainst'];
+            $proofs[] = ['nhl_player_id' => $goalieId, 'provider' => array_intersect_key($g, array_flip($fields)),
+                'normalized' => array_intersect_key($normalized, array_flip($fields))];
+        }
+        if ($proofs !== []) {
+            DB::transaction(function () use ($gameId, $state, $proofs): void {
+                $source = \App\Models\NhlGameSourceStatus::firstOrNew(['nhl_game_id' => $gameId, 'source' => 'boxscore']);
+                $details = $source->details ?? [];
+                $details['goalie_shot_totals'] = ['version' => 'accepted_solo_goalie_sa_v1',
+                    'processed_version' => (int) $state->processed_version, 'fingerprint' => $state->fingerprint,
+                    'goalies' => $proofs];
+                $source->details = $details;
+                if (! $source->exists) {
+                    $source->url = $this->getApiUrl('nhl', 'boxscore', ['gameId' => $gameId]);
+                    $source->status = 'available';
+                    $source->checked_at = now();
+                }
+                $source->save();
+            });
+        }
+
+        return $response;
     }
 
     /** Supplement Boxscores with actual team goals/opportunities; unavailable fetches retain prior totals. */

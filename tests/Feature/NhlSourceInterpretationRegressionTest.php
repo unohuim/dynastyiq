@@ -904,3 +904,114 @@ it('discards an unused goalie interval only when independent full game exposure 
     }
 })->with(['none', 'missing reports', 'unknown report URL', 'named event actor', 'official activity', 'official exposure',
     'independent exposure', 'missing positive goalie']);
+
+/** Seed the frozen solo-goalie contradiction without any live provider calls. */
+function prepareRecordedSoloGoalie(): array
+{
+    $case = json_decode(file_get_contents(__DIR__.'/../Fixtures/nhl-goalie-shot-reconciliation.json'), true, flags: JSON_THROW_ON_ERROR);
+    DB::table('nhl_games')->insert($case['game']);
+    DB::table('nhl_pbp_processing_states')->insert($case['state']);
+    foreach (array_chunk($case['plays'], 20) as $page) {
+        DB::table('play_by_plays')->insert($page);
+    }
+    DB::table('nhl_shifts')->insert($case['raw_goalie']);
+    DB::table('nhl_boxscores')->insert($case['boxes']);
+    foreach ($case['players'] as $player) {
+        Player::withoutEvents(fn () => Player::create(array_intersect_key($player,
+            array_flip(['nhl_id', 'first_name', 'last_name', 'full_name', 'position', 'pos_type', 'is_goalie']))));
+    }
+
+    return $case;
+}
+
+it('normalizes the recorded solo goalie SA from accepted whole game evidence while retaining raw counters', function (): void {
+    $case = prepareRecordedSoloGoalie();
+    $import = app(\App\Services\ImportNhlBoxscore::class);
+    $result = (new ReflectionMethod($import, 'reconcileGoalieShotTotals'))->invoke($import, 2023020863, $case['provider']);
+    $original = $case['provider']['playerByGameStats']['homeTeam']['goalies'][0];
+    $goalie = $result['playerByGameStats']['homeTeam']['goalies'][0];
+    expect($goalie['shotsAgainst'])->toBe(38)->and($goalie['evenStrengthShotsAgainst'])->toBe('21/24')
+        ->and($goalie['saveShotsAgainst'])->toBe('32/38');
+    foreach (['saves', 'goalsAgainst', 'toi', 'decision', 'starter', 'powerPlayShotsAgainst', 'shorthandedShotsAgainst'] as $field) {
+        expect($goalie[$field])->toBe($original[$field]);
+    }
+    $proof = \App\Models\NhlGameSourceStatus::where('nhl_game_id', 2023020863)->where('source', 'boxscore')->first()->details;
+    expect($proof['goalie_shot_totals']['goalies'][0]['provider']['shotsAgainst'])->toBe(37)
+        ->and($proof['goalie_shot_totals']['goalies'][0]['normalized']['shotsAgainst'])->toBe(38)
+        ->and(DB::table('nhl_shifts')->get()->map(fn ($r) => (array) $r)->all())->toBe($case['raw_goalie']);
+});
+
+it('persists the same corrected goalie SA through real boxscore and fantasy summary imports', function (): void {
+    $case = prepareRecordedSoloGoalie();
+    Http::fake(['https://api-web.nhle.com/v1/gamecenter/2023020863/boxscore' => Http::response($case['provider'])]);
+    $this->mock(\App\Services\NhlRightRailService::class)->shouldReceive('payload')->andReturnNull();
+    $import = app(\App\Services\ImportNhlBoxscore::class);
+    $import->import(2023020863);
+    $import->import(2023020863);
+    $box = DB::table('nhl_boxscores')->where('nhl_game_id', 2023020863)->where('nhl_player_id', 8478009)->first();
+    $summary = DB::table('nhl_game_summaries')->where('nhl_game_id', 2023020863)->where('nhl_player_id', 8478009)->first();
+    expect((int) $box->shots_against)->toBe(38)->and((int) $box->ev_shots_against)->toBe(24)
+        ->and((int) $box->saves)->toBe(32)->and((int) $box->goals_against)->toBe(6)
+        ->and((int) $summary->sa)->toBe(38)->and((int) $summary->evsa)->toBe(24)
+        ->and((int) $summary->sv)->toBe(32)->and((int) $summary->ga)->toBe(6)
+        ->and((int) $summary->toi)->toBe(3610);
+    $finding = app(\App\Services\NhlTierOneHealth::class)->assessGame(DB::table('nhl_games')->where('nhl_game_id', 2023020863)->first(), onlySource: 'boxscore');
+    expect($finding['sources']['boxscore']['quality'])->toBe('pass');
+});
+
+it('declines solo goalie SA normalization when its independent proof is incomplete', function (string $change): void {
+    $case = prepareRecordedSoloGoalie();
+    $response = $case['provider'];
+    switch ($change) {
+        case 'wrong response game': $response['id']++; break;
+        case 'live': $response['gameState'] = 'LIVE'; break;
+        case 'shootout': $response['periodDescriptor']['periodType'] = 'SO'; break;
+        case 'missing checkpoint': DB::table('nhl_pbp_processing_states')->delete(); break;
+        case 'pending checkpoint': DB::table('nhl_pbp_processing_states')->update(['pending_version' => $case['state']['pending_version'] + 1]); break;
+        case 'checkpoint error': DB::table('nhl_pbp_processing_states')->update(['last_error' => 'unsettled']); break;
+        case 'pending removal': DB::table('nhl_pbp_processing_states')->update(['removal_candidate' => 'pending']); break;
+        case 'missing event': DB::table('play_by_plays')->where('type_desc_key', 'game-end')->delete(); break;
+        case 'withdrawn event': DB::table('play_by_plays')->where('type_desc_key', 'shot-on-goal')->limit(1)->update(['withdrawn_at' => now()]); break;
+        case 'changed goalie identity': DB::table('play_by_plays')->where('goalie_in_net_player_id', 8478009)->update(['goalie_in_net_player_id' => 8473575]); break;
+        case 'missing interval': DB::table('nhl_shifts')->where('period', 2)->delete(); break;
+        case 'overlapping interval': DB::table('nhl_shifts')->where('period', 2)->update(['shift_start_seconds' => 1199, 'shift_duration_seconds' => 1201]); break;
+        case 'wrong interval team': DB::table('nhl_shifts')->update(['team_abbrev' => 'NYR']); break;
+        case 'second goalie': $response['playerByGameStats']['homeTeam']['goalies'][1]['toi'] = '00:01'; break;
+        case 'unused goalie counters': $response['playerByGameStats']['homeTeam']['goalies'][1]['saves'] = 1; break;
+        case 'wrong team SOG': $response['awayTeam']['sog'] = 37; break;
+        case 'wrong team goals': $response['awayTeam']['score'] = 5; break;
+        case 'wrong goalie saves': $response['playerByGameStats']['homeTeam']['goalies'][0]['saves'] = 33; break;
+        case 'wrong split saves': $response['playerByGameStats']['homeTeam']['goalies'][0]['evenStrengthShotsAgainst'] = '20/23'; break;
+        case 'wrong split GA': $response['playerByGameStats']['homeTeam']['goalies'][0]['evenStrengthGoalsAgainst'] = 2; break;
+        case 'bad split alias': $response['playerByGameStats']['homeTeam']['goalies'][0]['evenStrengthShotsAgainst'] = 'unknown'; break;
+        case 'partial goalie time': $response['playerByGameStats']['homeTeam']['goalies'][0]['toi'] = '60:09'; break;
+        case 'already consistent': $response['playerByGameStats']['homeTeam']['goalies'][0]['shotsAgainst'] = 38; break;
+    }
+    $result = (new ReflectionMethod(\App\Services\ImportNhlBoxscore::class, 'reconcileGoalieShotTotals'))
+        ->invoke(app(\App\Services\ImportNhlBoxscore::class), 2023020863, $response);
+    expect($result)->toBe($response)->and(DB::table('nhl_game_source_statuses')->count())->toBe(0);
+})->with(['wrong response game', 'live', 'shootout', 'missing checkpoint', 'pending checkpoint', 'checkpoint error',
+    'pending removal', 'missing event', 'withdrawn event', 'changed goalie identity', 'missing interval', 'overlapping interval',
+    'wrong interval team', 'second goalie', 'unused goalie counters', 'wrong team SOG', 'wrong team goals', 'wrong goalie saves',
+    'wrong split saves', 'wrong split GA', 'bad split alias', 'partial goalie time', 'already consistent']);
+
+
+it('assigns a named regulation horn hit to ending exposure without moving its source clock', function (): void {
+    $event = (object) ['type_desc_key' => 'hit', 'period_type' => 'REG', 'period' => 3,
+        'time_remaining' => '00:00', 'seconds_in_game' => 3600, 'hitting_player_id' => 8478366, 'hittee_player_id' => 8481581];
+    $original = clone $event;
+    $normalizer = app(\App\Services\NhlPbpEventNormalizer::class);
+    $unit = (object) ['unit_type' => 'EV', 'start_game_seconds' => 3590, 'end_game_seconds' => 3600];
+    expect($normalizer->usesEndingExposure($event))->toBeTrue()
+        ->and($normalizer->exposureSecond($event, $unit, []))->toBe(3599)->and($event)->toEqual($original);
+    $sql = $normalizer->exposureSecondSql();
+    expect($sql)->toContain("p.type_desc_key = 'hit'", "p.period_type = 'REG'", 'p.hitting_player_id > 0', 'p.hittee_player_id > 0');
+});
+
+it('retains ordinary hit and restart boundary rules outside the witnessed horn', function (array $changes): void {
+    $event = (object) array_replace(['type_desc_key' => 'hit', 'period_type' => 'REG', 'period' => 3,
+        'time_remaining' => '00:00', 'seconds_in_game' => 3600, 'hitting_player_id' => 8478366, 'hittee_player_id' => 8481581], $changes);
+    expect(app(\App\Services\NhlPbpEventNormalizer::class)->usesEndingExposure($event))->toBeFalse();
+})->with(array_map(fn (array $change): array => [$change], [['seconds_in_game' => 3599], ['time_remaining' => '00:01'],
+    ['period_type' => 'OT'], ['period_type' => 'SO'], ['period' => 4, 'seconds_in_game' => 4800],
+    ['hitting_player_id' => null], ['hittee_player_id' => null], ['type_desc_key' => 'faceoff']]));

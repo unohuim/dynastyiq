@@ -32,6 +32,14 @@ class NhlPbpEventNormalizer
         if (in_array($event->type_desc_key, self::END_EVENTS, true)) {
             return true;
         }
+        // A named hit at the regulation horn belongs to the ending period.
+        if (($event->type_desc_key ?? null) === 'hit' && ($event->period_type ?? null) === 'REG'
+            && (int) ($event->period ?? 0) >= 1 && (int) $event->period <= 3
+            && ($event->time_remaining ?? null) === '00:00'
+            && (int) ($event->seconds_in_game ?? 0) === (int) $event->period * 1200
+            && (int) ($event->hitting_player_id ?? 0) > 0 && (int) ($event->hittee_player_id ?? 0) > 0) {
+            return true;
+        }
         $metadata = $event->metadata ?? [];
         $metadata = is_string($metadata) ? (json_decode($metadata, true) ?: []) : $metadata;
         $state = $freshEvidence ?? data_get($metadata, 'penalty_state', []);
@@ -193,7 +201,10 @@ class NhlPbpEventNormalizer
         foreach (range(0, 9) as $digit) {
             $confirmationDigits = "REPLACE({$confirmationDigits}, '{$digit}', '')";
         }
-        $ending = "(p.type_desc_key IN ({$endEvents}) OR ({$version} = '".NhlPenaltyTimeline::VERSION."'
+        $hornHit = "(p.type_desc_key = 'hit' AND p.period_type = 'REG' AND p.period BETWEEN 1 AND 3
+            AND p.time_remaining = '00:00' AND p.seconds_in_game = p.period * 1200
+            AND p.hitting_player_id > 0 AND p.hittee_player_id > 0)";
+        $ending = "(p.type_desc_key IN ({$endEvents}) OR {$hornHit} OR ({$version} = '".NhlPenaltyTimeline::VERSION."'
             AND {$quality} = 'pass' AND CAST({$proofId} AS {$text}) = CAST(p.id AS {$text})
             AND CAST({$proofSecond} AS {$text}) = CAST(p.seconds_in_game AS {$text})
             AND {$integerProof} AND {$confirmationDigits} = ''

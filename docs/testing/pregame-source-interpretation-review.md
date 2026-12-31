@@ -752,3 +752,30 @@ fixture failures** (`/tmp/diq-source-recovery-v14-final.xml`). Health/monitor/pr
 compared against the prior runs. The event-roster file has 74 literal / 151 expanded
 cases, all passing. No migrations or prediction runs; processing version 14
 permits canonical reassessment after this counted-attribution correction.
+
+## Solo-goalie SA evidence and regulation-horn hits
+
+NYR/NYI 2023020863 has 32 saves, six GA and 38 opponent SOG, but the
+provider goalie aliases report 37 SA. Settled accepted PBP independently
+counts 24 EV and 14 PP shots against; every saved/GA split agrees, and
+continuous raw goalie exposure covers the whole game. Canonical import
+normalizes SA aliases only, retaining bounded original fields and accepted
+checkpoint evidence in boxscore source details. Both real boxscore and fantasy
+summary imports use the same normalized response. Strict source audits remain.
+ANA/DAL 2023020751 also has a named hit exactly at the final regulation horn;
+shared PHP/SQL timing selects ending exposure without changing clocks or TOI.
+
+Coverage/requirements: real frozen whole-game contradiction; real repeated
+import and strict Tier One audit; 23 rejected missing/contradictory evidence
+variants; unchanged raw intervals and non-SA goalie fields; horn-hit ending
+selection plus eight unsupported variants; actual SQL/PHP parity at the horn.
+No endpoint, authorization, UI, prediction, migration or worker-config changes.
+
+Executed source suite: 161 passed. Remaining nine source/engine suites:
+1,376 passed, the same six baseline failures. Health/monitor/priority suites:
+316 passed, the same 25 baseline failures. Exact failure-name sets compared
+against v14. Artifacts: /tmp/diq-source-v15-final.xml,
+/tmp/diq-engine-recovery-v15-final.xml, /tmp/diq-health-recovery-v15.xml.
+The initial combined ten-suite run exceeded its local 768 MiB PHP budget;
+source and engine groups were then run separately successfully within their
+respective process budgets. Processing version 15 permits canonical repair.

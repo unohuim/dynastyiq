@@ -2471,7 +2471,7 @@ it('keeps SQL and PHP goalie exposure decisions aligned at an internal shot boun
     $event = (object) [...['id' => 901, 'nhl_game_id' => 2026020001, 'seconds_in_game' => 90, 'period' => 1,
         'period_type' => 'REG', 'type_desc_key' => 'shot-on-goal', 'strength' => 'EV',
         'event_owner_team_id' => 1, 'situation_code' => '1551', 'time_remaining' => '18:30',
-        'shot_type' => null, 'metadata' => '{}'], ...$eventChanges];
+        'shot_type' => null, 'hitting_player_id' => null, 'hittee_player_id' => null, 'metadata' => '{}'], ...$eventChanges];
     $goalie = (object) [...['unit_type' => 'G', 'team_id' => 1, 'period' => 1,
         'start_game_seconds' => 0, 'end_game_seconds' => 1200], ...$goalieChanges];
     $units = [(object) ['unit_type' => 'F', 'team_id' => 1, 'start_game_seconds' => 0, 'end_game_seconds' => 90],
@@ -2504,6 +2504,9 @@ it('keeps SQL and PHP goalie exposure decisions aligned at an internal shot boun
         expect((int) DB::selectOne(str_replace('EXPRESSION', $expression, $sql), $bindings)->second)->toBe($expected);
     }
 })->with([
+    'named regulation horn hit' => [['type_desc_key' => 'hit', 'period' => 3, 'seconds_in_game' => 3600,
+        'time_remaining' => '00:00', 'hitting_player_id' => 8478366, 'hittee_player_id' => 8481581],
+        ['period' => 3, 'end_game_seconds' => 3600], false, 3599],
     'shot before penalty' => [[], [], false, 89],
     'miss before penalty' => [['type_desc_key' => 'missed-shot'], [], false, 89],
     'block before penalty' => [['type_desc_key' => 'blocked-shot'], [], false, 89],
