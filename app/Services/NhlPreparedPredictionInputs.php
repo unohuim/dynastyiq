@@ -44,7 +44,8 @@ final class NhlPreparedPredictionInputs
         $train = array_map('strval', $model->train_season_ids ?? []);
         sort($train);
         $configuration = config('nhl-custom-prediction');
-        unset($configuration['batch_games'], $configuration['fit_bucket_batch'], $configuration['preparation_seconds']);
+        unset($configuration['batch_games'], $configuration['fit_bucket_batch'], $configuration['preparation_seconds'],
+            $configuration['history_batch_games'], $configuration['history_page_seconds']);
 
         return hash('sha256', json_encode([self::VERSION, $model->id, $model->model_version, $train,
             NhlCustomGamePredictionInputs::conversionProfileIdentity($model),
@@ -477,11 +478,13 @@ final class NhlPreparedPredictionInputs
         }
         // Share each appearance once; rolling windows retain identities rather than twenty copies of bucket maps.
         $appearanceRequests = $this->sharedParts($buildId, 'appearance', $appearances);
+        $records = [];
         foreach ($states as $id => $state) {
             $state['recent_components'] = array_map(fn ($hash): array => $appearanceRequests[$hash], $state['recent_components']);
-            $storage->put($buildId, 'player_history', 'player:'.$id.':'.$game->nhl_game_id,
-                $state, (int) $id, (string) $game->start_time_utc, (int) $game->nhl_game_id);
+            $records[] = ['slot' => 'player:'.$id.':'.$game->nhl_game_id, 'value' => $state,
+                'entity' => (int) $id, 'boundary' => (string) $game->start_time_utc, 'source_game' => (int) $game->nhl_game_id];
         }
+        $storage->putMany($buildId, 'player_history', $records);
         $storage->put($buildId, 'game_allowance', 'allowance:'.$game->nhl_game_id,
             $reader->durableAllowance((int) $game->nhl_game_id), (int) $game->nhl_game_id, (string) $game->start_time_utc);
         $global = $reader->durableGlobalState();
@@ -522,14 +525,16 @@ final class NhlPreparedPredictionInputs
                 $owners[$row->slot] ??= (int) $row->build_id;
             }
         }
-        $requests = [];
+        $requests = $missing = [];
         foreach ($parts as $hash => $part) {
             if (! isset($owners[$hash])) {
-                app(NhlPreparedPredictionStorage::class)->put($buildId, $role, $part['slot'], $part['value']);
+                $missing[] = $part;
                 $owners[$hash] = $buildId;
             }
             $requests[$hash] = ['build_id' => $owners[$hash], 'role' => $role, 'slot' => $hash];
         }
+
+        app(NhlPreparedPredictionStorage::class)->putMany($buildId, $role, $missing);
 
         return $requests;
     }

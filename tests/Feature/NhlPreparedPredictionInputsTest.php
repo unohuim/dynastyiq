@@ -713,7 +713,8 @@ it('records candidate calculation failures without failing the established forec
         ->and($proof['games'])->toBe([]);
 });
 
-it('publishes real resumable reader state and matches a fresh legacy calculation after cache loss', function (): void {
+it('publishes real resumable reader state and matches a fresh legacy calculation after cache loss', function (int $historyBatch): void {
+    config(['nhl-custom-prediction.history_batch_games' => $historyBatch, 'nhl-custom-prediction.history_page_seconds' => 60]);
     ($this->enable)();
     $bucket = ['keys' => ['B'], 'feature_config' => [], 'sat_model_id' => 1, 'minimum_confidence' => 0.5];
     $this->mock(\App\Services\NhlPregameContextBuilder::class)
@@ -740,7 +741,8 @@ it('publishes real resumable reader state and matches a fresh legacy calculation
             $lineup['players'][$id] = ['id' => $id, 'team' => $team, 'name' => 'Fixture '.$id, 'role' => $role];
         }
     }
-    foreach ([2024020001 => ['20242025', '2024-11-01'], 2025020001 => ['20252026', '2025-10-01'],
+    foreach ([2024020001 => ['20242025', '2024-11-01'], 2024020002 => ['20242025', '2024-11-02'],
+        2024020003 => ['20242025', '2024-11-03'], 2025020001 => ['20252026', '2025-10-01'],
         2025020002 => ['20252026', '2025-10-03']] as $id => [$season, $date]) {
         DB::table('nhl_games')->insert(['nhl_game_id' => $id, 'season_id' => $season, 'game_type' => 2,
             'game_date' => $date, 'game_dow' => 'Fri', 'game_month' => 'Oct', 'start_time_utc' => $date.' 23:00:00',
@@ -815,6 +817,15 @@ it('publishes real resumable reader state and matches a fresh legacy calculation
         }
         $this->assertDatabaseHas(NhlPreparedPredictionStorage::BUILDS, ['id' => $build, 'status' => 'prepared']);
     }
+    foreach ([2024020001 => ['2024-11-01', 1], 2024020002 => ['2024-11-02', 2],
+        2024020003 => ['2024-11-03', 3]] as $sourceGame => [$date, $count]) {
+        $history = $this->inputs->playerHistory($reference, 100, $date.' 23:00:01');
+        expect(count($history['recent']))->toBe($count)
+            ->and(array_column($history['recent'], 'game_id'))->toBe(array_slice([2024020001, 2024020002, 2024020003], 0, $count));
+        $global = $this->storage->get($reference, 'history_global', 'global:'.$sourceGame);
+        expect($global['metadata']['prepared_history_cursor'])->toBe([$date.' 23:00:00', $sourceGame]);
+        expect($this->storage->get($reference, 'game_allowance', 'allowance:'.$sourceGame))->toHaveKeys(['values', 'sources']);
+    }
     $readsBeforePrediction = $sourceReads->calls;
     Cache::flush();
     $actual = $this->inputs->forecast($this->model, $game);
@@ -851,7 +862,7 @@ it('publishes real resumable reader state and matches a fresh legacy calculation
     }
     $this->assertDatabaseHas(NhlPreparedPredictionStorage::BUILDS, ['id' => $replacement, 'status' => 'prepared']);
     expect($sourceReads->calls)->toBe($readsBeforePrediction + 1);
-});
+})->with(['single boundary' => 1, 'bounded multi-game page' => 5]);
 
 
 it('records a pending repair without invalidating a usable build', function (): void {
@@ -1246,4 +1257,154 @@ it('keeps another games model scores outside the source identity', function (): 
         'shot_attempt_fact_id' => $fact, 'play_by_play_id' => DB::table('nhl_shot_attempts_facts')->where('id', $fact)->value('play_by_play_id'),
         'nhl_game_id' => $other->nhl_game_id, 'is_scored' => true, 'probability' => 0.25]);
     expect($method->invoke($this->inputs, $game->nhl_game_id))->toBe($before);
+});
+
+
+it('batch writes preserve exact JSON content identities and link provenance', function (): void {
+    $id = ($this->build)();
+    $values = [['rate' => 1.0, 'name' => 'Lafrenière'], null, [], ['seconds' => 0.0]];
+    $records = [];
+    foreach ($values as $index => $value) {
+        $records[] = ['slot' => 'p:'.$index, 'value' => $value, 'entity' => 101 + $index,
+            'source_game' => 2025020001, 'boundary' => '2025-10-01 23:00:00'];
+    }
+    $this->storage->putMany($id, 'player_history', $records);
+    foreach ($values as $index => $value) {
+        expect($this->storage->get($id, 'player_history', 'p:'.$index))->toBe($value);
+        $this->assertDatabaseHas(NhlPreparedPredictionStorage::LINKS, ['build_id' => $id,
+            'slot' => hash('sha256', 'p:'.$index), 'entity_id' => 101 + $index, 'source_game_id' => 2025020001,
+            'component_hash' => hash('sha256', json_encode($value, JSON_THROW_ON_ERROR | JSON_PRESERVE_ZERO_FRACTION))]);
+    }
+});
+
+it('batch replacement removes trailing parts without changing another slot or build', function (): void {
+    $id = ($this->build)();
+    $other = ($this->build)();
+    $large = str_repeat('x', 300000);
+    $this->storage->putMany($id, 'player_history', [['slot' => 'large', 'value' => $large], ['slot' => 'keep', 'value' => 12]]);
+    $this->storage->put($other, 'player_history', 'large', $large);
+    $this->storage->putMany($id, 'player_history', [['slot' => 'large', 'value' => 1]]);
+    expect($this->storage->get($id, 'player_history', 'large'))->toBe(1)
+        ->and($this->storage->get($id, 'player_history', 'keep'))->toBe(12)
+        ->and($this->storage->get($other, 'player_history', 'large'))->toBe($large);
+    expect(DB::table(NhlPreparedPredictionStorage::LINKS)->where('build_id', $id)
+        ->where('slot', hash('sha256', 'large'))->count())->toBe(1);
+});
+
+it('rejects repeated batch slots before changing any saved content', function (): void {
+    $id = ($this->build)();
+    $this->storage->put($id, 'player_history', 'one', 3);
+    expect(fn () => $this->storage->putMany($id, 'player_history', [
+        ['slot' => 'one', 'value' => 4], ['slot' => 'one', 'value' => 5],
+    ]))->toThrow(DomainException::class);
+    expect($this->storage->get($id, 'player_history', 'one'))->toBe(3);
+});
+
+it('rejects invalid JSON anywhere in a batch before persistence', function (): void {
+    $id = ($this->build)();
+    expect(fn () => $this->storage->putMany($id, 'player_history', [
+        ['slot' => 'valid', 'value' => 5], ['slot' => 'invalid', 'value' => NAN],
+    ]))->toThrow(JsonException::class);
+    expect(DB::table(NhlPreparedPredictionStorage::LINKS)->where('build_id', $id)->count())->toBe(0);
+});
+
+it('rolls back every batch page if a later link violates its database contract', function (): void {
+    if (DB::getDriverName() !== 'sqlite') {
+        $this->markTestSkipped('This deterministic fault injection uses a SQLite trigger.');
+    }
+    DB::unprepared("CREATE TEMP TRIGGER prepared_batch_failure BEFORE INSERT ON nhl_prepared_prediction_links
+        WHEN NEW.entity_id = 9999 BEGIN SELECT RAISE(ABORT, 'injected later-page failure'); END");
+    $id = ($this->build)();
+    $records = [];
+    for ($index = 0; $index < 101; $index++) {
+        $records[] = ['slot' => 'p:'.$index, 'value' => ['index' => $index],
+            'entity' => $index === 100 ? 9999 : $index];
+    }
+    try {
+        expect(fn () => $this->storage->putMany($id, 'player_history', $records))->toThrow(\Illuminate\Database\QueryException::class);
+    } finally {
+        DB::unprepared('DROP TRIGGER prepared_batch_failure');
+    }
+    expect(DB::table(NhlPreparedPredictionStorage::LINKS)->where('build_id', $id)->count())->toBe(0)
+        ->and(DB::table(NhlPreparedPredictionStorage::COMPONENTS)->count())->toBe(0);
+});
+
+it('checkpoint batch cleanup retains content referenced by another build or history', function (): void {
+    $first = ($this->build)();
+    $second = ($this->build)();
+    $this->storage->putMany($first, 'checkpoint', [['slot' => 'p', 'value' => 15], ['slot' => 'q', 'value' => 20]]);
+    $this->storage->put($second, 'player_history', 'p', 15);
+    $this->storage->putMany($first, 'checkpoint', [['slot' => 'p', 'value' => 16], ['slot' => 'q', 'value' => 21]]);
+    expect($this->storage->get($second, 'player_history', 'p'))->toBe(15);
+    $this->assertDatabaseMissing(NhlPreparedPredictionStorage::COMPONENTS, ['hash' => hash('sha256', '20')]);
+});
+
+it('keeps verified links and distinct roles intact during batch updates', function (): void {
+    $id = ($this->build)();
+    $this->storage->put($id, 'player_history', 'same', 1);
+    $this->storage->put($id, 'appearance', 'same', 2);
+    DB::table(NhlPreparedPredictionStorage::LINKS)->where('build_id', $id)->where('role', 'player_history')->update(['verified' => true]);
+    $this->storage->putMany($id, 'player_history', [['slot' => 'same', 'value' => 3]]);
+    expect($this->storage->get($id, 'appearance', 'same'))->toBe(2);
+    $this->assertDatabaseHas(NhlPreparedPredictionStorage::LINKS, ['build_id' => $id, 'role' => 'player_history', 'verified' => true]);
+});
+
+it('writes a forty player boundary in bounded database statements', function (): void {
+    $id = ($this->build)();
+    $records = [];
+    for ($index = 0; $index < 40; $index++) {
+        $records[] = ['slot' => 'player:'.$index, 'value' => ['goals' => $index, 'rate' => 1.0]];
+    }
+    DB::enableQueryLog();
+    try {
+        $this->storage->putMany($id, 'player_history', $records);
+        $queries = DB::getQueryLog();
+    } finally {
+        DB::disableQueryLog();
+        DB::flushQueryLog();
+    }
+    expect(count($queries))->toBeLessThanOrEqual(8);
+    foreach ($records as $record) {
+        expect($this->storage->get($id, 'player_history', $record['slot']))->toBe($record['value']);
+    }
+});
+
+it('does not write or delete anything for an empty component batch', function (): void {
+    $id = ($this->build)();
+    $this->storage->put($id, 'player_history', 'retained', 2);
+    $this->storage->putMany($id, 'player_history', []);
+    expect($this->storage->get($id, 'player_history', 'retained'))->toBe(2);
+});
+
+it('indexes reverse component ownership on the complete preparation schema', function (): void {
+    $index = collect(\Illuminate\Support\Facades\Schema::getIndexes(NhlPreparedPredictionStorage::LINKS))
+        ->firstWhere('name', 'nhl_prepared_component_hash_lookup');
+    expect($index['columns'])->toBe(['component_hash']);
+});
+
+
+it('retains preparation identity when only historical page limits change', function (): void {
+    $before = $this->inputs->definition($this->model);
+    config(['nhl-custom-prediction.history_batch_games' => 1, 'nhl-custom-prediction.history_page_seconds' => 3]);
+    expect($this->inputs->definition($this->model))->toBe($before);
+    $configuration = config('nhl-custom-prediction');
+    unset($configuration['history_batch_games'], $configuration['history_page_seconds']);
+    config(['nhl-custom-prediction' => $configuration]);
+    expect($this->inputs->definition($this->model))->toBe($before);
+});
+
+
+it('can safely repeat and reverse the additive lookup migration without changing saved components', function (): void {
+    if (DB::getDriverName() !== 'sqlite') {
+        $this->markTestSkipped('Concurrent PostgreSQL DDL cannot execute inside RefreshDatabase transactions.');
+    }
+    $id = ($this->build)();
+    $this->storage->put($id, 'player_history', 'retained', ['sat' => 15]);
+    $migration = require database_path('migrations/2026_12_30_000002_add_prepared_prediction_component_hash_index.php');
+    $migration->up();
+    $migration->up();
+    $migration->down();
+    expect(\Illuminate\Support\Facades\Schema::hasIndex(NhlPreparedPredictionStorage::LINKS, 'nhl_prepared_component_hash_lookup'))->toBeFalse();
+    $migration->up();
+    expect($this->storage->get($id, 'player_history', 'retained'))->toBe(['sat' => 15]);
 });

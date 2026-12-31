@@ -30,31 +30,67 @@ final class NhlPreparedPredictionStorage
     /** Store ASCII JSON parts, sharing identical content across games and checkpoint deliveries. */
     public function put(int $buildId, string $role, string $slot, mixed $value, ?int $entity = null, ?string $boundary = null, ?int $sourceGame = null): void
     {
-        $encoded = json_encode($value, JSON_THROW_ON_ERROR | JSON_PRESERVE_ZERO_FRACTION);
-        $parts = str_split($encoded, self::PART_BYTES);
-        $key = hash('sha256', $slot);
-        $old = DB::table(self::LINKS)->where('build_id', $buildId)->where('role', $role)->where('slot', $key)
-            ->pluck('component_hash')->all();
-        $links = [];
-        foreach ($parts as $part => $payload) {
-            $hash = hash('sha256', $payload);
-            DB::table(self::COMPONENTS)->insertOrIgnore(['hash' => $hash, 'payload' => $payload,
-                'bytes' => strlen($payload), 'created_at' => now()]);
-            $links[] = ['build_id' => $buildId, 'role' => $role, 'slot' => $key, 'part' => $part,
-                'entity_id' => $entity, 'source_game_id' => $sourceGame, 'boundary' => $boundary, 'component_hash' => $hash];
+        $this->putMany($buildId, $role, [['slot' => $slot, 'value' => $value,
+            'entity' => $entity, 'boundary' => $boundary, 'source_game' => $sourceGame]]);
+    }
+
+    /**
+     * Atomically persist logical records with bounded set-based writes and identical JSON identities.
+     *
+     * @param array<int,array{slot:string,value:mixed,entity?:?int,boundary?:?string,source_game?:?int}> $records
+     */
+    public function putMany(int $buildId, string $role, array $records): void
+    {
+        if ($records === []) {
+            return;
         }
-        DB::table(self::LINKS)->upsert($links, ['build_id', 'role', 'slot', 'part'],
-            ['entity_id', 'source_game_id', 'boundary', 'component_hash']);
-        DB::table(self::LINKS)->where('build_id', $buildId)->where('role', $role)->where('slot', $key)
-            ->where('part', '>=', count($parts))->delete();
-        // Replaced checkpoint content is not research history. Keep only content still referenced.
-        if ($role === 'checkpoint' && $old !== []) {
-            $obsolete = array_values(array_diff($old, array_column($links, 'component_hash')));
-            foreach (array_chunk($obsolete, 100) as $chunk) {
-                DB::table(self::COMPONENTS)->whereIn('hash', $chunk)->whereNotExists(fn ($query) => $query
-                    ->selectRaw('1')->from(self::LINKS)->whereColumn('component_hash', self::COMPONENTS.'.hash'))->delete();
+        $encoded = [];
+        foreach ($records as $record) {
+            $slot = hash('sha256', $record['slot']);
+            if (isset($encoded[$slot])) {
+                throw new DomainException('A prepared component batch contains a repeated slot.');
             }
+            $encoded[$slot] = ['record' => $record, 'parts' => str_split(
+                json_encode($record['value'], JSON_THROW_ON_ERROR | JSON_PRESERVE_ZERO_FRACTION), self::PART_BYTES)];
         }
+        DB::transaction(function () use ($buildId, $role, $encoded): void {
+            foreach (array_chunk($encoded, 100, true) as $records) {
+                $old = $role === 'checkpoint' ? DB::table(self::LINKS)->where('build_id', $buildId)
+                    ->where('role', $role)->whereIn('slot', array_keys($records))->pluck('component_hash')->all() : [];
+                $links = $components = [];
+                foreach ($records as $slot => ['record' => $record, 'parts' => $parts]) {
+                    foreach ($parts as $part => $payload) {
+                        $hash = hash('sha256', $payload);
+                        $components[$hash] = ['hash' => $hash, 'payload' => $payload,
+                            'bytes' => strlen($payload), 'created_at' => now()];
+                        $links[] = ['build_id' => $buildId, 'role' => $role, 'slot' => $slot, 'part' => $part,
+                            'entity_id' => $record['entity'] ?? null, 'source_game_id' => $record['source_game'] ?? null,
+                            'boundary' => $record['boundary'] ?? null, 'component_hash' => $hash];
+                    }
+                }
+                ksort($components);
+                foreach (array_chunk(array_values($components), 25) as $page) {
+                    DB::table(self::COMPONENTS)->insertOrIgnore($page);
+                }
+                foreach (array_chunk($links, 100) as $page) {
+                    DB::table(self::LINKS)->upsert($page, ['build_id', 'role', 'slot', 'part'],
+                        ['entity_id', 'source_game_id', 'boundary', 'component_hash']);
+                }
+                DB::table(self::LINKS)->where('build_id', $buildId)->where('role', $role)
+                    ->where(function ($query) use ($records): void {
+                        foreach ($records as $slot => $record) {
+                            $query->orWhere(fn ($item) => $item->where('slot', $slot)->where('part', '>=', count($record['parts'])));
+                        }
+                    })->delete();
+                // Checkpoint replacement may reclaim only content without any surviving owner.
+                $obsolete = array_values(array_diff($old, array_column($links, 'component_hash')));
+                sort($obsolete);
+                foreach (array_chunk($obsolete, 100) as $page) {
+                    DB::table(self::COMPONENTS)->whereIn('hash', $page)->whereNotExists(fn ($query) => $query
+                        ->selectRaw('1')->from(self::LINKS)->whereColumn('component_hash', self::COMPONENTS.'.hash'))->delete();
+                }
+            }
+        });
     }
 
     /** Verify every content part before restoring one logical component. */

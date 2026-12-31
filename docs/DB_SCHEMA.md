@@ -5516,6 +5516,11 @@ performed by migration.
   there is no general build/component retention or deletion job. The `engine_template`
   and per-player `engine_player` roles reuse this storage and content sharing.
 
+Migration `2026_12_30_000002_add_prepared_prediction_component_hash_index.php`
+adds `nhl_prepared_component_hash_lookup` on the links table's `component_hash`.
+PostgreSQL builds this lookup concurrently; it accelerates reverse ownership and
+foreign-key checks without rewriting component data or changing existing keys.
+
 Checkpoint replacement may delete only obsolete unreferenced temporary parts.
 Immutable source/history references survive cache clears and model detachment.
 Architecture authority is `docs/architecture/stats/NhlPreparedPredictionInputs.yaml`;

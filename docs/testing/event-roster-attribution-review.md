@@ -332,3 +332,70 @@ documented above; this does not claim that full CI or the verifier file passes.
 Production readiness requires the actual saved-input reader to succeed for each
 requested game. A running source repair, completed scalar context, passing local
 test or an advancing training-reference cursor is not that readiness certificate.
+
+## Bounded historical persistence and reverse ownership index
+
+Approved follow-up scope: add the missing reverse ownership index, batch existing
+component writes, and save bounded multi-game historical pages. This introduces
+no new statistical abstraction, formula, source interpretation or public API.
+
+### Files and coverage matrix
+
+| Requirement | Coverage | Evidence |
+| --- | --- | --- |
+| Exact JSON, floating zeros, nulls, provenance | COVERED | `batch writes preserve exact JSON content identities and link provenance` |
+| Multipart replacement and cross-build isolation | COVERED | `batch replacement removes trailing parts without changing another slot or build` |
+| Duplicate-slot / invalid-JSON rejection | COVERED | `rejects repeated batch slots before changing any saved content`; `rejects invalid JSON anywhere in a batch before persistence` |
+| Later-page failure rolls back earlier writes | COVERED | `rolls back every batch page if a later link violates its database contract` (deterministic SQLite trigger) |
+| Shared content retention / verified links | COVERED | `checkpoint batch cleanup retains content referenced by another build or history`; `keeps verified links and distinct roles intact during batch updates` |
+| Bounded database round trips | COVERED | `writes a forty player boundary in bounded database statements` (at most eight statements, no elapsed-time assertion) |
+| Empty batch | COVERED | `does not write or delete anything for an empty component batch` |
+| Index schema / repeated migration / rollback | COVERED on SQLite | `indexes reverse component ownership on the complete preparation schema`; `can safely repeat and reverse the additive lookup migration without changing saved components` |
+| Retain existing checkpoint statistical identity | COVERED | `retains preparation identity when only historical page limits change` |
+| Every historical boundary and unchanged calculator | COVERED | Existing real-reader oracle test expanded to three Train games, with page sizes one and five; inspects player histories, game allowances and global cursors at every boundary, then compares complete inputs and calculator outcomes |
+| PostgreSQL concurrent DDL and two-host deployment | NOT locally executed | Advisory lock serializes this migration across hosts; interrupted invalid index is removed before retry. Requires deployment verification |
+| Whole-build speed / full-season parity / today's readiness | NOT certified by local tests | Requires actual production saved-input reads; query-count coverage is not an elapsed-time guarantee |
+
+Requirements checklist: exact component bytes/hashes preserved; build/role/slot
+scope retained; all new page writes and the checkpoint remain under the existing
+build transaction; no player/game history is skipped; existing source-pending
+fences and strict cutoff tests remain green; page-size/budget controls are
+excluded from statistical identity; checkpoint references are retained.
+Elapsed budget is checked between games after prefetch, not a hard interruption
+inside a game or a guarantee that a delivery takes at most ten seconds.
+
+Auth/scope matrix: no new or modified HTTP endpoint, verb, permission, or scope.
+Existing prepared-input and health endpoint authorization coverage remains in the
+171-test targeted pass. Frontend component checklist: not applicable; no UI or
+JavaScript changes. Pest declaration counts: prepared-input feature file **127**;
+engine-input feature file **34**; broader existing calculator feature file **137**
+(the latter two files are exercised but not edited).
+
+Checks actually run locally with SQLite in memory, array cache and sync queue:
+
+- Prepared-input and engine-input suites: **171 passed, 510 assertions**.
+- Adding the broader existing calculator suite: **372 passed, 29 failed,
+  1,408 assertions**. Unchanged implementations from commit `21e0021c`, loaded
+  through an isolated bootstrap, reproduce **the identical 29 failing test names**
+  (**201 passed, 29 failed, 898 assertions**). JUnit names were compared exactly;
+  none of the broader failures is newly introduced by this change. They include
+  existing fixture uniqueness, lineup/prior-path expectation and mock failures;
+  they are not hidden by changing those tests.
+- PHP syntax checks on the three changed services and additive migration pass.
+- No full CI, frontend production build, production test suite or manual
+  production migration command was executed for this follow-up.
+
+**Migration required:**
+`database/migrations/2026_12_30_000002_add_prepared_prediction_component_hash_index.php`.
+Apply through the approved deployment process before relying on indexed cleanup:
+
+```bash
+php artisan migrate --path=database/migrations/2026_12_30_000002_add_prepared_prediction_component_hash_index.php --force
+```
+
+This migration does not change saved statistical records. PostgreSQL creates the
+index concurrently outside a migration transaction. SQLite uses a normal index;
+its rollback/retry coverage does not claim PostgreSQL concurrency validation.
+Routine monitoring controls previously paused during source repair were all
+restored (50/50) at 2026-12-30 23:33:12 UTC. Existing production preparation was
+left running; no checkpoints, jobs or source errors were forcibly cleared.

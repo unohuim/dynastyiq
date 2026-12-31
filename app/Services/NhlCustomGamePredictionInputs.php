@@ -913,7 +913,7 @@ class NhlCustomGamePredictionInputs
         $defense = $work['defense'];
         $size = max(1, (int) config('nhl-custom-prediction.batch_games', 25));
         if ($this->durableBuildId !== null && $work['phase'] === 'history') {
-            $size = 1;
+            $size = min($size, max(1, (int) config('nhl-custom-prediction.history_batch_games', 5)));
         }
         if ($work['phase'] === 'player_history') {
             $page = array_slice($work['added_player_games'], $work['cursor'], $size);
@@ -956,6 +956,9 @@ class NhlCustomGamePredictionInputs
             }
         } elseif ($work['phase'] === 'history') {
             $page = array_slice($work['history'], $work['cursor'], $size);
+            $processed = 0;
+            $started = hrtime(true);
+            $budget = max(1, (int) config('nhl-custom-prediction.history_page_seconds', 10)) * 1_000_000_000;
             if ($page !== []) {
                 $records = $this->records($page);
                 foreach ($page as $game) {
@@ -967,13 +970,18 @@ class NhlCustomGamePredictionInputs
                         app(NhlPreparedPredictionInputs::class)->saveHistoryBoundary($this->durableBuildId, $this, $game,
                             array_map('intval', array_keys($records[$game->nhl_game_id]['players'])));
                     }
+                    $processed++;
+                    // Yield only after a complete historical boundary; the enclosing build transaction commits its checkpoint.
+                    if ($this->durableBuildId !== null && hrtime(true) - $started >= $budget) {
+                        break;
+                    }
                 }
                 if ($this->durableBuildId === null) {
                     $this->saveHistoricalAllowances(array_column($page, 'nhl_game_id'));
                 }
                 $this->pruneForecastReferences();
             }
-            $work['cursor'] += count($page);
+            $work['cursor'] += $processed;
             if ($work['cursor'] >= count($work['history'])) {
                 $work['phase'] = 'targets';
                 $work['cursor'] = 0;
