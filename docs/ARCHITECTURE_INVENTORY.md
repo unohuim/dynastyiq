@@ -5231,3 +5231,5 @@ Canonical shift imports independently exclude unsupported zero-TOI goalie artifa
 Event-count attribution can also consume a unique same-team nonactor replacement backed by complete raw/TV/TH/official-TOI agreement. Original report accessors and physical native graphs remain unchanged. The bounded proof and invalidation authority is stats/NhlEventRosterAttribution.yaml.
 
 - Canonical NHL boxscore import retains source-backed solo-goalie SA correction evidence; shared PHP/SQL exposure handling assigns named regulation-horn hits to ending shifts. See `imports/NhlGameDataImportServices.yaml`.
+
+- Durable Pregame preparation omits duplicated historical allowance maps from checkpoint loading/export; saved per-game allowance components remain authoritative. See `stats/NhlPreparedPredictionInputs.yaml`.

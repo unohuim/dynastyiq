@@ -1752,3 +1752,91 @@ it('adopts a compatible legacy fitted reference without recollecting or refittin
         ->and($after['forecastWork']['fit_rebuilds'])->toBe(1)
         ->and($f['sourceReads']->games[2024020001])->toBe(1);
 });
+
+it('restores an existing preparation checkpoint without fetching duplicated historical allowance components', function (): void {
+    $id = ($this->build)();
+    $state = ['train' => [101 => ['EV' => ['games' => 7]]], 'recent' => [101 => [['game_id' => 55]]],
+        'pastAllowances' => [55 => [1 => ['EV' => ['B' => 1.25]]]],
+        'allowanceSources' => [55 => [1 => ['EV' => ['B' => 'train']]]],
+        'forecastWork' => ['phase' => 'history', 'cursor' => 865, 'targets' => [], 'history_sources' => [55 => 'saved']]];
+    $paths = $this->storage->checkpoint($id, $state);
+    $queries = [];
+    DB::listen(function ($query) use (&$queries): void {
+        if (str_contains($query->sql, 'nhl_prepared_prediction_links')) {
+            $queries[] = $query->bindings;
+        }
+    });
+    $actual = $this->storage->state($id, $paths, includeHistoricalAllowances: false);
+    unset($state['pastAllowances'], $state['allowanceSources']);
+    expect($actual)->toBe($state);
+    foreach ([['pastAllowances'], ['allowanceSources']] as $path) {
+        $slot = hash('sha256', json_encode($path, JSON_THROW_ON_ERROR));
+        expect(collect($queries)->flatten()->contains($slot))->toBeFalse();
+    }
+});
+
+it('preserves default checkpoint reads for callers that need historical allowances', function (): void {
+    $id = ($this->build)();
+    $state = ['pastAllowances' => [55 => ['B' => 1.25]], 'allowanceSources' => [55 => ['B' => 'train']], 'metadata' => ['cursor' => 865]];
+    $paths = $this->storage->checkpoint($id, $state);
+    expect($this->storage->state($id, $paths))->toBe($state);
+});
+
+it('retains independently stored game allowances when compacting an old checkpoint', function (): void {
+    $id = ($this->build)();
+    $allowance = ['values' => [1 => ['EV' => ['B' => 1.25]]], 'sources' => [1 => ['EV' => ['B' => 'train']]]];
+    $this->storage->put($id, 'game_allowance', 'allowance:55', $allowance, 55, '2025-01-01 23:00:00');
+    $this->storage->checkpoint($id, ['pastAllowances' => [55 => $allowance['values']],
+        'allowanceSources' => [55 => $allowance['sources']], 'metadata' => ['cursor' => 865]]);
+    $paths = $this->storage->checkpoint($id, ['metadata' => ['cursor' => 866]]);
+    expect($this->storage->get($id, 'game_allowance', 'allowance:55'))->toBe($allowance)
+        ->and($this->storage->state($id, $paths))->toBe(['metadata' => ['cursor' => 866]]);
+});
+
+it('exports only durable preparation state while keeping ordinary forecast checkpoints compatible', function (?int $build, ?array $targets, bool $omit): void {
+    $reader = new NhlCustomGamePredictionInputs();
+    $work = ['phase' => 'history', 'cursor' => 865];
+    if ($targets !== null) {
+        $work['targets'] = $targets;
+    }
+    foreach (['durableBuildId' => $build, 'forecastWork' => $work,
+        'pastAllowances' => [55 => [1 => ['EV' => ['B' => 1.25]]]],
+        'allowanceSources' => [55 => [1 => ['EV' => ['B' => 'train']]]]] as $field => $value) {
+        (new ReflectionProperty($reader, $field))->setValue($reader, $value);
+    }
+    $state = $reader->checkpointState();
+    expect(array_key_exists('pastAllowances', $state))->toBe(! $omit)
+        ->and(array_key_exists('allowanceSources', $state))->toBe(! $omit)
+        ->and($state['forecastWork'])->toBe($work);
+    // The writer can still read the current game's allowance before it has been saved.
+    expect($reader->durableAllowance(55))->toBe(['values' => [1 => ['EV' => ['B' => 1.25]]],
+        'sources' => [1 => ['EV' => ['B' => 'train']]]]);
+})->with(['durable history' => [7, [], true], 'durable target' => [7, [55], false],
+    'ordinary no targets' => [null, [], false], 'ordinary target' => [null, [55], false],
+    'uninitialized durable' => [7, null, false]]);
+
+it('releases the durable history pages allowance memory after its boundaries have been persisted', function (): void {
+    $reader = new NhlCustomGamePredictionInputs();
+    foreach (['durableBuildId' => 7, 'forecastWork' => ['targets' => [], 'phase' => 'history', 'cursor' => 865],
+        'recent' => [101 => [['game_id' => 55]]], 'pastAllowances' => [55 => ['B' => 1.25]],
+        'allowanceSources' => [55 => ['B' => 'train']]] as $field => $value) {
+        (new ReflectionProperty($reader, $field))->setValue($reader, $value);
+    }
+    (new ReflectionMethod($reader, 'pruneForecastReferences'))->invoke($reader);
+    expect((new ReflectionProperty($reader, 'pastAllowances'))->getValue($reader))->toBe([])
+        ->and((new ReflectionProperty($reader, 'allowanceSources'))->getValue($reader))->toBe([])
+        ->and($reader->checkpointState()['recent'])->toBe([101 => [['game_id' => 55]]])
+        ->and($reader->checkpointState()['forecastWork']['cursor'])->toBe(865);
+});
+
+it('retains ordinary recent game allowances while removing unrelated older references', function (): void {
+    $reader = new NhlCustomGamePredictionInputs();
+    foreach (['recent' => [101 => [['game_id' => 55]]],
+        'pastAllowances' => [55 => ['B' => 1.25], 54 => ['B' => 1.5]],
+        'allowanceSources' => [55 => ['B' => 'train'], 54 => ['B' => 'recent']]] as $field => $value) {
+        (new ReflectionProperty($reader, $field))->setValue($reader, $value);
+    }
+    (new ReflectionMethod($reader, 'pruneForecastReferences'))->invoke($reader);
+    expect($reader->checkpointState()['pastAllowances'])->toBe([55 => ['B' => 1.25]])
+        ->and($reader->checkpointState()['allowanceSources'])->toBe([55 => ['B' => 'train']]);
+});

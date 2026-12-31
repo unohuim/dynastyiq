@@ -203,13 +203,16 @@ final class NhlPreparedPredictionStorage
         return $paths;
     }
 
-    /** Read only requested players while keeping global reference components intact. */
-    public function state(int $buildId, array $paths, ?array $players = null, ?array $teams = null): array
+    /** Read selected evidence; preparation can omit allowances already owned by saved game boundaries. */
+    public function state(int $buildId, array $paths, ?array $players = null, ?array $teams = null, bool $includeHistoricalAllowances = true): array
     {
         $state = [];
         $selected = [];
         $requests = [];
         foreach ($paths as $path) {
+            if (! $includeHistoricalAllowances && in_array($path[0], ['pastAllowances', 'allowanceSources'], true)) {
+                continue;
+            }
             if ($players !== null && (in_array($path[0], ['pastAllowances', 'allowanceSources', 'futureSnapshots'], true)
                 || ($path[0] === 'forecastWork' && ($path[1] ?? null) !== 'defense'))) {
                 continue;

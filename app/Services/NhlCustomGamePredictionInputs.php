@@ -84,6 +84,10 @@ class NhlCustomGamePredictionInputs
     {
         $state = array_intersect_key(get_object_vars($this), get_class_vars(self::class));
         unset($state['durableSources']);
+        if ($this->durableBuildId !== null && ($this->forecastWork['targets'] ?? null) === []) {
+            // Each completed game already owns its immutable allowance component.
+            unset($state['pastAllowances'], $state['allowanceSources']);
+        }
         if (($state['forecastWork']['defense'] ?? null) instanceof NhlCustomGameDefense) {
             $state['forecastWork']['defense'] = $state['forecastWork']['defense']->checkpointState();
         }
@@ -1452,6 +1456,12 @@ class NhlCustomGamePredictionInputs
     /** Keep only allowance references still used by the selected players' rolling windows. */
     private function pruneForecastReferences(): void
     {
+        if ($this->durableBuildId !== null && ($this->forecastWork['targets'] ?? null) === []) {
+            // saveHistoryBoundary persisted every processed game's allowance in this transaction.
+            $this->pastAllowances = $this->allowanceSources = [];
+
+            return;
+        }
         $ids = [];
         foreach ($this->recent as $appearances) {
             foreach ($appearances as $appearance) {

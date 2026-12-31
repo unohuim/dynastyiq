@@ -239,7 +239,7 @@ final class NhlPreparedPredictionInputs
                 unset($metadata['waiting_source_game_ids']);
                 $paths = $build->checkpoint === null ? null : json_decode($build->checkpoint, true, flags: JSON_THROW_ON_ERROR);
                 if ($paths !== null) {
-                    $reader->restoreCheckpointState($storage->state($id, $paths));
+                    $reader->restoreCheckpointState($storage->state($id, $paths, includeHistoricalAllowances: false));
                 } else {
                     $seed = null;
                     if ($build->kind === 'reference') {
@@ -250,7 +250,7 @@ final class NhlPreparedPredictionInputs
                             ->where('metadata->fit_signature', $metadata['fit_signature'])->orderByDesc('id')->first();
                         if ($candidate !== null) {
                             $reader->restoreCheckpointState($storage->state((int) $candidate->id,
-                                json_decode($candidate->checkpoint, true, flags: JSON_THROW_ON_ERROR)));
+                                json_decode($candidate->checkpoint, true, flags: JSON_THROW_ON_ERROR), includeHistoricalAllowances: false));
                             $reader->refreshDurableReference((int) $model->id, (string) ((int) $build->season_id + 10001));
                             $seed = $reader->checkpointState();
                             if ($candidate->source_signature !== $build->source_signature) {
@@ -277,7 +277,7 @@ final class NhlPreparedPredictionInputs
                         $previous = DB::table(NhlPreparedPredictionStorage::BUILDS)->where('reference_id', $build->reference_id)
                             ->where('status', 'prepared')->where('stale', false)->where('source_cutoff_at', '<=', $build->source_cutoff_at)
                             ->where('id', '<>', $id)->orderByDesc('source_cutoff_at')->orderByDesc('id')->first() ?? $reference;
-                        $seed = $storage->state((int) $previous->id, json_decode($previous->checkpoint, true, flags: JSON_THROW_ON_ERROR));
+                        $seed = $storage->state((int) $previous->id, json_decode($previous->checkpoint, true, flags: JSON_THROW_ON_ERROR), includeHistoricalAllowances: false);
                     }
                     $reader->beginDurablePreparation($id, (int) $model->id,
                         $build->kind === 'reference' ? (string) ((int) $build->season_id + 10001) : $build->season_id,
@@ -682,7 +682,7 @@ final class NhlPreparedPredictionInputs
         }
         $storage = app(NhlPreparedPredictionStorage::class);
         $reference = DB::table(NhlPreparedPredictionStorage::BUILDS)->find($build->reference_id);
-        $state = $storage->state((int) $reference->id, json_decode($reference->checkpoint, true, flags: JSON_THROW_ON_ERROR));
+        $state = $storage->state((int) $reference->id, json_decode($reference->checkpoint, true, flags: JSON_THROW_ON_ERROR), includeHistoricalAllowances: false);
         $global = $this->expandGlobal($storage->get((int) $row->build_id, 'history_global', 'global:'.$row->entity_id));
         foreach (['teamSeason', 'teamRecent', 'pkDefenseSeasons'] as $field) {
             $state[$field] = $global[$field];
