@@ -850,4 +850,57 @@ it('replays every ordinary event through corroborated pulled goalie and bench mi
         }
     }
     ($this->assertRecordedPenalty)($id);
-})->with([2024021232, 2024020280, 2025020430, 2024020331]);
+})->with([2024021232, 2024020280, 2025020430, 2024020331, 2024021026]);
+
+
+it('discards an unused goalie interval only when independent full game exposure and named actors exclude it', function (string $change): void {
+    $case = $this->recorded['unused_goalie_shift'];
+    $id = $case['game']['nhl_game_id'];
+    $backup = $case['player'];
+    DB::table('nhl_games')->insert($case['game']);
+    foreach ($case['boxes'] as $box) {
+        $identity = collect($case['raw'])->firstWhere('playerId', $box['nhl_player_id']);
+        Player::withoutEvents(fn () => Player::create(['nhl_id' => $box['nhl_player_id'], 'first_name' => $identity['firstName'] ?? 'Unused',
+            'last_name' => $identity['lastName'] ?? 'Goalie', 'position' => $box['position'],
+            'pos_type' => in_array($box['position'], ['G', 'D'], true) ? $box['position'] : 'F']));
+    }
+    DB::table('nhl_boxscores')->insert($case['boxes']);
+    foreach (array_chunk($case['events'], 30) as $page) {
+        DB::table('play_by_plays')->insert($page);
+    }
+    $reports = $case['reports'];
+    match ($change) {
+        'none' => null,
+        'missing reports' => $reports = ['reports' => [], 'rows' => []],
+        'unknown report URL' => $reports['reports']['toiHome']['url'] = 'https://invalid.example/report',
+        'named event actor' => DB::table('play_by_plays')->where('nhl_game_id', $id)->where('type_desc_key', 'shot-on-goal')
+            ->limit(1)->update(['goalie_in_net_player_id' => $backup]),
+        'official activity' => DB::table('nhl_boxscores')->where('nhl_game_id', $id)->where('nhl_player_id', $backup)->update(['shots_against' => 1]),
+        'official exposure' => DB::table('nhl_boxscores')->where('nhl_game_id', $id)->where('nhl_player_id', $backup)->update(['toi_seconds' => 86]),
+        'independent exposure' => $reports['rows'][] = [...$reports['rows'][0], 'nhl_player_id' => $backup],
+        'missing positive goalie' => $reports['rows'] = array_values(array_filter($reports['rows'], fn ($r) => $r['nhl_player_id'] !== 8478470)),
+    };
+    Http::fake(['https://api.nhle.com/stats/rest/en/shiftcharts*' => Http::response(['data' => $case['raw']])]);
+    $this->mock(ImportNhlHtmlToiShifts::class)->shouldReceive('readReports')->andReturn($reports);
+    app(ImportNhlShifts::class)->import((string) $id);
+    if ($change === 'none') {
+        foreach ($case['boxes'] as $box) {
+            if ($box['nhl_player_id'] === $backup) {
+                continue;
+            }
+            $actual = DB::table('nhl_shifts')->where('nhl_game_id', $id)->where('nhl_player_id', $box['nhl_player_id'])
+                ->get()->map(fn ($r) => [(int) $r->period, (int) $r->shift_start_seconds, (int) $r->shift_end_seconds])->sort()->values()->all();
+            $expected = collect($case['reports']['rows'])->where('nhl_player_id', $box['nhl_player_id'])
+                ->map(fn ($r) => [(int) $r['period'], (int) $r['shift_start_seconds'], (int) $r['shift_end_seconds']])->sort()->values()->all();
+            expect($actual, 'Preserved player '.$box['nhl_player_id'])->toBe($expected);
+        }
+    }
+    expect(DB::table('nhl_shifts')->where('nhl_game_id', $id)->where('nhl_player_id', $backup)->exists())->toBe($change !== 'none');
+    if ($change === 'none') {
+        foreach ($case['boxes'] as $box) {
+            expect((int) DB::table('nhl_shifts')->where('nhl_game_id', $id)->where('nhl_player_id', $box['nhl_player_id'])
+                ->sum('shift_duration_seconds'))->toBe((int) $box['toi_seconds']);
+        }
+    }
+})->with(['none', 'missing reports', 'unknown report URL', 'named event actor', 'official activity', 'official exposure',
+    'independent exposure', 'missing positive goalie']);

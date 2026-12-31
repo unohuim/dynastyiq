@@ -808,10 +808,13 @@ class NhlPenaltyTimeline
         $penalty = $expiring[0]['penalty'] ?? null;
         $attempt = in_array($play->type_desc_key, ['shot-on-goal', 'missed-shot', 'blocked-shot'], true)
             && (int) ($play->shooting_player_id ?? 0) > 0;
-        $turnover = $play->type_desc_key === 'giveaway' && (int) ($play->nhl_player_id ?? 0) > 0
-            && $next->type_desc_key === 'goal' && (int) ($next->scoring_player_id ?? 0) > 0
+        $settledAttempt = in_array($next->type_desc_key, ['shot-on-goal', 'missed-shot', 'blocked-shot'], true)
+            && (int) ($next->shooting_player_id ?? 0) > 0;
+        $turnoverGoal = $next->type_desc_key === 'goal' && (int) ($next->scoring_player_id ?? 0) > 0
             && (int) ($next->goalie_in_net_player_id ?? 0) === 0
-            && (int) $next->event_owner_team_id === ($owner === $this->homeId ? $this->awayId : $this->homeId)
+            && (int) $next->event_owner_team_id === ($owner === $this->homeId ? $this->awayId : $this->homeId);
+        $turnover = $play->type_desc_key === 'giveaway' && (int) ($play->nhl_player_id ?? 0) > 0
+            && ($turnoverGoal || $settledAttempt)
             && (int) $next->seconds_in_game <= (int) $play->seconds_in_game + 5;
         if (count($expiring) !== 1 || $penalty === null || ! $penalty['minor'] || $penalty['remaining'] !== []
             || ! is_numeric($penalty['player']) || (int) $penalty['player'] <= 0
@@ -825,8 +828,13 @@ class NhlPenaltyTimeline
             return false;
         }
 
-        return $play->situation_code === ($owner === $this->homeId ? '1460' : '0641')
+        $ordinaryEmptyAttack = $play->situation_code === ($owner === $this->homeId ? '1460' : '0641')
             && $next->situation_code === ($owner === $this->homeId ? '1560' : '0651');
+        $penalizedEmptyNet = $turnover && $settledAttempt
+            && $play->situation_code === ($owner === $this->homeId ? '0551' : '1550')
+            && $next->situation_code === ($owner === $this->homeId ? '0651' : '1560');
+
+        return $ordinaryEmptyAttack || $penalizedEmptyNet;
     }
 
     /**

@@ -527,7 +527,9 @@ class NhlTierTwoFactAudit
             $comparisonSecond = $normalizer->exposureSecond($event, $unit, $units,
                 (int) $game->home_team_id, (int) $game->away_team_id);
             $strength = $this->strength($unit, $comparisonSecond, $units);
-            if ($unit->unit_type === 'G' && $normalizer->teamStrengthAt($units, (int) $unit->team_id, $comparisonSecond) === null) {
+            if ($unit->unit_type === 'G'
+                && array_filter($this->eventCounts($event, (int) $event->event_owner_team_id === (int) $unit->team_id, 0, $normalizer)) !== []
+                && $normalizer->teamStrengthAt($units, (int) $unit->team_id, $comparisonSecond) === null) {
                 $unknown[] = 'Event '.$event->nhl_event_id.' has no unique same-team skater strength for goalie exposure.';
             }
             $countGoalie = $comparisonSecond >= $unit->start_game_seconds

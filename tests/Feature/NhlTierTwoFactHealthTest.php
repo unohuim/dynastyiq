@@ -1869,3 +1869,24 @@ it('offers a derived unit recovery while retaining unchecked quality', function 
     Bus::assertDispatched(RepairNhlTierTwoFactsJob::class);
     ($this->read)(['fact_type' => 'on_ice'])->assertJsonPath('games.0.quality', 'unchecked');
 });
+
+it('checks terminal administrative links without demanding nonexistent counted goalie exposure', function (): void {
+    [$shot] = ($this->graph)();
+    $player = Player::withoutEvents(fn () => Player::create(['nhl_id' => 301, 'first_name' => 'Test', 'last_name' => 'Goalie',
+        'position' => 'G', 'pos_type' => 'G']));
+    $unit = app(ResolveNhlUnit::class)->resolve('G', [301], 'TOR');
+    DB::table('nhl_shifts')->insert(['nhl_game_id' => 2026020001, 'nhl_player_id' => 301, 'shift_number' => 1, 'period' => 1,
+        'shift_start_seconds' => 0, 'shift_end_seconds' => 60, 'shift_duration_seconds' => 60, 'team_abbrev' => 'TOR',
+        'start_time' => '00:00', 'end_time' => '01:00', 'team_name' => 'Toronto', 'first_name' => 'Test', 'last_name' => 'Goalie']);
+    $shift = DB::table('nhl_unit_shifts')->insertGetId(['nhl_game_id' => 2026020001, 'unit_id' => $unit->id, 'team_id' => 2,
+        'team_abbrev' => 'TOR', 'period' => 1, 'start_time' => '00:00', 'end_time' => '01:00',
+        'start_game_seconds' => 0, 'end_game_seconds' => 60, 'seconds' => 60]);
+    $event = DB::table('play_by_plays')->insertGetId(['nhl_game_id' => 2026020001, 'nhl_event_id' => '299', 'period' => 1,
+        'period_type' => 'REG', 'seconds_in_game' => 60, 'type_desc_key' => 'delayed-penalty', 'strength' => 'EV',
+        'event_owner_team_id' => 1, 'situation_code' => '1551']);
+    DB::table('event_unit_shifts')->insert([['event_id' => $shot, 'unit_shift_id' => $shift], ['event_id' => $event, 'unit_shift_id' => $shift]]);
+    $audit = app(NhlTierTwoFactAudit::class)->assess(2026020001, 'units');
+    expect($audit['quality'])->toBe('pass')->and($audit['coverage'])->toBe('complete')
+        ->and($audit['issues'])->toBe([])->and($audit['unchecked'])->toBe([]);
+    $this->assertDatabaseHas('event_unit_shifts', ['event_id' => $event, 'unit_shift_id' => $shift]);
+});

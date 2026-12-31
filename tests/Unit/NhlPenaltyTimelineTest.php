@@ -983,3 +983,29 @@ it('does not infer a final empty net restart from incomplete goal or terminal ev
 })->with(['no scorer', 'goalie present', 'different goal clock', 'wrong goal population', 'penalty shot', 'wrong goal team',
     'not a goal', 'no winner', 'same faceoff players', 'unrelated owner', 'wrong faceoff clock', 'wrong faceoff period',
     'missing end marker', 'wrong end code', 'wrong end clock', 'wrong end period', 'team owned marker', 'later play', 'outstanding minor']);
+
+it('recognizes a named expiry turnover when the penalized team has pulled its goalie', function (bool $homeAttacks): void {
+    $owner = $homeAttacks ? 1 : 2;
+    $opponent = $homeAttacks ? 2 : 1;
+    $plays = [($this->penalty)(10, 3416, $opponent),
+        ($this->play)(20, 'giveaway', 3536, $owner, ['nhl_player_id' => 6000, 'situation_code' => $homeAttacks ? '0551' : '1550']),
+        ($this->play)(21, 'blocked-shot', 3538, $opponent, ['shooting_player_id' => 7000, 'situation_code' => $homeAttacks ? '0651' : '1560'])];
+    $timeline = ($this->timeline)($plays);
+    expect($timeline->forEvent(20)['quality'])->toBe('pass')->and($timeline->forEvent(20))->toHaveKey('expiry_endpoint')
+        ->and($timeline->forEvent(21)['quality'])->toBe('pass')->and($timeline->at($owner, 3536))->toBe('EV');
+})->with([true, false]);
+
+it('requires a named settled attempt and its correct empty net population after an expiry turnover', function (string $case): void {
+    $plays = [($this->penalty)(10, 3416, 2),
+        ($this->play)(20, 'giveaway', 3536, 1, ['nhl_player_id' => 6000, 'situation_code' => '0551']),
+        ($this->play)(21, 'blocked-shot', 3538, 2, ['shooting_player_id' => 7000, 'situation_code' => '0651'])];
+    match ($case) {
+        'unknown shooter' => $plays[2]->shooting_player_id = null,
+        'unknown turnover actor' => $plays[1]->nhl_player_id = null,
+        'wrong population' => $plays[2]->situation_code = '1560',
+        'no ordinary attempt' => $plays[2]->type_desc_key = 'hit',
+        'later confirmation' => $plays[2]->seconds_in_game = 3542,
+        'intervening penalty' => $plays[2]->type_desc_key = 'penalty',
+    };
+    expect(($this->timeline)($plays)->forEvent(20))->not->toHaveKey('expiry_endpoint');
+})->with(['unknown shooter', 'unknown turnover actor', 'wrong population', 'no ordinary attempt', 'later confirmation', 'intervening penalty']);

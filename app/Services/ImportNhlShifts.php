@@ -137,6 +137,7 @@ class ImportNhlShifts
             $boxscoreTargets
         );
         $normalizedShifts = $this->reconcileWithToiReports($normalizedShifts, $candidateShifts, $boxscoreTargets, $nhlGame);
+        $normalizedShifts = $this->removeIndependentlyUnusedGoalies($normalizedShifts, $nhlGame);
         $normalizedShifts = $this->trimOvertimeShiftsAfterGameEnd($normalizedShifts, $nhlGame);
         $normalizedShifts = $this->removeGoalieEmptyNetArtifacts($normalizedShifts, $nhlGame);
         $normalizedShifts = $this->removeImpossibleOverCapSkaterArtifacts($normalizedShifts, $nhlGame, $boxscoreTargets);
@@ -1302,6 +1303,97 @@ class ImportNhlShifts
             ->merge(collect($selected)->flatten(1))->sortBy([
                 ['player_id', 'asc'], ['shift_start_seconds', 'asc'], ['shift_end_seconds', 'asc'],
             ])->values()->all();
+    }
+
+    /**
+     * Reject an unused goalie artifact only when all other measured exposure is independently complete.
+     * Provider report rows, official totals and named event actors remain separate evidence.
+     *
+     * @param array<int,array<string,mixed>> $normalized
+     * @return array<int,array<string,mixed>>
+     */
+    private function removeIndependentlyUnusedGoalies(array $normalized, NhlGame $game): array
+    {
+        if (! in_array($game->game_state, ['FINAL', 'OFF'], true)) {
+            return $normalized;
+        }
+        $current = collect($normalized)->groupBy('player_id');
+        $boxes = NhlBoxscore::where('nhl_game_id', $game->nhl_game_id)->get()->keyBy('nhl_player_id');
+        $unused = $current->keys()->filter(function ($id) use ($boxes): bool {
+            $b = $boxes[$id] ?? null;
+
+            return $b !== null && strtoupper((string) $b->position) === 'G' && $b->toi_seconds === 0 && (int) $b->shifts === 0
+                && $b->saves !== null && (int) $b->saves === 0 && $b->shots_against !== null && (int) $b->shots_against === 0
+                && $b->goals_against !== null && (int) $b->goals_against === 0;
+        });
+        if ($unused->isEmpty()) {
+            return $normalized;
+        }
+        $evidence = app(ImportNhlHtmlToiShifts::class)->readReports($game);
+        foreach (['toiAway' => 'TV', 'toiHome' => 'TH'] as $key => $prefix) {
+            $url = 'https://www.nhl.com/scores/htmlreports/'.$game->season_id.'/'.$prefix.substr((string) $game->nhl_game_id, -6).'.HTM';
+            if (($evidence['reports'][$key]['url'] ?? null) !== $url
+                || ! preg_match('/^[a-f0-9]{64}$/', (string) ($evidence['reports'][$key]['sha256'] ?? ''))) {
+                return $normalized;
+            }
+        }
+        $independent = collect($evidence['rows'])->groupBy('nhl_player_id');
+        $identity = static fn ($row): array => [(int) $row['shift']['period'], (int) $row['shift_start_seconds'],
+            (int) $row['shift_end_seconds'], (int) $row['shift_duration_seconds'], $row['shift']['teamAbbrev']];
+        foreach ($boxes as $id => $box) {
+            $rows = $current->get($id, collect());
+            $reports = $independent->get($id, collect());
+            if ($unused->contains($id)) {
+                if ($reports->isNotEmpty()) {
+                    return $normalized;
+                }
+                continue;
+            }
+            $stored = $rows->map($identity)->sort()->values()->all();
+            $reported = $reports->map(fn ($r) => [(int) $r['period'], (int) $r['shift_start_seconds'],
+                (int) $r['shift_end_seconds'], (int) $r['shift_duration_seconds'], $r['team_abbrev']])->sort()->values()->all();
+            if ($box->toi_seconds === null || $this->shiftDurationTotal($rows->all()) !== (int) $box->toi_seconds || $stored !== $reported) {
+                return $normalized;
+            }
+        }
+        $plays = DB::table('play_by_plays')->where('nhl_game_id', $game->nhl_game_id)->whereNull('withdrawn_at')->get();
+        if ($plays->isEmpty()) {
+            return $normalized;
+        }
+        $verified = [];
+        foreach ($unused as $id) {
+            $actor = $plays->contains(function ($p) use ($id): bool {
+                foreach (['nhl_player_id', 'shooting_player_id', 'scoring_player_id', 'assist1_player_id', 'assist2_player_id',
+                    'goalie_in_net_player_id', 'blocking_player_id', 'hitting_player_id', 'hittee_player_id',
+                    'fo_winning_player_id', 'fo_losing_player_id', 'committed_by_player_id', 'drawn_by_player_id'] as $field) {
+                    if ((int) ($p->{$field} ?? 0) === (int) $id) {
+                        return true;
+                    }
+                }
+
+                return false;
+            });
+            $keeper = $boxes->first(fn ($b) => $b->position === 'G' && (int) $b->nhl_team_id === (int) $boxes[$id]->nhl_team_id
+                && (int) $b->nhl_player_id !== (int) $id && (int) $b->toi_seconds > 0);
+            if ($actor || $keeper === null) {
+                continue;
+            }
+            $coverage = $current->get($keeper->nhl_player_id, collect());
+            if ($current[$id]->every(fn ($row) => $coverage->contains(fn ($other) =>
+                (int) $other['shift']['period'] === (int) $row['shift']['period']
+                && $other['shift_start_seconds'] <= $row['shift_start_seconds']
+                && $other['shift_end_seconds'] >= $row['shift_end_seconds']))) {
+                $verified[] = (int) $id;
+            }
+        }
+        if ($verified !== []) {
+            NhlGameSourceStatus::updateOrCreate(['nhl_game_id' => $game->nhl_game_id, 'source' => 'html-toi'], [
+                'status' => 'available', 'reason' => 'tv_th_reconciliation', 'url' => $evidence['reports']['toiAway']['url'],
+                'details' => ['reports' => $evidence['reports'], 'selected_player_ids' => $verified], 'checked_at' => now(),
+            ]);
+        }
+
+        return collect($normalized)->reject(fn ($row) => in_array((int) $row['player_id'], $verified, true))->values()->all();
     }
 
     /**

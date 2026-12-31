@@ -5225,3 +5225,5 @@ backfill or production activation are included. Partial/failed evaluations canno
 withdraw omitted facts. Full delivery scope remains in `planning/diq-props.md`.
 
 Pregame source repair retains measured intervals while independently corroborated full-game GS/PL scoring evidence can resolve ordinary EV goal counting conflicts. Canonical Tier Two recovery also exposes derived-only unknown unit classifications without certifying them; penalty-timeline rules cover bounded terminal overtime goal expiry. See the event-roster, penalty timeline and Tier Two architecture YAML authorities.
+
+Canonical shift imports independently exclude unsupported zero-TOI goalie artifacts only with full-game source agreement and covering same-team goalie exposure. Tier Two retains graph checks for zero-counter final annotations without inventing post-game exposure; counted events still require consensus. See NHL game import and Tier Two YAML authorities.

@@ -648,3 +648,44 @@ only final independent checks certify a repair. New admissions pause locally
 during deployment until the normal deployment restarts Horizon, so an older
 in-flight worker does not consume a newly admitted implementation version.
 No production worker operation or configuration change is performed.
+
+## Unused-goalie artifacts and zero-counter terminal annotations
+
+MTL/VAN `2023021106` contains an 86-second shift for the backup despite official
+zero TOI/shifts/saves/SA/GA and no independent TV/TH interval. The active same-team
+goalie independently occupies that entire interval; every other participant's
+whole normalized timeline and TOI matches independent reports and official totals.
+Canonical shift import can discard only this independently unsupported artifact
+when all those conditions hold and no accepted named event involves the backup.
+No minutes are transferred or invented. The official boxscore stays unchanged.
+The full-game regression verifies every other player's intervals and every
+participant total; seven missing/conflicting evidence variants retain the row.
+
+WSH/WPG `2024021135` has a delayed-penalty annotation at the overtime-winning
+goal's final boundary. It contributes no counter. Structural checks still apply,
+but that administrative link does not assert post-game goalie exposure. The real
+units audit regression retains the link and confirms the game; the existing
+counted-shot/no-consensus regression remains unchecked and repairable.
+CBJ/NJD `2024021026` adds a named exact-expiry turnover followed by a named
+ordinary attempt two seconds later, with the penalized goalie pulled. The event
+endpoint retains ending strength while the original expiry and exposure stay put.
+Both owners and six invalid corroboration cases are covered alongside five full
+game replays of every ordinary event.
+
+Requirements/coverage matrix: preserve all supported measured exposure and
+official totals (full-game import regression); retain uncertain source rows
+(seven rejected proof variants); keep counted-event exposure checks (existing
+regression); inspect terminal administrative graph without inventing exposure
+(real units audit); bounded turnover proof (both owners, six invalid variants,
+full-game replay). No endpoint, auth/scope or frontend changes. Existing
+controller/dispatch/publication regressions continue to apply.
+
+Executed ten-suite source/engine regression: **1,413 passed, six unchanged
+baseline failures** (`/tmp/diq-source-recovery-v12-final.xml`). Executed
+health/monitor/priority suites: **315 passed, the same 25 baseline failures**.
+Tier One health additionally passes 134 tests with two existing fixture failures;
+running the same suite against the pre-change shift importer reproduces those
+exact two failures. New regressions pass. Per-file literal/expanded counts:
+source regression 79/123; penalty timeline 93/297; Tier Two health 176/194.
+Repair processing version 12 allows canonical reassessment. No migrations,
+source-statistic overrides, prediction reruns or worker changes are involved.
