@@ -782,3 +782,17 @@ it('excludes recorded unsupported event entries using both shift reports and all
     'OBrien ordinary shot' => ['roster_absence', [8477070]],
     'Morrissey and Johnston goal' => ['goal_roster_absence', [8477504, 8477527]],
 ]);
+
+
+it('replays the full CBJ NJD game with its officially even strength rounded expiry goal', function (): void {
+    ($this->assertRecordedPenalty)(2025020406);
+    $case = $this->recorded['penalties'][2025020406];
+    $timeline = new NhlPenaltyTimeline(collect($case['events'])->map(fn ($p) => (object) $p), 1, 29);
+    foreach ($case['events'] as $row) {
+        if (in_array($row['type_desc_key'], ['goal', 'shot-on-goal', 'missed-shot', 'blocked-shot', 'faceoff'], true)) {
+            expect($timeline->forEvent($row['id'])['quality'])->toBe('pass');
+        }
+    }
+    expect($timeline->at(29, 1287))->toBe('EV')->and($timeline->at(29, 1288))->toBe('PK')
+        ->and($timeline->at(29, 1381))->toBe('EV');
+});

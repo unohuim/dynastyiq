@@ -82,6 +82,8 @@ construction. Public methods include `forEvent`, `at`, `boundaries`, `inspectGam
 and processing-only `reconcileGame`/`persist`. Existing derived strength/metadata
 fields carry versioned evidence; there is no new statistical table or scheduler.
 Example: a penalized team pulling its goalie retains PK at five skaters versus five.
+A narrowly proven four-on-four goal boundary may reconcile one rounded derived
+expiry second while preserving original clocks, shifts and total ice time.
 
 ## Pregame Hygiene
 

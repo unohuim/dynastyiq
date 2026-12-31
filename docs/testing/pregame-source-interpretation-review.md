@@ -1,5 +1,34 @@
 # Pregame source interpretation corrections
 
+## Final CBJ/NJD source boundary
+
+At 15:00 UTC, all 3,936 collected training contributions were retained and
+source verification had cleared 3,935 games. The remaining game, CBJ/NJD
+`2025020406`, has a P2 01:28 goal officially marked EV by the NHL landing,
+PL and GS reports. All three retain the preceding NJD minor at P1 19:27.
+The same-clock four-on-four faceoff and next five-on-four shot identify the
+one-second rounded boundary. The canonical timeline now records a bounded
+derived expiry adjustment, retaining raw timestamps, player intervals and
+total ice time. Only the derived strength boundary moves one second; the
+EV goal never releases the later CBJ minor. Repair processing version 7 lets
+a previously stopped repair reassess the changed interpreter normally.
+
+Regression coverage: frozen full-game replay (every attempt, goal and faceoff),
+both home/away orientations, unchanged source objects and later minor expiry,
+and 25 missing/conflicting evidence variants. Existing penalty interpretations
+remain exercised. The reviewed ten-suite run has 1,248 passing cases and the
+same six previously established fixture failures (four game-validation and two
+on-ice-stat tests). The focused frozen-source/timeline pair passes all 293 cases.
+Per-file test counts: source interpretation 74 literal / 107 expanded; penalty
+timeline 78 literal / 186 expanded; Tier Two health 171 literal / 180 expanded.
+No HTTP endpoint or frontend changes; auth/scope and frontend
+matrices are inapplicable to this timeline change.
+
+The Tier Two health test fixture now wraps its configured database manager
+just as Tier One does. It exposes 155 passing and 25 failing existing cases;
+comparison with the prior production class yields the same 25 failures.
+These are not represented as passing checks or new timeline regressions.
+
 ## Source-verification delivery handoff
 
 The user approved a continuing bounded production repair plan, then explicitly

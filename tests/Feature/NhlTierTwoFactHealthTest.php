@@ -30,7 +30,8 @@ beforeEach(function (): void {
     Str::createUuidsUsing(function () use (&$sequence) {
         return \Ramsey\Uuid\Uuid::fromString(sprintf('22222222-2222-4222-8222-%012d', ++$sequence));
     });
-    DB::partialMock()->shouldReceive('afterCommit')->andReturnUsing(fn (callable $callback) => $callback());
+    DB::swap(Mockery::mock(DB::getFacadeRoot())->makePartial());
+    DB::shouldReceive('afterCommit')->andReturnUsing(fn (callable $callback) => $callback());
     $this->mock(\App\Services\PlatformState::class)->shouldReceive('seeded')->andReturn(true);
     $this->blocked = false;
     $tierOne = $this->mock(NhlTierOneHealth::class);
