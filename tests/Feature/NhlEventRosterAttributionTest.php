@@ -121,6 +121,45 @@ beforeEach(function (): void {
                 'description' => 'TOR ONGOAL', 'on_ice_players' => $htmlPlayers],
         ]);
     };
+    $this->prepareAbsence = function (): void {
+        ($this->partialConflict)();
+        DB::table('nhl_shifts')->insert(['nhl_game_id' => $this->gameId, 'nhl_player_id' => 209,
+            'shift_number' => 1, 'start_time' => '02:30', 'end_time' => '03:00',
+            'period' => 1, 'shift_start_seconds' => 150, 'shift_end_seconds' => 180, 'shift_duration_seconds' => 30,
+            'team_abbrev' => 'MTL', 'team_name' => 'Montreal', 'first_name' => 'Report', 'last_name' => 'Conflict']);
+        ($this->shift)('F', [209], 150, 180, 'MTL');
+        $edge = (array) DB::table('nhl_shifts')->where('nhl_player_id', 203)->first();
+        DB::table('nhl_shifts')->where('id', $edge['id'])->update(['shift_end_seconds' => 90, 'shift_duration_seconds' => 90]);
+        unset($edge['id']);
+        DB::table('nhl_shifts')->insert([...$edge, 'shift_number' => 2, 'shift_start_seconds' => 90,
+            'shift_end_seconds' => 120, 'shift_duration_seconds' => 30]);
+        foreach (DB::table('nhl_boxscores')->where('nhl_game_id', $this->gameId)->get() as $box) {
+            DB::table('nhl_boxscores')->where('id', $box->id)->update(['toi_seconds' => (int) DB::table('nhl_shifts')
+                ->where('nhl_game_id', $this->gameId)->where('nhl_player_id', $box->nhl_player_id)->sum('shift_duration_seconds')]);
+        }
+        $this->independentAbsence = DB::table('nhl_shifts')->where('nhl_game_id', $this->gameId)->get()->map(fn ($r) => (array) $r)->all();
+        $this->absenceReports = ['toiAway' => ['url' => 'https://www.nhl.com/scores/htmlreports/20262027/TV020001.HTM', 'sha256' => str_repeat('b', 64)],
+            'toiHome' => ['url' => 'https://www.nhl.com/scores/htmlreports/20262027/TH020001.HTM', 'sha256' => str_repeat('c', 64)]];
+        $this->onAbsenceRead = null;
+        $this->mock(App\Services\ImportNhlHtmlToiShifts::class)->shouldReceive('readReports')->andReturnUsing(function (): array {
+            if ($this->onAbsenceRead !== null) {
+                ($this->onAbsenceRead)();
+            }
+
+            return ['rows' => $this->independentAbsence, 'reports' => $this->absenceReports];
+        });
+    };
+    $this->readExclusions = function (): array {
+        $event = DB::table('play_by_plays')->find($this->eventId);
+        $metadata = json_decode($event->metadata, true);
+
+        return app(NhlEventRosterAttribution::class)->excludedPlayers($event,
+            array_fill_keys(array_column($metadata['html_on_ice']['players'], 'nhl_player_id'), true),
+            DB::table('nhl_shifts')->where('nhl_game_id', $this->gameId)->get(),
+            DB::table('nhl_boxscores')->where('nhl_game_id', $this->gameId)->get(),
+            DB::table('nhl_games')->where('nhl_game_id', $this->gameId)->first(),
+            DB::table('nhl_game_source_statuses')->where('nhl_game_id', $this->gameId)->where('source', 'html-toi')->first());
+    };
 });
 
 afterEach(function (): void {
@@ -472,4 +511,166 @@ it('counts the verified teams outgoing skaters through the normal saved-summary 
 it('continues rejecting a full counted-roster override when either team is unsupported', function (): void {
     ($this->partialConflict)();
     expect(($this->load)())->toBeEmpty();
+});
+
+it('captures a supported absence without deleting provider evidence or altering ice time', function (): void {
+    ($this->prepareAbsence)();
+    $event = DB::table('play_by_plays')->find($this->eventId);
+    $original = json_decode($event->metadata, true);
+    $shifts = DB::table('nhl_shifts')->get()->toArray();
+    app(NhlEventRosterAttribution::class)->captureExclusions($this->gameId);
+    $saved = DB::table('play_by_plays')->find($this->eventId);
+    $metadata = json_decode($saved->metadata, true);
+    expect($metadata['html_roster_exclusions']['players'])->toBe([209])
+        ->and($metadata['html_on_ice'])->toEqual($original['html_on_ice'])
+        ->and($metadata['provider_marker'])->toBe('preserved')
+        ->and($saved->updated_at)->toBe($event->updated_at)
+        ->and(DB::table('nhl_shifts')->get()->toArray())->toEqual($shifts)
+        ->and(($this->readExclusions)())->toBe([209 => true])
+        ->and(($this->load)())->toBeEmpty();
+});
+
+it('canonical verification excludes the unsupported report entry and the independent fact check passes', function (): void {
+    ($this->prepareAbsence)();
+    app()->make(App\Services\ConnectEventsToUnitShifts::class, ['gameId' => $this->gameId])->connect();
+    app(VerifyNhlHtmlPlayByPlay::class)->verify($this->gameId);
+    ($this->sum)();
+    $this->mock(NhlTierOneHealth::class)->shouldReceive('assessGame')->andReturnUsing(fn ($game, $ignoreRepairId = null, $onlySource = null) =>
+        ['sources' => [$onlySource => ['coverage' => 'complete', 'quality' => 'pass', 'issues' => [], 'unchecked' => []]]]);
+    $finding = app(NhlTierTwoFactAudit::class)->assess($this->gameId, 'on_ice');
+    $this->assertSame('pass', $finding['quality'], json_encode($finding));
+    expect(($this->readExclusions)())->toBe([209 => true])
+        ->and(collect($finding['issues'])->contains(fn ($issue) => str_contains($issue, 'Player 209: NHL event roster')))->toBeFalse()
+        ->and(DB::table('event_unit_shifts as l')->join('nhl_unit_shifts as s', 's.id', '=', 'l.unit_shift_id')
+            ->join('nhl_unit_players as u', 'u.unit_id', '=', 's.unit_id')->join('players as p', 'p.id', '=', 'u.player_id')
+            ->where('l.event_id', $this->eventId)->where('p.nhl_id', 209)->exists())->toBeFalse();
+    app(App\Services\NhlTierTwoFactHealth::class)->publish('20262027', 2, 'on_ice', $finding);
+    $this->mock(App\Services\NhlSatPregameWorkspace::class)->shouldReceive('tierOneInventory')->andReturn(['20262027' => [$this->gameId]]);
+    $admin = User::factory()->create();
+    $role = App\Models\Role::firstOrCreate(['slug' => 'super-admin'], ['name' => 'Super Admin', 'level' => 99]);
+    $admin->roles()->attach($role->id, ['organization_id' => null]);
+    $this->actingAs($admin)->getJson('/admin/nhl-game-imports/facts?season=20262027&fact_type=on_ice&filter=all&game_id='.$this->gameId)
+        ->assertOk()->assertJsonPath('games.0.quality', 'pass')->assertJsonPath('games.0.issues', []);
+});
+
+it('rejects exclusion when any participants official ice time is missing or does not match', function ($value): void {
+    ($this->prepareAbsence)();
+    DB::table('nhl_boxscores')->where('nhl_player_id', 102)->update(['toi_seconds' => $value]);
+    app(NhlEventRosterAttribution::class)->captureExclusions($this->gameId);
+    expect(($this->readExclusions)())->toBeEmpty();
+})->with([null, 119, 121]);
+
+it('requires the whole independent player timeline rather than matching total seconds alone', function (): void {
+    ($this->prepareAbsence)();
+    foreach ($this->independentAbsence as &$row) {
+        if ($row['nhl_player_id'] === 209) {
+            $row['shift_start_seconds'] = 160;
+            $row['shift_end_seconds'] = 190;
+        }
+    }
+    unset($row);
+    app(NhlEventRosterAttribution::class)->captureExclusions($this->gameId);
+    expect(($this->readExclusions)())->toBeEmpty();
+});
+
+it('rejects missing wrong game and malformed independent report identities', function ($change): void {
+    ($this->prepareAbsence)();
+    match ($change) {
+        'missing home' => $this->absenceReports = array_diff_key($this->absenceReports, ['toiHome' => true]),
+        'foreign URL' => $this->absenceReports['toiAway']['url'] = 'https://www.nhl.com/scores/htmlreports/20262027/TV020002.HTM',
+        'bad digest' => $this->absenceReports['toiHome']['sha256'] = 'invalid',
+    };
+    app(NhlEventRosterAttribution::class)->captureExclusions($this->gameId);
+    expect(($this->readExclusions)())->toBeEmpty();
+})->with(['missing home', 'foreign URL', 'bad digest']);
+
+it('never excludes a named event actor', function ($field): void {
+    ($this->prepareAbsence)();
+    DB::table('play_by_plays')->where('id', $this->eventId)->update([$field => 209]);
+    ($this->changeProof)(function (&$proof): void {
+        $proof['fingerprint'] = VerifyNhlHtmlPlayByPlay::participantFingerprint(DB::table('play_by_plays')->find($this->eventId));
+    });
+    app(NhlEventRosterAttribution::class)->captureExclusions($this->gameId);
+    expect(($this->readExclusions)())->toBeEmpty();
+})->with(['shooting_player_id', 'blocking_player_id', 'hitting_player_id', 'hittee_player_id', 'fo_winning_player_id', 'fo_losing_player_id']);
+
+it('does not exclude a player whose shift touches the event boundary', function (): void {
+    ($this->prepareAbsence)();
+    DB::table('nhl_shifts')->where('nhl_player_id', 209)->update(['shift_start_seconds' => 60, 'shift_end_seconds' => 90]);
+    app(NhlEventRosterAttribution::class)->captureExclusions($this->gameId);
+    expect(($this->readExclusions)())->toBeEmpty();
+});
+
+it('invalidates saved exclusions after source or official evidence changes', function ($change): void {
+    ($this->prepareAbsence)();
+    app(NhlEventRosterAttribution::class)->captureExclusions($this->gameId);
+    expect(($this->readExclusions)())->toBe([209 => true]);
+    match ($change) {
+        'shift' => DB::table('nhl_shifts')->where('nhl_player_id', 209)->update(['shift_start_seconds' => 151]),
+        'official total' => DB::table('nhl_boxscores')->where('nhl_player_id', 102)->update(['toi_seconds' => 119]),
+        'event clock' => DB::table('play_by_plays')->where('id', $this->eventId)->update(['seconds_in_game' => 91]),
+        'report identity' => DB::table('nhl_game_source_statuses')->where('source', 'html-toi')->update(['details' => '{}']),
+    };
+    expect(($this->readExclusions)())->toBeEmpty();
+})->with(['shift', 'official total', 'event clock', 'report identity']);
+
+it('keeps exclusion inspection read only and deterministic', function (): void {
+    ($this->prepareAbsence)();
+    app(NhlEventRosterAttribution::class)->captureExclusions($this->gameId);
+    $queries = [];
+    DB::listen(function ($query) use (&$queries): void { $queries[] = $query->sql; });
+    expect(($this->readExclusions)())->toBe([209 => true]);
+    expect(collect($queries)->contains(fn ($q) => preg_match('/^\s*(insert|update|delete)/i', $q)))->toBeFalse();
+});
+
+it('rejects a foreign game independent player timeline', function (): void {
+    ($this->prepareAbsence)();
+    foreach ($this->independentAbsence as &$row) {
+        $row['nhl_game_id'] = 2026020002;
+    }
+    unset($row);
+    app(NhlEventRosterAttribution::class)->captureExclusions($this->gameId);
+    expect(($this->readExclusions)())->toBeEmpty();
+});
+
+it('does not waive a conflicting interior participant while excluding an absent report player', function (): void {
+    ($this->prepareAbsence)();
+    DB::table('nhl_shifts')->where('nhl_player_id', 203)->delete();
+    DB::table('nhl_shifts')->insert(['nhl_game_id' => $this->gameId, 'nhl_player_id' => 203,
+        'shift_number' => 1, 'period' => 1, 'start_time' => '00:00', 'end_time' => '02:00',
+        'shift_start_seconds' => 0, 'shift_end_seconds' => 120, 'shift_duration_seconds' => 120,
+        'team_abbrev' => 'MTL', 'team_name' => 'Montreal', 'first_name' => 'Test', 'last_name' => 'Player203']);
+    app(NhlEventRosterAttribution::class)->captureExclusions($this->gameId);
+    app()->make(App\Services\ConnectEventsToUnitShifts::class, ['gameId' => $this->gameId])->connect();
+    ($this->sum)();
+    $this->mock(NhlTierOneHealth::class)->shouldReceive('assessGame')->andReturnUsing(fn ($game, $ignoreRepairId = null, $onlySource = null) =>
+        ['sources' => [$onlySource => ['coverage' => 'complete', 'quality' => 'pass', 'issues' => [], 'unchecked' => []]]]);
+    $finding = app(NhlTierTwoFactAudit::class)->assess($this->gameId, 'on_ice');
+    expect($finding['quality'])->toBe('fail')
+        ->and($finding['issues'])->toContain('Player 203: NHL event roster excludes this player despite positive raw exposure at event 1.');
+});
+
+it('fences source changes during independent absence evidence acquisition', function ($change): void {
+    ($this->prepareAbsence)();
+    $this->onAbsenceRead = function () use ($change): void {
+        match ($change) {
+            'shift' => DB::table('nhl_shifts')->where('nhl_player_id', 209)->update(['shift_start_seconds' => 151]),
+            'official total' => DB::table('nhl_boxscores')->where('nhl_player_id', 102)->update(['toi_seconds' => 119]),
+            'source' => DB::table('nhl_game_source_statuses')->where('source', 'html-pbp')->update(['details' => '{}']),
+        };
+    };
+    expect(fn () => app(NhlEventRosterAttribution::class)->captureExclusions($this->gameId))->toThrow(DomainException::class);
+    expect(json_decode(DB::table('play_by_plays')->find($this->eventId)->metadata, true))->not->toHaveKey('html_roster_exclusions');
+})->with(['shift', 'official total', 'source']);
+
+it('does not rewrite unchanged event metadata on repeated absence capture', function (): void {
+    ($this->prepareAbsence)();
+    app(NhlEventRosterAttribution::class)->captureExclusions($this->gameId);
+    $metadata = json_decode(DB::table('play_by_plays')->find($this->eventId)->metadata, true);
+    $metadata['html_roster_exclusions'] = array_reverse($metadata['html_roster_exclusions'], true);
+    DB::table('play_by_plays')->where('id', $this->eventId)->update(['metadata' => json_encode($metadata)]);
+    $queries = [];
+    DB::listen(function ($query) use (&$queries): void { $queries[] = $query->sql; });
+    app(NhlEventRosterAttribution::class)->captureExclusions($this->gameId);
+    expect(collect($queries)->contains(fn ($q) => preg_match('/^update ["`]?play_by_plays/i', $q)))->toBeFalse();
 });

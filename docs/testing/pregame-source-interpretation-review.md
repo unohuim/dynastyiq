@@ -1,5 +1,91 @@
 # Pregame source interpretation corrections
 
+## Approved unsupported-player exclusion follow-up
+
+The user approved excluding O’Brien’s unsupported event entry after verifying
+that no participant is missing total ice time. This supersedes the earlier
+ARI/NSH unresolved outcome below, only for this bounded source condition.
+
+Files: `NhlEventRosterAttribution.php` captures and validates absence proof;
+`VerifyNhlHtmlPlayByPlay.php` invokes it during canonical processing;
+`NhlTierTwoFactAudit.php` suppresses only the proven unsupported-entry finding;
+`NhlTierTwoFactHealth.php` advances processing version to 5. Canonical import,
+attribution and health YAML, internal metadata enums and the derived inventory
+are updated. No migration, dependency, queue, prediction formula, route, UI or
+public API contract change.
+
+The original NHL report, all raw shifts and every player’s ice time are retained.
+The native interval path continues attributing the unsupported team’s events;
+the shortened source roster is not certified as a counted override. No replacement
+player, extra seconds or synthetic unit is created. The original source mismatch
+remains available for review independently of derived quality.
+
+| Coverage category | Status | Evidence |
+| --- | --- | --- |
+| A: validation/scope | COVERED | Foreign-game report/timeline rejection; actor and boundary rejection; all-participant official-total gate. Existing endpoint permissions are unchanged. |
+| B: normalization | COVERED | Canonical verification captures whole-timeline absence; same-duration shifted intervals cannot prove it. |
+| C: persistence | COVERED | Original metadata, raw shifts and timestamps preserved; saved proof read independently; changed raw/official/event/report evidence invalidates proof; unchanged capture avoids event writes despite object-key order. |
+| D/E: read contract | COVERED | Canonical verification -> summation -> independent audit -> saved publication -> authenticated admin facts GET returns pass and no issues. |
+| F: lifecycle | COVERED for retained contract | Existing prepared source repair/attempt suites; only processing-version change, no new queue or worker operation. |
+| G: frontend | Not applicable | No frontend production or component change. |
+| Recorded source | COVERED | Frozen actual ARI/NSH event, 40 boxscore identities/totals and 786 raw/independent intervals produce exclusion only for NHL ID 8477070. Tests make no live provider requests. |
+| Retained blockers | COVERED | A conflicting interior participant still fails; unsupported event links remain checked; named actors and goalies cannot be excluded. |
+| Concurrency | COVERED | Raw, boxscore or report-source changes during capture throw before publishing proof. |
+
+Requirements checklist:
+1. SATISFIED — disregard only a source-supported absent skater entry.
+2. SATISFIED — every recorded participant’s official ice time must match nonoverlapping raw intervals; the excluded skater’s whole independent timeline must also match.
+3. SATISFIED — preserve original sources, exposure, normal identities and native attribution; invent no replacement.
+4. SATISFIED — exclude no event actor, goalie, touching-boundary participant, goal/penalty participant, shootout or penalty-shot participant.
+5. SATISFIED — retain all other structural, counter, interior and exposure checks.
+6. SATISFIED — audit reads never fetch reports or publish proof; stale evidence grants no exclusion.
+7. SATISFIED — canonical documentation and regression coverage reflect the approved rule.
+
+Auth/scope matrix: no endpoint/verb permissions changed. The authenticated
+super-admin GET is exercised by `canonical verification excludes the unsupported
+report entry and the independent fact check passes`; existing guest/non-admin
+and foreign-inventory rules remain in `NhlTierTwoFactHealthTest.php`. No new
+admission route exists. Frontend component checklist: not applicable.
+
+Per-file test counts: `NhlEventRosterAttributionTest.php` has 60 literal tests /
+75 expanded cases; `NhlSourceInterpretationRegressionTest.php` has 68 literal
+tests / 86 expanded cases. Both exceed the minimum. The final ten-suite run
+has **1,193 passing cases, six failures and 3,408 assertions**. Exact failing
+class/name pairs match the previous six-failure baseline. The two modified
+suites pass all 161 cases. PHP syntax, fixture JSON, canonical YAML and Git
+whitespace checks pass.
+
+Commands actually run use `APP_ENV=testing DB_CONNECTION=sqlite
+DB_DATABASE=:memory: CACHE_STORE=array QUEUE_CONNECTION=sync php -d
+memory_limit=768M vendor/bin/pest`:
+
+- Both modified feature suites, timeline and penalty-roster unit suites,
+  `NhlGameValidationTest`, `NhlStrengthOnIceStatsTest`,
+  `NhlPreparedSourceRepairPriorityTest`, `NhlPreparedPredictionInputsTest`,
+  `NhlPregameEngineInputsTest`, `NhlCustomGamePredictionTest` with
+  `--log-junit=/tmp/diq-absence-final-wide.xml --compact`.
+- Separate `NhlTierTwoFactHealthTest.php` with
+  `--log-junit=/tmp/diq-absence-health-alone.xml --compact`; repeated against
+  the pre-change service bootstrap with `--bootstrap=/tmp/diq-absence-baseline-bootstrap.php`
+  and `--log-junit=/tmp/diq-absence-health-baseline.xml --compact`.
+
+
+Initial new fixture runs exposed missing required shift fields and an eager
+callable-dataset mistake; both test setup problems were corrected. The positive
+audit also caught a fixture’s independent interior-participant conflict; that
+fixture was corrected to represent a boundary, and a separate negative test
+preserves rejection of a real interior conflict. No production rule was relaxed
+to make those fixtures pass.
+
+The additional unchanged Tier Two health suite has 180 cases: 32 pass and 148
+fail with an existing database-manager fixture error. An isolated bootstrap
+loading the pre-change versions of all four touched production services produces
+exactly the same 148 failing class/name pairs. These are not claimed passing.
+
+No full CI, frontend build, migration, manual production repair, source edit,
+cache change or worker operation was run. Existing enabled automatic repairs
+handle processing version 5 after normal deployment.
+
 ## Corroborated manpower and team-isolated roster follow-up
 
 This approved follow-up supersedes the earlier MIN/DET unresolved outcome below.

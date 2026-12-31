@@ -20,6 +20,11 @@ Existing independent event rosters can own counters at rounded line changes;
 positive-duration intervals retain TOI and shift ownership. Existing summaries
 may contain event-only combinations with zero shared TOI, without synthetic shifts.
 Tier Two verifies source membership and event counters independently of exposure.
+Canonical verification can exclude an unsupported non-actor skater report entry
+when complete raw shifts match every official ice-time total and that skater’s
+whole TV/TH timeline. Existing source-bound metadata preserves the original
+report and all exposure. Audits read validated proof; no replacement player,
+quality waiver for other findings, new table or request-time provider call is introduced.
 
 ## Penalty-based strength
 

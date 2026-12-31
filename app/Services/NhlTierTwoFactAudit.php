@@ -431,7 +431,8 @@ class NhlTierTwoFactAudit
             ->where('p.nhl_game_id', $gameId)->get(['link.event_id', 'link.unit_shift_id']);
         $raw = $shifts->groupBy('nhl_player_id');
         $htmlSource = DB::table('nhl_game_source_statuses')->where('nhl_game_id', $gameId)->where('source', 'html-pbp')->first();
-        $boxscores = DB::table('nhl_boxscores')->where('nhl_game_id', $gameId)->get(['nhl_team_id', 'sweater_number', 'nhl_player_id']);
+        $boxscores = DB::table('nhl_boxscores')->where('nhl_game_id', $gameId)->get();
+        $toiSource = DB::table('nhl_game_source_statuses')->where('nhl_game_id', $gameId)->where('source', 'html-toi')->first();
         $rosterFingerprint = VerifyNhlHtmlPlayByPlay::participantRosterFingerprint($boxscores);
         $participantTeams = $boxscores->mapWithKeys(fn ($row) => [(int) $row->nhl_player_id => (int) $row->nhl_team_id])->all();
         $complete = $shifts->isNotEmpty() && $units->isNotEmpty();
@@ -615,6 +616,7 @@ class NhlTierTwoFactAudit
             $htmlRoster = $this->confirmedParticipantRoster($event, $htmlSource, $rosterFingerprint, $participantTeams, $game, $shifts);
             if ($htmlRoster !== null) {
                 $supported = app(NhlEventRosterAttribution::class)->supportedTeams($event, $htmlRoster, $participantTeams, $shifts);
+                $excluded = app(NhlEventRosterAttribution::class)->excludedPlayers($event, $htmlRoster, $shifts, $boxscores, $game, $toiSource);
                 foreach (array_diff_key($interior, $htmlRoster) as $player => $_) {
                     $issues[] = 'Player '.$player.': NHL event roster excludes this player despite positive raw exposure at event '.$event->nhl_event_id.'.';
                 }
@@ -629,7 +631,7 @@ class NhlTierTwoFactAudit
                     }
                 }
                 foreach ($htmlRoster as $player => $_) {
-                    if (! isset($candidates[$player])) {
+                    if (! isset($candidates[$player]) && ! isset($excluded[$player])) {
                         $issues[] = 'Player '.$player.': NHL event roster lists this player outside the raw shifts at event '.$event->nhl_event_id.'.';
                     }
                 }

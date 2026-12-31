@@ -668,3 +668,35 @@ it('rechecks facts after a shift refresh and admits the existing graph repair on
     $one->performRepair('20232024', 2, 2023021013, 'shifts', $state['id']);
     expect($one->cache()->get('nhl-tier-one-repair:2023021013')['status'])->toBe('completed');
 })->with([true, false]);
+
+it('excludes the recorded OBrien event entry using both shift reports and all forty official ice time totals', function (): void {
+    $case = $this->recorded['roster_absence'];
+    DB::table('nhl_games')->insert($case['game']);
+    DB::table('nhl_boxscores')->insert($case['boxes']);
+    foreach (array_chunk(array_map(fn ($row, $index) => [...$row, 'shift_number' => $index + 1,
+        'start_time' => '00:00', 'end_time' => '00:00', 'team_name' => $row['team_abbrev'],
+        'first_name' => 'Recorded', 'last_name' => 'Participant'], $case['raw'], array_keys($case['raw'])), 100) as $chunk) {
+        DB::table('nhl_shifts')->insert($chunk);
+    }
+    DB::table('nhl_game_source_statuses')->insert($case['source']);
+    $eventId = DB::table('play_by_plays')->insertGetId($case['event']);
+    $event = DB::table('play_by_plays')->find($eventId);
+    $metadata = json_decode($event->metadata, true);
+    $metadata['html_on_ice']['event_id'] = $eventId;
+    $metadata['html_on_ice']['fingerprint'] = App\Services\VerifyNhlHtmlPlayByPlay::participantFingerprint($event);
+    DB::table('play_by_plays')->where('id', $eventId)->update(['metadata' => json_encode($metadata)]);
+    $this->mock(ImportNhlHtmlToiShifts::class)->shouldReceive('readReports')->once()->andReturn($case['reports']);
+    $raw = DB::table('nhl_shifts')->get()->toArray();
+    $service = app(App\Services\NhlEventRosterAttribution::class);
+    $service->captureExclusions(2023020218);
+    $saved = DB::table('play_by_plays')->find($eventId);
+    $proof = json_decode($saved->metadata, true);
+    $ids = $service->excludedPlayers($saved, array_fill_keys(array_column($metadata['html_on_ice']['players'], 'nhl_player_id'), true),
+        DB::table('nhl_shifts')->get(), DB::table('nhl_boxscores')->get(),
+        DB::table('nhl_games')->where('nhl_game_id', 2023020218)->first(),
+        DB::table('nhl_game_source_statuses')->where('source', 'html-toi')->first());
+    expect($ids)->toBe([8477070 => true])
+        ->and($proof['html_on_ice'])->toEqual($metadata['html_on_ice'])
+        ->and($proof['html_roster_exclusions']['players'])->toBe([8477070])
+        ->and(DB::table('nhl_shifts')->get()->toArray())->toEqual($raw);
+});

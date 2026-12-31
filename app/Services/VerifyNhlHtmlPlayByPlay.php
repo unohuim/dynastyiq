@@ -102,6 +102,7 @@ class VerifyNhlHtmlPlayByPlay
         $context['report_sha256'] = hash('sha256', $html);
         $htmlToiShifts = $this->htmlToiShifts($reportUrls, $context);
         $mismatches = $this->compareAndEnrich($apiEvents, $htmlEvents, $sourceUrl, $htmlToiShifts, $context);
+        app(NhlEventRosterAttribution::class)->captureExclusions($gameId);
 
         if ($mismatches === []) {
             $this->persistValidation($gameId, NhlGameValidation::STATUS_APPROVED, []);
