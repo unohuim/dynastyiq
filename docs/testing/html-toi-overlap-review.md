@@ -67,3 +67,27 @@ Modified test file: `tests/Feature/NhlGameValidationTest.php`, **173 literal
 - No full CI, frontend build or production test suite was run. No migration required.
 
 Production repair and readiness observations are recorded below after deployment.
+
+## Production verification
+
+Both application and Horizon checkouts pulled `187dd906`. Normal deployment
+started replacement workers; no manual worker restart or queue moves were used.
+The approved single-game repair was admitted through fresh Tier 1 assessment,
+Tier 2 finding publication and `NhlTierTwoFactHealth::admitRepair`, retaining the
+canonical game lock and repair UUID `eb5f7edf-3494-4446-ac4a-e75de0c169a6`.
+It ran from **2026-12-31 01:10:50 UTC** to **01:15:01 UTC**. Existing checker
+observations remained unchanged until the rebuild transaction committed.
+
+At **01:16:00 UTC**, independent fresh assessment passed **all six Tier 1 and
+all four Tier 2 datasets**, each with complete coverage and no issues. Those
+results were published through the existing health services. The game's pending
+source flag cleared normally; no status, pending token or quality result was
+forced, no raw shifts were deleted and no source interpretation was swapped.
+
+At **01:16:25 UTC**, source-corrected training reference **4816** was running in
+collection at **75 / 3,936**, without a last error. The reference was replaced
+because this repaired Train game changes its statistical input identity; the
+previous partial collection cannot certify the corrected reference. Today's
+five actual saved-engine-input checks still returned **0/5 ready**. Other
+historical sources remain pending, so this observation is not a completion or
+full-readiness claim.
