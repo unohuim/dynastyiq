@@ -110,8 +110,10 @@ class NhlTierOneMonitoring
             return false;
         }
 
-        return (bool) app(NhlTierOneHealth::class)->cache()->lock('nhl-tier-one-monitor:work:'.$monitor->source, 120)
-            ->get(function () use ($id, $token): bool {
+        $executed = false;
+        $result = app(NhlTierOneHealth::class)->cache()->lock('nhl-tier-one-monitor:work:'.$monitor->source, 120)
+            ->get(function () use ($id, $token, &$executed): bool {
+                $executed = true;
                 $monitor = DB::transaction(function () use ($id, $token): ?NhlTierOneSourceMonitor {
                     $row = NhlTierOneSourceMonitor::query()->whereKey($id)->lockForUpdate()->first();
                     if ($row === null || $row->lease_token !== $token) {
@@ -209,6 +211,8 @@ class NhlTierOneMonitoring
 
                 return $continue;
             });
+
+        return ! $executed || (bool) $result;
     }
 
     /** Retain progress after failures and retry with bounded backoff while still enabled. */

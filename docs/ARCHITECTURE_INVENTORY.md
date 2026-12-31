@@ -26,6 +26,10 @@ whole TV/TH timeline. Existing source-bound metadata preserves the original
 report and all exposure. Audits read validated proof; no replacement player,
 quality waiver for other findings, new table or request-time provider call is introduced.
 
+Tier One and Tier Two checker deliveries survive execution-lock contention:
+they retry the same claim rather than leaving a queued lease without a delivery.
+Verification, pause and supersession rules remain authoritative.
+
 Repeated same-clock attempts retain native interval attribution when original
 report rosters disagree; identical complete rosters keep shared proof. Explicit
 source recovery recognises current as well as legacy conflict wording. Canonical

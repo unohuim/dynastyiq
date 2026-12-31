@@ -131,6 +131,24 @@ beforeEach(function (): void {
     $this->admin->roles()->attach($role->id, ['organization_id' => null]);
 });
 
+it('retains a Tier Two checker delivery when its dataset execution lock is busy', function (): void {
+    $token = 'aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa';
+    $this->monitor->update(['lease_token' => $token, 'lease_expires_at' => now()->addMinutes(3)]);
+    $lock = $this->health->cache()->lock('nhl-tier-two-work:on_ice', 120);
+    expect($lock->get())->toBeTrue();
+    $queueJob = Mockery::mock(\Illuminate\Contracts\Queue\Job::class);
+    $queueJob->shouldReceive('release')->once()->with(1);
+    $job = new CheckNhlTierTwoFactsJob((int) $this->monitor->id, $token);
+    $job->setJob($queueJob);
+    try {
+        $job->handle($this->health);
+    } finally {
+        $lock->release();
+    }
+    expect($this->monitor->fresh()->lease_token)->toBe($token)
+        ->and($this->monitor->fresh()->last_checked_at)->toBeNull();
+});
+
 afterEach(function (): void {
     Str::createUuidsNormally();
     $this->travelBack();

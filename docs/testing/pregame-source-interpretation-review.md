@@ -1,5 +1,71 @@
 # Pregame source interpretation corrections
 
+## Source-verification delivery handoff
+
+The user approved a continuing bounded production repair plan, then explicitly
+authorised all required work to bring Pregame current and accurate. This includes
+new verified historical blockers, canonical source/fact recovery and existing
+Pregame preparation requests, while preserving retained work, saved predictions
+and actual source/quality evidence. It does not require prediction-engine runs,
+manual statistical-row edits, migrations, queue moves or worker changes.
+
+At 14:31:58 UTC the seven approved shift refreshes were queued using existing
+source admissions. SJS/STL `2024020312` then exposed the same misplaced-shift
+pattern for Kostin: 39 seconds at the wrong point in P3, with matching official
+total. Its frozen replay passes the existing corrected importer; its canonical
+source refresh was admitted at 14:36:59 UTC under the continuing approval.
+By 14:43:30 UTC, all 11 listed historical games pass their saved fact checks.
+The retained build still has all 3,936 collected contributions.
+
+Final source verification exposed a separate checker lifecycle bug. Both Tier
+One and Tier Two could complete a delivery without running its callback when a
+source/dataset execution lock was busy, leaving the current lease unserved until
+expiry. Both now distinguish whether the callback executed: contention retains
+the delivery for ordinary one-second queue release, while an executed callback
+still terminates paused, superseded or completed work normally. No new lock,
+status, job, queue, data assertion or repair-version bump is introduced.
+
+The Tier One monitoring test fixture also needed to wrap its already configured
+database manager instead of constructing a partial mock with no application.
+That fixture correction lets the real lock test execute; it does not alter
+production database behavior.
+
+Coverage matrix: source contention -> unchanged queued claim/no false checked
+state -> queue release(1) -> lock release -> real check -> authenticated health
+read; Tier Two contention -> queue release(1) with unchanged claim and no false
+check; existing monitoring controls, stale-token fencing, source priorities,
+authorisation, pause/resume and repair-attempt contracts remain exercised.
+No frontend component or public API changes. Auth/scope is retained through
+existing GET/PUT monitoring tests; the new positive health read is in `retains
+the current delivery and claim when the source execution lock is busy`.
+
+Requirements: retain busy deliveries, preserve claims/cursors, make no false
+quality/worker claims, retain actual stop conditions, keep normal queue routing,
+and document the lifecycle contract. All are covered. Production readiness is
+measured independently after deployment.
+
+The two Tier One contention cases fail against the pre-change production class
+(false continuation and absent queue release), then pass with the fix. Combined
+Tier One monitoring and prepared source priority suites pass **146 cases / 397
+assertions**. `NhlTierOneMonitoringTest.php` has 72 literal tests;
+`NhlPreparedSourceRepairPriorityTest.php` has 64 literal tests. Both exceed the
+minimum test count. The additional
+Kostin source case also passes; its eight-case importer selection passes all
+cases. No full CI, frontend build or migration was run.
+
+Commands use the same isolated Pest environment recorded below:
+`tests/Feature/NhlTierOneMonitoringTest.php tests/Feature/NhlPreparedSourceRepairPriorityTest.php
+--log-junit=/tmp/diq-source-lock-checked.xml --compact`; the pre-change bootstrap
+run uses `/tmp/diq-source-lock-baseline-bootstrap.php` and the contention filter.
+Tier Two's pre-change checker is independently replayed with
+`/tmp/diq-tier-two-lock-baseline-bootstrap.php` and its new contention test.
+
+Current pregame requests include the five tracked December 30 games and all eight
+December 31 games via existing coalesced urgent preparation. Saved predictions
+were not rerun. Exact incomplete source checks were prioritised with the existing
+`requestPreparedSources(5369)` entrypoint; no passing flags or pending tokens
+were manually changed.
+
 ## Ten remaining historical source blockers
 
 The user authorised investigation, scoped code fixes/tests/pushes and monitoring

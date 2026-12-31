@@ -91,7 +91,7 @@ it('retains Tkachuks independently witnessed shift instead of a same-duration al
 
 it('reimports the newly blocked recorded player using the full corroborated API timeline', function (int $gameId): void {
     ($this->assertRecordedShift)($gameId);
-})->with([2023020132, 2025020751, 2025021003, 2025021163, 2025021200, 2025021206, 2025021280]);
+})->with([2023020132, 2025020751, 2025021003, 2025021163, 2025021200, 2025021206, 2025021280, 2024020312]);
 
 it('refreshes the whole recorded CHI EDM game with every player timeline and official total preserved', function (): void {
     $case = $this->recorded['full_shift_refresh'];

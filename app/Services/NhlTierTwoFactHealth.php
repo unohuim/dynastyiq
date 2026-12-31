@@ -113,7 +113,9 @@ class NhlTierTwoFactHealth
             return false;
         }
 
-        $result = $this->cache()->lock('nhl-tier-two-work:'.$monitor->fact_type, 120)->get(function () use ($id, $token): bool {
+        $executed = false;
+        $result = $this->cache()->lock('nhl-tier-two-work:'.$monitor->fact_type, 120)->get(function () use ($id, $token, &$executed): bool {
+            $executed = true;
             $row = DB::transaction(function () use ($id, $token): ?NhlTierTwoFactMonitor {
                 $row = NhlTierTwoFactMonitor::whereKey($id)->lockForUpdate()->first();
                 if ($row === null || $row->lease_token !== $token) {
@@ -201,7 +203,7 @@ class NhlTierTwoFactHealth
             return $continue;
         });
 
-        return $result === null || (bool) $result;
+        return ! $executed || (bool) $result;
     }
 
     /** Failure callbacks are fenced and retain every committed game finding. */

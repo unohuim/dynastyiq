@@ -28,7 +28,8 @@ beforeEach(function (): void {
         return \Ramsey\Uuid\Uuid::fromString(sprintf('11111111-1111-4111-8111-%012d', ++$sequence));
     });
     // Execute commit callbacks explicitly and deterministically, never background workers.
-    DB::partialMock()->shouldReceive('afterCommit')->andReturnUsing(fn (callable $callback) => $callback());
+    DB::swap(Mockery::mock(DB::getFacadeRoot())->makePartial());
+    DB::shouldReceive('afterCommit')->andReturnUsing(fn (callable $callback) => $callback());
     $this->mock(\App\Services\PlatformState::class)->shouldReceive('seeded')->andReturn(true);
     $this->health = new class extends NhlTierOneHealth
     {
@@ -84,6 +85,40 @@ it('reads paused defaults without creating settings or jobs', function (): void 
     ($this->read)()->assertOk()->assertJsonPath('monitors.pbp.enabled', false)->assertJsonPath('monitors.pbp.workers', 0);
     $this->assertDatabaseCount('nhl_tier_one_source_monitors', 0);
     Bus::assertNothingDispatched();
+});
+
+it('retains the current delivery and claim when the source execution lock is busy', function (): void {
+    ($this->game)();
+    $row = ($this->play)('schedule');
+    $token = $row->lease_token;
+    $lock = $this->health->cache()->lock('nhl-tier-one-monitor:work:schedule', 120);
+    expect($lock->get())->toBeTrue();
+    try {
+        expect($this->monitoring->work((int) $row->id, $token))->toBeTrue()
+            ->and($row->fresh()->lease_token)->toBe($token)
+            ->and($row->fresh()->last_checked_at)->toBeNull();
+    } finally {
+        $lock->release();
+    }
+    $this->monitoring->work((int) $row->id, $token);
+    expect($row->fresh()->last_checked_at)->not->toBeNull();
+    ($this->read)()->assertOk()->assertJsonPath('monitors.schedule.enabled', true);
+});
+
+it('releases the queued source checker for retry after execution lock contention', function (): void {
+    $row = ($this->play)('pbp');
+    $lock = $this->health->cache()->lock('nhl-tier-one-monitor:work:pbp', 120);
+    expect($lock->get())->toBeTrue();
+    $queueJob = Mockery::mock(\Illuminate\Contracts\Queue\Job::class);
+    $queueJob->shouldReceive('release')->once()->with(1);
+    $job = new MonitorNhlTierOneSourceJob((int) $row->id, $row->lease_token);
+    $job->setJob($queueJob);
+    try {
+        $job->handle($this->monitoring);
+    } finally {
+        $lock->release();
+    }
+    expect($row->fresh()->status)->toBe('queued')->and($row->fresh()->last_checked_at)->toBeNull();
 });
 
 it('lets a super admin persist Play and read its queued source state through HTTP', function (): void {
