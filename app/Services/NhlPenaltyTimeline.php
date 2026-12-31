@@ -22,9 +22,17 @@ class NhlPenaltyTimeline
     private int $sequence = 0;
     private readonly NhlPbpEventNormalizer $normalizer;
 
-    /** Process active, non-shootout events in provider order, preserving their stored identities. */
-    public function __construct(private readonly Collection $plays, private readonly int $homeId, private readonly int $awayId)
-    {
+    /**
+     * Process active events without changing their provider identities.
+     *
+     * @param array<int,array> $manpowerEvidence Internal proof validated by forGame or processing-only acquisition.
+     */
+    public function __construct(
+        private readonly Collection $plays,
+        private readonly int $homeId,
+        private readonly int $awayId,
+        private readonly array $manpowerEvidence = [],
+    ) {
         $this->normalizer = new NhlPbpEventNormalizer();
         $ordered = $plays->filter(fn ($play) => ($play->withdrawn_at ?? null) === null && ($play->period_type ?? null) !== 'SO')
             ->sortBy([['seconds_in_game', 'asc'], ['sort_order', 'asc'], ['id', 'asc']])->values();
@@ -160,8 +168,24 @@ class NhlPenaltyTimeline
     /** Load/reconcile only one game's derived strength fields through the canonical processing paths. */
     public static function reconcileGame(int $gameId): ?self
     {
-        $timeline = self::inspectGame($gameId);
-        $timeline?->persist($gameId);
+        $game = DB::table('nhl_games')->where('nhl_game_id', $gameId)->first();
+        if ($game === null) {
+            return null;
+        }
+        $plays = DB::table('play_by_plays')->where('nhl_game_id', $gameId)->whereNull('withdrawn_at')->get();
+
+        return self::reconcilePlays($plays, $game);
+    }
+
+    /** Canonical processing entrypoint for an already loaded game; inspection uses forGame instead. */
+    public static function reconcilePlays(Collection $plays, object $game): self
+    {
+        $id = (int) $game->nhl_game_id;
+        if ($plays->contains(fn ($play) => (int) ($play->nhl_game_id ?? 0) !== $id)) {
+            throw new \DomainException('Penalty state may only update its own game.');
+        }
+        $timeline = self::forGame($plays, $game)->corroborateManpower($game);
+        $timeline->persist($id);
 
         return $timeline;
     }
@@ -175,7 +199,259 @@ class NhlPenaltyTimeline
         }
         $plays = DB::table('play_by_plays')->where('nhl_game_id', $gameId)->whereNull('withdrawn_at')->get();
 
-        return new self($plays, (int) $game->home_team_id, (int) $game->away_team_id);
+        return self::forGame($plays, $game);
+    }
+
+    /** Read saved corroboration against current sources; inspection never fetches reports or writes. */
+    public static function forGame(Collection $plays, object $game, ?Collection $shifts = null): self
+    {
+        $proofs = [];
+        foreach ($plays as $play) {
+            $metadata = is_string($play->metadata ?? null) ? json_decode($play->metadata, true) : ($play->metadata ?? []);
+            $proof = $metadata['penalty_state']['manpower_corroboration'] ?? null;
+            if (is_array($proof)) {
+                $proofs[(int) $play->id] = $proof;
+            }
+        }
+        $trusted = [];
+        if ($proofs !== []) {
+            $id = (int) $game->nhl_game_id;
+            $shifts ??= DB::table('nhl_shifts')->where('nhl_game_id', $id)->get();
+            $boxes = DB::table('nhl_boxscores')->where('nhl_game_id', $id)->get();
+            $source = DB::table('nhl_game_source_statuses')->where('nhl_game_id', $id)->where('source', 'html-toi')->first();
+            $details = json_decode($source->details ?? '{}', true) ?: [];
+            $reports = ($source->status ?? null) === 'available'
+                ? self::manpowerReportSignature($details['manpower_reports'] ?? [], $game) : null;
+            $rawSignature = self::manpowerRawSignature($shifts);
+            $rosterSignature = VerifyNhlHtmlPlayByPlay::participantRosterFingerprint($boxes);
+            foreach ($plays as $play) {
+                $proof = $proofs[(int) $play->id] ?? null;
+                if ($proof === null || $reports === null || ($proof['version'] ?? null) !== 'raw_manpower_v1'
+                    || ($proof['game_id'] ?? null) !== $id || ($proof['event_id'] ?? null) !== (int) $play->id
+                    || ($proof['event_fingerprint'] ?? null) !== VerifyNhlHtmlPlayByPlay::participantFingerprint($play)
+                    || ($proof['raw_shift_signature'] ?? null) !== $rawSignature
+                    || ($proof['roster_fingerprint'] ?? null) !== $rosterSignature
+                    || ($proof['reports_signature'] ?? null) !== $reports) {
+                    continue;
+                }
+                $population = self::manpowerPopulation($play, $game, $shifts, $boxes);
+                if ($population !== null && self::sameManpowerIntervals($proof['intervals'] ?? null, $population)) {
+                    $trusted[(int) $play->id] = $proof;
+                }
+            }
+        }
+
+        return new self($plays, (int) $game->home_team_id, (int) $game->away_team_id, $trusted);
+    }
+
+    /** Processing-only acquisition: independent full player intervals must match stored raw exposure. */
+    private function corroborateManpower(object $game): self
+    {
+        $candidates = $this->plays->filter(function ($play): bool {
+            $state = $this->forEvent((int) $play->id);
+
+            return ($state['quality'] ?? null) === 'unknown'
+                && ($state['issues'] ?? []) === ['penalty_state_manpower_disagreement']
+                && in_array($play->type_desc_key, ['shot-on-goal', 'missed-shot', 'blocked-shot'], true)
+                && in_array($state['teams'][$this->homeId] ?? null, ['PP', 'PK'], true);
+        });
+        if ($candidates->isEmpty()) {
+            return $this;
+        }
+        $id = (int) $game->nhl_game_id;
+        $raw = DB::table('nhl_shifts')->where('nhl_game_id', $id)->get();
+        $boxes = DB::table('nhl_boxscores')->where('nhl_game_id', $id)->get();
+        $populations = [];
+        foreach ($candidates as $play) {
+            $population = self::manpowerPopulation($play, $game, $raw, $boxes);
+            if ($population !== null) {
+                $populations[(int) $play->id] = $population;
+            }
+        }
+        if ($populations === []) {
+            return $this;
+        }
+        $playSignature = self::manpowerPlaySignature($this->plays);
+        $model = \App\Models\NhlGame::where('nhl_game_id', $id)->firstOrFail();
+        $independent = app(ImportNhlHtmlToiShifts::class)->readReports($model);
+        $signature = self::manpowerReportSignature($independent['reports'], $game);
+        if ($signature === null) {
+            return $this;
+        }
+        $rawSignature = self::manpowerRawSignature($raw);
+        $rosterSignature = VerifyNhlHtmlPlayByPlay::participantRosterFingerprint($boxes);
+        if (self::manpowerRawSignature(DB::table('nhl_shifts')->where('nhl_game_id', $id)->get()) !== $rawSignature
+            || VerifyNhlHtmlPlayByPlay::participantRosterFingerprint(DB::table('nhl_boxscores')->where('nhl_game_id', $id)->get()) !== $rosterSignature) {
+            throw new \DomainException('NHL source intervals changed during manpower corroboration. Retry the game.');
+        }
+        $currentPlays = DB::table('play_by_plays')->where('nhl_game_id', $id)->whereNull('withdrawn_at')->get()->keyBy('id');
+        if (self::manpowerPlaySignature($currentPlays) !== $playSignature) {
+            throw new \DomainException('NHL event identity changed during manpower corroboration. Retry the game.');
+        }
+        $proofs = $this->manpowerEvidence;
+        foreach ($candidates as $play) {
+            $current = $currentPlays[(int) $play->id] ?? null;
+            if ($current === null || $current->withdrawn_at !== null
+                || VerifyNhlHtmlPlayByPlay::participantFingerprint($current) !== VerifyNhlHtmlPlayByPlay::participantFingerprint($play)) {
+                continue;
+            }
+            $population = $populations[(int) $play->id] ?? null;
+            $reported = self::manpowerPopulation($play, $game,
+                collect($independent['rows'])->map(fn ($row) => (object) $row), $boxes);
+            if ($population === null || $reported !== $population) {
+                continue;
+            }
+            $proofs[(int) $play->id] = ['version' => 'raw_manpower_v1', 'game_id' => $id,
+                'event_id' => (int) $play->id, 'event_fingerprint' => VerifyNhlHtmlPlayByPlay::participantFingerprint($play),
+                'raw_shift_signature' => $rawSignature,
+                'roster_fingerprint' => $rosterSignature,
+                'reports_signature' => $signature, 'intervals' => $population];
+        }
+        $verified = new self($this->plays, $this->homeId, $this->awayId, $proofs);
+        if (! $candidates->contains(fn ($play) => isset($verified->forEvent((int) $play->id)['manpower_corroboration']))) {
+            return $this;
+        }
+        $source = \App\Models\NhlGameSourceStatus::where('nhl_game_id', $id)->where('source', 'html-toi')->first();
+        \App\Models\NhlGameSourceStatus::updateOrCreate(['nhl_game_id' => $id, 'source' => 'html-toi'], [
+            'status' => 'available', 'reason' => $source?->status === 'available' ? $source->reason : 'tv_th_corroboration',
+            'url' => $source?->url ?? $independent['reports']['toiAway']['url'],
+            'details' => [...($source?->details ?? []), 'manpower_reports' => $independent['reports']], 'checked_at' => now(),
+        ]);
+
+        return $verified;
+    }
+
+    /** Bind corroboration to both official game reports, with no arbitrary report URL acceptance. */
+    private static function manpowerReportSignature(array $reports, object $game): ?string
+    {
+        if (! isset($game->season_id, $game->nhl_game_id)) {
+            return null;
+        }
+        $identity = [];
+        foreach (['toiAway' => 'TV', 'toiHome' => 'TH'] as $key => $prefix) {
+            $url = 'https://www.nhl.com/scores/htmlreports/'.$game->season_id.'/'.$prefix.substr((string) $game->nhl_game_id, -6).'.HTM';
+            if (($reports[$key]['url'] ?? null) !== $url
+                || ! preg_match('/^[a-f0-9]{64}$/', (string) ($reports[$key]['sha256'] ?? ''))) {
+                return null;
+            }
+            $identity[$key] = [$url, $reports[$key]['sha256']];
+        }
+
+        return hash('sha256', json_encode($identity, JSON_THROW_ON_ERROR));
+    }
+
+    /** JSON object order is not evidence; preserve strict scalar types and ordered participant identity. */
+    private static function sameManpowerIntervals(mixed $saved, array $current): bool
+    {
+        if (! is_array($saved) || ! array_is_list($saved)) {
+            return false;
+        }
+        $normalized = [];
+        foreach ([$saved, $current] as $index => $rows) {
+            foreach ($rows as &$row) {
+                if (! is_array($row)) {
+                    return false;
+                }
+                ksort($row);
+            }
+            unset($row);
+            $normalized[$index] = $rows;
+        }
+
+        return $normalized[0] === $normalized[1];
+    }
+
+    /** Exclude surrogate identities and observation clocks from the exact source-interval signature. */
+    private static function manpowerRawSignature(Collection $shifts): string
+    {
+        $rows = $shifts->map(fn ($row) => [(int) $row->nhl_player_id, (int) $row->period,
+            (string) $row->team_abbrev, (int) $row->shift_start_seconds, (int) $row->shift_end_seconds,
+            (int) $row->shift_duration_seconds])->all();
+        sort($rows);
+
+        return hash('sha256', json_encode($rows, JSON_THROW_ON_ERROR));
+    }
+
+    /** Fence provider/penalty changes during processing-only report acquisition, ignoring derived annotations. */
+    private static function manpowerPlaySignature(Collection $plays): string
+    {
+        $rows = $plays->filter(fn ($play) => ($play->withdrawn_at ?? null) === null)->map(function ($play): array {
+            $row = [VerifyNhlHtmlPlayByPlay::participantFingerprint($play)];
+            foreach (['duration', 'penalty_type_code', 'committed_by_player_id', 'scoring_player_id', 'shooting_player_id',
+                'blocking_player_id', 'goalie_in_net_player_id', 'fo_winning_player_id', 'fo_losing_player_id'] as $field) {
+                $row[] = isset($play->{$field}) ? (string) $play->{$field} : null;
+            }
+
+            return $row;
+        })->all();
+        sort($rows);
+
+        return hash('sha256', json_encode($rows, JSON_THROW_ON_ERROR));
+    }
+
+    /** Strict interior membership only: rounded line changes, empty nets and unknown actors cannot corroborate. */
+    private static function manpowerPopulation(object $play, object $game, Collection $shifts, Collection $boxes): ?array
+    {
+        if ((int) ($play->nhl_game_id ?? 0) !== (int) $game->nhl_game_id
+            || ! in_array((int) $play->period, [1, 2, 3], true) || ($play->period_type ?? null) === 'SO'
+            || ! in_array($play->type_desc_key, ['shot-on-goal', 'missed-shot', 'blocked-shot'], true)
+            || ! preg_match('/^1[3-5][3-5]1$/', (string) $play->situation_code)
+            || app(NhlPbpEventNormalizer::class)->isPenaltyShotAttempt($play)) {
+            return null;
+        }
+        $participants = $boxes->keyBy('nhl_player_id');
+        $population = $goalies = [];
+        foreach ($shifts as $shift) {
+            foreach (['nhl_game_id', 'nhl_player_id', 'period', 'shift_start_seconds', 'shift_end_seconds',
+                'shift_duration_seconds', 'team_abbrev'] as $field) {
+                if (! isset($shift->{$field})) {
+                    return null;
+                }
+            }
+            if ((int) $shift->period !== (int) $play->period) {
+                continue;
+            }
+            $from = (int) $shift->shift_start_seconds;
+            $to = (int) $shift->shift_end_seconds;
+            $second = (int) $play->seconds_in_game;
+            if ($to <= $from || $from > $second || $to < $second) {
+                continue;
+            }
+            $id = (int) $shift->nhl_player_id;
+            $box = $participants[$id] ?? null;
+            $team = (int) ($box->nhl_team_id ?? 0);
+            $abbrev = $team === (int) $game->home_team_id ? $game->home_team_abbrev : $game->away_team_abbrev;
+            if ($from === $second || $to === $second || isset($population[$id]) || $box === null
+                || $to - $from !== (int) $shift->shift_duration_seconds
+                || ! in_array($team, [(int) $game->home_team_id, (int) $game->away_team_id], true)
+                || (int) $shift->nhl_game_id !== (int) $game->nhl_game_id || $shift->team_abbrev !== $abbrev) {
+                return null;
+            }
+            $position = strtoupper((string) $box->position);
+            if (! in_array($position, ['G', 'C', 'L', 'R', 'LW', 'RW', 'F', 'D', 'LD', 'RD'], true)) {
+                return null;
+            }
+            $population[$id] = ['nhl_player_id' => $id, 'team_id' => $team, 'period' => (int) $play->period,
+                'start' => $from, 'end' => $to, 'goalie' => $position === 'G'];
+            if ($position === 'G') {
+                $goalies[$team][] = $id;
+            }
+        }
+        $owner = (int) $play->event_owner_team_id;
+        $opponent = $owner === (int) $game->home_team_id ? (int) $game->away_team_id : (int) $game->home_team_id;
+        $shooter = $population[(int) ($play->shooting_player_id ?? 0)] ?? null;
+        $goalie = (int) ($play->goalie_in_net_player_id ?? 0);
+        $blocker = $population[(int) ($play->blocking_player_id ?? 0)] ?? null;
+        if (count($goalies[(int) $game->home_team_id] ?? []) !== 1 || count($goalies[(int) $game->away_team_id] ?? []) !== 1
+            || $shooter === null || $shooter['team_id'] !== $owner || $shooter['goalie']
+            || ($goalie > 0 && $goalie !== $goalies[$opponent][0])
+            || ($goalie === 0 && ($play->type_desc_key !== 'blocked-shot' || $blocker === null
+                || $blocker['team_id'] !== $opponent || $blocker['goalie']))) {
+            return null;
+        }
+        ksort($population, SORT_NUMERIC);
+
+        return array_values($population);
     }
 
     /** Persist changed derived fields in batches; retain provider metadata and event clocks verbatim. */
@@ -207,6 +483,9 @@ class NhlPenaltyTimeline
             }
             if (isset($state['goal_release'])) {
                 $marker['goal_release'] = $state['goal_release'];
+            }
+            if (isset($state['manpower_corroboration'])) {
+                $marker['manpower_corroboration'] = $state['manpower_corroboration'];
             }
             if ($play->strength === $strength && ($metadata['penalty_state'] ?? null) === $marker) {
                 continue;
@@ -823,6 +1102,14 @@ class NhlPenaltyTimeline
         $recorded = $this->normalizer->manpowerStrength($play->situation_code ?? null, $this->homeId, $this->homeId, $this->awayId);
         if ($recorded !== null) {
             if ($recorded !== $state[$this->homeId] && ! in_array($play->type_desc_key, ['penalty', 'stoppage', 'period-end', 'game-end'], true)) {
+                $proof = $this->manpowerEvidence[(int) $play->id] ?? null;
+                $counts = $proof === null ? [] : array_count_values(array_column($proof['intervals'], 'team_id'));
+                if ($this->issues === [] && in_array($state[$this->homeId], ['PP', 'PK'], true)
+                    && ($counts[$this->homeId] ?? 0) === 6 - count($this->active[$this->homeId] ?? [])
+                    && ($counts[$this->awayId] ?? 0) === 6 - count($this->active[$this->awayId] ?? [])
+                    && empty($this->waiting[$this->homeId]) && empty($this->waiting[$this->awayId])) {
+                    return ['teams' => $state, 'quality' => 'pass', 'issues' => [], 'manpower_corroboration' => $proof];
+                }
                 $this->issues['penalty_state_manpower_disagreement'] = true;
             } elseif ($recorded === $state[$this->homeId] && $play->type_desc_key === 'faceoff') {
                 unset($this->issues['penalty_state_manpower_disagreement'], $this->issues['penalty_history_unconfirmed']);

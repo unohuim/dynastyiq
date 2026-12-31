@@ -94,6 +94,33 @@ beforeEach(function (): void {
         $change($metadata['html_on_ice']);
         DB::table('play_by_plays')->where('id', $this->eventId)->update(['metadata' => json_encode($metadata)]);
     };
+    $this->partialConflict = function (): void {
+        Player::withoutEvents(fn () => Player::create(['nhl_id' => 209, 'full_name' => 'Report Conflict',
+            'first_name' => 'Report', 'last_name' => 'Conflict', 'position' => 'C', 'pos_type' => 'F']));
+        DB::table('nhl_boxscores')->insert(['nhl_game_id' => $this->gameId, 'nhl_player_id' => 209,
+            'nhl_team_id' => 2, 'sweater_number' => 9, 'position' => 'C']);
+        ($this->proof)(['shooting_player_id' => 101]);
+        ($this->changeProof)(function (&$proof): void {
+            $proof['players'][2]['nhl_player_id'] = 103;
+            $proof['players'][8]['nhl_player_id'] = 209;
+        });
+        $event = DB::table('play_by_plays')->find($this->eventId);
+        $proof = json_decode($event->metadata, true)['html_on_ice'];
+        $boxes = DB::table('nhl_boxscores')->where('nhl_game_id', $this->gameId)->get()->keyBy('nhl_player_id');
+        $htmlPlayers = array_map(function ($p) use ($boxes): array {
+            $box = $boxes[$p['nhl_player_id']];
+
+            return ['nhl_player_id' => $p['nhl_player_id'], 'sweater_number' => $box->sweater_number,
+                'position_code' => $box->position, 'team_abbrev' => $p['team_id'] === 1 ? 'TOR' : 'MTL'];
+        }, $proof['players']);
+        $this->mock(App\Services\NhlHtmlPbpReportLocator::class)->shouldReceive('reportUrls')
+            ->andReturn(['playByPlay' => $this->reportUrl]);
+        Http::fake([$this->reportUrl => Http::response('fixture')]);
+        $this->mock(App\Services\NhlHtmlPbpReportParser::class)->shouldReceive('parse')->andReturn([
+            ['period' => 1, 'time_in_period' => '01:30', 'type' => 'shot-on-goal', 'team' => 'TOR',
+                'description' => 'TOR ONGOAL', 'on_ice_players' => $htmlPlayers],
+        ]);
+    };
 });
 
 afterEach(function (): void {
@@ -403,4 +430,46 @@ it('rejects legacy payloads belonging to another game', function (): void {
     $sum = app()->make(SumNhlGameStrengthUnits::class, ['gameId' => $this->gameId]);
     expect(fn () => $sum->legacyRows(collect([['nhl_game_id' => 2026020002, 'unit_id' => 1]])))
         ->toThrow(\InvalidArgumentException::class, 'attribution game');
+});
+
+it('retains a valid teams ending unit when the opposing report has an unsupported player', function (): void {
+    ($this->partialConflict)();
+    app()->make(App\Services\ConnectEventsToUnitShifts::class, ['gameId' => $this->gameId])->connect();
+    expect(DB::table('event_unit_shifts')->where('event_id', $this->eventId)->pluck('unit_shift_id')->all())
+        ->toContain($this->before)->not->toContain($this->after);
+});
+
+it('does not create ice time or a participant link for the unsupported report player', function (): void {
+    ($this->partialConflict)();
+    $before = DB::table('nhl_shifts')->get()->toArray();
+    app()->make(App\Services\ConnectEventsToUnitShifts::class, ['gameId' => $this->gameId])->connect();
+    expect(DB::table('nhl_shifts')->get()->toArray())->toEqual($before)
+        ->and(DB::table('event_unit_shifts as l')->join('nhl_unit_shifts as s', 's.id', '=', 'l.unit_shift_id')
+            ->join('nhl_unit_players as u', 'u.unit_id', '=', 's.unit_id')->join('players as p', 'p.id', '=', 'u.player_id')
+            ->where('l.event_id', $this->eventId)->where('p.nhl_id', 209)->exists())->toBeFalse();
+});
+
+it('reports the source roster conflict without inventing a missing link on the valid team', function (): void {
+    ($this->partialConflict)();
+    app()->make(App\Services\ConnectEventsToUnitShifts::class, ['gameId' => $this->gameId])->connect();
+    ($this->sum)();
+    $this->mock(NhlTierOneHealth::class)->shouldReceive('assessGame')->andReturnUsing(fn ($game, $ignoreRepairId = null, $onlySource = null) =>
+        ['sources' => [$onlySource => ['coverage' => 'complete', 'quality' => 'pass', 'issues' => [], 'unchecked' => []]]]);
+    $finding = app(NhlTierTwoFactAudit::class)->assess($this->gameId, 'on_ice');
+    expect($finding['quality'])->toBe('fail')
+        ->and($finding['issues'])->toContain('Player 209: NHL event roster lists this player outside the raw shifts at event 1.')
+        ->and(collect($finding['issues'])->contains(fn ($issue) => str_contains($issue, 'Player 101 is missing')))->toBeFalse();
+});
+
+it('counts the verified teams outgoing skaters through the normal saved-summary reader', function (): void {
+    ($this->partialConflict)();
+    app()->make(App\Services\ConnectEventsToUnitShifts::class, ['gameId' => $this->gameId])->connect();
+    ($this->sum)();
+    expect(($this->row)(101)->sf)->toBe(1)->and(($this->row)(103)->sf)->toBe(1)
+        ->and(($this->row)(104)->sf)->toBe(0);
+});
+
+it('continues rejecting a full counted-roster override when either team is unsupported', function (): void {
+    ($this->partialConflict)();
+    expect(($this->load)())->toBeEmpty();
 });

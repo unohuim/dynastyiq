@@ -46,6 +46,7 @@ when_not_to_use:
   - Tracking import progress state.
   - Discovering games.
 rules:
+  - Canonical penalty reconciliation is shared by PBP processing, independent shot-fact builds and unit rebuilding. The processing-only corroboration and read-only proof rules in NhlPenaltyTimeline.yaml govern independent TV/TH evidence; raw provider fields remain intact. An invalid opposing HTML roster cannot discard a separately complete supported team's native boundary selection under stats/NhlEventRosterAttribution.yaml, or certify the unsupported team.
   - ImportNhlBoxscore supplements player boxscores with actual team PP goals/opportunities from right-rail teamGameStats powerPlay pairs. It persists those totals independently of officials availability and player-row counts. Missing or malformed pairs remain unknown; an unavailable supplement retains existing totals. Historical missing totals also fill automatically through the same parser during Teams cache preparation after season sync or on a cold read; ordinary Boxscore imports continue refreshing their own game totals. Refs and Staff owns only officials/coaches context for their SAT profiles and never writes team PP totals.
   - Repeated boxscore refreshes must not rewrite unchanged goalie shutout or decision values. Preserve summary timestamps on no-op updates and persist real corrections normally.
   - Stage services own transformation behavior only.

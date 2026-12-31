@@ -24,6 +24,13 @@ Tier Two verifies source membership and event counters independently of exposure
 ## Penalty-based strength
 
 Canonical authority: `docs/architecture/imports/NhlPenaltyTimeline.yaml`.
+Ordinary regulation attempts with conflicting numerical fields can use known
+penalty clocks only when both independent TV/TH populations exactly corroborate
+unambiguous interior raw intervals. Canonical processing captures source-bound
+proof; shared read-only construction rejects altered or stale proof without
+fetching reports. Goals, goalie pulls and unsupported rules retain their guards.
+Native boundary selection can preserve a separately supported team while the
+opposing report remains explicitly conflicted; no opposing roster is invented.
 Stoppage participation retains verified ending exposure across same-clock penalty
 changes. Same-period horn attempts retain the ending goalie in both PHP audits
 and SQL strength summaries; provider clocks and penalty-state rules are preserved.

@@ -9,6 +9,7 @@ location:
   - app/Services/SumNHLPlayByPlay.php
   - app/Services/NhlTierTwoFactAudit.php
   - app/Services/NhlPregameSourceRepairs.php
+  - app/Services/ImportNhlHtmlToiShifts.php
 purpose: Separate penalty-based EV/PP/PK strength from physical skater counts and goalie substitutions throughout canonical game processing.
 when_to_use:
   - Importing or rebuilding stored game events, shot facts and strength-aware exposure.
@@ -17,6 +18,8 @@ when_not_to_use:
   - Running predictions or changing SAT model formulas.
   - Treating incomplete or conflicting penalty evidence as verified strength.
 rules:
+  - Processing may corroborate an ordinary non-goal regulation attempt whose recorded numerical population alone disagrees with otherwise known penalty clocks. Require both goalies, known shooter and goalie or blocker identities, no queued penalties or earlier unresolved history, and complete unambiguous interior raw intervals matching both independent TV/TH report populations exactly. The witnessed populations must equal the legal populations from those clocks. Never use this proof at rounded player boundaries, on goals, during goalie pulls or to settle unsupported penalty rules. Preserve source situation codes, clocks and provider metadata.
+  - Capture independent corroboration only through reconcileGame or reconcilePlays during canonical processing. Persist bounded source-bound proof in existing penalty metadata and the existing HTML TOI source status; fence actual interval, roster and provider/penalty changes during acquisition. forGame and inspectGame only validate stored proof against current report identities, event identity, game-time membership and raw intervals. Missing, altered or stale proof retains unknown quality; observation timestamps and JSON object key order cannot change valid proof. Audits, inspection and prediction reads never fetch reports, publish proof or run builders.
   - An ordinary non-goal attempt exactly at a named terminal minor's expiry one second before the regulation game's end may retain preceding PP/PK strength only when the attacking goalie remains absent and the immediately adjacent period-end and game-end records both confirm the returned skater and full-strength population at the horn. Require known history, one expiring clock, no remaining or queued penalties, valid game ownership and matching goalie presence throughout. Missing or conflicting markers, intervening plays, goals and overtime remain unsupported. Reuse identity-bound expiry_endpoint evidence; never extend exposure or alter provider clocks.
   - Reconstruct one game from active non-shootout events in clock and provider sequence order. Penalties become active only after their assessment records; event state precedes goal termination, while exposure at the same clock uses the resulting state. Do not rewrite provider clocks, situation codes or raw metadata.
   - Eligible running minors can end on an opposing power-play goal; coincidental minors are excluded from that termination selection; double minors retain consecutive minor segments and majors do not end on goals. Shorthanded goals and penalty-shot goals do not release the running minor. Penalty time carries across periods; a third clock waits for an active slot. Same-player additional segments remain consecutive rather than occupying another on-ice penalty slot.
@@ -35,6 +38,8 @@ rules:
   - Rule interpretation follows NHL Rules 16.2 and 19, including coincidental-minor termination exclusions and late-game minor/major differentials; source https://media.nhl.com/site/asset/public/ext/2024-25/2024-25Rules.pdf.
 public_interface:
   - NhlPenaltyTimeline.__construct
+  - NhlPenaltyTimeline.forGame
+  - NhlPenaltyTimeline.reconcilePlays
   - NhlPenaltyTimeline.forEvent
   - NhlPenaltyTimeline.at
   - NhlPenaltyTimeline.boundaries

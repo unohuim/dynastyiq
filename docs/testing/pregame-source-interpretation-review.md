@@ -1,5 +1,75 @@
 # Pregame source interpretation corrections
 
+## Corroborated manpower and team-isolated roster follow-up
+
+This approved follow-up supersedes the earlier MIN/DET unresolved outcome below.
+Fresh read-only NHL evidence confirms MIN/DET `2024020894` has five Minnesota
+skaters versus four Detroit skaters at attempts 1071 and 1074, with both goalies.
+The numerical situation remains `1551`; the named penalty runs 13:51–14:43.
+Both independent TV/TH reports and stored raw intervals support PP. No goal
+termination or extra ice time is invented.
+
+ARI/NSH `2023020218` remains a failed source-roster check: the NHL event report
+places Liam O’Brien on ice outside his raw and independently reported shifts.
+Nashville’s supported ending units can now be selected independently; an invalid
+Arizona roster no longer discards valid Nashville evidence. The whole counted
+roster override still requires both teams. Unknown-strength boundary evidence
+retains its previous conservative candidate set.
+
+Processing captures optional `raw_manpower_v1` evidence through the existing
+canonical penalty timeline. Independent shot-fact rebuilding uses that same
+entrypoint. Read-only inspection validates saved proof without provider calls or
+writes. Processing version 4 permits existing enabled monitors to reconsider
+failed repairs. No manual production repair was admitted for either game.
+
+| Requirement | Coverage and result |
+| --- | --- |
+| Supported PP correction | Frozen provider-shaped PBP, raw intervals, both reports and game-time identities -> canonical processing -> saved proof -> independently loaded timeline. |
+| Actual saved facts | Unit building, shot facts, links, summaries and independent player-counter reader retain PP attribution; original situation field unchanged. Independent shot-fact-only path covered. |
+| Incomplete or stale evidence | Missing/wrong report identity, digest, game, actor, raw interval, source fingerprint, empty net and touching boundary reject correction. |
+| Concurrent source change | Raw shifts, actor identity and penalty changes during acquisition throw before proof publication. |
+| Storage representation | JSON object key order and observation clocks are irrelevant; scalar type and participant interval changes remain invalid. |
+| Valid team isolation | Native ending units and player counters survive an unsupported opposing roster; explicit source-conflict finding remains failed. |
+| Existing interpretations | Delayed penalties, expiry, goals, empty nets, penalty shots, goalie and cross-period behavior exercised by retained suites. Unknown boundary regression detected and corrected before final run. |
+| Auth/scope matrix | No routes, permissions or public API changed. Foreign-game processing/proof/report inputs rejected. |
+| Frontend checklist | Not applicable: no UI or frontend state changes. |
+
+Requirements checklist: supported source correction, raw-field preservation,
+canonical processing reuse, read-only inspection, stale-proof rejection,
+team-isolated evidence, retained unknown-strength behavior and canonical
+contract documentation are covered. Arizona’s contradictory roster remains
+unresolved; this is not a certificate of game quality or overall Pregame readiness.
+No migration, table, dependency, queue, prediction formula or public API change.
+
+Per-file counts: `NhlSourceInterpretationRegressionTest.php` has 67 literal tests
+and 85 expanded cases; `NhlEventRosterAttributionTest.php` has 47 literal tests
+and 48 expanded cases. Both exceed the minimum test-file count. Frozen fixtures,
+isolated SQLite/cache and fake provider readers avoid live test dependencies.
+
+The final combined ten-suite run has **1,165 passing cases, six failing cases and
+3,355 assertions**. Exact failing class/name pairs match the previous baseline:
+four existing PBP import fixtures in `NhlGameValidationTest` and two existing
+mock/foreign-key fixtures in `NhlStrengthOnIceStatsTest`. They are not claimed
+passing. The four changed/timeline/roster suites account for 342 passing cases.
+An earlier wider run caught one extra unknown-boundary regression; the corrected
+rerun returns to exactly the baseline six failures.
+
+Command actually run (also rerun after final guard edits):
+
+```sh
+APP_ENV=testing DB_CONNECTION=sqlite DB_DATABASE=:memory: CACHE_STORE=array QUEUE_CONNECTION=sync php -d memory_limit=768M vendor/bin/pest tests/Feature/NhlSourceInterpretationRegressionTest.php tests/Feature/NhlEventRosterAttributionTest.php tests/Unit/NhlPenaltyTimelineTest.php tests/Unit/NhlPenaltyRosterExposureTest.php tests/Feature/NhlGameValidationTest.php tests/Feature/NhlStrengthOnIceStatsTest.php tests/Feature/NhlPreparedSourceRepairPriorityTest.php tests/Feature/NhlPreparedPredictionInputsTest.php tests/Feature/NhlPregameEngineInputsTest.php tests/Feature/NhlCustomGamePredictionTest.php --compact
+```
+
+PHP syntax, canonical YAML parsing, fixture JSON parsing and Git whitespace
+validation are checked before push. No full CI, frontend build, migration,
+production test execution, manual import/repair, worker operation or monitor
+configuration change is included.
+
+## Earlier recorded stages
+
+The outcomes, requirements and counts below describe earlier commits, before
+this follow-up supplied independent manpower evidence and per-team selection.
+
 ## Terminal regulation-game expiry follow-up
 
 Fresh NHL PBP for WSH at EDM `2024020754` records Ekholm's ordinary missed

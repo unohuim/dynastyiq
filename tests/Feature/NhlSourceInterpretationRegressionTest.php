@@ -64,6 +64,23 @@ beforeEach(function (): void {
         }
         NhlPenaltyTimeline::reconcileGame($id);
     };
+    $this->prepareManpower = function (): void {
+        ($this->persistRecordedPenalty)(2024020894);
+        DB::table('nhl_games')->where('nhl_game_id', 2024020894)->update([
+            'season_id' => '20242025', 'home_team_abbrev' => 'DET', 'away_team_abbrev' => 'MIN',
+        ]);
+        foreach ($this->recorded['manpower']['boxes'] as $box) {
+            DB::table('nhl_boxscores')->insert(['nhl_game_id' => 2024020894, ...$box]);
+        }
+        foreach ($this->recorded['manpower']['raw'] as $row) {
+            unset($row['id']);
+            DB::table('nhl_shifts')->insert($row);
+        }
+        $this->manpowerReports = $this->recorded['manpower']['report_rows'];
+        $this->mock(ImportNhlHtmlToiShifts::class)->shouldReceive('readReports')->andReturnUsing(fn () => [
+            'rows' => $this->manpowerReports, 'reports' => $this->recorded['manpower']['reports'],
+        ]);
+    };
 });
 
 it('retains Tkachuks independently witnessed shift instead of a same-duration alternative', function (): void {
@@ -114,6 +131,223 @@ it('preserves the MIN DET contradictory history instead of inventing a minor ter
     expect($timeline->forEvent($case['target'])['quality'])->toBe('unknown')
         ->and($timeline->forEvent($case['target'])['issues'])->toContain('penalty_state_manpower_disagreement')
         ->and(serialize($plays))->toBe($original);
+});
+
+it('reconciles MIN DET only after independent player intervals confirm the penalty clock', function (): void {
+    ($this->prepareManpower)();
+    $timeline = NhlPenaltyTimeline::reconcileGame(2024020894);
+    $event = DB::table('play_by_plays')->where('nhl_game_id', 2024020894)->where('nhl_event_id', 1071)->first();
+    expect($timeline->forEvent((int) $event->id)['quality'])->toBe('pass')
+        ->and($event->strength)->toBe('PP')->and($event->situation_code)->toBe('1551')
+        ->and(NhlPenaltyTimeline::inspectGame(2024020894)->forEvent((int) $event->id)['quality'])->toBe('pass');
+});
+
+it('does not reconcile the player count from stored shifts alone', function (): void {
+    ($this->prepareManpower)();
+    $this->manpowerReports = [];
+    $timeline = NhlPenaltyTimeline::reconcileGame(2024020894);
+    expect($timeline->forEvent(1071)['quality'])->toBe('unknown');
+});
+
+it('rejects a corroborating report with a missing participant', function (): void {
+    ($this->prepareManpower)();
+    $this->manpowerReports = array_values(array_filter($this->manpowerReports,
+        fn ($row) => (int) $row['nhl_player_id'] !== 8481557));
+    expect(NhlPenaltyTimeline::reconcileGame(2024020894)->forEvent(1071)['quality'])->toBe('unknown');
+});
+
+it('rejects corroboration with shifted interval boundaries', function (): void {
+    ($this->prepareManpower)();
+    foreach ($this->manpowerReports as &$row) {
+        if ((int) $row['nhl_player_id'] === 8481557) {
+            $row['shift_start_seconds']++;
+        }
+    }
+    unset($row);
+    expect(NhlPenaltyTimeline::reconcileGame(2024020894)->forEvent(1071)['quality'])->toBe('unknown');
+});
+
+it('rejects stale corroboration after an actual raw shift changes', function (): void {
+    ($this->prepareManpower)();
+    NhlPenaltyTimeline::reconcileGame(2024020894);
+    DB::table('nhl_shifts')->where('nhl_game_id', 2024020894)->where('nhl_player_id', 8481557)
+        ->increment('shift_start_seconds');
+    expect(NhlPenaltyTimeline::inspectGame(2024020894)->forEvent(1071)['quality'])->toBe('unknown');
+});
+
+it('rejects stale corroboration after the provider event changes', function (): void {
+    ($this->prepareManpower)();
+    NhlPenaltyTimeline::reconcileGame(2024020894);
+    DB::table('play_by_plays')->where('id', 1071)->update(['sort_order' => 711]);
+    expect(NhlPenaltyTimeline::inspectGame(2024020894)->forEvent(1071)['quality'])->toBe('unknown');
+});
+
+it('rejects corroboration whose independent report identity changed', function (): void {
+    ($this->prepareManpower)();
+    NhlPenaltyTimeline::reconcileGame(2024020894);
+    DB::table('nhl_game_source_statuses')->where('nhl_game_id', 2024020894)->where('source', 'html-toi')
+        ->update(['details' => json_encode(['manpower_reports' => []])]);
+    expect(NhlPenaltyTimeline::inspectGame(2024020894)->forEvent(1071)['quality'])->toBe('unknown');
+});
+
+it('does not manufacture a goal termination while reconciling a later shot', function (): void {
+    ($this->prepareManpower)();
+    $timeline = NhlPenaltyTimeline::reconcileGame(2024020894);
+    expect($timeline->forEvent(1052)['teams'][30])->toBe('EV')
+        ->and($timeline->at(30, 3255))->toBe('PP')
+        ->and($timeline->at(30, 3283))->toBe('EV');
+});
+
+it('keeps corroborated inspection free of report requests and database writes', function (): void {
+    ($this->prepareManpower)();
+    NhlPenaltyTimeline::reconcileGame(2024020894);
+    $before = DB::table('play_by_plays')->where('id', 1071)->first();
+    $this->mock(ImportNhlHtmlToiShifts::class)->shouldNotReceive('readReports');
+    $timeline = NhlPenaltyTimeline::inspectGame(2024020894);
+    expect($timeline->forEvent(1071)['quality'])->toBe('pass')
+        ->and(DB::table('play_by_plays')->where('id', 1071)->first())->toEqual($before);
+});
+
+it('builds saved shot facts and native player counters from corroborated strength', function (): void {
+    ($this->prepareManpower)();
+    foreach ($this->recorded['manpower']['boxes'] as $box) {
+        Player::withoutEvents(fn () => Player::create(['nhl_id' => $box['nhl_player_id'],
+            'first_name' => 'Recorded', 'last_name' => (string) $box['nhl_player_id'],
+            'position' => $box['position'], 'pos_type' => in_array($box['position'], ['G', 'D'], true) ? $box['position'] : 'F']));
+    }
+    $this->mock(App\Services\NhlHtmlPbpReportLocator::class)->shouldReceive('reportUrls')->andReturn([]);
+    app(App\Services\MakeNhlGameShiftUnits::class)->make(2024020894);
+    app(App\Services\BuildNhlShotAttemptFacts::class)->buildForGame(2024020894, false);
+    app()->make(App\Services\ConnectEventsToUnitShifts::class, ['gameId' => 2024020894])->connect();
+    app()->make(App\Services\SumNhlGameUnits::class, ['gameId' => 2024020894])->sum();
+    $fact = DB::table('nhl_shot_attempts_facts')->where('play_by_play_id', 1071)->first();
+    $row = DB::table('nhl_player_game_strength_summaries')->where('nhl_game_id', 2024020894)
+        ->where('nhl_player_id', 8481557)->where('strength', 'PP')->first();
+    // Frozen third-period evidence: SOG 907, 910, 913, 916, 1071; block 1074.
+    expect($fact->strength)->toBe('PP')->and((int) $row->sf)->toBe(5)
+        ->and((int) $row->satf)->toBe(6)
+        ->and(DB::table('play_by_plays')->where('id', 1071)->value('situation_code'))->toBe('1551');
+});
+
+it('requires both game-owned independent report identities', function (string $case): void {
+    ($this->prepareManpower)();
+    if ($case === 'missing') {
+        unset($this->recorded['manpower']['reports']['toiHome']);
+    } elseif ($case === 'wrong game') {
+        $this->recorded['manpower']['reports']['toiHome']['url'] = 'https://www.nhl.com/scores/htmlreports/20242025/TH020895.HTM';
+    } else {
+        $this->recorded['manpower']['reports']['toiHome']['sha256'] = 'invalid';
+    }
+    expect(NhlPenaltyTimeline::reconcileGame(2024020894)->forEvent(1071)['quality'])->toBe('unknown');
+})->with(['missing', 'wrong game', 'bad digest']);
+
+it('rejects altered saved corroboration instead of trusting its pass annotation', function (string $field): void {
+    ($this->prepareManpower)();
+    NhlPenaltyTimeline::reconcileGame(2024020894);
+    $metadata = json_decode(DB::table('play_by_plays')->where('id', 1071)->value('metadata'), true);
+    $metadata['penalty_state']['manpower_corroboration'][$field] = 'changed';
+    DB::table('play_by_plays')->where('id', 1071)->update(['metadata' => json_encode($metadata)]);
+    expect(NhlPenaltyTimeline::inspectGame(2024020894)->forEvent(1071)['quality'])->toBe('unknown');
+})->with(['version', 'game_id', 'event_id', 'event_fingerprint', 'raw_shift_signature', 'roster_fingerprint', 'reports_signature', 'intervals']);
+
+it('does not reconcile a contradictory shooter or goalie identity', function (string $field): void {
+    ($this->prepareManpower)();
+    DB::table('play_by_plays')->where('id', 1071)->update([$field => 8478136]);
+    expect(NhlPenaltyTimeline::reconcileGame(2024020894)->forEvent(1071)['quality'])->toBe('unknown');
+})->with(['shooting_player_id', 'goalie_in_net_player_id']);
+
+it('does not apply interior population corroboration at a rounded player boundary', function (): void {
+    ($this->prepareManpower)();
+    DB::table('nhl_shifts')->where('nhl_game_id', 2024020894)->where('nhl_player_id', 8481557)
+        ->where('shift_start_seconds', '<', 3255)->where('shift_end_seconds', '>', 3255)
+        ->update(['shift_start_seconds' => 3255]);
+    expect(NhlPenaltyTimeline::reconcileGame(2024020894)->forEvent(1071)['quality'])->toBe('unknown');
+});
+
+it('does not treat an absent goalkeeper as penalty-clock corroboration', function (): void {
+    ($this->prepareManpower)();
+    DB::table('play_by_plays')->where('id', 1071)->update(['situation_code' => '0551']);
+    expect(NhlPenaltyTimeline::reconcileGame(2024020894)->forEvent(1071)['quality'])->toBe('unknown');
+});
+
+it('keeps source proof stable across observation timestamp changes', function (): void {
+    ($this->prepareManpower)();
+    NhlPenaltyTimeline::reconcileGame(2024020894);
+    DB::table('nhl_shifts')->where('nhl_game_id', 2024020894)->update(['updated_at' => now()->addMinute()]);
+    expect(NhlPenaltyTimeline::inspectGame(2024020894)->forEvent(1071)['quality'])->toBe('pass');
+});
+
+it('reads corroboration independently of JSON object key order', function (): void {
+    ($this->prepareManpower)();
+    NhlPenaltyTimeline::reconcileGame(2024020894);
+    $metadata = json_decode(DB::table('play_by_plays')->where('id', 1071)->value('metadata'), true);
+    $proof = &$metadata['penalty_state']['manpower_corroboration'];
+    $proof['intervals'] = array_map(fn ($row) => array_reverse($row, true), $proof['intervals']);
+    DB::table('play_by_plays')->where('id', 1071)->update(['metadata' => json_encode($metadata)]);
+    $details = json_decode(DB::table('nhl_game_source_statuses')->where('nhl_game_id', 2024020894)
+        ->where('source', 'html-toi')->value('details'), true);
+    foreach ($details['manpower_reports'] as &$report) {
+        $report = array_reverse($report, true);
+    }
+    unset($report);
+    DB::table('nhl_game_source_statuses')->where('nhl_game_id', 2024020894)->where('source', 'html-toi')
+        ->update(['details' => json_encode($details)]);
+    expect(NhlPenaltyTimeline::inspectGame(2024020894)->forEvent(1071)['quality'])->toBe('pass');
+});
+
+it('does not clear an unsupported earlier penalty rule using player-count corroboration', function (): void {
+    ($this->prepareManpower)();
+    DB::table('play_by_plays')->where('id', 979)->update(['duration' => 3]);
+    expect(NhlPenaltyTimeline::reconcileGame(2024020894)->forEvent(1071)['quality'])->toBe('unknown');
+});
+
+it('does not accept a saved interval whose numeric identity was changed to text', function (): void {
+    ($this->prepareManpower)();
+    NhlPenaltyTimeline::reconcileGame(2024020894);
+    $metadata = json_decode(DB::table('play_by_plays')->where('id', 1071)->value('metadata'), true);
+    $interval = &$metadata['penalty_state']['manpower_corroboration']['intervals'][0];
+    $interval['nhl_player_id'] = (string) $interval['nhl_player_id'];
+    DB::table('play_by_plays')->where('id', 1071)->update(['metadata' => json_encode($metadata)]);
+    expect(NhlPenaltyTimeline::inspectGame(2024020894)->forEvent(1071)['quality'])->toBe('unknown');
+});
+
+it('uses the same reconciliation when shot facts are built without a unit rebuild', function (): void {
+    ($this->prepareManpower)();
+    app(App\Services\BuildNhlShotAttemptFacts::class)->buildForGame(2024020894, false);
+    expect(DB::table('nhl_shot_attempts_facts')->where('play_by_play_id', 1071)->value('strength'))->toBe('PP')
+        ->and(NhlPenaltyTimeline::inspectGame(2024020894)->forEvent(1071)['quality'])->toBe('pass');
+});
+
+it('rejects cross-game processing before acquiring report evidence', function (): void {
+    ($this->prepareManpower)();
+    $game = DB::table('nhl_games')->where('nhl_game_id', 2024020894)->first();
+    $plays = DB::table('play_by_plays')->where('nhl_game_id', 2024020894)->get();
+    $plays->first()->nhl_game_id = 2024020895;
+    expect(fn () => NhlPenaltyTimeline::reconcilePlays($plays, $game))->toThrow(DomainException::class, 'own game');
+});
+
+it('does not publish corroboration when source data changes during report acquisition', function (string $change): void {
+    ($this->prepareManpower)();
+    $this->mock(ImportNhlHtmlToiShifts::class)->shouldReceive('readReports')->andReturnUsing(function () use ($change): array {
+        if ($change === 'shift') {
+            DB::table('nhl_shifts')->where('nhl_game_id', 2024020894)->where('nhl_player_id', 8481557)->increment('shift_start_seconds');
+        } elseif ($change === 'event') {
+            DB::table('play_by_plays')->where('id', 1071)->update(['sort_order' => 711]);
+        } else {
+            DB::table('play_by_plays')->where('id', 979)->update(['duration' => 3]);
+        }
+
+        return ['rows' => $this->manpowerReports, 'reports' => $this->recorded['manpower']['reports']];
+    });
+    expect(fn () => NhlPenaltyTimeline::reconcileGame(2024020894))->toThrow(DomainException::class, 'changed during manpower corroboration');
+    expect(DB::table('nhl_game_source_statuses')->where('nhl_game_id', 2024020894)->where('source', 'html-toi')->exists())->toBeFalse();
+})->with(['shift', 'event', 'penalty']);
+
+it('rejects malformed independent intervals without replacing stored strength', function (): void {
+    ($this->prepareManpower)();
+    unset($this->manpowerReports[0]['shift_duration_seconds']);
+    expect(NhlPenaltyTimeline::reconcileGame(2024020894)->forEvent(1071)['quality'])->toBe('unknown')
+        ->and(DB::table('play_by_plays')->where('id', 1071)->value('strength'))->toBe('EV');
 });
 
 it('replays the WSH DET expiry immediately before the period boundary', function (): void {

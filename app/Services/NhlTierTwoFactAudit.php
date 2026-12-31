@@ -75,7 +75,7 @@ class NhlTierTwoFactAudit
             abort_if($matching->isEmpty(), 404, 'The stored event is unavailable for this game.');
             abort_if($matching->count() !== 1, 409, 'Multiple stored events have this NHL event ID; resolve their identity before comparing units.');
             $event = $matching->first();
-            $penaltyTimeline = new NhlPenaltyTimeline($plays, (int) $game->home_team_id, (int) $game->away_team_id);
+            $penaltyTimeline = NhlPenaltyTimeline::forGame($plays, $game);
             $eventState = $penaltyTimeline->forEvent((int) $event->id);
             $comparisonEvent = clone $event;
             if (($eventState['quality'] ?? null) === 'pass') {
@@ -278,7 +278,7 @@ class NhlTierTwoFactAudit
         $plays = DB::table('play_by_plays')->where('nhl_game_id', $gameId)->whereNull('withdrawn_at')
             ->where(fn ($query) => $query->whereNull('period_type')->orWhere('period_type', '<>', 'SO'))
             ->orderBy('seconds_in_game')->orderBy('id')->get();
-        $penalties = new NhlPenaltyTimeline($plays, (int) $game->home_team_id, (int) $game->away_team_id);
+        $penalties = NhlPenaltyTimeline::forGame($plays, $game);
         foreach ($plays as $play) {
             $state = $penalties->forEvent((int) $play->id);
             if (! $state || app(NhlPbpEventNormalizer::class)->isPenaltyShotAttempt($play)) {
@@ -295,7 +295,7 @@ class NhlTierTwoFactAudit
             }
             $metadata = is_string($play->metadata) ? (json_decode($play->metadata, true) ?: []) : ($play->metadata ?? []);
             $play->metadata = [...$metadata, 'penalty_state' => ['version' => NhlPenaltyTimeline::VERSION, 'quality' => 'pass',
-                ...array_intersect_key($state, array_flip(['expiry_endpoint', 'expiry_adjustment', 'assessment_expiry_endpoint', 'goal_expiry_endpoint']))]];
+                ...array_intersect_key($state, array_flip(['expiry_endpoint', 'expiry_adjustment', 'assessment_expiry_endpoint', 'goal_expiry_endpoint', 'manpower_corroboration']))]];
         }
         [$records, $complete] = match ($type) {
             'shot_facts' => $this->shots($gameId, $plays, $issues),
@@ -614,10 +614,14 @@ class NhlTierTwoFactAudit
             }
             $htmlRoster = $this->confirmedParticipantRoster($event, $htmlSource, $rosterFingerprint, $participantTeams, $game, $shifts);
             if ($htmlRoster !== null) {
+                $supported = app(NhlEventRosterAttribution::class)->supportedTeams($event, $htmlRoster, $participantTeams, $shifts);
                 foreach (array_diff_key($interior, $htmlRoster) as $player => $_) {
-                    $issues[] = 'Player '.$player.' raw shift participation disagrees with the NHL event roster at event '.$event->nhl_event_id.'.';
+                    $issues[] = 'Player '.$player.': NHL event roster excludes this player despite positive raw exposure at event '.$event->nhl_event_id.'.';
                 }
                 foreach ($boundary as $player => $_) {
+                    if (! isset($supported[$participantTeams[$player] ?? 0])) {
+                        continue;
+                    }
                     if (isset($htmlRoster[$player])) {
                         $expected[$player] = true;
                     } elseif (! isset($interior[$player])) {
@@ -626,7 +630,7 @@ class NhlTierTwoFactAudit
                 }
                 foreach ($htmlRoster as $player => $_) {
                     if (! isset($candidates[$player])) {
-                        $issues[] = 'Player '.$player.' in the NHL event roster lacks raw shift coverage for event '.$event->nhl_event_id.'.';
+                        $issues[] = 'Player '.$player.': NHL event roster lists this player outside the raw shifts at event '.$event->nhl_event_id.'.';
                     }
                 }
             }

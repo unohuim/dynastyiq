@@ -12,7 +12,42 @@ use Illuminate\Support\Facades\DB;
 class NhlEventRosterAttribution
 {
     /**
-     * Validate saved report evidence independently of derived event links.
+     * Identify independently usable teams without converting a bad report player into missing raw data.
+     *
+     * @param array<int,bool> $roster Already identity-validated report participants.
+     * @param array<int,int> $teams Game-time player membership.
+     * @return array<int,bool> Teams whose complete reported population is supported at this clock.
+     */
+    public function supportedTeams(object $event, array $roster, array $teams, iterable $shifts): array
+    {
+        $supported = $touching = $interior = [];
+        foreach ($roster as $id => $_) {
+            if (isset($teams[$id])) {
+                $supported[$teams[$id]] = true;
+            }
+        }
+        foreach ($shifts as $shift) {
+            if ((int) $shift->period !== (int) $event->period || $shift->shift_end_seconds <= $shift->shift_start_seconds) {
+                continue;
+            }
+            $id = (int) $shift->nhl_player_id;
+            if ($shift->shift_start_seconds <= $event->seconds_in_game && $shift->shift_end_seconds >= $event->seconds_in_game) {
+                $touching[$id] = true;
+            }
+            if ($shift->shift_start_seconds < $event->seconds_in_game && $shift->shift_end_seconds > $event->seconds_in_game) {
+                $interior[$id] = true;
+            }
+        }
+        foreach (array_diff_key($roster, $touching) + array_diff_key($interior, $roster) as $id => $_) {
+            unset($supported[$teams[$id] ?? 0]);
+        }
+
+        return $supported;
+    }
+
+    /**
+     * Authenticate saved report identity independently of derived event links.
+     * Ordinary raw-exposure support is checked separately by supportedTeams/load.
      *
      * @param array<int,int> $participantTeams Game-time boxscore membership.
      * @param iterable<object> $rawShifts Same-game source intervals.
@@ -88,7 +123,7 @@ class NhlEventRosterAttribution
         $source = DB::table('nhl_game_source_statuses')->where('nhl_game_id', $gameId)->where('source', 'html-pbp')->first();
         $players = DB::table('players')->whereIn('nhl_id', array_keys($teams))->get()->keyBy('nhl_id');
         $positions = $boxes->keyBy('nhl_player_id');
-        $timeline = new NhlPenaltyTimeline($events, (int) $game->home_team_id, (int) $game->away_team_id);
+        $timeline = NhlPenaltyTimeline::forGame($events, $game, $raw);
         $result = [];
         foreach ($candidates as $event) {
             if ((int) $event->nhl_game_id !== $gameId

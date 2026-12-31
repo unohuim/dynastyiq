@@ -52,7 +52,7 @@ class ConnectEventsToUnitShifts
         }
         $game = DB::table('nhl_games')->where('nhl_game_id', $this->gameId)->first();
         if ($game) {
-            $this->penaltyTimeline = new NhlPenaltyTimeline($events, (int) $game->home_team_id, (int) $game->away_team_id);
+            $this->penaltyTimeline = NhlPenaltyTimeline::forGame($events, $game);
             $this->penaltyTeamIds = [$game->home_team_abbrev => (int) $game->home_team_id, $game->away_team_abbrev => (int) $game->away_team_id];
         }
 
@@ -141,10 +141,14 @@ class ConnectEventsToUnitShifts
                     ? $this->htmlResolvedShiftIds($event, $eventTime, $htmlBoundaryResolver)
                     : [];
 
-                if ($htmlShiftIds !== []) {
-                    $this->replaceQueuedEventRows($pivotRowsByKey, (int) $event->id);
-
-                    foreach ($htmlShiftIds as $shiftId) {
+                foreach ($htmlShiftIds as $team => $teamShiftIds) {
+                    foreach ($pivotRowsByKey as $key => $row) {
+                        if ((int) $row['event_id'] === (int) $event->id
+                            && $shiftsById->get($row['unit_shift_id'])?->team_abbrev === $team) {
+                            unset($pivotRowsByKey[$key]);
+                        }
+                    }
+                    foreach ($teamShiftIds as $shiftId) {
                         $this->queuePivotRow($pivotRowsByKey, (int) $event->id, $shiftId, $now);
                     }
                 }
@@ -316,6 +320,7 @@ class ConnectEventsToUnitShifts
             'players' => $players,
             'toi_shifts' => $this->htmlToiShifts($reportUrls),
             'team_ids' => $teams,
+            'raw_shifts' => $rawShifts,
         ];
     }
 
@@ -420,7 +425,7 @@ class ConnectEventsToUnitShifts
      * Resolve HTML player sweater rows to existing local unit shifts for the exact event.
      *
      * @param array{events:array<string,array<string,mixed>>,players:array<string,array<int,int>>,toi_shifts:array<int,array<string,mixed>>,team_ids:array<string,int>} $resolver
-     * @return array<int,int>
+     * @return array<string,array<int,int>> Complete supported selections by team abbreviation.
      */
     private function htmlResolvedShiftIds(PlayByPlay $event, int $eventTime, array $resolver): array
     {
@@ -455,6 +460,37 @@ class ConnectEventsToUnitShifts
             ])
             ->groupBy('unit_shift_id');
 
+        $membership = $reported = [];
+        foreach ($resolver['players'] as $team => $players) {
+            foreach ($players as $id) {
+                $membership[(int) $id] = (int) ($resolver['team_ids'][$team] ?? 0);
+            }
+        }
+        foreach ($this->expectedHtmlPlayerIds($htmlPlayerIdsByTeamType) as $id) {
+            $reported[$id] = true;
+        }
+        $supported = app(NhlEventRosterAttribution::class)->supportedTeams(
+            $event, $reported, $membership, $resolver['raw_shifts'] ?? []
+        );
+        $uncertainStrength = ($this->penaltyTimeline?->forEvent((int) $event->id)['quality'] ?? null) !== 'pass';
+        $seen = $counts = [];
+        foreach ($htmlEvent['on_ice_players'] ?? [] as $player) {
+            $team = strtoupper((string) ($player['team_abbrev'] ?? ''));
+            $teamId = (int) ($resolver['team_ids'][$team] ?? 0);
+            $id = (int) ($player['nhl_player_id'] ?? ($resolver['players'][$team][(int) ($player['sweater_number'] ?? 0)] ?? 0));
+            $counts[$teamId] = ($counts[$teamId] ?? 0) + 1;
+            if ($id <= 0 || isset($seen[$id]) || ($membership[$id] ?? null) !== $teamId || ! isset($reported[$id])) {
+                unset($supported[$teamId]);
+            }
+            $seen[$id] = true;
+        }
+        if (count($resolver['team_ids']) !== 2) {
+            return [];
+        }
+        [$homeId, $awayId] = array_values($resolver['team_ids']);
+        if (! $uncertainStrength && ! NhlHtmlPbpReportParser::rosterCountsMatchSituation($event, $counts, $homeId, $awayId)) {
+            return [];
+        }
         $shiftIds = [];
 
         foreach ($candidates as $unitShiftId => $rows) {
@@ -463,6 +499,9 @@ class ConnectEventsToUnitShifts
                 continue;
             }
             $team = strtoupper((string) ($first->team_abbrev ?? ''));
+            if (! $uncertainStrength && ! isset($supported[(int) ($resolver['team_ids'][$team] ?? 0)])) {
+                continue;
+            }
             $unitType = (string) ($first->unit_type ?? '');
             $expectedIds = $htmlPlayerIdsByTeamType[$team][$unitType] ?? [];
 
@@ -478,15 +517,33 @@ class ConnectEventsToUnitShifts
                 ->all();
 
             if ($candidateIds === $expectedIds) {
-                $shiftIds[] = (int) $unitShiftId;
+                $shiftIds[$team][] = (int) $unitShiftId;
             }
         }
 
-        sort($shiftIds, SORT_NUMERIC);
+        // Preserve the existing ambiguous candidate set when strength cannot yet
+        // distinguish its ending and starting intervals. This does not confirm it.
+        if ($uncertainStrength) {
+            $all = array_merge([], ...array_values($shiftIds));
+            if ($this->candidateShiftPlayerIds($all) === $this->expectedHtmlPlayerIds($htmlPlayerIdsByTeamType)) {
+                return $shiftIds;
+            }
 
-        return $this->candidateShiftPlayerIds($shiftIds) === $this->expectedHtmlPlayerIds($htmlPlayerIdsByTeamType)
-            ? $shiftIds
-            : [];
+            return [];
+        }
+        foreach ($shiftIds as $team => $ids) {
+            sort($ids, SORT_NUMERIC);
+            $selectedPlayers = $this->candidateShiftPlayerIds($ids);
+            $memberCount = array_sum(array_map(fn ($id) => $candidates[$id]->count(), $ids));
+            if (count($selectedPlayers) !== $memberCount
+                || $selectedPlayers !== $this->expectedHtmlPlayerIds([$team => $htmlPlayerIdsByTeamType[$team]])) {
+                unset($shiftIds[$team]);
+            } else {
+                $shiftIds[$team] = $ids;
+            }
+        }
+
+        return $shiftIds;
     }
 
     /** Reject opposite-strength skater intervals at a shared endpoint when penalty evidence is known. */
