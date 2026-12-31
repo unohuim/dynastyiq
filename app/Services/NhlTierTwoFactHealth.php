@@ -353,8 +353,19 @@ class NhlTierTwoFactHealth
                 return null;
             }
             $prior = $this->cache()->get($key);
+            $evidence = null;
             if (($prior['updated_at'] ?? '') > now()->subMinutes(15)->toIso8601String()) {
-                return array_diff_key($prior, ['monitor_id' => true]);
+                if (in_array($prior['status'] ?? null, ['queued', 'running'], true)) {
+                    return array_diff_key($prior, ['monitor_id' => true]);
+                }
+                $previous = $this->cache()->get($this->repairAttemptKey($gameId, $fact), []);
+                $evidence = $this->repairEvidence($gameId, $fact);
+                $changed = isset($previous['source_signature'], $previous['processing_version'])
+                    && ($previous['source_signature'] !== $evidence['source_signature']
+                        || $previous['processing_version'] !== self::REPAIR_PROCESSING_VERSION);
+                if (! $changed) {
+                    return array_diff_key($prior, ['monitor_id' => true]);
+                }
             }
             if ($monitorId !== null) {
                 $monitor = NhlTierTwoFactMonitor::find($monitorId);
@@ -374,7 +385,7 @@ class NhlTierTwoFactHealth
 
                 return null;
             }
-            $evidence = $this->repairEvidence($gameId, $fact);
+            $evidence ??= $this->repairEvidence($gameId, $fact);
             $attemptKey = $this->repairAttemptKey($gameId, $fact);
             $previous = $this->cache()->get($attemptKey, []);
             $same = ($previous['processing_version'] ?? null) === self::REPAIR_PROCESSING_VERSION

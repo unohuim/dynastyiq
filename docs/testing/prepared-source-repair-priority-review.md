@@ -129,3 +129,14 @@ The follow-up covers routine re-admission retaining an existing urgent draft's
 priority and changed verified proof requesting remaining checks without another
 prediction request. The final combined run has exactly the same 149 failing
 class/name pairs as the pre-change baseline, with no additional failures.
+
+## Changed-source cooldown follow-up
+
+A recent completed repair no longer delays a genuinely changed source or changed
+processing version for fifteen minutes. Retained source proof is required. Active
+queued/running work still coalesces; unchanged sources, result-only changes and
+missing legacy proof retain cooldown protection. The existing import, monitor,
+finding identity and unchanged-attempt gates remain in force. Six new tests cover
+these cases. The file now has 50 literal tests / 55 expanded cases. Together with
+the 40-case source interpretation suite, the focused run has 95 passing cases.
+No route, authorization, frontend, migration or worker capacity change.

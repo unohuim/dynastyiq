@@ -495,3 +495,59 @@ it('requests remaining fresh source checks after a verified repair step without 
     expect($this->sourceMonitor->fresh()->pending_games)->toHaveKey(2025020001)
         ->and($this->monitor->fresh()->pending_games)->toHaveKey(2025020001);
 });
+
+it('admits changed source evidence immediately after a recently completed graph repair', function (): void {
+    $first = ($this->finishAttempt)();
+    $this->travel(-15)->minutes();
+    DB::table('play_by_plays')->insert(['nhl_game_id' => 2025020001, 'nhl_event_id' => 5,
+        'period' => 1, 'seconds_in_game' => 30, 'type_desc_key' => 'faceoff']);
+    $next = ($this->admit)();
+    expect($next['id'])->not->toBe($first['id'])->and($next['status'])->toBe('queued');
+    Bus::assertDispatchedTimes(RepairNhlTierTwoFactsJob::class, 2);
+});
+
+it('retains the cooldown for a recent completed repair with identical evidence', function (): void {
+    $first = ($this->finishAttempt)();
+    $this->travel(-15)->minutes();
+    expect(($this->admit)()['id'])->toBe($first['id']);
+    Bus::assertDispatchedTimes(RepairNhlTierTwoFactsJob::class, 1);
+});
+
+it('coalesces changed source evidence behind an already queued graph repair', function (): void {
+    $first = ($this->admit)();
+    DB::table('play_by_plays')->insert(['nhl_game_id' => 2025020001, 'nhl_event_id' => 5,
+        'period' => 1, 'seconds_in_game' => 30, 'type_desc_key' => 'faceoff']);
+    expect(($this->admit)()['id'])->toBe($first['id']);
+    Bus::assertDispatchedTimes(RepairNhlTierTwoFactsJob::class, 1);
+});
+
+it('admits a corrected processing version before the old repair cooldown expires', function (): void {
+    $first = ($this->finishAttempt)();
+    $this->travel(-15)->minutes();
+    $key = ($this->attemptKey)();
+    $old = $this->health->cache()->get($key);
+    $this->health->cache()->forever($key, [...$old, 'processing_version' => 0]);
+    expect(($this->admit)()['id'])->not->toBe($first['id']);
+    Bus::assertDispatchedTimes(RepairNhlTierTwoFactsJob::class, 2);
+});
+
+it('does not bypass a recent cooldown merely because a derived counter changes', function (): void {
+    $first = ($this->finishAttempt)();
+    $this->travel(-15)->minutes();
+    App\Models\Player::withoutEvents(fn () => App\Models\Player::create([
+        'nhl_id' => 100, 'first_name' => 'Test', 'last_name' => 'Player', 'pos_type' => 'F', 'position' => 'C',
+    ]));
+    DB::table('nhl_game_summaries')->insert(['nhl_game_id' => 2025020001, 'nhl_player_id' => 100, 'nhl_team_id' => 1]);
+    expect(($this->admit)()['id'])->toBe($first['id']);
+    Bus::assertDispatchedTimes(RepairNhlTierTwoFactsJob::class, 1);
+});
+
+it('retains recent cooldown protection when legacy repair proof is missing', function (): void {
+    $first = ($this->finishAttempt)();
+    $this->travel(-15)->minutes();
+    $this->health->cache()->forget(($this->attemptKey)());
+    DB::table('play_by_plays')->insert(['nhl_game_id' => 2025020001, 'nhl_event_id' => 5,
+        'period' => 1, 'seconds_in_game' => 30, 'type_desc_key' => 'faceoff']);
+    expect(($this->admit)()['id'])->toBe($first['id']);
+    Bus::assertDispatchedTimes(RepairNhlTierTwoFactsJob::class, 1);
+});
