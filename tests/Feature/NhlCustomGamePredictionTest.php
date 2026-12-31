@@ -8,10 +8,13 @@ use App\Services\NhlCustomGameDefense;
 use App\Services\NhlCustomGamePredictionEngine;
 use App\Services\NhlCustomGamePredictionInputs;
 use App\Services\NhlCustomGamePredictionReplay;
+use App\Services\NhlPregameEngineInputs;
+use App\Services\NhlPreparedPredictionStorage;
 use App\Services\NhlPregameContextBuilder;
 use App\Services\NhlSatModelEntityProfileBuilder;
-use Illuminate\Support\Facades\DB;
+use Illuminate\Support\Facades\Artisan;
 use Illuminate\Support\Facades\Bus;
+use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\Cache;
 use Illuminate\Support\Facades\Http;
 
@@ -29,6 +32,61 @@ beforeEach(function (): void {
     $this->checkpointRead = fn (string $key) =>
         (new ReflectionMethod(\App\Services\NhlCustomGameForecast::class, 'readPreparationCheckpoint'))
             ->invoke(new \App\Services\NhlCustomGameForecast(), $key);
+
+    $this->readOnlyReader = function (array $lineups): NhlCustomGamePredictionInputs {
+        $reader = Mockery::mock(NhlCustomGamePredictionInputs::class);
+        $reader->shouldReceive('anticipatedParticipants')->andReturnUsing(function ($game) use ($lineups): array {
+            expect($lineups)->toHaveKey((int) $game->nhl_game_id);
+
+            return $lineups[(int) $game->nhl_game_id];
+        });
+        $reader->shouldNotReceive('prepare', 'beginQueuedForecast', 'advanceQueuedForecast', 'restoreCheckpointState');
+        app()->instance(NhlCustomGamePredictionInputs::class, $reader);
+
+        return $reader;
+    };
+    $this->publishedSequence = 0;
+    $this->publishOperationalInputs = function (int $modelId, int $gameId, array $lineups, array $input): array {
+        ($this->readOnlyReader)($lineups);
+        $model = NhlModelRun::findOrFail($modelId);
+        $game = DB::table('nhl_games')->where('nhl_game_id', $gameId)->first();
+        $storage = app(NhlPreparedPredictionStorage::class);
+        $build = function (array $values) use ($modelId): int {
+            $number = ++$this->publishedSequence;
+
+            return (int) DB::table(NhlPreparedPredictionStorage::BUILDS)->insertGetId([
+                'model_run_id' => $modelId, 'scope_key' => hash('sha256', 'contract:'.$number),
+                'definition_hash' => app(\App\Services\NhlPreparedPredictionInputs::class)->definition(NhlModelRun::findOrFail($modelId)),
+                'source_signature' => hash('sha256', 'source:'.$number),
+                'source_cutoff_at' => '2026-11-05 12:00:00', 'season_id' => '20262027',
+                'status' => 'prepared', 'phase' => 'complete', 'checkpoint' => '[]',
+                'created_at' => now(), 'updated_at' => now(), ...$values,
+            ]);
+        };
+        $reference = $build(['kind' => 'reference', 'season_id' => '20252026',
+            'source_cutoff_at' => '2026-09-01 00:00:00']);
+        $population = $build(['kind' => 'pregame', 'reference_id' => $reference]);
+        $owner = app(NhlPregameEngineInputs::class);
+        $id = $owner->admit($model, $game, $population);
+        $input['game_id'] = $gameId;
+        $input['source_cutoff_at'] = '2026-11-05 12:00:00';
+        $input['prepared_reference_id'] = $reference;
+        $input['prepared_population_id'] = $population;
+        $template = $input;
+        foreach ($template['teams'] as &$side) {
+            foreach ($side['players'] as $playerId => $player) {
+                $storage->put($id, 'engine_player', 'player:'.$playerId, $player, (int) $playerId);
+            }
+            $side['players'] = [];
+        }
+        unset($side);
+        $storage->put($id, 'engine_template', 'game:'.$gameId, [
+            'input' => $template, 'metadata' => ['model_id' => $modelId],
+        ]);
+        DB::table(NhlPreparedPredictionStorage::BUILDS)->where('id', $id)->update(['status' => 'prepared']);
+
+        return ['engine' => $id, 'population' => $population, 'reference' => $reference, 'input' => $input];
+    };
 
     $this->defenseFixture = function (): NhlCustomGameDefense {
         $records = [];
@@ -271,6 +329,22 @@ afterEach(function (): void {
 describe('lineup independent context reuse', function (): void {
     beforeEach(function (): void {
         [$reader, $modelId, $lineups] = ($this->forecastFixture)('FUT', true);
+        // A committed reusable player snapshot includes its required normalized shot rows.
+        foreach (DB::table('nhl_player_game_pregame_contexts')->get() as $player) {
+            $metrics = [];
+            foreach (['l3', 'l5', 'l10', 'l20'] as $window) {
+                foreach (['ALL', 'EV', 'PP', 'PK'] as $strength) {
+                    $games = $window === 'l3' ? 3 : 4;
+                    $sogPerGame = ['ALL' => 10, 'EV' => 8, 'PP' => 2, 'PK' => 0][$strength];
+                    foreach (['games' => $games, 'sog' => $games * $sogPerGame, 'sog_per_game' => $sogPerGame] as $metric => $value) {
+                        $metrics[] = ['player_context_id' => $player->id, 'window_key' => $window,
+                            'strength' => $strength, 'metric_key' => $metric, 'measure_key' => 'value', 'value' => $value];
+                    }
+                }
+            }
+            DB::table('nhl_player_game_pregame_context_metrics')->insert($metrics);
+        }
+
         $reader->prepare($modelId, '20262027');
         $this->contextModel = NhlModelRun::findOrFail($modelId);
         $this->contextGame = DB::table('nhl_games')->where('nhl_game_id', 2026020002)->first();
@@ -286,10 +360,11 @@ describe('lineup independent context reuse', function (): void {
             'schedule_metrics' => json_encode(['prediction_evidence' => array_intersect_key($this->contextEvidence,
                 array_flip(['fingerprint', 'history_fingerprint', 'cutoff_at']))]),
         ]);
-        DB::table('nhl_pregame_context_run_games')->insert([
-            'run_id' => $runId, 'nhl_game_id' => 2026020002, 'game_date' => '2026-11-05', 'sequence' => 1,
-            'state' => 'complete', 'comparisons_completed_at' => now(),
-        ]);
+        DB::table('nhl_pregame_context_run_games')->updateOrInsert(
+            ['run_id' => $runId, 'nhl_game_id' => 2026020002],
+            ['game_date' => '2026-11-05', 'sequence' => 1,
+                'state' => 'complete', 'comparisons_completed_at' => now()],
+        );
     });
 
     it('reuses committed history when only line assignments change', function (): void {
@@ -464,7 +539,7 @@ it('keeps a supported zero goal probability instead of replacing it with league 
 });
 
 it('rejects impossible bucket probabilities', function (): void {
-    $this->input['teams']['away']['players'][100]['buckets']['EV']['sog_probability'] = 1.1;
+    $this->input['teams']['away']['players'][100]['buckets']['EV']['B']['sog_probability'] = 1.1;
     expect(fn () => $this->engine->predict($this->input))->toThrow(\DomainException::class, 'Probability exceeds');
 });
 
@@ -655,13 +730,34 @@ it('retains the existing ninety nine percent goal contribution weighting', funct
     $base = $this->engine->predict($this->input);
     $tiny = $this->input['teams']['away']['players'][100];
     $tiny['name'] = 'Tiny contribution';
-    $tiny['usage'] = ['EV' => 6.0, 'PP' => 6.0];
+    $tiny['usage'] = ['EV' => 0.6, 'PP' => 0.06, 'PK' => 0.06];
     $tiny['confidence_score'] = 0.0;
     $this->input['teams']['away']['players'][102] = $tiny;
     $result = $this->engine->predict($this->input);
     expect($result['confidence_score'])->toBe($base['confidence_score'])
         ->and($result['teams']['away']['input_confidence_score'])->toBe($base['teams']['away']['input_confidence_score'])
-        ->and($result['teams']['away']['players'][102]['strengths']['EV']['goals'])->toBeGreaterThan(0);
+        ->and($result['teams']['away']['players'][102]['strengths']['EV']['goals'])->toBeGreaterThan(0)
+        ->and(array_sum(array_column($result['teams']['away']['players'][102]['strengths'], 'goals'))
+            / $result['teams']['away']['goals'])->toBeLessThan(0.01);
+});
+
+it('includes low confidence when a player supplies a material share of projected goals', function (): void {
+    foreach (['away', 'home'] as $venue) {
+        foreach ($this->input['teams'][$venue]['players'] as &$player) {
+            $player['confidence_score'] = 0.8;
+        }
+        unset($player);
+    }
+    $base = $this->engine->predict($this->input);
+    $contributor = $this->input['teams']['away']['players'][100];
+    $contributor['usage'] = ['EV' => 6.0, 'PP' => 6.0, 'PK' => 0.6];
+    $contributor['confidence_score'] = 0.0;
+    $this->input['teams']['away']['players'][102] = $contributor;
+    $result = $this->engine->predict($this->input);
+    $goals = array_sum(array_column($result['teams']['away']['players'][102]['strengths'], 'goals'));
+    expect($goals / $result['teams']['away']['goals'])->toBeGreaterThan(0.01)
+        ->and($result['teams']['away']['input_confidence_score'])
+        ->toBeLessThan($base['teams']['away']['input_confidence_score']);
 });
 
 it('splits tied regulation outcomes evenly with no invented home advantage', function (): void {
@@ -677,7 +773,7 @@ it('handles a zero mean without NaN or division by zero', function (): void {
 
 it('reports pooled error rather than averaging individual errors', function (): void {
     $result = $this->engine->accuracy([[1.0, 2.0], [9.0, 8.0]]);
-    expect($result['err_pct'])->toBe(0.0)->and($result['p10'])->toBe(0.0)->and($result['p20'])->toBe(50.0);
+    expect((float) $result['err_pct'])->toBe(0.0)->and((float) $result['p10'])->toBe(0.0)->and((float) $result['p20'])->toBe(50.0);
 });
 
 it('uses strict prediction denominator p10 and p20 boundaries', function (): void {
@@ -687,7 +783,7 @@ it('uses strict prediction denominator p10 and p20 boundaries', function (): voi
 
 it('counts zero prediction positive actual as a miss and both zero separately', function (): void {
     $result = $this->engine->accuracy([[0.0, 0.0], [0.0, 1.0], [1.0, 1.0]]);
-    expect($result['count'])->toBe(2)->and($result['both_zero'])->toBe(1)->and($result['p20'])->toBe(50.0);
+    expect($result['count'])->toBe(2)->and($result['both_zero'])->toBe(1)->and((float) $result['p20'])->toBe(50.0);
 });
 
 it('does not mutate inputs or leak schedule changes into another prediction', function (): void {
@@ -754,7 +850,7 @@ it('scores an official OT or shootout winner without treating the game as a loss
     $event['game']->home_team_score = 4;
     $event['game']->away_team_score = 3;
     [$replay, $model] = ($this->source)([$event]);
-    expect($replay->run($model)['summary']['with_schedule']['win_pct'])->toBe(100.0);
+    expect((float) $replay->run($model)['summary']['with_schedule']['win_pct'])->toBe(100.0);
 });
 
 it('keeps official final goals separate from retained regulation goal error targets', function (): void {
@@ -781,9 +877,13 @@ it('rejects a reversed replay range', function (): void {
 it('exposes the actual custom replay summary through the registered command', function (): void {
     [$replay, $model] = ($this->source)();
     app()->instance(NhlCustomGamePredictionReplay::class, $replay);
-    $this->artisan('nhl:custom-predict', ['--model' => $model, '--json' => true])
-        ->expectsOutputToContain('"selected_games": 1')->expectsOutputToContain('"p20"')->assertSuccessful();
+    $exit = Artisan::call('nhl:custom-predict', ['--model' => $model, '--json' => true]);
+    $report = json_decode(Artisan::output(), true, flags: JSON_THROW_ON_ERROR);
+    expect($exit)->toBe(0)->and($report['selected_games'])->toBe(1)
+        ->and($report['summary']['with_schedule']['predicted_games'])->toBe(1)
+        ->and($report['summary']['with_schedule']['team_goals'])->toHaveKey('p20');
 });
+
 
 it('keeps Train defensive allowance fitting deterministic', function (): void {
     $records = [];
@@ -919,7 +1019,7 @@ it('predicts a scheduled game with unknown start time using request time without
         ->and($events[0]['input']['source_cutoff_at'])->toBe('2026-11-05 12:00:00');
 });
 
-it('prepares each requested game independently without resolving the rest of its slate', function (): void {
+it('reads each game independently and requests only its missing Pregame inputs', function (): void {
     $model = NhlModelRun::query()->create(['run_key' => 'independent-game-inputs', 'name' => 'sat_v2',
         'model_family' => 'sat', 'workflow_stage' => 'training', 'model_version' => 'fixture', 'status' => 'complete',
         'train_season_ids' => ['20232024', '20242025', '20252026']]);
@@ -929,26 +1029,22 @@ it('prepares each requested game independently without resolving the rest of its
             'game_state' => 'FUT', 'start_time_utc' => '2026-11-05 23:00:00',
             'away_team_id' => 1, 'home_team_id' => 2, 'away_team_abbrev' => 'BUF', 'home_team_abbrev' => 'COL']);
     }
-    $reader = Mockery::mock(NhlCustomGamePredictionInputs::class)->makePartial();
-    $reader->shouldReceive('anticipatedParticipants')->once()->withArgs(fn ($game) => (int) $game->nhl_game_id === 2026020001)
-        ->andReturn(['players' => [], 'starters' => []]);
-    $reader->shouldReceive('beginQueuedForecast')->once()->with($model->id, '2026-11-05', Mockery::type('array'), 2026020001);
-    $reader->shouldReceive('advanceQueuedForecast')->once()->andReturn(['complete' => true,
-        'phase' => 'complete', 'cursor' => 1, 'inputs' => [2026020001 => [...$this->input, 'game_id' => 2026020001]],
-        'errors' => [], 'metadata' => ['model_id' => $model->id]]);
-    app()->instance(NhlCustomGamePredictionInputs::class, $reader);
+    $lineups = [2026020001 => ['players' => [], 'starters' => []],
+        2026020002 => ['players' => [], 'starters' => []]];
+    ($this->readOnlyReader)($lineups);
     $service = new \App\Services\NhlCustomGameForecast();
-    foreach ([2026020001, 2026020002] as $id) {
-        expect(fn () => $service->predict($id))->toThrow(\App\Exceptions\NhlGamePredictionPreparing::class);
+    foreach (array_keys($lineups) as $id) {
+        expect(fn () => $service->predict($id, $model->id))->toThrow(\App\Exceptions\NhlGamePredictionPreparing::class);
+        Bus::assertDispatched(\App\Jobs\QueueNhlPreparedPredictionInputsJob::class,
+            fn ($job): bool => $job->gameId === $id && $job->urgent && $job->queue === 'pregame-urgent');
     }
-    Bus::assertDispatchedTimes(\App\Jobs\PrepareNhlGamePredictionJob::class, 2);
-    foreach (range(1, 4) as $step) {
-        expect($service->advancePreparation(2026020001, $model->id))->toBeFalse();
-    }
+    Bus::assertDispatchedTimes(\App\Jobs\QueueNhlPreparedPredictionInputsJob::class, 2);
+    Bus::assertNotDispatched(\App\Jobs\PrepareNhlGamePredictionJob::class);
+    ($this->publishOperationalInputs)($model->id, 2026020001, $lineups, $this->input);
     expect($service->advancePreparation(2026020001, $model->id))->toBeTrue()
-        ->and($service->predict(2026020001)['prediction']['game_id'])->toBe(2026020001)
-        ->and($service->preparationProgress(2026020002, $model->id)['phase'])->toBe('queued');
+        ->and($service->advancePreparation(2026020002, $model->id))->toBeFalse();
 });
+
 
 it('requires a complete selected SAT model for requested-date predictions', function (): void {
     $model = NhlModelRun::query()->create(['run_key' => 'unfinished-forecast', 'name' => 'Unfinished',
@@ -970,13 +1066,17 @@ it('prints requested-date predictions through the shared operational command pat
     NhlGame::create(['nhl_game_id' => 2026020001, 'season_id' => '20262027', 'game_type' => 2,
         'game_date' => '2026-11-05', 'game_dow' => 'Thursday', 'game_month' => 'November', 'game_state' => 'LIVE',
         'start_time_utc' => '2026-11-05 23:00:00', 'away_team_id' => 1, 'home_team_id' => 2]);
-    $builder = Mockery::mock(\App\Services\NhlGamePredictionPayload::class);
+    DB::table('nhl_games')->where('nhl_game_id', 2026020001)->update(['game_date' => '2026-11-05']);
+    $builder = Mockery::mock(\App\Services\NhlGamePredictionPayload::class)->makePartial();
     $builder->shouldReceive('build')->once()->andReturn(['prediction_available' => true, 'prediction' => [
         'winner' => ['team_abbrev' => 'COL'], 'predicted_score' => ['away' => 2.0, 'home' => 3.0],
         'away_win_probability' => 0.4, 'home_win_probability' => 0.6]]);
     app()->instance(\App\Services\NhlGamePredictionPayload::class, $builder);
-    $this->artisan('nhl:custom-predict', ['--model' => $model->id, '--date' => '2026-11-05', '--json' => true])
-        ->expectsOutputToContain('"date": "2026-11-05"')->expectsOutputToContain('"recommendation"')->assertSuccessful();
+    $exit = Artisan::call('nhl:custom-predict', ['--model' => $model->id, '--date' => '2026-11-05', '--json' => true]);
+    $report = json_decode(Artisan::output(), true, flags: JSON_THROW_ON_ERROR);
+    expect($report['games'][0]['error'])->toBeNull();
+    expect($exit)->toBe(0)->and($report['date'])->toBe('2026-11-05')
+        ->and($report['games'][0]['prediction']['recommendation'])->toBe('COL');
     $this->assertDatabaseCount('nhl_game_prediction_revisions', 1);
 });
 
@@ -1222,18 +1322,20 @@ it('uses available saved context and prior history for a missing selected player
         ->and($step['inputs'][2026020002]['teams']['away']['players'][100]['context_provenance']['source'])->toBe('prior_results_fallback');
 });
 
-it('releases preparation work immediately after progress and polls pending context gently', function (): void {
+it('notifies Pregame once without releasing the old preparation polling job', function (): void {
     $forecast = Mockery::mock(\App\Services\NhlCustomGameForecast::class);
     $forecast->shouldReceive('advancePreparation')->once()->with(1, 2, false, [])->andReturnFalse();
-    $forecast->shouldReceive('preparationDelay')->once()->andReturn(0);
+    $forecast->shouldNotReceive('preparationDelay', 'advanceLegacyPreparation');
     $queue = Mockery::mock(\Illuminate\Contracts\Queue\Job::class);
-    $queue->shouldReceive('release')->once()->with(0);
+    $queue->shouldNotReceive('release');
     $job = new \App\Jobs\PrepareNhlGamePredictionJob(1, 2);
     $job->setJob($queue);
     $job->handle($forecast);
     expect($job->queue)->toBe('projections')->and($job->tries)->toBe(0)
         ->and($job->retryUntil()->format('c'))->toBe('2026-11-06T12:00:00+00:00');
+    Bus::assertNothingDispatched();
 });
+
 
 it('does not release a completed preparation or dispatch another job', function (): void {
     $forecast = Mockery::mock(\App\Services\NhlCustomGameForecast::class);
@@ -1554,26 +1656,18 @@ it('does not reuse uncommitted context rows for future forecasts', function (): 
 });
 
 
-it('skips the pregame dependency queue when preparing a future date through the shared forecast boundary', function (): void {
+it('requests urgent Pregame inputs for a future target instead of preparing them inside predictions', function (): void {
     [$fixture, $model, $lineups] = ($this->forecastFixture)('FUT', true);
     DB::table('nhl_games')->where('nhl_game_id', 2026020002)
         ->update(['game_date' => '2026-11-07', 'start_time_utc' => '2026-11-07 23:00:00']);
-    $reader = Mockery::mock(NhlCustomGamePredictionInputs::class)->makePartial();
-    $reader->shouldReceive('anticipatedParticipants')->once()->andReturn($lineups[2026020002]);
-    $reader->shouldReceive('beginQueuedForecast')->once()->with($model, '2026-11-07', $lineups, 2026020002);
-    $reader->shouldReceive('advanceQueuedForecast')->once()->andReturn(['complete' => true,
-        'phase' => 'complete', 'cursor' => 1, 'inputs' => [2026020002 => ['game_id' => 2026020002]],
-        'errors' => [], 'metadata' => ['context_mode' => 'latest_available']]);
-    app()->instance(NhlCustomGamePredictionInputs::class, $reader);
-    $orchestrator = Mockery::mock(\App\Services\NhlPregameContextOrchestrator::class);
-    $orchestrator->shouldNotReceive('queuePredictionContexts');
-    app()->instance(\App\Services\NhlPregameContextOrchestrator::class, $orchestrator);
+    ($this->readOnlyReader)($lineups);
     $forecast = new \App\Services\NhlCustomGameForecast();
-    foreach (range(1, 4) as $step) {
-        expect($forecast->advancePreparation(2026020002, $model))->toBeFalse();
-    }
-    expect($forecast->advancePreparation(2026020002, $model))->toBeTrue();
-    Bus::assertNothingDispatched();
+    expect($forecast->advancePreparation(2026020002, $model))->toBeFalse()
+        ->and($forecast->advancePreparation(2026020002, $model))->toBeFalse();
+    Bus::assertDispatchedTimes(\App\Jobs\QueueNhlPreparedPredictionInputsJob::class, 1);
+    Bus::assertDispatched(\App\Jobs\QueueNhlPreparedPredictionInputsJob::class,
+        fn ($job): bool => $job->gameId === 2026020002 && $job->modelId === $model && $job->urgent);
+    Bus::assertNotDispatched(\App\Jobs\BuildNhlPregameContextDayJob::class);
 });
 
 
@@ -1923,23 +2017,22 @@ it('records bounded preparation diagnostics without exposing bucket state', func
 });
 
 
-it('converts matching operational legacy preparation before advancing another historical page', function (): void {
+it('ignores legacy cached preparation and reads the published Pregame inputs', function (): void {
     [$reader, $model, $lineups] = ($this->forecastFixture)('FUT', true);
-    $reader->beginQueuedForecast($model, '2026-11-05', $lineups);
-    $state = $reader->checkpointState();
-    $state['forecastWork']['phase'] = 'history';
-    $state['forecastWork']['cursor'] = 2;
-    $reader->restoreCheckpointState($state);
     $forecast = new \App\Services\NhlCustomGameForecast();
     [$key, $fingerprint] = (new ReflectionMethod($forecast, 'preparationIdentity'))->invoke($forecast,
         DB::table('nhl_games')->where('nhl_game_id', 2026020002)->first(), NhlModelRun::findOrFail($model), false, []);
-    Cache::put($key.':work', ['fingerprint' => $fingerprint, 'phase' => 'inputs', 'reader' => $reader], 21600);
-    expect($forecast->advancePreparation(2026020002, $model))->toBeFalse()
-        ->and($forecast->preparationDelay())->toBe(0)
-        ->and(Cache::get($key.':work')['checkpoint'])->toBe(['phase' => 'history', 'cursor' => 2])
-        ->and(($this->checkpointRead)($key)['reader']->checkpointState())->toEqual($reader->checkpointState());
-    Bus::assertNothingDispatched();
+    $legacy = ['fingerprint' => $fingerprint, 'phase' => 'history', 'cursor' => 2];
+    Cache::put($key.':work', $legacy, 21600);
+    $published = ($this->publishOperationalInputs)($model, 2026020002, $lineups, $this->input);
+    expect($forecast->advancePreparation(2026020002, $model))->toBeTrue()
+        ->and(Cache::get($key.':work'))->toBe($legacy);
+    $saved = app(NhlPregameEngineInputs::class)->read(NhlModelRun::findOrFail($model),
+        DB::table('nhl_games')->where('nhl_game_id', 2026020002)->first());
+    expect($saved['input']['prepared_population_id'])->toBe($published['population']);
+    Bus::assertNotDispatched(\App\Jobs\QueueNhlPreparedPredictionInputsJob::class);
 });
+
 
 it('does not decode stale checkpoint parts when source evidence requires a clean rebuild', function (): void {
     ($this->checkpointWrite)('stale-parts', ['fingerprint' => 'old', 'phase' => 'context']);
@@ -2016,54 +2109,60 @@ it('uses committed same-day context even when its owning run later failed', func
 
 it('uses latest earlier snapshots when todays context has not been built', function (): void {
     [$reader, $model, $lineups] = ($this->forecastFixture)('FUT', true);
+    $source = (array) DB::table('nhl_games')->where('nhl_game_id', 2026020002)->first();
+    unset($source['id']);
+    DB::table('nhl_games')->insert([...$source, 'nhl_game_id' => 2026020003,
+        'game_date' => '2026-11-02', 'start_time_utc' => '2026-11-02 23:00:00']);
     $runId = DB::table('nhl_pregame_context_runs')->value('id');
-    DB::table('nhl_team_game_pregame_contexts')->update(['nhl_game_id' => 2026020001, 'game_date' => '2026-11-01', 'source_cutoff_at' => '2026-11-01 12:00:00']);
-    DB::table('nhl_player_game_pregame_contexts')->update(['nhl_game_id' => 2026020001, 'game_date' => '2026-11-01', 'source_cutoff_at' => '2026-11-01 12:00:00']);
-    DB::table('nhl_pregame_context_run_games')->where('run_id', $runId)->update(['nhl_game_id' => 2026020001, 'game_date' => '2026-11-01']);
+    foreach (DB::table('nhl_team_game_pregame_contexts')->get() as $team) {
+        $parent = (array) $team;
+        unset($parent['id']);
+        $parent = [...$parent, 'nhl_game_id' => 2026020003, 'game_date' => '2026-11-02',
+            'source_cutoff_at' => '2026-11-02 12:00:00'];
+        $parentId = DB::table('nhl_team_game_pregame_contexts')->insertGetId($parent);
+        DB::table('nhl_player_game_pregame_contexts')->where('team_context_id', $team->id)->update([
+            'team_context_id' => $parentId, 'nhl_game_id' => 2026020003,
+            'game_date' => '2026-11-02', 'source_cutoff_at' => '2026-11-02 12:00:00',
+        ]);
+        DB::table('nhl_team_game_pregame_contexts')->where('id', $team->id)->delete();
+    }
+    DB::table('nhl_pregame_context_run_games')->where('run_id', $runId)->update(['nhl_game_id' => 2026020003, 'game_date' => '2026-11-02']);
     app(NhlPregameContextBuilder::class)->shouldReceive('predictionScheduleEvidence')->twice()
         ->andReturn(['back_to_back' => false, 'games_including_target_last_7_days' => 2]);
     $step = ($this->finishQueuedForecast)($reader, $model, $lineups);
     expect($step['errors'])->toBe([])->and($step['inputs'][2026020002]['context_refresh_needed'])->toBeTrue()
-        ->and($step['inputs'][2026020002]['context_source_date'])->toBe('2026-11-01');
+        ->and($step['inputs'][2026020002]['context_source_date'])->toBe('2026-11-02');
 });
 
-it('does not wait for a pregame build when preparing todays slate', function (): void {
+it('waits for finished Pregame inputs today without advancing historical work in predictions', function (): void {
     [$fixture, $model, $lineups] = ($this->forecastFixture)('FUT', true);
-    $reader = Mockery::mock(NhlCustomGamePredictionInputs::class)->makePartial();
-    $reader->shouldReceive('anticipatedParticipants')->once()->andReturn($lineups[2026020002]);
-    $reader->shouldReceive('beginQueuedForecast')->once()->with($model, '2026-11-05', $lineups, 2026020002);
-    $reader->shouldReceive('advanceQueuedForecast')->once()->andReturn(['complete' => true,
-        'phase' => 'complete', 'cursor' => 1, 'inputs' => [2026020002 => ['game_id' => 2026020002]],
-        'errors' => [], 'metadata' => ['context_mode' => 'latest_available']]);
-    app()->instance(NhlCustomGamePredictionInputs::class, $reader);
-    $orchestrator = Mockery::mock(\App\Services\NhlPregameContextOrchestrator::class);
-    $orchestrator->shouldNotReceive('queuePredictionContexts');
-    app()->instance(\App\Services\NhlPregameContextOrchestrator::class, $orchestrator);
+    ($this->readOnlyReader)($lineups);
     $forecast = new \App\Services\NhlCustomGameForecast();
-    foreach (range(1, 4) as $step) {
-        expect($forecast->advancePreparation(2026020002, $model))->toBeFalse();
-    }
+    expect($forecast->advancePreparation(2026020002, $model))->toBeFalse();
+    Bus::assertDispatched(\App\Jobs\QueueNhlPreparedPredictionInputsJob::class,
+        fn ($job): bool => $job->gameId === 2026020002 && $job->urgent);
+    ($this->publishOperationalInputs)($model, 2026020002, $lineups, $this->input);
     expect($forecast->advancePreparation(2026020002, $model))->toBeTrue();
     Bus::assertNotDispatched(\App\Jobs\UpdateNhlPredictionPregameContextJob::class);
 });
 
 
-it('ignores an obsolete failed dependency in a saved preparation checkpoint', function (): void {
+it('ignores an obsolete failed run when compatible finished Pregame inputs exist', function (): void {
     [$fixture, $model, $lineups] = ($this->forecastFixture)('FUT', true);
     $failed = DB::table('nhl_pregame_context_runs')->value('id');
     DB::table('nhl_pregame_context_runs')->where('id', $failed)->update(['status' => 'failed']);
-    $reader = Mockery::mock(NhlCustomGamePredictionInputs::class)->makePartial();
-    $reader->shouldNotReceive('anticipatedParticipants');
-    $reader->shouldReceive('beginQueuedForecast')->once()->with($model, '2026-11-05', $lineups, 2026020002);
-    app()->instance(NhlCustomGamePredictionInputs::class, $reader);
     $forecast = new \App\Services\NhlCustomGameForecast();
-    $game = DB::table('nhl_games')->where('nhl_game_id', 2026020002)->first();
-    [$key, $fingerprint] = (new ReflectionMethod($forecast, 'preparationIdentity'))
-        ->invoke($forecast, $game, NhlModelRun::findOrFail($model), false, []);
-    ($this->checkpointWrite)($key, ['fingerprint' => $fingerprint, 'phase' => 'context', 'future' => false,
-        'lineups' => $lineups, 'evidence' => [], 'errors' => [], 'context_run_id' => $failed]);
-    expect($forecast->advancePreparation(2026020002, $model))->toBeFalse();
+    [$key, $fingerprint] = (new ReflectionMethod($forecast, 'preparationIdentity'))->invoke($forecast,
+        DB::table('nhl_games')->where('nhl_game_id', 2026020002)->first(), NhlModelRun::findOrFail($model), false, []);
+    $legacy = ['fingerprint' => $fingerprint, 'phase' => 'context', 'context_run_id' => $failed];
+    ($this->checkpointWrite)($key, $legacy);
+    $savedCheckpoint = ($this->checkpointRead)($key);
+    ($this->publishOperationalInputs)($model, 2026020002, $lineups, $this->input);
+    expect($forecast->advancePreparation(2026020002, $model))->toBeTrue()
+        ->and(($this->checkpointRead)($key))->toBe($savedCheckpoint);
+    Bus::assertNotDispatched(\App\Jobs\QueueNhlPreparedPredictionInputsJob::class);
 });
+
 
 it('rejects later-than-cutoff snapshots while still predicting from prior usable history', function (): void {
     [$reader, $model, $lineups] = ($this->forecastFixture)('FUT', true);
@@ -2237,7 +2336,7 @@ describe('penalty kill goal production', function (): void {
             return $records;
         });
         $reader->prepare($model, '20262027');
-        $event = iterator_to_array($reader->forecastGames('2026-11-05', $lineups))[0];
+        $event = iterator_to_array($reader->forecasts($model, '2026-11-05', $lineups))[0];
         expect($event['error'])->toBeNull();
         $side = $event['input']['teams']['away'];
         expect($side['players'][100]['buckets']['PK']['B']['goal_source'])->toBe('train_player_bucket')
@@ -2263,7 +2362,7 @@ it('keeps zero PK opportunity exposure at zero without requiring a usage denomin
         ->and($result['teams']['away']['strengths']['PK']['goals'])->toBe(0.0);
 });
 
-describe('operational roster preparation reuse', function (): void {
+describe('research oracle roster preparation reuse', function (): void {
     beforeEach(function (): void {
         [$this->rosterReader, $this->rosterModel, $this->originalRoster] = ($this->forecastFixture)('FUT', true, true);
         ($this->finishQueuedForecast)($this->rosterReader, $this->rosterModel, $this->originalRoster);
@@ -2423,7 +2522,7 @@ describe('operational roster preparation reuse', function (): void {
 
     it('retains completed historical checkpoints after publishing ready inputs', function (): void {
         [$forecast, $key, $identity] = ($this->seedPreparedWork)();
-        expect($forecast->advancePreparation(2026020002, $this->rosterModel))->toBeTrue()
+        expect($forecast->advanceLegacyPreparation(2026020002, $this->rosterModel))->toBeTrue()
             ->and(Cache::get($key)['identity'])->toBe($identity)
             ->and(Cache::get($key.':input:2026020002')['input'])->toHaveKey('teams')
             ->and(Cache::get($key.':work')['phase'])->toBe('prepared');
@@ -2437,7 +2536,7 @@ describe('operational roster preparation reuse', function (): void {
     it('returns roster-only invalidation to target preparation without erasing fitted history', function (): void {
         [$forecast, $key] = ($this->seedPreparedWork)();
         DB::table('nhl_games')->where('nhl_game_id', 2026020002)->update(['game_state' => 'PRE']);
-        expect($forecast->advancePreparation(2026020002, $this->rosterModel))->toBeFalse();
+        expect($forecast->advanceLegacyPreparation(2026020002, $this->rosterModel))->toBeFalse();
         $work = ($this->checkpointRead)($key);
         $state = $work['reader']->checkpointState();
         expect($work['phase'])->toBe('refresh_lineups')
@@ -2448,13 +2547,13 @@ describe('operational roster preparation reuse', function (): void {
 
     it('adopts retained history for another private roster variant of the same game', function (): void {
         [$forecast] = ($this->seedPreparedWork)();
-        expect($forecast->advancePreparation(2026020002, $this->rosterModel))->toBeTrue();
+        expect($forecast->advanceLegacyPreparation(2026020002, $this->rosterModel))->toBeTrue();
         $overrides = [1 => ['fixture' => 'changed roster']];
         [$variant] = (new ReflectionMethod($forecast, 'preparationIdentity'))->invoke($forecast,
             DB::table('nhl_games')->where('nhl_game_id', 2026020002)->first(),
             NhlModelRun::findOrFail($this->rosterModel), false, $overrides);
-        expect($forecast->advancePreparation(2026020002, $this->rosterModel, false, $overrides))->toBeFalse()
-            ->and($forecast->advancePreparation(2026020002, $this->rosterModel, false, $overrides))->toBeFalse();
+        expect($forecast->advanceLegacyPreparation(2026020002, $this->rosterModel, false, $overrides))->toBeFalse()
+            ->and($forecast->advanceLegacyPreparation(2026020002, $this->rosterModel, false, $overrides))->toBeFalse();
         $work = ($this->checkpointRead)($variant);
         expect($work['phase'])->toBe('refresh_lineups')
             ->and($work['reader']->checkpointState()['train'])->toEqual($this->retainedState['train'])
@@ -2465,11 +2564,11 @@ describe('operational roster preparation reuse', function (): void {
 
     it('rebuilds only the target input when ready inputs expire before retained history', function (): void {
         [$forecast, $key] = ($this->seedPreparedWork)();
-        expect($forecast->advancePreparation(2026020002, $this->rosterModel))->toBeTrue();
+        expect($forecast->advanceLegacyPreparation(2026020002, $this->rosterModel))->toBeTrue();
         $input = Cache::get($key.':input:2026020002')['input'];
         Cache::forget($key);
         Cache::forget($key.':input:2026020002');
-        expect($forecast->advancePreparation(2026020002, $this->rosterModel))->toBeTrue()
+        expect($forecast->advanceLegacyPreparation(2026020002, $this->rosterModel))->toBeTrue()
             ->and(Cache::get($key.':input:2026020002')['input'])->toEqual($input)
             ->and($this->rosterReader->addedPlayerReads)->toBe([]);
     });
@@ -2477,14 +2576,14 @@ describe('operational roster preparation reuse', function (): void {
     it('invalidates retained history for a genuine historical result correction', function (): void {
         [$forecast, $key] = ($this->seedPreparedWork)();
         DB::table('nhl_games')->where('nhl_game_id', 2025020001)->update(['home_team_score' => 1]);
-        expect($forecast->advancePreparation(2026020002, $this->rosterModel))->toBeFalse()
+        expect($forecast->advanceLegacyPreparation(2026020002, $this->rosterModel))->toBeFalse()
             ->and(Cache::get($key.':work'))->toBeNull();
     });
 
     it('invalidates retained history when the fitted model configuration changes', function (): void {
         [$forecast, $key] = ($this->seedPreparedWork)();
         config(['nhl-custom-prediction.defense.prior_minutes' => 987]);
-        expect($forecast->advancePreparation(2026020002, $this->rosterModel))->toBeFalse()
+        expect($forecast->advanceLegacyPreparation(2026020002, $this->rosterModel))->toBeFalse()
             ->and(Cache::get($key.':work'))->toBeNull();
     });
 });

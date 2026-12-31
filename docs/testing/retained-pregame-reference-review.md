@@ -70,6 +70,13 @@ Normal deployment and read-only production observations are recorded separately
 below when observed. Authored or passing fixture tests do not prove today's five
 games have published inputs or establish full-season parity/performance.
 
+## Follow-up test repair
+
+The historical 29 failures reported above are addressed by the
+[prediction contract test repair review](prediction-contract-test-repair-review.md).
+Its affected-suite run passes 423 cases; the earlier baseline observation is
+retained here as historical evidence.
+
 ## Read-only production observation
 
 Normal push deployed code `cfde7037` to both app and Horizon. Horizon's replacement
