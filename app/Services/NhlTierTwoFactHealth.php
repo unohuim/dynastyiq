@@ -87,11 +87,12 @@ class NhlTierTwoFactHealth
                     $token = (string) Str::uuid();
                     $row->fill(['status' => 'queued', 'lease_token' => $token, 'lease_expires_at' => now()->addMinutes(3), ...$this->clearWorker()])->save();
 
-                    return [(int) $row->id, $token];
+                    return [(int) $row->id, $token,
+                        app(NhlPregameDependencies::class)->preparedCheckQueue($row->pending_games ?? [])];
                 }, 3);
                 if ($claim !== null) {
                     try {
-                        CheckNhlTierTwoFactsJob::dispatch(...$claim);
+                        CheckNhlTierTwoFactsJob::dispatch($claim[0], $claim[1])->onQueue($claim[2]);
                     } catch (\Throwable $error) {
                         $this->failed($claim[0], $claim[1], 'Unable to queue the Tier 2 check.');
                         report($error);

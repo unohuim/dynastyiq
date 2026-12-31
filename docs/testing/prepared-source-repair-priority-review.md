@@ -152,3 +152,38 @@ cover urgent admission, retained routine limits, unrelated games, inactive build
 paused monitoring and same-game coalescing. The file now has 56 literal tests /
 63 expanded cases. With the 40-case source suite, the focused run has 103 cases.
 Auth/API/frontend/migration contracts remain unchanged.
+
+## Urgent verification queue routing
+
+Active prediction dependencies were waiting for fresh Tier One checks after their
+fact rebuilds passed. Those checker admissions now reuse existing `pregame-urgent`
+capacity when a server-owned active nonstale urgent reference/population explicitly
+lists a pending source game. The shared dependency service owns the selector.
+Routine admissions and full rebuilds retain `games-processing`. No worker count,
+lease, queue deployment, source control, quality gate or mathematical definition
+changes; existing queued deliveries are not manually moved or cancelled.
+
+Coverage matrix: urgent Tier One and Tier Two demand -> real dispatcher -> captured
+job/queue; unrelated routine admission; stale/paused/prepared/routine builds;
+duplicate live lease; paused monitor; full fact-repair queue preservation.
+Existing source admission, dependency publication and independent-repair tests
+remain exercised. Auth/scope and frontend matrices are not applicable because no
+HTTP or UI contract changes. Requirements satisfied: exact server-owned priority,
+existing capacity, retained controls/coalescing, and unchanged rebuild placement.
+
+`NhlPreparedSourceRepairPriorityTest.php` has **63 literal tests / 73 cases**.
+With the 50-case source regression suite, **123 cases / 251 assertions pass**.
+Adding existing Tier One monitoring and Tier Two concurrency suites yields
+**105 passing cases and 60 failures / 266 assertions**. An isolated bootstrap
+loading the three unchanged production service files from Git HEAD gives the
+same exact 60 failing class/name pairs (32 passing cases / 136 assertions).
+Most monitor failures arise from legacy mocked database-manager/schema fixtures;
+they are retained as baseline failures, not called passing.
+
+Commands actually run: the focused two-suite Pest command, the three-suite
+monitor/concurrency command, and the two unchanged monitor suites with
+`--bootstrap=/tmp/diq-check-routing-baseline/bootstrap.php`, all using isolated
+SQLite, array cache, sync queue configuration, fake bus and blocked provider
+requests. PHP syntax, canonical YAML parsing and whitespace validation accompany
+the push. No frontend build, migration, manual source/fact admission, production
+test run or worker operation is included.

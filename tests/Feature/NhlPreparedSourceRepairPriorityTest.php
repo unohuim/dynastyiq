@@ -136,6 +136,58 @@ afterEach(function (): void {
     $this->travelBack();
 });
 
+it('dispatches an urgently needed Tier Two check on reserved pregame capacity', function (): void {
+    ($this->demand)();
+    Bus::assertDispatched(CheckNhlTierTwoFactsJob::class, fn ($job) => $job->queue === 'pregame-urgent'
+        && $job->monitorId === $this->monitor->id);
+});
+
+it('dispatches an urgently needed Tier One check on reserved pregame capacity', function (): void {
+    $one = app(NhlTierOneHealth::class);
+    $key = $one->key('20252026', 2);
+    $saved = $one->cache()->get($key);
+    $saved['rows'][2025020001]['sources']['pbp']['checked_at'] = now()->subHours(3)->toIso8601String();
+    $one->cache()->forever($key, $saved);
+    ($this->demand)();
+    Bus::assertDispatched(App\Jobs\MonitorNhlTierOneSourceJob::class, fn ($job) => $job->queue === 'pregame-urgent'
+        && $job->monitorId === $this->sourceMonitor->id);
+});
+
+it('retains ordinary queues for a routine check without an exact urgent dependency', function (): void {
+    $this->monitor->update(['pending_games' => [2025020002 => 'routine']]);
+    $this->health->dispatchDue(['on_ice']);
+    Bus::assertDispatched(CheckNhlTierTwoFactsJob::class, fn ($job) => $job->queue === 'games-processing');
+});
+
+it('keeps stale paused and completed prepared work out of urgent check routing', function (array $change): void {
+    DB::table(NhlPreparedPredictionStorage::BUILDS)->update($change);
+    expect((new NhlPregameDependencies())->preparedCheckQueue([2025020001 => 'change']))->toBe('games-processing');
+})->with([
+    'stale' => [['stale' => true]],
+    'paused' => [['status' => 'paused']],
+    'completed' => [['status' => 'prepared']],
+    'routine' => [['metadata' => json_encode(['urgent' => false, 'waiting_source_game_ids' => [2025020001]])]],
+]);
+
+it('does not duplicate a checker lease when urgent work arrives', function (): void {
+    $this->monitor->update(['lease_token' => 'existing-claim', 'lease_expires_at' => now()->addMinute()]);
+    ($this->demand)();
+    Bus::assertNotDispatched(CheckNhlTierTwoFactsJob::class);
+    expect($this->monitor->fresh()->lease_token)->toBe('existing-claim');
+});
+
+it('does not use urgent check admission to enable paused monitors', function (): void {
+    $this->monitor->update(['is_enabled' => false]);
+    ($this->demand)();
+    Bus::assertNotDispatched(CheckNhlTierTwoFactsJob::class);
+    expect($this->monitor->fresh()->is_enabled)->toBeFalse();
+});
+
+it('leaves full fact rebuilds on game processing while urgent checks use reserved capacity', function (): void {
+    ($this->admit)();
+    Bus::assertDispatched(RepairNhlTierTwoFactsJob::class, fn ($job) => $job->queue === 'games-processing');
+});
+
 it('prioritizes the exact failed historical dataset rather than the prediction game', function (): void {
     ($this->demand)();
     $pending = $this->monitor->fresh()->pending_games;

@@ -508,6 +508,28 @@ class NhlPregameDependencies
             : "CASE WHEN CAST(pending_games AS TEXT) LIKE '%requested_for%' THEN 0 ELSE 1 END";
     }
 
+    /** Route only exact active prediction dependencies to existing urgent check capacity. */
+    public function preparedCheckQueue(array $pending): string
+    {
+        if ($pending === [] || ! app(NhlPreparedPredictionStorage::class)->available()) {
+            return 'games-processing';
+        }
+        $ids = array_fill_keys(array_map('intval', array_keys($pending)), true);
+        $builds = DB::table(NhlPreparedPredictionStorage::BUILDS)->where('stale', false)
+            ->whereIn('kind', ['reference', 'pregame'])->whereIn('status', ['queued', 'running', 'waiting'])
+            ->where('metadata->urgent', true)->select(['id', 'metadata'])->orderBy('id');
+        foreach ($builds->lazyById(100) as $build) {
+            $metadata = json_decode($build->metadata, true, flags: JSON_THROW_ON_ERROR);
+            foreach ($metadata['waiting_source_game_ids'] ?? [] as $gameId) {
+                if (isset($ids[(int) $gameId])) {
+                    return 'pregame-urgent';
+                }
+            }
+        }
+
+        return 'games-processing';
+    }
+
     /** Advance independently of sweep cursors, which deliberately do not count dirty pages. */
     public function nextPending(string $scope, array $pending, int $limit): array
     {

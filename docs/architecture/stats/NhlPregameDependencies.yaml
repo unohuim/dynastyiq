@@ -12,6 +12,7 @@ when_not_to_use:
   - Changing metric formulas, statistical windows, prediction inputs or model ownership.
   - Treating a repaired job, reconstructed lineage or a local bounds check as proof of a calculation.
 rules:
+  - Exact pending checks for active nonstale urgent prepared reference or population dependencies may use the existing pregame-urgent queue. The server-owned waiting-source manifest is required; stale, inactive, unrelated or routine preparation cannot grant priority. Ordinary checks and full source/fact repairs retain games-processing. Retain per-dataset leases, monitor controls, bounded pages, checkpoints and scan fairness; do not move existing deliveries, provision workers or dispatch from inspection.
   - An active urgent prepared reference/population feeds its exact pending historical source games into the same enabled Tier One/Two monitor demand queues. Validate model definition, owning target, completed regular-season scope and frozen cutoff. Request only missing, failed or mutation-stale checks; retain in-flight dirty tokens. Rotate at most ten source games per notification so later blockers cannot starve. Urgent admission and newly committed source waits publish these requests after commit; inspection and operational input reads do not calculate or dispatch source maintenance.
   - Priority requests notify the existing monitor dispatcher without changing worker capacity, per-dataset leases, manual/automatic repair gates or every-fifth-turn scan fairness. A missed queue notification is reported; persisted pending requests remain recoverable by the existing scheduler. Paused monitors/builds and superseded statistical definitions cannot be resumed by demand.
   - Canonical source notifications mark durable publication pending; verified semantic changes publish revisions and supersede affected prepared populations under NhlPreparedPredictionInputs.yaml. A changed fully verified source/fact proof may queue opted-in preparation after commit; unchanged checker observations cannot repeatedly dispatch it. This does not clear or rewrite historical prediction revisions.
@@ -31,6 +32,7 @@ public_interface:
   - NhlPregameDependencies.proof
   - NhlPregameDependencies.referenceProof
   - NhlPregameDependencies.requestPreparedSources
+  - NhlPregameDependencies.preparedCheckQueue
   - NhlPregameDependencies.flushRequests
   - NhlPregameDependencies.changed
   - NhlPregameDependencies.published

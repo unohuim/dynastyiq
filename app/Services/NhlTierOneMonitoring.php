@@ -84,11 +84,12 @@ class NhlTierOneMonitoring
                     $row->fill(['status' => 'queued', 'lease_token' => $token,
                         'lease_expires_at' => now()->addSeconds(self::LEASE_SECONDS), ...$this->clearWorker()])->save();
 
-                    return [(int) $row->id, $token];
+                    return [(int) $row->id, $token,
+                        app(NhlPregameDependencies::class)->preparedCheckQueue($row->pending_games ?? [])];
                 }, 3);
                 if ($claim !== null) {
                     try {
-                        MonitorNhlTierOneSourceJob::dispatch(...$claim);
+                        MonitorNhlTierOneSourceJob::dispatch($claim[0], $claim[1])->onQueue($claim[2]);
                     } catch (Throwable $error) {
                         $this->failed($claim[0], $claim[1], 'Unable to queue the source check. Monitoring will retry.');
                         report($error);
