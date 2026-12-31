@@ -22,6 +22,14 @@ entrypoint. Read-only inspection validates saved proof without provider calls or
 writes. Processing version 4 permits existing enabled monitors to reconsider
 failed repairs. No manual production repair was admitted for either game.
 
+Read-only production verification at 2026-12-31 06:56 UTC, after normal deployment
+of `67176db3` and existing automatic repairs: MIN/DET passes all four saved Tier
+Two datasets; attempts 1071 and 1074 persist PP/pass with corroboration while
+original situation `1551` is retained. ARI/NSH has only the unsupported O’Brien
+report entry remaining; Nashville’s previous missing-link findings are gone.
+The retained Pregame reference build still waits on source verification and
+other source conflicts. Overall Pregame readiness is not certified.
+
 | Requirement | Coverage and result |
 | --- | --- |
 | Supported PP correction | Frozen provider-shaped PBP, raw intervals, both reports and game-time identities -> canonical processing -> saved proof -> independently loaded timeline. |
