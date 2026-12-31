@@ -716,3 +716,99 @@ it('does not extend an opposing minor from incomplete or conflicting rounded goa
     'faceoff different clock', 'faceoff different period', 'faceoff disagrees', 'missing confirmation',
     'late confirmation', 'confirmation disagrees', 'intervening penalty', 'confirmation different period',
     'unrelated confirmation team', 'earlier uncertainty']);
+
+
+it('preserves the remaining minor at an exact five on three expiry followed by another assessment', function (bool $homeScores): void {
+    $owner = $homeScores ? 1 : 2;
+    $other = $homeScores ? 2 : 1;
+    $three = $homeScores ? '1351' : '1531';
+    $four = $homeScores ? '1451' : '1541';
+    $plays = [($this->penalty)(10, 2961, $other), ($this->penalty)(11, 3053, $other),
+        ($this->play)(20, 'goal', 3081, $owner, ['situation_code' => $three]),
+        ($this->play)(21, 'faceoff', 3081, $other, ['situation_code' => $four, 'fo_winning_player_id' => 5001, 'fo_losing_player_id' => 5002]),
+        ($this->penalty)(22, 3102, $other, 2, ['situation_code' => $four]),
+        ($this->play)(23, 'faceoff', 3102, $other, ['situation_code' => $three, 'fo_winning_player_id' => 5001, 'fo_losing_player_id' => 5002]),
+        ($this->play)(24, 'missed-shot', 3135, $owner, ['situation_code' => $three])];
+    $original = serialize($plays);
+    $timeline = ($this->timeline)($plays);
+    expect($timeline->forEvent(20)['quality'])->toBe('pass')->and($timeline->forEvent(21)['quality'])->toBe('pass')
+        ->and($timeline->forEvent(24)['quality'])->toBe('pass')
+        ->and($timeline->forEvent(20)['goal_expiry_endpoint']['scheduled_expiry_second'])->toBe(3081)
+        ->and($timeline->forEvent(20)['goal_expiry_endpoint']['confirmation_penalty_event_id'])->toBe(22)
+        ->and($timeline->at($owner, 3081))->toBe('PP')->and($timeline->at($owner, 3221))->toBe('PP')
+        ->and($timeline->at($owner, 3222))->toBe('EV')->and(serialize($plays))->toBe($original);
+})->with(['home scores' => true, 'away scores' => false]);
+
+it('rejects unsupported intervening assessment evidence at a five on three goal expiry', function (string $mutation): void {
+    $plays = [($this->penalty)(10, 2961, 2), ($this->penalty)(11, 3053, 2),
+        ($this->play)(20, 'goal', 3081, 1, ['situation_code' => '1351']),
+        ($this->play)(21, 'faceoff', 3081, 2, ['situation_code' => '1451', 'fo_winning_player_id' => 5001, 'fo_losing_player_id' => 5002]),
+        ($this->penalty)(22, 3102, 2, 2, ['situation_code' => '1451']),
+        ($this->play)(23, 'faceoff', 3102, 2, ['situation_code' => '1351', 'fo_winning_player_id' => 5001, 'fo_losing_player_id' => 5002]),
+        ($this->play)(24, 'missed-shot', 3135, 1, ['situation_code' => '1351'])];
+    match ($mutation) {
+        'assessed major' => [$plays[4]->duration = 5, $plays[4]->penalty_type_code = 'MAJ'],
+        'double minor' => $plays[4]->duration = 4,
+        'unnamed assessment' => $plays[4]->committed_by_player_id = null,
+        'same penalized player' => $plays[4]->committed_by_player_id = 1011,
+        'opposing assessment' => $plays[4]->event_owner_team_id = 1,
+        'assessment wrong population' => $plays[4]->situation_code = '1551',
+        'assessment not after goal' => $plays[4]->seconds_in_game = 3081,
+        'assessment after remaining expiry' => $plays[4]->seconds_in_game = 3174,
+        'second faceoff missing' => $plays[5]->type_desc_key = 'hit',
+        'second faceoff later' => $plays[5]->seconds_in_game = 3103,
+        'second faceoff missing winner' => $plays[5]->fo_winning_player_id = null,
+        'second faceoff same players' => $plays[5]->fo_losing_player_id = 5001,
+        'second faceoff disagrees' => $plays[5]->situation_code = '1451',
+        'second faceoff different period' => $plays[5]->period = 4,
+        'missing confirmation' => array_pop($plays),
+        'late confirmation' => $plays[6]->seconds_in_game = 3163,
+        'confirmation disagrees' => $plays[6]->situation_code = '1451',
+        'confirmation after remaining expiry' => $plays[6]->seconds_in_game = 3174,
+        'another assessment' => $plays[6]->type_desc_key = 'penalty',
+        'goal confirmation' => $plays[6]->type_desc_key = 'goal',
+        'unknown confirmation team' => $plays[6]->event_owner_team_id = 99,
+        'unknown history' => array_unshift($plays, ($this->penalty)(5, 10, 1, 3)),
+    };
+    expect(($this->timeline)($plays)->forEvent(20))->not->toHaveKey('goal_expiry_endpoint');
+})->with(['assessed major', 'double minor', 'unnamed assessment', 'same penalized player', 'opposing assessment',
+    'assessment wrong population', 'assessment not after goal', 'assessment after remaining expiry', 'second faceoff missing',
+    'second faceoff later', 'second faceoff missing winner', 'second faceoff same players', 'second faceoff disagrees',
+    'second faceoff different period', 'missing confirmation', 'late confirmation', 'confirmation disagrees',
+    'confirmation after remaining expiry', 'another assessment', 'goal confirmation', 'unknown confirmation team', 'unknown history']);
+
+
+it('keeps a named shorthanded empty net goal at its terminal minor expiry without extending exposure', function (bool $homeScores): void {
+    $owner = $homeScores ? 1 : 2;
+    $code = $homeScores ? '0641' : '1460';
+    $plays = [($this->penalty)(10, 3354, $owner),
+        ($this->play)(20, 'goal', 3474, $owner, ['situation_code' => $code, 'scoring_player_id' => 5003]),
+        ($this->play)(21, 'faceoff', 3474, $owner, ['situation_code' => '1551', 'fo_winning_player_id' => 5001, 'fo_losing_player_id' => 5002])];
+    $original = serialize($plays);
+    $timeline = ($this->timeline)($plays);
+    expect($timeline->forEvent(20)['quality'])->toBe('pass')->and($timeline->forEvent(20)['teams'][$owner])->toBe('PK')
+        ->and($timeline->forEvent(21)['quality'])->toBe('pass')->and($timeline->at($owner, 3473))->toBe('PK')
+        ->and($timeline->at($owner, 3474))->toBe('EV')->and(serialize($plays))->toBe($original);
+})->with(['home scores' => true, 'away scores' => false]);
+
+it('rejects incomplete shorthanded empty net expiry goal evidence', function (string $mutation): void {
+    $plays = [($this->penalty)(10, 3354, 1),
+        ($this->play)(20, 'goal', 3474, 1, ['situation_code' => '0641', 'scoring_player_id' => 5003]),
+        ($this->play)(21, 'faceoff', 3474, 1, ['situation_code' => '1551', 'fo_winning_player_id' => 5001, 'fo_losing_player_id' => 5002])];
+    match ($mutation) {
+        'unknown scorer' => $plays[1]->scoring_player_id = null,
+        'reported opposing goalie' => $plays[1]->goalie_in_net_player_id = 5004,
+        'late goal' => $plays[1]->seconds_in_game = 3475,
+        'major' => [$plays[0]->seconds_in_game = 3174, $plays[0]->duration = 5, $plays[0]->penalty_type_code = 'MAJ'],
+        'unnamed penalty' => $plays[0]->committed_by_player_id = null,
+        'successive minor' => $plays[0]->duration = 4,
+        'missing faceoff player' => $plays[2]->fo_winning_player_id = null,
+        'same faceoff players' => $plays[2]->fo_losing_player_id = 5001,
+        'later faceoff' => $plays[2]->seconds_in_game = 3475,
+        'faceoff empty net' => $plays[2]->situation_code = '0651',
+        'no faceoff' => array_pop($plays),
+        'earlier uncertainty' => array_unshift($plays, ($this->penalty)(5, 10, 2, 3)),
+    };
+    expect(($this->timeline)($plays)->forEvent(20))->not->toHaveKey('expiry_endpoint');
+})->with(['unknown scorer', 'reported opposing goalie', 'late goal', 'major', 'unnamed penalty', 'successive minor',
+    'missing faceoff player', 'same faceoff players', 'later faceoff', 'faceoff empty net', 'no faceoff', 'earlier uncertainty']);

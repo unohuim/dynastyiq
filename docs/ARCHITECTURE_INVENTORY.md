@@ -84,6 +84,8 @@ fields carry versioned evidence; there is no new statistical table or scheduler.
 Example: a penalized team pulling its goalie retains PK at five skaters versus five.
 A narrowly proven four-on-four goal boundary may reconcile one rounded derived
 expiry second while preserving original clocks, shifts and total ice time.
+Exact-expiry five-on-three and shorthanded empty-net goals retain their independently
+confirmed transitions without releasing a second minor or extending exposure.
 
 ## Pregame Hygiene
 

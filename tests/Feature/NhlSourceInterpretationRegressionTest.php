@@ -796,3 +796,32 @@ it('replays the full CBJ NJD game with its officially even strength rounded expi
     expect($timeline->at(29, 1287))->toBe('EV')->and($timeline->at(29, 1288))->toBe('PK')
         ->and($timeline->at(29, 1381))->toBe('EV');
 });
+
+
+it('replays PIT CAR without releasing the remaining minor at its five on three expiry goal', function (): void {
+    ($this->assertRecordedPenalty)(2025021018);
+    $case = $this->recorded['penalties'][2025021018];
+    $timeline = new NhlPenaltyTimeline(collect($case['events'])->map(fn ($p) => (object) $p), 12, 5);
+    foreach ($case['events'] as $row) {
+        if ($row['period_type'] !== 'SO' && in_array($row['type_desc_key'], ['goal', 'shot-on-goal', 'missed-shot', 'blocked-shot', 'faceoff'], true)) {
+            expect($timeline->forEvent($row['id'])['quality'])->toBe('pass');
+        }
+    }
+    expect($timeline->at(12, 3081))->toBe('PP')->and($timeline->at(12, 3221))->toBe('PP')
+        ->and($timeline->at(12, 3222))->toBe('EV');
+});
+
+
+it('replays MTL TBL with the exact five on three expiry goal and shorthanded empty net goal', function (): void {
+    ($this->assertRecordedPenalty)(2025021180);
+    $case = $this->recorded['penalties'][2025021180];
+    $timeline = new NhlPenaltyTimeline(collect($case['events'])->map(fn ($p) => (object) $p), 14, 8);
+    expect($timeline->forEvent(3546266)['quality'])->toBe('pass')
+        ->and($timeline->forEvent(3546266)['teams'][8])->toBe('PK')
+        ->and($timeline->at(8, 3473))->toBe('PK')->and($timeline->at(8, 3474))->toBe('EV');
+    foreach ($case['events'] as $row) {
+        if ($row['period_type'] !== 'SO' && in_array($row['type_desc_key'], ['goal', 'shot-on-goal', 'missed-shot', 'blocked-shot', 'faceoff'], true)) {
+            expect($timeline->forEvent($row['id'])['quality'])->toBe('pass');
+        }
+    }
+});

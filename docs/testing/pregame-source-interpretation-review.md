@@ -1,5 +1,39 @@
 # Pregame source interpretation corrections
 
+## Known training-source backlog and further expiry endpoints
+
+The broader saved assessment has 3,629 / 3,936 training games passing all four
+fact checks. The other 307 include failed and unchecked findings. Under the
+approved continuing repair plan, fresh audits precede bounded canonical repair
+admissions; passing games, active repairs and unchanged current-version failed
+attempts are skipped. No worker count, queue assignment or data flags are changed.
+The first two waves yielded 13 games passing all four checks, with MTL/TBL
+retaining its real endpoint conflict until the interpretation is corrected.
+
+PIT/CAR `2025021018` exposed an exact (not one-second-late) five-on-three expiry
+goal followed by another independently named minor. The goal and immediate
+five-on-four faceoff identify the first expiry; the later minor, its named
+five-on-three faceoff and normal play prove that the second clock continued.
+MTL/TBL `2025021180` contains that exact-expiry pattern plus a named shorthanded
+empty-net goal at another terminal minor expiry. Its immediate named five-on-five
+faceoff confirms the ending event without extending exposure. Fresh NHL landing
+responses confirm PP for goals 969 (PIT/CAR) and 416 (MTL/TBL), and SH for MTL/TBL
+goal 1201. Original timestamps, durations, roster identities and shifts remain
+unchanged; no player is manufactured or removed. Repair processing version 8
+allows canonical reassessment after the interpreter change.
+
+Coverage: both home/away cases, 22 unsupported intervening-assessment variants,
+12 unsupported shorthanded goal variants, unchanged input objects and subsequent
+expiry boundaries, and frozen full-game replays of every non-shootout attempt,
+goal and faceoff. No endpoint or frontend changes: auth/scope and frontend
+matrices are inapplicable. The focused source/timeline run passes 333 cases.
+The wider ten-suite run passes 1,288 cases with the same six previously
+established game-validation/on-ice fixture failures. Requirements to preserve
+clocks, preserve remaining minors, require bounded named evidence and reject
+unsupported sequences are satisfied by these regressions. Per-file counts:
+source interpretation 76 literal / 109 expanded; penalty timeline 82 literal /
+224 expanded. Both exceed the required twenty tests; no new test file is added.
+
 ## Final CBJ/NJD source boundary
 
 At 15:00 UTC, all 3,936 collected training contributions were retained and
