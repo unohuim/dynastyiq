@@ -86,6 +86,13 @@ No full CI, frontend build, migration, manual production repair, source edit,
 cache change or worker operation was run. Existing enabled automatic repairs
 handle processing version 5 after normal deployment.
 
+Read-only production verification at 2026-12-31 07:23:58 UTC, after normal
+deployment of `d5e7e608` and the existing automatic repair: event 176 has exclusion
+`8477070`, its original report still lists O’Brien, and the independent on-ice
+audit returns complete/pass with no issues. The stored unit check also passes.
+Other games retain their own findings; this does not certify overall Pregame
+readiness or waive their source conflicts.
+
 ## Corroborated manpower and team-isolated roster follow-up
 
 This approved follow-up supersedes the earlier MIN/DET unresolved outcome below.
