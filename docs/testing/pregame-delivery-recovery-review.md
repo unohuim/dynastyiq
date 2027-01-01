@@ -50,7 +50,7 @@ matrices apply when those surfaces change. The required matrices follow.
 5. SATISFIED in code/tests: scheduled recovery needs no API retry and does not edit reservations.
 6. SATISFIED in code/tests: bounded restore and shorter temporary-state lifetimes preserve values.
 7. SATISFIED: targeted and six-suite tests executed locally with isolated SQLite/fake queues.
-8. Pending operational verification: deployment, recovery of selected production tasks and final game-input publication.
+8. VERIFIED operationally: both servers deployed the implementation; selected tasks 12925 and 13075 published, and all five Jan 1 game inputs passed the canonical read-only consumer check.
 
 ## Endpoint × verb × authorization/scope
 
@@ -134,8 +134,8 @@ or preparation identity.
 Added regressions cover a later cutoff after an older live correction (no
 history replay or raw reread), explicit historical-refresh exclusion, explicit
 stopped-build retry with preserved cursor, required retry IDs, and exclusion of
-unrelated failures. All six suites pass after these changes. Final live
-publication remains an operational verification step.
+unrelated failures. All six suites pass after these changes. Live publication
+was verified as recorded below.
 
 Both selected tasks subsequently committed all 4,585 historical games, with zero
 history replays, fit rebuilds or pending sources. The original fitted reference
@@ -144,3 +144,19 @@ now read the saved completion marker and existing team facts without decoding
 or rewriting unrelated player checkpoint components. Source, definition and
 delivery-generation publication checks remain enforced. The canonical team-form
 calculator and the waiting-child publication pathway are unchanged.
+
+## Final production verification
+
+At Jan 1, 2027, 10:00 a.m. America/Toronto, both selected tasks were prepared
+with all 32 team summaries published and no pending sources or errors. Both
+servers had deployed implementation commit `0fd51d4a`. Read-only comparison
+against the pre-recovery baseline confirmed the original fitted reference and
+six completed historical populations retained their identities and checkpoint
+hashes.
+
+The canonical `NhlPregameEngineInputs::read` call, with notifications disabled,
+succeeded for games 2026020650 through 2026020654. Each returned Jan 1 context,
+`context_refresh_needed = false`, `days_away = 0`, population 13075, and 18
+skaters per side. This verifies usable saved engine inputs, not a claim that a
+new prediction was manually requested or that all historical hygiene findings
+are resolved. Recovery left old reservations and uniqueness keys untouched.
