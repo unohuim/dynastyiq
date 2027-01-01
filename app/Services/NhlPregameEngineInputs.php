@@ -71,14 +71,21 @@ final class NhlPregameEngineInputs
         $teams = DB::table('nhl_team_game_pregame_contexts')->where('model_run_id', $model->id)
             ->where('nhl_game_id', $game->nhl_game_id)->orderBy('id')->get(['id', 'run_id', 'source_cutoff_at', 'updated_at']);
         $players = DB::table('nhl_player_game_pregame_contexts')->where('model_run_id', $model->id)
-            ->where('nhl_game_id', $game->nhl_game_id)->orderBy('nhl_player_id')->get(['id', 'nhl_player_id', 'source_cutoff_at', 'updated_at']);
+            ->where('nhl_game_id', $game->nhl_game_id)->orderBy('nhl_player_id')->get(['id', 'run_id', 'nhl_player_id', 'source_cutoff_at', 'updated_at']);
+        $teamRuns = $teams->pluck('run_id');
+        $commits = DB::table('nhl_pregame_context_run_games')->where('nhl_game_id', $game->nhl_game_id)
+            ->whereIn('run_id', $teamRuns->merge($players->pluck('run_id'))->unique())->orderBy('run_id')
+            ->get(['run_id', 'state', 'comparisons_completed_at']);
         $stamps = [];
         foreach ($players as $player) {
-            $stamps[(int) $player->nhl_player_id] = hash('sha256', json_encode($player, JSON_THROW_ON_ERROR));
+            $runId = $player->run_id;
+            unset($player->run_id);
+            // Preserve unchanged parent-run identities; additions have their own comparison commit.
+            $evidence = $teamRuns->contains($runId) ? $player
+                : [$player, $commits->where('run_id', $runId)->values()];
+            $stamps[(int) $player->nhl_player_id] = hash('sha256', json_encode($evidence, JSON_THROW_ON_ERROR));
         }
-
-        $commits = DB::table('nhl_pregame_context_run_games')->where('nhl_game_id', $game->nhl_game_id)
-            ->whereIn('run_id', $teams->pluck('run_id'))->orderBy('run_id')->get(['run_id', 'state', 'comparisons_completed_at']);
+        $commits = $commits->whereIn('run_id', $teamRuns)->values();
 
         return ['team' => hash('sha256', json_encode([$teams, $commits], JSON_THROW_ON_ERROR)), 'players' => $stamps];
     }
@@ -328,10 +335,14 @@ final class NhlPregameEngineInputs
                     $cached += $side['players'];
                 }
                 $template ??= ['input' => $assembled['input'], 'metadata' => $assembled['metadata']];
-                $template['input']['context_refresh_needed'] = ($template['input']['context_refresh_needed'] ?? false)
-                    || ($assembled['input']['context_refresh_needed'] ?? false);
                 $template['metadata'] = array_replace($template['metadata'], $assembled['metadata']);
             }
+            $freshness = app(NhlCustomGamePredictionInputs::class)->preparedContextFreshness(
+                (int) $model->id, $game, $record, (string) $population->source_cutoff_at);
+            $template['input'] = array_replace($template['input'], array_intersect_key($freshness,
+                array_flip(['context_source_date', 'context_refresh_needed'])));
+            $template['metadata'] = array_replace($template['metadata'], array_intersect_key($freshness,
+                array_flip(['context_mode', 'context_run_ids'])));
             $reference = DB::table(NhlPreparedPredictionStorage::BUILDS)->find($population->reference_id);
             $ratings = $storage->get((int) $reference->id, 'goalies', 'ratings');
             foreach (['away' => $game->away_team_id, 'home' => $game->home_team_id] as $venue => $team) {

@@ -911,6 +911,16 @@ class NhlPregameContextOrchestrator
     {
         $date = now('America/Toronto')->toDateString();
         $run = NhlPregameContextRun::query()->find($runId);
+        if ($run?->model_run_id !== null && in_array($run->status, ['running', 'pausing', 'paused', 'completed'], true)) {
+            // A requested repair may commit after midnight or belong to an earlier game date.
+            $requested = array_map('intval', array_keys(data_get($run->options, 'prediction_evidence', [])));
+            foreach ($run->games()->whereIn('nhl_game_id', $requested)->whereDate('game_date', '<>', $date)
+                ->where('state', 'complete')->whereNotNull('comparisons_completed_at')->get() as $game) {
+                \App\Jobs\QueueNhlPreparedPredictionInputsJob::dispatch((int) $run->model_run_id, (int) $game->nhl_game_id,
+                    data_get($run->options, 'prediction_evidence.'.$game->nhl_game_id.'.cutoff_at'), false,
+                    (bool) data_get($run->options, 'urgent', false));
+            }
+        }
         if ($run?->model_run_id !== null && $this->isScalarContextDayComplete($runId, $date)) {
             foreach ($run->games()->whereDate('game_date', $date)->pluck('nhl_game_id') as $gameId) {
                 \App\Jobs\QueueNhlPreparedPredictionInputsJob::dispatch((int) $run->model_run_id, (int) $gameId);

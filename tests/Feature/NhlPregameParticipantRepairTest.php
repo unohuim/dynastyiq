@@ -371,3 +371,51 @@ it('does not reuse matchup oriented populations after an upcoming schedule chang
     [$run, $day] = ($this->repair)();
     expect($this->service->reuseDayReferences($run, $day))->toBeFalse();
 });
+
+it('blocks a completed game whose summaries omit a requested participant before changing saved context', function (): void {
+    [$run] = ($this->repair)();
+    DB::table('nhl_games')->where('nhl_game_id', 2026020390)->update(['game_state' => 'OFF']);
+    foreach ([101 => 1, 201 => 2] as $player => $team) {
+        DB::table('nhl_game_summaries')->insert(['nhl_game_id' => 2026020390,
+            'nhl_player_id' => $player, 'nhl_team_id' => $team]);
+    }
+    $teams = DB::table('nhl_team_game_pregame_contexts')->orderBy('id')->get()->toJson();
+    $players = DB::table('nhl_player_game_pregame_contexts')->orderBy('id')->get()->toJson();
+    $builder = new NhlPregameContextBuilder();
+    expect(fn () => $builder->build($run, 2026020390))
+        ->toThrow(\App\Exceptions\NhlPregameContextDataUnavailable::class, 'requested participants: 102');
+    $result = $builder->buildDay($run, [2026020390]);
+    expect($result['blocked_games'])->toBe(1)->and($result['player_context_count'])->toBe(0)
+        ->and(DB::table('nhl_team_game_pregame_contexts')->orderBy('id')->get()->toJson())->toBe($teams)
+        ->and(DB::table('nhl_player_game_pregame_contexts')->orderBy('id')->get()->toJson())->toBe($players);
+});
+
+it('does not accept a requested completed participant summary belonging to the opposing team', function (): void {
+    [$run] = ($this->repair)();
+    DB::table('nhl_games')->where('nhl_game_id', 2026020390)->update(['game_state' => 'FINAL']);
+    foreach ([101 => 1, 102 => 2, 201 => 2] as $player => $team) {
+        DB::table('nhl_game_summaries')->insert(['nhl_game_id' => 2026020390,
+            'nhl_player_id' => $player, 'nhl_team_id' => $team]);
+    }
+    expect(fn () => (new NhlPregameContextBuilder())->build($run, 2026020390))
+        ->toThrow(\App\Exceptions\NhlPregameContextDataUnavailable::class, 'requested participants: 102');
+    $this->assertDatabaseMissing('nhl_player_game_pregame_contexts', ['run_id' => $run->id]);
+});
+
+it('builds a completed games missing participant once its matching summary is available', function (): void {
+    [$run, $day] = ($this->repair)();
+    $this->service->reuseDayReferences($run, $day);
+    DB::table('nhl_games')->where('nhl_game_id', 2026020390)->update(['game_state' => 'OFF']);
+    foreach ([101 => 1, 102 => 1, 201 => 2] as $player => $team) {
+        DB::table('nhl_game_summaries')->insert(['nhl_game_id' => 2026020390,
+            'nhl_player_id' => $player, 'nhl_team_id' => $team]);
+    }
+    $teams = DB::table('nhl_team_game_pregame_contexts')->orderBy('id')->get()->toJson();
+    $players = DB::table('nhl_player_game_pregame_contexts')->orderBy('id')->get()->toJson();
+    $result = (new NhlPregameContextBuilder())->buildDay($run, [2026020390]);
+    expect($result['blocked_games'])->toBe(0)
+        ->and(DB::table('nhl_team_game_pregame_contexts')->orderBy('id')->get()->toJson())->toBe($teams)
+        ->and(DB::table('nhl_player_game_pregame_contexts')->where('run_id', $this->source->id)->orderBy('id')->get()->toJson())->toBe($players);
+    $this->assertDatabaseHas('nhl_player_game_pregame_contexts', ['run_id' => $run->id,
+        'nhl_player_id' => 102, 'nhl_team_id' => 1, 'team_context_id' => $this->teams[1]]);
+});

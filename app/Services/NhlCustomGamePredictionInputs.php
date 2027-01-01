@@ -505,16 +505,8 @@ class NhlCustomGamePredictionInputs
         $this->durableBuildId = null;
         $this->preparedReading = true;
         $this->useSavedPlayerAggregates = true;
-        $this->forecastPlayerCutoffs = $this->forecastRawPlayers = [];
         $asOf = CarbonImmutable::parse($cutoff, 'UTC');
-        $this->loadFutureSnapshots((int) $this->metadata['model_id'], [$game], [$game->nhl_game_id => $record], $asOf);
-        try {
-            $contexts = $this->storedPredictionContexts($game, $record, $asOf);
-            $fallback = false;
-        } catch (DomainException) {
-            $contexts = $this->futurePredictionContexts($game, $record, $asOf);
-            $fallback = true;
-        }
+        [$contexts, $fallback] = $this->preparedContexts((int) $this->metadata['model_id'], $game, $record, $asOf);
         $game->future_context_fallback = $fallback;
         $game->prediction_cutoff_at = $fallback ? $asOf->format('Y-m-d H:i:s')
             : (string) $contexts['teams'][$game->nhl_game_id][$game->away_team_id]->source_cutoff_at;
@@ -562,6 +554,42 @@ class NhlCustomGamePredictionInputs
 
         return $this->input($game, $record, $contexts, $this->allowances($game, $this->forecastWork['defense']),
             $this->forecastWork['defense'], true, $allowEmptyTeams);
+    }
+
+    /** Select committed context for the full roster without replaying its historical aggregates. */
+    public function preparedContextFreshness(int $modelId, object $game, array $record, string $cutoff): array
+    {
+        [$contexts, $fallback] = $this->preparedContexts($modelId, $game, $record, CarbonImmutable::parse($cutoff, 'UTC'));
+
+        return ['context_source_date' => $this->contextSourceDate($game, $record, $contexts),
+            'context_refresh_needed' => $fallback, 'context_mode' => $fallback ? 'latest_available' : 'exact_game',
+            'context_run_ids' => collect($contexts['teams'][$game->nhl_game_id])->pluck('run_id')->filter()->unique()->values()->all()];
+    }
+
+    /** Share exact/fallback selection between numeric assembly and publication provenance. */
+    private function preparedContexts(int $modelId, object $game, array $record, CarbonImmutable $asOf): array
+    {
+        $this->metadata['model_id'] = $modelId;
+        $this->forecastPlayerCutoffs = $this->forecastRawPlayers = [];
+        $this->loadFutureSnapshots($modelId, [$game], [$game->nhl_game_id => $record], $asOf);
+        try {
+            return [$this->storedPredictionContexts($game, $record, $asOf), false];
+        } catch (DomainException) {
+            return [$this->futurePredictionContexts($game, $record, $asOf), true];
+        }
+    }
+
+    /** Derive the oldest selected saved-context date using the same rules as numeric input assembly. */
+    private function contextSourceDate(object $game, array $record, array $contexts): ?string
+    {
+        return collect($contexts['teams'][$game->nhl_game_id] ?? [])
+            ->concat(collect(array_intersect_key($contexts['players'][$game->nhl_game_id] ?? [], $record['players']))
+                ->reject(fn ($row, $id): bool => isset($this->forecastRawPlayers[$id])))
+            ->filter(fn ($row): bool => $row->id !== null && ! empty($row->game_date))
+            ->map(fn ($row): string => min(
+                CarbonImmutable::parse($row->game_date)->toDateString(),
+                CarbonImmutable::parse($row->source_cutoff_at, 'UTC')->setTimezone('America/Toronto')->toDateString(),
+            ))->min() ?? $this->metadata['latest_result_date'] ?? null;
     }
 
     /** Build individual confidence evidence once beside the matching frozen reference revision. */
@@ -2071,15 +2099,7 @@ class NhlCustomGamePredictionInputs
             'conversion_profile_references' => array_intersect_key($this->conversionReferences, array_flip(['buckets', 'strengths'])),
             'teams' => [], 'league_usage_seconds' => [], 'league_pk_probability' => $this->leaguePk((string) $game->season_id)];
         if ($prospective) {
-            $dates = collect($contexts['teams'][$game->nhl_game_id] ?? [])
-                ->concat(collect(array_intersect_key($contexts['players'][$game->nhl_game_id] ?? [], $record['players']))
-                    ->reject(fn ($row, $id): bool => isset($this->forecastRawPlayers[$id])))
-                ->filter(fn ($row): bool => $row->id !== null && ! empty($row->game_date))
-                ->map(fn ($row): string => min(
-                    CarbonImmutable::parse($row->game_date)->toDateString(),
-                    CarbonImmutable::parse($row->source_cutoff_at, 'UTC')->setTimezone('America/Toronto')->toDateString(),
-                ));
-            $input['context_source_date'] = $dates->min() ?? $this->metadata['latest_result_date'] ?? null;
+            $input['context_source_date'] = $this->contextSourceDate($game, $record, $contexts);
             $input['context_refresh_needed'] = (bool) ($game->future_context_fallback ?? false);
         }
         foreach (['EV', 'PP', 'PK'] as $lane) {

@@ -487,6 +487,30 @@ it('publishes a current-day completion event from the ordinary loader after read
         fn ($event): bool => $event->runId === $run->id && $event->gameDate === '2026-11-17' && $event->modelRunId === $this->model->id);
 });
 
+it('republishes a requested context repair after midnight without admitting historical predictions', function (): void {
+    $run = ($this->context)();
+    $run->update(['options' => [...$run->options, 'urgent' => true,
+        'prediction_evidence' => [2026020001 => ['cutoff_at' => '2026-11-17 11:00:00']]]]);
+    $this->travelTo(CarbonImmutable::parse('2026-11-18 05:05:00 UTC'));
+    Event::fake([NhlPregameContextDayCompleted::class]);
+    app(NhlPregameContextOrchestrator::class)->load($run->id);
+    Bus::assertDispatched(\App\Jobs\QueueNhlPreparedPredictionInputsJob::class,
+        fn ($job): bool => $job->modelId === $this->model->id && $job->gameId === 2026020001
+            && $job->cutoff === '2026-11-17 11:00:00' && $job->urgent);
+    Event::assertNotDispatched(NhlPregameContextDayCompleted::class);
+    Bus::assertNotDispatched(RunNhlGamePredictionJob::class);
+});
+
+it('does not republish an earlier requested repair until its comparisons have committed', function (): void {
+    $run = ($this->context)();
+    $run->update(['options' => [...$run->options,
+        'prediction_evidence' => [2026020001 => ['cutoff_at' => '2026-11-17 11:00:00']]]]);
+    DB::table('nhl_pregame_context_run_games')->where('run_id', $run->id)->update(['comparisons_completed_at' => null]);
+    $this->travelTo(CarbonImmutable::parse('2026-11-18 05:05:00 UTC'));
+    app(NhlPregameContextOrchestrator::class)->load($run->id);
+    Bus::assertNotDispatched(\App\Jobs\QueueNhlPreparedPredictionInputsJob::class);
+});
+
 it('records queue publication failures as failed run items instead of leaving queued work stuck', function (): void {
     ($this->settings)();
     Bus::shouldReceive('batch')->once()->andThrow(new \RuntimeException('Queue unavailable'));

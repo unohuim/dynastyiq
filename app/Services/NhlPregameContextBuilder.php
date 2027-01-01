@@ -757,6 +757,21 @@ class NhlPregameContextBuilder
         $expectedParticipants = $participants->mapWithKeys(fn (object $participant): array => [
             sprintf('%d:%d', $participant->nhl_player_id, $participant->nhl_team_id) => true,
         ]);
+        $requested = data_get($run->options, 'prediction_participants.'.$gameId);
+        if ($finished && is_array($requested)) {
+            $required = $requested['players'] ?? [];
+            foreach ($requested['starters'] ?? [] as $team => $id) {
+                if ($id !== null) {
+                    $required[$id] = ['team' => (int) $team];
+                }
+            }
+            $missing = array_keys(array_filter($required, fn (array $player, int $id): bool =>
+                ! $expectedParticipants->has($id.':'.$player['team']), ARRAY_FILTER_USE_BOTH));
+            if ($missing !== []) {
+                throw new NhlPregameContextDataUnavailable('Completed player summaries are missing for requested participants: '
+                    .implode(', ', $missing).'. Import the game summaries before rebuilding context.');
+            }
+        }
         $existingPlayerContexts = DB::table('nhl_player_game_pregame_contexts')
             ->where('model_run_id', $modelRunId)->where('nhl_game_id', $gameId)
             ->where('context_version', self::VERSION)->get(['id', 'nhl_player_id', 'nhl_team_id']);

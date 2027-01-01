@@ -63,6 +63,12 @@ beforeEach(function (): void {
     }
     $reader = $this->mock(NhlCustomGamePredictionInputs::class);
     $reader->shouldReceive('anticipatedParticipants')->andReturnUsing(fn () => $this->record)->byDefault();
+    $reader->shouldReceive('preparedContextFreshness')->andReturnUsing(fn () => [
+        'context_source_date' => $this->input['context_source_date'],
+        'context_refresh_needed' => $this->input['context_refresh_needed'],
+        'context_mode' => $this->input['context_refresh_needed'] ? 'latest_available' : 'exact_game',
+        'context_run_ids' => [],
+    ])->byDefault();
     $reader->shouldNotReceive('prepare', 'beginQueuedForecast', 'advanceQueuedForecast', 'beginFit');
     $this->reader = $reader;
     $this->assembly = function (array $expected): void {
@@ -116,6 +122,110 @@ beforeEach(function (): void {
 
         return $id;
     };
+    $this->contexts = function (): array {
+        $run = \App\Models\NhlPregameContextRun::create(['model_run_id' => $this->model->id,
+            'action' => 'backfill', 'status' => 'completed', 'season_ids' => ['20262027'], 'options' => []]);
+        DB::table('nhl_pregame_context_run_games')->insert(['run_id' => $run->id,
+            'nhl_game_id' => $this->game->nhl_game_id, 'game_date' => '2026-12-30', 'sequence' => 1,
+            'state' => 'complete', 'comparisons_completed_at' => now()]);
+        foreach ([1, 2] as $team) {
+            $base = ['run_id' => $run->id, 'model_run_id' => $this->model->id, 'nhl_game_id' => $this->game->nhl_game_id,
+                'nhl_team_id' => $team, 'opponent_team_id' => $team === 1 ? 2 : 1, 'game_date' => '2026-12-30',
+                'source_cutoff_at' => '2026-12-30 11:00:00', 'venue' => $team === 1 ? 'away' : 'home',
+                'context_version' => \App\Services\NhlPregameContextBuilder::VERSION,
+                'metrics' => '{}', 'ranks' => '{}', 'created_at' => now(), 'updated_at' => now()];
+            $teamId = DB::table('nhl_team_game_pregame_contexts')->insertGetId([
+                ...$base, 'schedule_metrics' => '{}', 'opponent_metrics' => '{}']);
+            foreach ([$team * 100, $team * 100 + 1, $team + 800] as $player) {
+                DB::table('players')->insert(['nhl_id' => $player, 'full_name' => 'Fixture '.$player,
+                    'position' => $player > 800 ? 'G' : 'C', 'pos_type' => $player > 800 ? 'G' : 'F']);
+                DB::table('nhl_player_game_pregame_contexts')->insert([
+                    ...$base, 'nhl_player_id' => $player, 'team_context_id' => $teamId,
+                    'participant_source' => 'anticipated_lineup']);
+            }
+        }
+
+        return [$run, new NhlCustomGamePredictionInputs()];
+    };
+});
+
+it('replaces stale freshness labels using the entire repaired roster while reusing unchanged parts', function (): void {
+    $this->input['context_source_date'] = '2026-10-28';
+    $this->input['context_refresh_needed'] = true;
+    $old = ($this->publish)();
+    $population = DB::table(NhlPreparedPredictionStorage::BUILDS)->find($old)->reference_id;
+    $unchanged = $this->storage->get($old, 'engine_player', 'player:101');
+    $this->record['players'][103] = $this->record['players'][100];
+    $this->input['teams']['away']['players'][103] = $this->input['teams']['away']['players'][100];
+    unset($this->record['players'][100], $this->input['teams']['away']['players'][100]);
+    $this->input['context_source_date'] = '2026-12-30';
+    $this->input['context_refresh_needed'] = false;
+    ($this->assembly)([103]);
+    $this->reader->shouldReceive('preparedContextFreshness')->once()
+        ->with($this->model->id, Mockery::any(), Mockery::on(fn ($record): bool => array_keys($record['players']) === [101, 200, 201, 103]),
+            '2026-12-30 11:00:00')->andReturn(['context_source_date' => '2026-12-30', 'context_refresh_needed' => false,
+                'context_mode' => 'exact_game', 'context_run_ids' => [25]]);
+    $id = $this->owner->admit($this->model, $this->game, $population, true);
+    $this->owner->advance($id);
+    $saved = $this->owner->read($this->model, $this->game);
+    expect($saved['input']['context_source_date'])->toBe('2026-12-30')
+        ->and($saved['input']['context_refresh_needed'])->toBeFalse()
+        ->and($saved['metadata']['context_mode'])->toBe('exact_game')
+        ->and($saved['metadata']['context_run_ids'])->toBe([25])
+        ->and($this->storage->get($id, 'engine_player', 'player:101'))->toBe(array_diff_key($unchanged, ['line_key' => true]));
+});
+
+it('invalidates a player addition when its own comparisons commit without replaying other players', function (): void {
+    [$parent] = ($this->contexts)();
+    $repair = \App\Models\NhlPregameContextRun::create(['model_run_id' => $this->model->id,
+        'action' => 'backfill', 'status' => 'running', 'season_ids' => ['20262027'], 'options' => []]);
+    DB::table('nhl_pregame_context_run_games')->insert(['run_id' => $repair->id, 'nhl_game_id' => $this->game->nhl_game_id,
+        'game_date' => '2026-12-30', 'sequence' => 1, 'state' => 'processing']);
+    DB::table('nhl_player_game_pregame_contexts')->where('nhl_player_id', 100)->update(['run_id' => $repair->id]);
+    $old = ($this->publish)();
+    $population = DB::table(NhlPreparedPredictionStorage::BUILDS)->find($old)->reference_id;
+    $unchanged = $this->storage->get($old, 'engine_player', 'player:101');
+    $snapshot = DB::table('nhl_player_game_pregame_contexts')->where('nhl_player_id', 100)->first();
+    DB::table('nhl_pregame_context_run_games')->where('run_id', $repair->id)->update([
+        'state' => 'complete', 'comparisons_completed_at' => now()]);
+    expect($this->owner->ready($this->model, $this->game))->toBeFalse();
+    ($this->assembly)([100]);
+    $id = $this->owner->admit($this->model, $this->game, $population, true);
+    expect($id)->not->toBe($old);
+    $this->owner->advance($id);
+    expect($this->owner->ready($this->model, $this->game))->toBeTrue()
+        ->and(DB::table('nhl_player_game_pregame_contexts')->where('nhl_player_id', 100)->first())->toEqual($snapshot)
+        ->and($this->storage->get($id, 'engine_player', 'player:101'))->toBe(array_diff_key($unchanged, ['line_key' => true]));
+});
+
+it('reads exact committed freshness from every selected player and starter', function (): void {
+    [$run, $reader] = ($this->contexts)();
+    $freshness = $reader->preparedContextFreshness($this->model->id, $this->game, $this->record, '2026-12-30 11:00:00');
+    expect($freshness)->toBe(['context_source_date' => '2026-12-30', 'context_refresh_needed' => false,
+        'context_mode' => 'exact_game', 'context_run_ids' => [$run->id]]);
+    Http::assertNothingSent();
+});
+
+it('keeps fallback freshness until a separately repaired player has committed comparisons', function (): void {
+    [$run, $reader] = ($this->contexts)();
+    $repair = \App\Models\NhlPregameContextRun::create(['model_run_id' => $this->model->id,
+        'action' => 'backfill', 'status' => 'running', 'season_ids' => ['20262027'], 'options' => []]);
+    DB::table('nhl_pregame_context_run_games')->insert(['run_id' => $repair->id, 'nhl_game_id' => $this->game->nhl_game_id,
+        'game_date' => '2026-12-30', 'sequence' => 1, 'state' => 'processing']);
+    DB::table('nhl_player_game_pregame_contexts')->where('nhl_player_id', 100)->update(['run_id' => $repair->id]);
+    expect($reader->preparedContextFreshness($this->model->id, $this->game, $this->record,
+        '2026-12-30 11:00:00')['context_refresh_needed'])->toBeTrue();
+    DB::table('nhl_pregame_context_run_games')->where('run_id', $repair->id)->update([
+        'state' => 'complete', 'comparisons_completed_at' => now()]);
+    expect($reader->preparedContextFreshness($this->model->id, $this->game, $this->record,
+        '2026-12-30 11:00:00')['context_refresh_needed'])->toBeFalse();
+});
+
+it('does not certify exact context when the displayed starting goalie is missing', function (): void {
+    [$run, $reader] = ($this->contexts)();
+    DB::table('nhl_player_game_pregame_contexts')->where('nhl_player_id', 801)->delete();
+    expect($reader->preparedContextFreshness($this->model->id, $this->game, $this->record,
+        '2026-12-30 11:00:00')['context_refresh_needed'])->toBeTrue();
 });
 
 it('maintains the configured production model without an opt in flag', function (): void {
