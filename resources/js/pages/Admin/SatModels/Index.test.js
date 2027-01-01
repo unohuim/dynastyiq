@@ -2348,3 +2348,54 @@ it('shows missing optional storage as a prerequisite without changing normal hea
     expect(card.textContent).toContain('Install the optional player-trend migration');
     expect(host.querySelector('[data-health-layer="hygiene"] [data-tier-complete]').textContent).toBe('80%');
 });
+
+async function openTrendFindings(extra = {}) {
+    await mountOptionalTrends();
+    const payload = { findings_version: 'player_trend_findings_v1', proof: { usage: true, shots: true, deployment: true },
+        baseline: { quarter: 2, historical_weight: .5, season_weight: .5, season_through_gp: 21 },
+        comparisons: [{ window: 'last_5', metric: 'EV_share_pct', unit: 'percent', recent: 40, baseline: 30,
+            sample: { games: 4, toi_seconds: 2400 }, historical_sample: { games: 200, toi_seconds: 120000 }, season_sample: { games: 18, toi_seconds: 10800 } }],
+        findings: { usage: [{ key: 'last_5:EV_share_pct', direction: 'increased',
+            text: 'EV ice-time share increased from 30% to 40% (+10 percentage points).', evidence: { window: 'last_5', metric: 'EV_share_pct' } }], shots: [], deployment: [] }, ...extra };
+    mocks.get.mockResolvedValue({ data: { player_trends: { available: true, cutoff: '2026-11-26T11:00:00Z',
+        players: [{ id: 10, player_id: 101, name: 'Test Skater', team_id: 1, status: 'complete', payload }] } } });
+    await click('Inspect trends');
+    return host.querySelector('[data-player-trend-findings]');
+}
+
+it('shows saved plain language findings with the team-game window', async () => {
+    const panel = await openTrendFindings();
+    expect(panel.textContent).toContain('Last 5 team games · EV ice-time share increased from 30% to 40%');
+    expect(panel.textContent).toContain('no prediction or significance rating');
+});
+
+it('shows actual appearance and exposure samples for each required baseline component', async () => {
+    const panel = await openTrendFindings();
+    expect(panel.textContent).toContain('Recent: 4 appearances · 2400 seconds');
+    expect(panel.textContent).toContain('Historical: 200 appearances · 120000 seconds');
+    expect(panel.textContent).toContain('Season segment: 18 appearances · 10800 seconds');
+});
+
+it('does not display an unused historical component as the comparison reference', async () => {
+    const panel = await openTrendFindings({ baseline: { quarter: 3, historical_weight: 0, season_weight: 1, season_through_gp: 42 } });
+    expect(panel.textContent).not.toContain('Historical:');
+    expect(panel.textContent).toContain('Season segment:');
+});
+
+it('explains an empty confirmed findings list without claiming no change', async () => {
+    const panel = await openTrendFindings({ findings: { usage: [], shots: [], deployment: [] } });
+    expect(panel.textContent).toContain('No confirmed comparisons available for findings');
+});
+
+it('distinguishes legacy descriptions awaiting preparation from an empty assessment', async () => {
+    await openTrendFindings({ findings_version: null });
+    expect(host.querySelector('[data-player-trend-findings]')).toBeNull();
+    expect(host.textContent).toContain('Findings not prepared yet');
+});
+
+it('links deployment finding explanations to the played evidence already displayed', async () => {
+    const panel = await openTrendFindings({ findings: { usage: [], shots: [], deployment: [{ key: 'last_10:PP:leading_partners', direction: 'changed',
+        text: 'PP leading partners changed (1 new, 1 no longer leading).', evidence: { window: 'last_10', strength: 'PP', field: 'partner_changes' } }] } });
+    expect(panel.textContent).toContain('Last 10 team games · PP leading partners changed');
+    expect(panel.textContent).toContain('Played partners, shared time and baseline groups are listed below');
+});

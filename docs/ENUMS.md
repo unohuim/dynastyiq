@@ -26,6 +26,18 @@ are `awaiting_source_verification`, `source_checks_unavailable`,
 null; known zeros retain their numeric value. No stronger/weaker or hot/cold label
 is assigned. The minute recovery key is `nhl-optional-player-trend-recovery`.
 
+Findings use independent `findings_version=player_trend_findings_v1` inside the
+existing optional payload, leaving the numeric trend version unchanged. `findings`
+is an object of `usage`, `shots`, `deployment` lists in saved player payloads;
+each published family exposes only its own list. Direction is `increased`,
+`decreased`, `unchanged` or `changed` (deployment). Stable finding keys are
+`{window}:{metric}`, `{window}:{strength}:leading_partners` or
+`{window}:{strength}:most_used_group`. Evidence references use `window` plus
+`metric`, or `window`, `strength`, `field` (`partner_changes`, `most_used_groups`).
+These references select the original numeric samples or played groups; list
+positions are not identities. Registry rule version combines the numeric and
+findings versions with a colon. No new statuses or hot/cold thresholds are added.
+
 ## Pregame build timing
 
 `nhl_pregame_context_runs.pregame_timing_scope` is `context` for historical

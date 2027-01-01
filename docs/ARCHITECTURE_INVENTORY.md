@@ -8,6 +8,10 @@ partners/units. It uses team-GP quarter baselines and the existing summarized
 facts, with two routine calculation slots and a separate versioned table.
 Tier Three exposes independent progress, inspection and game-specific repair.
 Verified descriptive families use the existing `player_trends` research producer.
+Versioned descriptions attach measured changes and played deployment findings to
+saved evidence, with stable fact identities. Background annotation upgrades old
+saved results without recomputing their history; inspectors and API reads stay
+read-only.
 Missing extension storage or work never changes prediction readiness or core
 context identities. No historical Pregame backfill is required.
 

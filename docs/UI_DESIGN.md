@@ -12,6 +12,14 @@ or official PP1 assignments. Retained older payloads during replacement are labe
 as previous saved results. Reuse existing polling, accessible disclosures and toasts;
 never add a prediction-blocking overlay or visit-triggered calculation.
 
+The optional trend inspector places saved Player findings before the comparison
+table. Identify the recent team-game window, display the saved description and
+show actual recent/baseline appearances and exposure. Deployment findings point
+to the existing played-partner and shared-time evidence below. Empty confirmed
+findings and legacy descriptions not yet prepared have different messages.
+Never calculate findings in the browser or imply significance, improved player
+quality or betting likelihood from descriptive changes.
+
 Pregame build timing stays inside the existing Pregame data card at SAT HQ,
 with compact Build duration, Games complete and Time/game figures. A small
 build selector offers recent shared-source runs; a default-collapsed Game

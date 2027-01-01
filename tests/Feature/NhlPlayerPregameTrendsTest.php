@@ -124,7 +124,8 @@ it('preserves completed players while admitting a newly added participant', func
     $id = ($this->admit)(); DB::table(NhlPlayerPregameTrends::TABLE)->where('id', $id)->update(['status' => 'complete', 'payload' => '{"saved":true}']);
     $this->record['players'][102] = ['team' => 1, 'role' => 'D', 'name' => 'Added Player'];
     $ids = $this->trends->requestGame(2026020800, '2027-01-01T11:00:00Z');
-    expect($ids)->toHaveCount(2)->and(DB::table(NhlPlayerPregameTrends::TABLE)->find($id)->payload)->toBe('{"saved":true}');
+    expect($ids)->toHaveCount(2)->and(json_decode(DB::table(NhlPlayerPregameTrends::TABLE)->find($id)->payload, true)['saved'])->toBeTrue()
+        ->and(DB::table(NhlPlayerPregameTrends::TABLE)->find($id)->generation)->toBe(1);
 });
 it('does not reset completed rows during an explicit partial repair', function (): void {
     $id = ($this->admit)(); DB::table(NhlPlayerPregameTrends::TABLE)->where('id', $id)->update(['status' => 'complete']);

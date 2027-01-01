@@ -298,6 +298,54 @@ percentage. Samples include appearances, counts and exposure seconds. Deployment
 reports played partners and native units; it does not claim better linemates,
 a confirmed future lineup, or adjusted player strength.
 
+Each family adds `findings_version: "player_trend_findings_v1"` and a
+`findings` array. Findings describe direction only; there is no materiality,
+hot/cold, significance or predictive threshold. Equal values are explicitly
+`unchanged`. Missing required values, appearances or source proof produce no
+finding for that comparison, not an inferred decrease.
+
+Example fields inside a `player_usage_trend` fact's `data`:
+
+```json
+{
+  "findings_version": "player_trend_findings_v1",
+  "findings": [{
+    "key": "last_5:EV_share_pct",
+    "direction": "increased",
+    "text": "EV ice-time share increased from 30% to 40% (+10 percentage points).",
+    "evidence": {"window": "last_5", "metric": "EV_share_pct"}
+  }],
+  "comparisons": [{
+    "window": "last_5", "metric": "EV_share_pct", "unit": "percent",
+    "recent": 40, "baseline": 30, "signed_change": 10,
+    "percentage_change": 33.3333, "percentage_point_change": 10,
+    "sample": {"games": 4, "toi_seconds": 2400, "team_seconds": 6000, "missing_games": 0, "value": 40},
+    "historical_sample": {"games": 200, "toi_seconds": 120000, "team_seconds": 400000, "missing_games": 0, "value": 30},
+    "season_sample": {"games": 18, "toi_seconds": 10800, "team_seconds": 36000, "missing_games": 0, "value": 30}
+  }]
+}
+```
+
+The example shows the relevant fields, not a complete envelope. Match evidence
+by metric and window, never array index. Recent windows count **team games**;
+sample `games` counts actual player appearances in that window. Historical and
+season components are selected by the fact's outer baseline weights. Text uses
+rounded display values; the numeric comparison retains canonical precision.
+
+Deployment evidence references `window`, `strength`, and `field` in the existing
+`deployment.recent` object. Partner findings describe additions/removals among
+leading partners; unit findings compare canonical membership/type against every
+required baseline component. Matching either group in a blended baseline is not
+called a new group. Names and shared seconds remain in the referenced played
+evidence, with historical/season components alongside it. These findings do not
+claim official PP1 or stronger linemates.
+
+A background preparation/repair or publication can add descriptions to existing
+saved comparisons without rebuilding history. HTTP reads never create them.
+Stable family fact IDs remain unchanged; changed evidence or description rules
+arrive as revisions through `/changes`. Findings have their own rule version and
+require no additional migration beyond the existing trend/registry tables.
+
 This model-independent extension is prepared by optional background work.
 Missing storage or incomplete trends never block game predictions. Earlier
 completed results must precede the cutoff; corrected stored facts do not claim

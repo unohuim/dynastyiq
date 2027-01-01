@@ -255,6 +255,12 @@ inspection and targeted repairs. Confirmed families publish through
 changes prediction readiness, input versions or engine calculations. Adjusted
 linemate/opponent ratings and the other D2 detectors below remain deferred.
 Population, runtime validation and production execution are not asserted.
+A subsequent PROP-003 increment adds versioned, saved descriptions for measured
+usage/shot changes and played partner/unit changes, with evidence references and
+samples in the same API family. Existing numeric results can be annotated by
+background publication without historical recalculation. Current/changes feed
+identities are preserved. This remains descriptive evidence, without significance
+thresholds or betting probabilities; validation execution is still outstanding.
 
 
 | Signal | Proposed rule and required evidence |
@@ -468,7 +474,7 @@ milestone is delivered.
 | 1 | D0 · PROP-001/009/010 | Adopt this blueprint, record coverage and fixtures, then agree exact supported terms and update policy | Documentation authored for human review; draft contract is not consumer-accepted |
 | 2 | D1 · PROP-002 | First SOG exact-line history with eligible logs, L5/L10/L20, full streaks and explicit missing data | Authored for review at GET `/api/nhl-prop-history`; tests not executed; broader D1 remains open |
 | 3 | D4, existing-output portion · PROP-006 | Attach correctly scoped saved projections and matchup context, tied to revision/lineup/cutoff | Saved SOG attachment authored for review, including frozen model/lineup/context; broader matchup data and new probabilities remain open |
-| 4 | D0/D5 lifecycle foundation, then D2 · PROP-003/010 | Stable fact identity, corrections/withdrawals, followed by descriptive trend and role facts | Registry/feed authored for review with required migration; detector activation and D2 remain separate |
+| 4 | D0/D5 lifecycle foundation, then D2 · PROP-003/010 | Stable fact identity, corrections/withdrawals, followed by descriptive trend and role facts | Registry/feed and optional opportunity/shot/deployment findings authored for review; runtime validation and broader D2 remain open |
 | 5 | D3 · PROP-004 | Verified season/prior-season milestones first, then career/rank scopes after depth checks | Proposed implementation; all-time and franchise coverage unresolved |
 | 6 | D5 · PROP-005/010 | Complementary live stats and agreed sequence/finality/recovery/correction behavior | Proposed implementation; extend shared ingestion only for demonstrated gaps |
 | 7 | D4, new-model/team coverage · PROP-006/007 | Validated individual exact-term probabilities and additional supported team markets | Separate research and implementation approvals; existing means do not satisfy this milestone |
@@ -506,8 +512,9 @@ pregame histories. The current scope is one game and detector, so producer
 omissions cannot withdraw another detector's findings. Cross-game milestone
 identity/season scopes remain D3 design work, not a claim of this first registry.
 
-The registry has no active producers yet. New reads report unassessed until a
-future approved D2 detector publishes. GET `/api/nhl-research-facts` provides a
+The optional `player_trends` producer is now authored for D2 publication. Reads
+remain unassessed until a background producer has actually published for the
+requested game. Deployment and population are not established by code publication. GET `/api/nhl-research-facts` provides a
 fixed-watermark snapshot; `/changes` provides scoped ordered transitions.
 Generation fencing rejects stale workers; complete empty results, partial
 results and failed assessments are distinct. Existing prediction delivery is

@@ -21,6 +21,7 @@ class NhlPlayerPregameTrends
     public const TABLE = 'nhl_player_game_pregame_trends';
     public const VERSION = 'player_trends_v1';
     public const PRODUCER = 'player_trends';
+    public const FINDINGS_VERSION = 'player_trend_findings_v1';
 
     /** A rolling deployment can serve predictions before this extension is installed. */
     public function available(): bool
@@ -142,6 +143,8 @@ class NhlPlayerPregameTrends
             if ($this->sourceIdentity($payload['source_game_ids']) !== $payload['source_identity']) {
                 throw new \DomainException('Trend sources changed before optional publication.');
             }
+            $payload['findings'] = $this->findings($payload);
+            $payload['findings_version'] = self::FINDINGS_VERSION;
             $hash = hash('sha256', json_encode($payload, JSON_THROW_ON_ERROR));
             DB::table(self::TABLE)->where('id', $id)->where('generation', $generation)->where('lease_token', $token)
                 ->where('lease_expires_at', '>', now('UTC'))->update(['status' => $payload['complete'] ? 'complete' : 'partial',
@@ -499,7 +502,7 @@ class NhlPlayerPregameTrends
     /** Publish only saved descriptive evidence; conflicts retry this job without recalculating completed rows. */
     public function publishGameFor(int $id): void
     {
-        if (! $this->available() || ! app(NhlResearchFacts::class)->available()) {
+        if (! $this->available()) {
             return;
         }
         $subject = DB::table(self::TABLE)->find($id);
@@ -508,7 +511,8 @@ class NhlPlayerPregameTrends
         }
         $latest = DB::table(self::TABLE)->where('nhl_game_id', $subject->nhl_game_id)->where('version', self::VERSION)
             ->orderByDesc('source_cutoff_at')->orderByDesc('admitted_at')->orderByDesc('id')->first();
-        $scope = DB::table('nhl_research_fact_scopes')->where('nhl_game_id', $subject->nhl_game_id)->where('producer', self::PRODUCER)->first();
+        $registryAvailable = app(NhlResearchFacts::class)->available();
+        $scope = $registryAvailable ? DB::table('nhl_research_fact_scopes')->where('nhl_game_id', $subject->nhl_game_id)->where('producer', self::PRODUCER)->first() : null;
         if ($scope?->data_cutoff_at !== null && CarbonImmutable::parse($scope->data_cutoff_at)->gt(CarbonImmutable::parse($latest->source_cutoff_at))) {
             return;
         }
@@ -521,7 +525,11 @@ class NhlPlayerPregameTrends
         $complete = $rows->isNotEmpty() && $rows->count() === (int) $latest->cohort_size
             && $rows->every(fn ($r): bool => $r->status === 'complete');
         foreach ($rows as $r) {
-            $payload = json_decode($r->payload ?? '{}', true, flags: JSON_THROW_ON_ERROR);
+            $payload = $this->saveFindings($r);
+            if ($payload === null) {
+                $complete = false;
+                continue;
+            }
             $complete = $complete && ($payload['complete'] ?? false) === true
                 && count(array_filter($payload['proof'] ?? [], fn ($value): bool => $value === true)) === 3;
             if (! in_array($r->status, ['complete', 'partial'], true)) {
@@ -533,7 +541,8 @@ class NhlPlayerPregameTrends
                     continue;
                 }
                 $data = ['player_name' => $r->player_name, 'team_id' => (int) $r->team_id, 'team_game_number' => $payload['team_game_number'],
-                    'baseline' => $payload['baseline'], 'limits' => $payload['limits']];
+                    'baseline' => $payload['baseline'], 'limits' => $payload['limits'],
+                    'findings_version' => self::FINDINGS_VERSION, 'findings' => $payload['findings'][$family]];
                 $data += $family === 'deployment' ? ['deployment' => $payload['deployment']]
                     : ['comparisons' => array_values(array_filter($payload['comparisons'], fn ($c): bool => $family === 'shots'
                         ? str_ends_with($c['metric'], '_per_60') : ! str_ends_with($c['metric'], '_per_60')))];
@@ -541,9 +550,134 @@ class NhlPlayerPregameTrends
                     'subject_type' => 'player', 'nhl_subject_id' => (int) $r->nhl_player_id, 'state' => 'confirmed', 'data' => $data];
             }
         }
+        if (! $registryAvailable) {
+            return;
+        }
         app(NhlResearchFacts::class)->publish((int) $latest->nhl_game_id, self::PRODUCER, (int) ($scope->generation ?? 0), [
             'status' => $complete ? 'complete' : 'partial', 'source_version' => hash('sha256', json_encode($sources, JSON_THROW_ON_ERROR)),
-            'rule_version' => self::VERSION, 'data_cutoff_at' => CarbonImmutable::parse($latest->source_cutoff_at)->toIso8601String(), 'facts' => $facts]);
+            'rule_version' => self::VERSION.':'.self::FINDINGS_VERSION, 'data_cutoff_at' => CarbonImmutable::parse($latest->source_cutoff_at)->toIso8601String(), 'facts' => $facts]);
+    }
+
+    /** Describe saved evidence deterministically; no raw history, significance or predictive claims. */
+    public function findings(array $payload): array
+    {
+        $out = ['usage' => [], 'shots' => [], 'deployment' => []];
+        $names = ['EV_toi_per_game' => 'EV ice time per appearance', 'PP_toi_per_game' => 'PP ice time per appearance',
+            'EV_share_pct' => 'EV ice-time share', 'PP_share_pct' => 'PP ice-time share',
+            'EV_sat_per_60' => 'EV SAT/60', 'PP_sat_per_60' => 'PP SAT/60', 'PK_sat_per_60' => 'PK SAT/60',
+            'EV_sog_per_60' => 'EV SOG/60', 'PP_sog_per_60' => 'PP SOG/60', 'PK_sog_per_60' => 'PK SOG/60'];
+        $definition = $payload['baseline'] ?? [];
+        foreach (array_slice($payload['comparisons'] ?? [], 0, 30) as $value) {
+            $metric = $value['metric'] ?? '';
+            $window = $value['window'] ?? '';
+            $family = str_ends_with($metric, '_per_60') ? 'shots' : 'usage';
+            if (($payload['proof'][$family] ?? false) !== true || ! isset($names[$metric])
+                || ! in_array($window, ['last_5', 'last_10', 'last_20'], true)
+                || ! is_numeric($value['recent'] ?? null) || ! is_numeric($value['baseline'] ?? null)
+                || ! is_finite((float) $value['recent']) || ! is_finite((float) $value['baseline'])
+                || (float) $value['recent'] < 0 || (float) $value['baseline'] < 0
+                || ! $this->confirmedSample($value['sample'] ?? [])) {
+                continue;
+            }
+            foreach (['historical' => 'historical_weight', 'season' => 'season_weight'] as $part => $weight) {
+                if (! array_key_exists($weight, $definition) || ($definition[$weight] > 0 && ! $this->confirmedSample($value[$part.'_sample'] ?? []))) {
+                    continue 2;
+                }
+            }
+            $recent = (float) $value['recent'];
+            $base = (float) $value['baseline'];
+            $delta = round($recent - $base, 6);
+            $direction = $delta > 0 ? 'increased' : ($delta < 0 ? 'decreased' : 'unchanged');
+            $unit = str_ends_with($metric, '_share_pct') ? '%' : (str_ends_with($metric, '_per_game') ? 's' : '');
+            $format = fn (float $number): string => $this->formatFindingNumber($number);
+            $change = $unit === '%' ? ($delta >= 0 ? '+' : '').$format($delta).' percentage points'
+                : ($base > 0 ? ($delta >= 0 ? '+' : '').$format(100 * $delta / $base).'%' : 'relative change unavailable');
+            $text = $names[$metric].' '.$direction.' from '.$format($base).$unit.' to '.$format($recent).$unit.' ('.$change.').';
+            $out[$family][] = ['key' => $window.':'.$metric, 'direction' => $direction,
+                'text' => $text, 'evidence' => ['window' => $window, 'metric' => $metric]];
+        }
+        if (($payload['proof']['deployment'] ?? false) !== true) {
+            return $out;
+        }
+        foreach (['last_5', 'last_10', 'last_20'] as $window) {
+            $recent = $payload['deployment']['recent'][$window] ?? [];
+            foreach (['EV', 'PP', 'PK'] as $strength) {
+                $change = $recent['partner_changes'][$strength] ?? [];
+                $added = count($change['new_leading_partners'] ?? []);
+                $removed = count($change['previous_leading_partners'] ?? []);
+                if (($change['available'] ?? false) === true && $added + $removed > 0) {
+                    $out['deployment'][] = ['key' => $window.':'.$strength.':leading_partners', 'direction' => 'changed',
+                        'text' => $strength.' leading partners changed ('.$added.' new, '.$removed.' no longer leading).',
+                        'evidence' => ['window' => $window, 'strength' => $strength, 'field' => 'partner_changes']];
+                }
+                $current = $recent['most_used_groups'][$strength][0] ?? null;
+                $references = [];
+                $available = $current !== null;
+                foreach (['historical' => 'historical_weight', 'season' => 'season_weight'] as $part => $weight) {
+                    if (! array_key_exists($weight, $definition)) {
+                        $available = false;
+                    } elseif ($definition[$weight] > 0) {
+                        $group = $payload['deployment'][$part]['most_used_groups'][$strength][0] ?? null;
+                        $available = $available && $group !== null;
+                        if ($group !== null) {
+                            $references[] = $this->groupIdentity($group);
+                        }
+                    }
+                }
+                if ($available && $references !== [] && ! in_array($this->groupIdentity($current), $references, true)) {
+                    $out['deployment'][] = ['key' => $window.':'.$strength.':most_used_group', 'direction' => 'changed',
+                        'text' => 'Most-used '.$strength.' '.($strength === 'EV' ? 'line or pair' : 'unit').' differs from baseline groups.',
+                        'evidence' => ['window' => $window, 'strength' => $strength, 'field' => 'most_used_groups']];
+                }
+            }
+        }
+
+        return $out;
+    }
+
+    /** Preserve small measured changes without rounding their displayed sign to zero. */
+    private function formatFindingNumber(float $number): string
+    {
+        $precision = $number != 0 && abs($number) < 0.01 ? 6 : 2;
+
+        return rtrim(rtrim(number_format($number, $precision, '.', ''), '0'), '.');
+    }
+
+    /** Require an actual appearance sample with no missing inputs, rather than certify a bare rate. */
+    private function confirmedSample(array $sample): bool
+    {
+        return isset($sample['games'], $sample['missing_games']) && (int) $sample['games'] > 0 && (int) $sample['missing_games'] === 0;
+    }
+
+    /** Group order is presentation; canonical membership and native type determine a changed unit. */
+    private function groupIdentity(array $group): string
+    {
+        $ids = array_map('intval', array_column($group['other_members'] ?? [], 'player_id'));
+        sort($ids);
+
+        return ($group['group_type'] ?? '').':'.implode(',', $ids);
+    }
+
+    /** Upgrade descriptions in background using saved values only; fence a concurrent replacement. */
+    private function saveFindings(object $row): ?array
+    {
+        $payload = json_decode($row->payload ?? '{}', true, flags: JSON_THROW_ON_ERROR);
+        if (! in_array($row->status, ['complete', 'partial'], true) || ($payload['findings_version'] ?? null) === self::FINDINGS_VERSION) {
+            return $payload;
+        }
+        $payload['findings'] = $this->findings($payload);
+        $payload['findings_version'] = self::FINDINGS_VERSION;
+        $encoded = json_encode($payload, JSON_THROW_ON_ERROR);
+        $hash = hash('sha256', $encoded);
+        $saved = DB::table(self::TABLE)->where('id', $row->id)->where('generation', $row->generation)
+            ->where('status', $row->status)->where('source_hash', $row->source_hash)
+            ->update(['payload' => $encoded, 'source_hash' => $hash, 'updated_at' => now('UTC')]);
+        if (! $saved) {
+            return null;
+        }
+        $row->source_hash = $hash;
+
+        return $payload;
     }
 
     /** Read current target cohorts without raw-source scans, writes or admission. */
