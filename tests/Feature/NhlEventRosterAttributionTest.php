@@ -1134,3 +1134,83 @@ describe('uniquely corroborated nonactor roster replacements', function (): void
     });
 
 });
+
+describe('whole game verification with an empty net goal report', function (): void {
+    beforeEach(function (): void {
+        $this->emptyNetCase = json_decode(file_get_contents(__DIR__.'/../Fixtures/nhl-empty-net-goal-report.json'), true, flags: JSON_THROW_ON_ERROR);
+        $this->emptyNetGame = 2026020167;
+        DB::table('nhl_games')->insert($this->emptyNetCase['game']);
+        foreach ($this->emptyNetCase['players'] as $player) {
+            Player::withoutEvents(fn () => Player::create($player));
+        }
+        foreach (['boxes' => 'nhl_boxscores', 'events' => 'play_by_plays', 'raw' => 'nhl_shifts', 'sources' => 'nhl_game_source_statuses'] as $key => $table) {
+            foreach (array_chunk($this->emptyNetCase[$key], 20) as $page) {
+                DB::table($table)->insert($page);
+            }
+        }
+        $this->emptyNetHtml = $this->emptyNetCase['gs_html'];
+        Http::fake(['https://www.nhl.com/scores/htmlreports/20262027/GS020167.HTM' =>
+            fn () => Http::response($this->emptyNetHtml), '*' => Http::response('', 404)]);
+        $this->mock(\App\Services\ImportNhlHtmlToiShifts::class)->shouldReceive('readReports')->andReturn($this->emptyNetCase['independent']);
+        $this->emptyNetCapture = fn () => app(NhlEventRosterAttribution::class)->captureExclusions($this->emptyNetGame);
+        $this->emptyNetLoad = fn () => app(NhlEventRosterAttribution::class)->load($this->emptyNetGame,
+            DB::table('play_by_plays')->where('nhl_game_id', $this->emptyNetGame)->get());
+    });
+
+    it('verifies all nine goals including EV EN before accepting the disputed even strength goal', function (): void {
+        $raw = DB::table('nhl_shifts')->where('nhl_game_id', $this->emptyNetGame)->get()->toArray();
+        ($this->emptyNetCapture)();
+        $goal = DB::table('play_by_plays')->where('nhl_game_id', $this->emptyNetGame)->where('nhl_event_id', '815')->first();
+        expect(json_decode($goal->metadata, true))->toHaveKey('html_goal_roster')
+            ->and(($this->emptyNetLoad)())->toHaveKey($goal->id)
+            ->and(($this->emptyNetLoad)()[$goal->id]['players'])->toHaveKeys([8470613, 8475754, 8476312, 8477476])
+            ->and(DB::table('nhl_shifts')->where('nhl_game_id', $this->emptyNetGame)->get()->toArray())->toEqual($raw);
+    });
+
+    it('normalizes recognized empty net report labels without changing the report roster', function (string $label, string $strength): void {
+        $html = str_replace('EV-EN', $label, $this->emptyNetHtml);
+        $game = DB::table('nhl_games')->where('nhl_game_id', $this->emptyNetGame)->first();
+        $boxes = DB::table('nhl_boxscores')->where('nhl_game_id', $this->emptyNetGame)->get();
+        $goals = (new ReflectionMethod(NhlEventRosterAttribution::class, 'parseGoalSummary'))
+            ->invoke(app(NhlEventRosterAttribution::class), $html, $boxes, $game);
+        expect($goals)->toHaveCount(9)->and($goals[8]['strength'])->toBe($strength)
+            ->and($goals[8]['empty_net'])->toBeTrue()->and($goals[8]['scorer'])->toBe(8480039)
+            ->and($goals[8]['players'])->toHaveCount(12);
+    })->with(['even strength' => ['EV-EN', 'EV'], 'power play' => ['PP-EN', 'PP'], 'short handed' => ['SH-EN', 'PK']]);
+
+    it('retains all independent quality guards when the empty net goal evidence contradicts saved sources', function (string $change): void {
+        match ($change) {
+            'unknown strength label' => $this->emptyNetHtml = str_replace('EV-EN', 'UNKNOWN-EN', $this->emptyNetHtml),
+            'missing goal' => DB::table('play_by_plays')->where('nhl_game_id', $this->emptyNetGame)->where('nhl_event_id', '1125')->delete(),
+            'goalie present' => DB::table('play_by_plays')->where('nhl_game_id', $this->emptyNetGame)->where('nhl_event_id', '1125')
+                ->update(['goalie_in_net_player_id' => 8476883, 'situation_code' => '1551']),
+            'opposing goalie code present' => DB::table('play_by_plays')->where('nhl_game_id', $this->emptyNetGame)->where('nhl_event_id', '1125')
+                ->update(['situation_code' => '1551']),
+            'wrong net empty' => DB::table('play_by_plays')->where('nhl_game_id', $this->emptyNetGame)->where('nhl_event_id', '1125')
+                ->update(['situation_code' => '1560']),
+            'official scoring differs' => DB::table('nhl_boxscores')->where('nhl_game_id', $this->emptyNetGame)->where('nhl_player_id', 8480039)->increment('goals'),
+            'official plus minus differs' => DB::table('nhl_boxscores')->where('nhl_game_id', $this->emptyNetGame)->where('nhl_player_id', 8476312)->increment('plus_minus'),
+        };
+        ($this->emptyNetCapture)();
+        $goal = DB::table('play_by_plays')->where('nhl_game_id', $this->emptyNetGame)->where('nhl_event_id', '815')->first();
+        expect(json_decode($goal->metadata, true))->not->toHaveKey('html_goal_roster')
+            ->and(($this->emptyNetLoad)())->not->toHaveKey($goal->id);
+    })->with(['unknown strength label', 'missing goal', 'goalie present', 'opposing goalie code present', 'wrong net empty',
+        'official scoring differs', 'official plus minus differs']);
+
+    it('keeps measured exposure while the canonical rebuild verifies the corrected event counts', function (): void {
+        $this->mock(NhlTierOneHealth::class)->shouldReceive('assessGame')->andReturnUsing(fn ($game, $ignoreRepairId = null, $onlySource = null) =>
+            ['sources' => [$onlySource => ['coverage' => 'complete', 'quality' => 'pass', 'issues' => [], 'unchecked' => []]]]);
+        $raw = DB::table('nhl_shifts')->where('nhl_game_id', $this->emptyNetGame)->get()->toArray();
+        app(\App\Services\MakeNhlGameShiftUnits::class)->make($this->emptyNetGame);
+        app()->make(\App\Services\ConnectEventsToUnitShifts::class, ['gameId' => $this->emptyNetGame])->connect();
+        ($this->emptyNetCapture)();
+        app()->make(SumNhlGameUnits::class, ['gameId' => $this->emptyNetGame])->sum();
+        foreach (['units', 'on_ice'] as $dataset) {
+            $finding = app(NhlTierTwoFactAudit::class)->assess($this->emptyNetGame, $dataset);
+            expect($finding['issues'])->toBe([])->and($finding['unchecked'])->toBe([])
+                ->and($finding['coverage'])->toBe('complete')->and($finding['quality'])->toBe('pass');
+        }
+        expect(DB::table('nhl_shifts')->where('nhl_game_id', $this->emptyNetGame)->get()->toArray())->toEqual($raw);
+    });
+})->group('empty-net-goal-report');

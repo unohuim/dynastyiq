@@ -280,7 +280,7 @@ class NhlEventRosterAttribution
                     $cells[] = trim(preg_replace('/\s+/u', ' ', str_replace("\xc2\xa0", ' ', $cell->textContent)));
                 }
             }
-            if (count($cells) !== 10 || ! ctype_digit($cells[0]) || ! in_array($cells[3], ['EV', 'PP', 'SH'], true)) {
+            if (count($cells) !== 10 || ! ctype_digit($cells[0]) || ! preg_match('/^(EV|PP|SH)(-EN)?$/', $cells[3], $strength)) {
                 continue;
             }
             $period = strtoupper($cells[1]) === 'OT' ? 4 : (ctype_digit($cells[1]) ? (int) $cells[1] : 0);
@@ -323,8 +323,9 @@ class NhlEventRosterAttribution
             $ids = array_keys($players);
             sort($ids, SORT_NUMERIC);
             $goals[] = ['period' => $period, 'second' => $second, 'team_id' => $team,
-                'strength' => $cells[3] === 'SH' ? 'PK' : $cells[3], 'scorer' => $actors[0],
-                'assists' => [$actors[1], $actors[2]], 'players' => $ids];
+                'strength' => $strength[1] === 'SH' ? 'PK' : $strength[1], 'scorer' => $actors[0],
+                'assists' => [$actors[1], $actors[2]], 'players' => $ids,
+                ...(isset($strength[2]) ? ['empty_net' => true] : [])];
         }
 
         return $goals !== [] && count($goals) <= 32 ? $goals : null;
@@ -371,6 +372,12 @@ class NhlEventRosterAttribution
             }
             $event = $matches->first();
             $id = (int) $event->id;
+            $opponentGoalieIndex = $row['team_id'] === (int) $game->home_team_id ? 0 : 3;
+            if (($row['empty_net'] ?? false) && ((int) ($event->goalie_in_net_player_id ?? 0) !== 0
+                || ! preg_match('/^[01][3-6][3-6][01]$/', (string) ($event->situation_code ?? ''))
+                || $event->situation_code[$opponentGoalieIndex] !== '0')) {
+                return null;
+            }
             $state = $timeline->forEvent($id);
             $roster = $this->confirmed($event, $source, $rosterFingerprint, $teams, $game, $raw);
             $ids = $roster === null ? [] : array_keys($roster);
