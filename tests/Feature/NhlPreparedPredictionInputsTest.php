@@ -2926,3 +2926,29 @@ it('does not interpret unrelated failures as abandoned deliveries on explicit re
     expect($this->inputs->recoverAbandonedBuilds([$id], true))->toBe([])
         ->and(DB::table(NhlPreparedPredictionStorage::BUILDS)->find($id))->toEqual($before);
 });
+
+it('finishes matchup summaries without restoring or rewriting completed player checkpoints', function (): void {
+    $f = ($this->retainedDraft)(true);
+    ($this->finishDraft)($f['reference']);
+    for ($page = 0; $page < 50; $page++) {
+        $this->inputs->advance($f['population']);
+        if (DB::table(NhlPreparedPredictionStorage::BUILDS)->where('id', $f['population'])->value('phase') === 'matchup') {
+            break;
+        }
+    }
+    $before = DB::table(NhlPreparedPredictionStorage::BUILDS)->find($f['population']);
+    expect($before->phase)->toBe('matchup');
+    $links = DB::table(NhlPreparedPredictionStorage::LINKS)->where('build_id', $f['population'])->where('role', 'checkpoint')->get();
+    DB::enableQueryLog();
+    $this->inputs->advance($f['population']);
+    $reads = collect(DB::getQueryLog())->filter(fn ($q): bool => str_contains($q['query'], 'inner join')
+        && in_array('checkpoint', $q['bindings'], true));
+    DB::disableQueryLog();
+    expect($reads)->toHaveCount(1);
+    foreach ($reads as $query) {
+        expect($query['bindings'])->toHaveCount(3);
+    }
+    $after = DB::table(NhlPreparedPredictionStorage::BUILDS)->find($f['population']);
+    expect($after->status)->toBe('prepared')->and($after->checkpoint)->toBe($before->checkpoint)
+        ->and(DB::table(NhlPreparedPredictionStorage::LINKS)->where('build_id', $f['population'])->where('role', 'checkpoint')->get())->toEqual($links);
+});

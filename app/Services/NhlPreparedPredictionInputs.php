@@ -635,6 +635,14 @@ final class NhlPreparedPredictionInputs
 
                     return true;
                 }
+                if ($build->kind === 'pregame' && $build->phase === 'matchup'
+                    && data_get(json_decode($build->metadata ?? '{}', true), 'history_snapshot')
+                    && ! data_get(json_decode($build->metadata ?? '{}', true), 'allow_historical_refresh', false)) {
+                    $phase = app(NhlPreparedPredictionStorage::class)->get($id, 'checkpoint', json_encode(['forecastWork', 'phase'], JSON_THROW_ON_ERROR));
+                    if ($phase === 'complete') {
+                        return $this->advanceMatchupOnly($build, $model, $pageSource, $pageManifest, $generation);
+                    }
+                }
                 $versions = $this->sourceVersions($id);
                 if ($versions !== [] && count(array_filter($versions, fn ($row): bool => $row['pending'])) === count($versions)) {
                     $metadata = json_decode($build->metadata ?? '{}', true, flags: JSON_THROW_ON_ERROR);
@@ -895,6 +903,51 @@ final class NhlPreparedPredictionInputs
                 return $waiting;
             });
         }
+    }
+
+    /** Finish team summaries from committed history without decoding unrelated player accumulators. */
+    private function advanceMatchupOnly(object $build, NhlModelRun $model, string $source, array $manifest, ?int $generation): bool
+    {
+        $metadata = $this->prepareMatchupPage($build, json_decode($build->metadata, true, flags: JSON_THROW_ON_ERROR));
+        $pending = $this->pendingSources($model, $build, true);
+        if ($this->definition($model->fresh()) !== $build->definition_hash) {
+            throw new DomainException('Model definition changed during team summary publication.');
+        }
+        $date = DB::table('nhl_games')->where('nhl_game_id', $build->nhl_game_id)->value('game_date');
+        $after = [];
+        if ($this->sourceSignature($model, $build->season_id, $build->source_cutoff_at, true, $date, $after, (int) $build->id) !== $source) {
+            foreach (array_unique([...array_keys($manifest), ...array_keys($after)]) as $gameId) {
+                if (($manifest[$gameId] ?? null) !== ($after[$gameId] ?? null)) {
+                    throw new NhlPreparedSourcePending((int) $gameId);
+                }
+            }
+            throw new DomainException('Prepared source identity changed during team summary publication.');
+        }
+        if ($generation !== null && ! $this->deliveryCurrent((int) $build->id, $generation)) {
+            throw new DomainException('This team summary delivery was replaced before publication.');
+        }
+        $complete = $metadata['matchup_complete'] && $pending === [];
+        $metadata['waiting_source_game_ids'] = $pending;
+        DB::table(NhlPreparedPredictionStorage::BUILDS)->where('id', $build->id)->update([
+            'status' => $complete ? 'prepared' : ($pending === [] ? 'running' : 'waiting'),
+            'phase' => $complete ? 'complete' : ($pending === [] ? 'matchup' : 'sources'),
+            'cursor' => $metadata['matchup_cursor'], 'total' => $metadata['matchup_total'],
+            'metadata' => json_encode($metadata, JSON_THROW_ON_ERROR), 'claim_token' => null, 'lease_expires_at' => null,
+            'last_error' => $pending === [] ? null : 'Waiting for verified source data: '.implode(', ', $pending).'. Checkpoint retained.',
+            'published_at' => $complete ? now() : null, 'updated_at' => now()]);
+        if ($complete) {
+            $this->verifyManifests((int) $build->id, $metadata);
+            $children = DB::table(NhlPreparedPredictionStorage::BUILDS)->where('reference_id', $build->id)
+                ->where('status', 'waiting')->where('stale', false)->pluck('id');
+            DB::table(NhlPreparedPredictionStorage::BUILDS)->whereIn('id', $children)->update(['status' => 'queued', 'updated_at' => now()]);
+            foreach ($children as $child) {
+                $this->dispatchBuild((int) $child, (bool) ($metadata['urgent'] ?? false));
+            }
+        } elseif ($pending !== []) {
+            DB::afterCommit(fn () => app(NhlPregameDependencies::class)->requestPreparedSources((int) $build->id));
+        }
+
+        return $pending !== [] || ($complete && ! isset($metadata['test_admission']));
     }
 
     /** Continue a published prefix using its frozen source evidence, never later historical corrections. */

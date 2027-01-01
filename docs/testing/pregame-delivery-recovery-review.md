@@ -36,6 +36,7 @@ matrices apply when those surfaces change. The required matrices follow.
 | Coalesce recovery | COVERED — does not replace a recovered delivery again during the admission grace period |
 | Dispatch current generation | COVERED — dispatches the persisted generation for ordinary wakeups |
 | Bounded restore with identical values | COVERED — restores a many player checkpoint in bounded decode pages without changing values |
+| Matchup finalization avoids unrelated history loads | COVERED — finishes matchup summaries without restoring or rewriting completed player checkpoints |
 | Read recorded state through health | COVERED — exposes recorded delivery state through health without dispatching from the read |
 | Preserve final-input and scalar publication behavior | COVERED — NhlPregameEngineInputsTest and NhlPregameParticipantRepairTest |
 | Preserve daily/event/weekly scheduling | COVERED — NhlGamePredictionAutomationTest |
@@ -67,7 +68,7 @@ Frontend checklist: not applicable; no frontend component changes.
 
 | File | Literal tests | Expanded cases |
 | --- | ---: | ---: |
-| NhlPreparedPredictionInputsTest.php | 221 | 293 |
+| NhlPreparedPredictionInputsTest.php | 222 | 294 |
 | NhlPregameEngineInputsTest.php | 39 | 39 |
 | NhlPregameParticipantRepairTest.php | 33 | 33 |
 | NhlGamePredictionAutomationTest.php | 75 | 89 |
@@ -80,7 +81,8 @@ Frontend checklist: not applicable; no frontend component changes.
 - Scoped `git diff --check` passed.
 - Initial six-suite run: **754 passed, 2,623 assertions**.
 - Follow-up continuation/recovery run: **759 passed, 2,640 assertions**.
-- Final JUnit: `/tmp/diq-frozen-prefix-continuation-final.xml`.
+- Matchup finalization run: **760 passed, 2,646 assertions**.
+- Final JUnit: `/tmp/diq-light-matchup-final.xml`.
 - No full CI or frontend build; no frontend files changed.
 
 Command:
@@ -134,3 +136,11 @@ history replay or raw reread), explicit historical-refresh exclusion, explicit
 stopped-build retry with preserved cursor, required retry IDs, and exclusion of
 unrelated failures. All six suites pass after these changes. Final live
 publication remains an operational verification step.
+
+Both selected tasks subsequently committed all 4,585 historical games, with zero
+history replays, fit rebuilds or pending sources. The original fitted reference
+and all six finished population checkpoints remained unchanged. Matchup pages
+now read the saved completion marker and existing team facts without decoding
+or rewriting unrelated player checkpoint components. Source, definition and
+delivery-generation publication checks remain enforced. The canonical team-form
+calculator and the waiting-child publication pathway are unchanged.
