@@ -185,7 +185,7 @@ final class NhlPreparedPredictionInputs
                 DB::select('SELECT pg_advisory_xact_lock(?, ?)', [hexdec(substr($scope, 0, 7)), hexdec(substr($scope, 7, 7))]);
             }
             $draft = DB::table(NhlPreparedPredictionStorage::BUILDS)->where('scope_key', $scope)->where('stale', false)
-                ->whereIn('status', ['queued', 'running', 'waiting', 'paused'])->orderBy('id')->lockForUpdate()->first();
+                ->whereIn('status', ['queued', 'running', 'waiting', 'paused'])->orderBy('id')->lock(NhlPreparedPredictionStorage::buildLock())->first();
             if ($draft !== null) {
                 return (int) $draft->id;
             }
@@ -207,7 +207,7 @@ final class NhlPreparedPredictionInputs
         $row = DB::table(NhlPreparedPredictionStorage::BUILDS)->find($id);
         if ($urgent) {
             DB::transaction(function () use ($id): void {
-                $current = DB::table(NhlPreparedPredictionStorage::BUILDS)->where('id', $id)->lockForUpdate()->first();
+                $current = DB::table(NhlPreparedPredictionStorage::BUILDS)->where('id', $id)->lock(NhlPreparedPredictionStorage::buildLock())->first();
                 $metadata = json_decode($current->metadata ?? '{}', true, flags: JSON_THROW_ON_ERROR);
                 $metadata['urgent'] = true;
                 DB::table(NhlPreparedPredictionStorage::BUILDS)->where('id', $id)->update(['metadata' => json_encode($metadata, JSON_THROW_ON_ERROR)]);
@@ -259,7 +259,7 @@ final class NhlPreparedPredictionInputs
         }
         try {
             DB::transaction(function () use ($row, $job): void {
-                $current = DB::table(NhlPreparedPredictionStorage::BUILDS)->where('id', $row->id)->lockForUpdate()->first();
+                $current = DB::table(NhlPreparedPredictionStorage::BUILDS)->where('id', $row->id)->lock(NhlPreparedPredictionStorage::buildLock())->first();
                 if ($current === null || $current->status !== 'running' || $current->stale || $current->claim_token !== null
                     || $current->updated_at === null || CarbonImmutable::parse($current->updated_at)->greaterThan(now()->subMinutes(3))) {
                     return;
@@ -273,12 +273,60 @@ final class NhlPreparedPredictionInputs
         }
     }
 
+    /** Resume only an explicitly selected deadlock failure, preserving every committed field and part. */
+    public function retryDeadlockedBuild(int $id): bool
+    {
+        $row = DB::table(NhlPreparedPredictionStorage::BUILDS)->find($id);
+        if ($row === null) {
+            return false;
+        }
+        $urgent = (bool) data_get(json_decode($row->metadata ?? '{}', true), 'urgent');
+        $job = new BuildNhlPreparedPredictionInputsJob($id, $urgent);
+        $lock = Cache::lock($job->middleware()[0]->getLockKey($job), 180);
+        if (! $lock->get()) {
+            return false;
+        }
+        try {
+            return DB::transaction(function () use ($id, $job, $urgent): bool {
+                $build = DB::table(NhlPreparedPredictionStorage::BUILDS)->where('id', $id)
+                    ->lock(NhlPreparedPredictionStorage::buildLock())->first();
+                if ($build === null || $build->stale || $build->status !== 'failed' || $build->claim_token !== null
+                    || (! str_contains($build->last_error ?? '', 'SQLSTATE[40P01]') && ! str_contains($build->last_error ?? '', 'SQLSTATE[40001]'))) {
+                    return false;
+                }
+                $model = NhlModelRun::find($build->model_run_id);
+                if ($model === null || $this->definition($model) !== $build->definition_hash) {
+                    return false;
+                }
+                // An already active replacement owns this scope; never launch parallel duplicate work.
+                if (DB::table(NhlPreparedPredictionStorage::BUILDS)->where('scope_key', $build->scope_key)->where('id', '<>', $id)
+                    ->where('stale', false)->whereIn('status', ['queued', 'running', 'waiting', 'prepared'])->exists()) {
+                    return false;
+                }
+                if ($build->reference_id !== null) {
+                    $parent = DB::table(NhlPreparedPredictionStorage::BUILDS)->find($build->reference_id);
+                    if ($parent === null || $parent->stale || $parent->status === 'failed') {
+                        return false;
+                    }
+                }
+                DB::table(NhlPreparedPredictionStorage::BUILDS)->where('id', $id)->update([
+                    'status' => 'queued', 'last_error' => null, 'lease_expires_at' => null, 'updated_at' => now()]);
+                app(\Illuminate\Bus\UniqueLock::class)->release($job);
+                BuildNhlPreparedPredictionInputsJob::dispatch($id, $urgent)->afterCommit();
+
+                return true;
+            });
+        } finally {
+            $lock->release();
+        }
+    }
+
     /** Advance one bounded canonical calculation page under a build-local commit fence. */
     public function advance(int $id): bool
     {
         try {
             return DB::transaction(function () use ($id): bool {
-                $build = DB::table(NhlPreparedPredictionStorage::BUILDS)->where('id', $id)->lockForUpdate()->first();
+                $build = DB::table(NhlPreparedPredictionStorage::BUILDS)->where('id', $id)->lock(NhlPreparedPredictionStorage::buildLock())->first();
                 if ($build !== null && $build->status === 'prepared' && ! $build->stale) {
                     return $this->advanceTestAdmission($build);
                 }
@@ -540,7 +588,7 @@ final class NhlPreparedPredictionInputs
             });
         } catch (NhlPreparedSourcePending $pending) {
             return DB::transaction(function () use ($id, $pending): bool {
-                $build = DB::table(NhlPreparedPredictionStorage::BUILDS)->where('id', $id)->lockForUpdate()->first();
+                $build = DB::table(NhlPreparedPredictionStorage::BUILDS)->where('id', $id)->lock(NhlPreparedPredictionStorage::buildLock())->first();
                 if ($build === null || $build->stale || ! in_array($build->status, ['queued', 'running'], true)) {
                     return true;
                 }
@@ -587,7 +635,7 @@ final class NhlPreparedPredictionInputs
             return;
         }
         DB::transaction(function () use ($id, $model): void {
-            $build = DB::table(NhlPreparedPredictionStorage::BUILDS)->where('id', $id)->lockForUpdate()->firstOrFail();
+            $build = DB::table(NhlPreparedPredictionStorage::BUILDS)->where('id', $id)->lock(NhlPreparedPredictionStorage::buildLock())->firstOrFail();
             $metadata = json_decode($build->metadata ?? '{}', true, flags: JSON_THROW_ON_ERROR);
             $metadata['test_admission'] ??= ['cursor' => 0, 'complete' => false, 'season' => $model->target_season_id];
             DB::table(NhlPreparedPredictionStorage::BUILDS)->where('id', $id)->update([
@@ -1177,29 +1225,60 @@ final class NhlPreparedPredictionInputs
             || ! DB::table('nhl_games')->where('nhl_game_id', $gameId)->exists()) {
             return;
         }
-        $wake = DB::transaction(function () use ($gameId): bool {
-            $game = DB::table('nhl_games')->where('nhl_game_id', $gameId)->first();
-            $affectedIds = $game->start_time_utc === null ? collect() : DB::table(NhlPreparedPredictionStorage::BUILDS)
-                ->where('source_cutoff_at', '>', $game->start_time_utc)->where('season_id', '>=', $game->season_id)
-                ->where('stale', false)->orderBy('id')->lockForUpdate()->pluck('id');
+        // Hash a consistent source snapshot before taking any preparation write lock.
+        $ownSnapshot = DB::transactionLevel() === 0;
+        $prepared = DB::transaction(function () use ($gameId, $ownSnapshot): array {
+            if ($ownSnapshot && DB::getDriverName() === 'pgsql') {
+                DB::statement('SET TRANSACTION ISOLATION LEVEL REPEATABLE READ, READ ONLY');
+            }
+
+            return ['source' => DB::table(NhlPreparedPredictionStorage::SOURCES)->where('nhl_game_id', $gameId)->first(),
+                'content' => $this->sourceContent($gameId)];
+        });
+        $game = DB::table('nhl_games')->where('nhl_game_id', $gameId)->first();
+        $models = NhlModelRun::query()->where('model_family', 'sat')->get(['id', 'train_season_ids'])
+            ->filter(fn ($model) => $model->train_season_ids && min($model->train_season_ids) <= (string) $game->season_id)->pluck('id');
+        $candidates = $game->start_time_utc === null ? collect() : DB::table(NhlPreparedPredictionStorage::BUILDS)
+            ->where('source_cutoff_at', '>', $game->start_time_utc)->where('season_id', '>=', $game->season_id)->where('stale', false)
+            ->where(fn ($query) => $query->where('kind', 'pregame')->orWhere(fn ($reference) => $reference
+                ->whereRaw('? = 2', [(int) $game->game_type])->whereIn('model_run_id', $models)))
+            ->orderBy('id')->get();
+        $mutable = $frozen = $mutableModels = $deferredModels = [];
+        $history = app(NhlPreparedPredictionHistory::class);
+        foreach ($candidates as $candidate) {
+            if ($history->covers($candidate, $game)) {
+                $frozen[] = (int) $candidate->id;
+                $deferredModels[(int) $candidate->model_run_id] = true;
+            } else {
+                $mutable[] = (int) $candidate->id;
+                $mutableModels[(int) $candidate->model_run_id] = true;
+            }
+        }
+        $wake = DB::transaction(function () use ($gameId, $game, $prepared, $mutable, $frozen, $history): bool {
+            // Frozen readers never participate in this lock set. Legacy invalidation stays atomic.
+            $affected = DB::table(NhlPreparedPredictionStorage::BUILDS)->whereIn('id', $mutable)->where('stale', false)
+                ->orderBy('id')->lock(NhlPreparedPredictionStorage::buildLock())->get();
             DB::table(NhlPreparedPredictionStorage::SOURCES)->insertOrIgnore([
                 'nhl_game_id' => $gameId, 'revision' => self::INITIAL_REVISION, 'changed_at' => now(),
             ]);
             $source = DB::table(NhlPreparedPredictionStorage::SOURCES)->where('nhl_game_id', $gameId)->lockForUpdate()->first();
-            $content = $this->sourceContent($gameId);
+            $expected = $prepared['source'];
+            if (($expected !== null && ($source->revision !== $expected->revision || $source->pending_token !== $expected->pending_token))
+                || ($expected === null && ($source->pending_token !== null || $source->content_hash !== null))) {
+                // Another repair/publication won the race; never clear its pending verification.
+                return false;
+            }
+            $content = $prepared['content'];
             $changed = $source->content_hash !== $content['content_hash'];
             DB::table(NhlPreparedPredictionStorage::SOURCES)->where('nhl_game_id', $gameId)->update([
                 ...$content, 'pending_token' => null, 'published_at' => now(),
                 'revision' => $changed ? (string) Str::uuid() : $source->revision,
             ]);
-            if ($changed && $game->start_time_utc !== null) {
-                $affected = DB::table(NhlPreparedPredictionStorage::BUILDS)->whereIn('id', $affectedIds)->where('source_cutoff_at', '>', $game->start_time_utc)
-                    ->where('season_id', '>=', $game->season_id)->where('stale', false)
-                    ->where(fn ($query) => $query->where('kind', 'pregame')->orWhere(fn ($reference) => $reference
-                        ->whereRaw('? = 2', [(int) $game->game_type])->whereIn('model_run_id', NhlModelRun::query()
-                        ->where('model_family', 'sat')->get(['id', 'train_season_ids'])->filter(fn ($model) => $model->train_season_ids && min($model->train_season_ids) <= (string) $game->season_id)->pluck('id'))));
-                foreach ($affected->orderBy('id')->get() as $candidate) {
-                    if (app(NhlPreparedPredictionHistory::class)->defer($candidate, $game)) {
+            if ($changed) {
+                foreach ($affected as $candidate) {
+                    // A page may have sealed its snapshot since the initial unlocked inspection.
+                    if ($history->covers($candidate, $game)) {
+                        $frozen[] = (int) $candidate->id;
                         continue;
                     }
                     if (in_array($candidate->kind, ['reference', 'pregame'], true)
@@ -1218,16 +1297,22 @@ final class NhlPreparedPredictionInputs
                             'last_error' => 'Source game '.$gameId.' changed; replacement preparation requested.', 'updated_at' => now()]);
                     }
                 }
+                foreach (array_unique($frozen) as $buildId) {
+                    \App\Jobs\RecordNhlPreparedSourceChangeJob::dispatch($buildId, $gameId)->afterCommit();
+                }
             }
 
             return $changed || $source->pending_token !== null;
-        });
+        }, 3);
         if (! $wake) {
             return;
         }
         NhlModelRun::query()->where('model_family', 'sat')->where('status', 'complete')
-            ->chunkById(25, function ($models) use ($season): void {
+            ->chunkById(25, function ($models) use ($season, $deferredModels, $mutableModels): void {
                 foreach ($models as $model) {
+                    if (isset($deferredModels[$model->id]) && ! isset($mutableModels[$model->id])) {
+                        continue;
+                    }
                     if (($this->buildEnabled($model) || DB::table(NhlPreparedPredictionStorage::BUILDS)->where('model_run_id', $model->id)
                         ->where('stale', false)->where('metadata->urgent', true)->whereIn('status', ['queued', 'waiting', 'running'])->exists()) && $model->pregameUpdateSeasonId() !== null && $model->pregameUpdateSeasonId() >= $season) {
                         $waiting = DB::table(NhlPreparedPredictionStorage::BUILDS)->where('model_run_id', $model->id)
@@ -1652,7 +1737,7 @@ final class NhlPreparedPredictionInputs
             $referenceId = $candidate['input']['prepared_reference_id'];
             $populationId = $candidate['input']['prepared_population_id'];
             DB::transaction(function () use ($referenceId, $populationId, $game, $input, $outcome): void {
-                $reference = DB::table(NhlPreparedPredictionStorage::BUILDS)->where('id', $referenceId)->lockForUpdate()->first();
+                $reference = DB::table(NhlPreparedPredictionStorage::BUILDS)->where('id', $referenceId)->lock(NhlPreparedPredictionStorage::buildLock())->first();
                 $metadata = json_decode($reference->metadata ?? '{}', true, flags: JSON_THROW_ON_ERROR);
                 $parity = $metadata['parity'] ?? ['games' => [], 'failures' => 0, 'failed_games' => [], 'examples' => []];
                 if ($input['matches'] && $outcome['matches']) {
@@ -1681,7 +1766,7 @@ final class NhlPreparedPredictionInputs
                     DB::transaction(function () use ($model, $game, $error): void {
                         $row = DB::table(NhlPreparedPredictionStorage::BUILDS)->where('model_run_id', $model->id)
                             ->where('kind', 'reference')->where('definition_hash', $this->definition($model))
-                            ->where('status', 'prepared')->where('stale', false)->orderByDesc('id')->lockForUpdate()->first();
+                            ->where('status', 'prepared')->where('stale', false)->orderByDesc('id')->lock(NhlPreparedPredictionStorage::buildLock())->first();
                         if ($row === null) {
                             return;
                         }

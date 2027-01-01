@@ -112,7 +112,7 @@ final class NhlPregameEngineInputs
                 'created_at' => now(), 'updated_at' => now(),
             ]);
             $build = DB::table(NhlPreparedPredictionStorage::BUILDS)->where('scope_key', $scope)->where('source_signature', $source)
-                ->lockForUpdate()->first();
+                ->lock(NhlPreparedPredictionStorage::buildLock())->first();
             if ($urgent) {
                 $metadata = json_decode($build->metadata ?? '{}', true, flags: JSON_THROW_ON_ERROR);
                 $metadata['urgent'] = true;
@@ -262,7 +262,7 @@ final class NhlPregameEngineInputs
     public function advance(int $id): bool
     {
         return DB::transaction(function () use ($id): bool {
-            $build = DB::table(NhlPreparedPredictionStorage::BUILDS)->where('id', $id)->lockForUpdate()->first();
+            $build = DB::table(NhlPreparedPredictionStorage::BUILDS)->where('id', $id)->lock(NhlPreparedPredictionStorage::buildLock())->first();
             if ($build === null || $build->stale || in_array($build->status, ['prepared', 'failed', 'paused', 'superseded'], true)) {
                 return true;
             }

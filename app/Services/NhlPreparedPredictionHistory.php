@@ -12,6 +12,9 @@ use Illuminate\Support\Facades\DB;
 /** Retained source snapshots and guarded recovery within existing prepared-input storage. */
 final class NhlPreparedPredictionHistory
 {
+    /** Immutable fitted parents may be shared within one operation, never across requests. */
+    private array $referenceSnapshots = [];
+
     /** Resolve immutable source evidence through the exact saved reference lineage. */
     public function snapshot(int $id): array
     {
@@ -27,7 +30,8 @@ final class NhlPreparedPredictionHistory
                 throw new DomainException('Prepared history has lost its reference.');
             }
             if (data_get(json_decode($build->metadata ?? '{}', true), 'history_snapshot')) {
-                $saved = app(NhlPreparedPredictionStorage::class)->get($id, 'history_snapshot', 'sources');
+                $saved = $build->kind === 'reference' ? ($this->referenceSnapshots[$id] ??= app(NhlPreparedPredictionStorage::class)->get($id, 'history_snapshot', 'sources'))
+                    : app(NhlPreparedPredictionStorage::class)->get($id, 'history_snapshot', 'sources');
                 foreach ($saved['sources'] as $game => $source) {
                     $source['game'] = (object) $source['game'];
                     $sources[$game] ??= $source;
@@ -173,18 +177,27 @@ final class NhlPreparedPredictionHistory
         return true;
     }
 
-    /** Keep corrections visible without invalidating a frozen reference or its dependent inputs. */
-    public function defer(object $build, object $game): bool
+    /** Inspect frozen ownership without locking or changing any running preparation record. */
+    public function covers(object $build, object $game): bool
     {
         $snapshot = $this->snapshot((int) $build->id);
         $covered = isset($snapshot[$game->nhl_game_id]);
         if (! $covered && $snapshot !== [] && (int) $game->game_type === 2) {
             $seasons = array_map(fn ($s): string => (string) $s['game']->season_id, $snapshot);
             $last = max(array_map(fn ($s): string => (string) $s['game']->start_time_utc, $snapshot));
-            $covered = (string) $game->season_id >= min($seasons) && (string) $game->season_id <= max($seasons)
+            $covered = ($build->kind !== 'reference' || (string) $game->season_id >= min($seasons)) && (string) $game->season_id <= max($seasons)
                 && (string) $game->start_time_utc <= $last;
         }
         if (! $covered) {
+            return false;
+        }
+        return true;
+    }
+
+    /** Append one deferred correction while the caller owns only this build's short write lock. */
+    public function defer(object $build, object $game): bool
+    {
+        if (! $this->covers($build, $game)) {
             return false;
         }
         $metadata = json_decode($build->metadata ?? '{}', true, flags: JSON_THROW_ON_ERROR);
@@ -209,7 +222,7 @@ final class NhlPreparedPredictionHistory
         }
         try {
             return DB::transaction(function () use ($id, $throughGame): array {
-                $build = DB::table(NhlPreparedPredictionStorage::BUILDS)->where('id', $id)->lockForUpdate()->first();
+                $build = DB::table(NhlPreparedPredictionStorage::BUILDS)->where('id', $id)->lock(NhlPreparedPredictionStorage::buildLock())->first();
                 if ($build === null || $build->stale || $build->kind !== 'reference'
                     || ! in_array($build->status, ['queued', 'running'], true) || $build->claim_token !== null) {
                     throw new DomainException('Only an unclaimed active reference can recover retained history.');

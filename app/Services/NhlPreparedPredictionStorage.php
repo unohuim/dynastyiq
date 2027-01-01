@@ -19,6 +19,12 @@ final class NhlPreparedPredictionStorage
 
     private ?bool $installed = null;
 
+    /** Serialize build writes without excluding foreign-key readers of its unchanged identity. */
+    public static function buildLock(): string|bool
+    {
+        return DB::getDriverName() === 'pgsql' ? 'for no key update' : true;
+    }
+
     /** Reattach only byte-identical retained components; missing evidence aborts the recovery transaction. */
     public function reattachRetained(int $buildId, string $role, array $records): void
     {

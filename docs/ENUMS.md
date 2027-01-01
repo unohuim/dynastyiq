@@ -36,6 +36,13 @@ updates are recorded in `deferred_source_game_ids`; these are follow-up work, no
 unfinished calculations in the current snapshot. `allow_historical_refresh=true`
 is internal explicit correction-pass metadata, set before that pass starts;
 ordinary maintenance must not enable it on a frozen build.
+`deferred_source_game_ids` is eventually updated by
+`RecordNhlPreparedSourceChangeJob` after source publication commits. The unique
+job identity is `{build_id}:{nhl_game_id}` on the existing `games-processing`
+queue. A busy build row causes a five-second release, not a failed repair.
+PostgreSQL `40P01` (deadlock) and `40001` (serialization conflict) similarly
+release the existing preparation delivery for five seconds after transaction
+rollback; they do not create a new build or reset its recorded progress.
 `retained_history_recovery` records `through_game`, `restored` and `completed_at`
 only after an atomic, validated recovery. Admin build summaries expose
 `history_snapshot` and `deferred_source_game_ids`; their existing changes-pending

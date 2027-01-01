@@ -1465,6 +1465,9 @@ beforeEach(function (): void {
             DB::table('nhl_games')->where('nhl_game_id', $gameId)->increment('home_team_score');
         }
         $this->inputs->sourceReady($gameId, (string) $game->season_id);
+        foreach (Bus::dispatched(\App\Jobs\RecordNhlPreparedSourceChangeJob::class) as $notice) {
+            $notice->handle(app(\App\Services\NhlPreparedPredictionHistory::class));
+        }
     };
 });
 
@@ -2359,4 +2362,123 @@ it('rolls back recovery when source evidence changes while unread facts are bein
         ->toThrow(DomainException::class, 'changed while unread facts');
     expect(DB::table(NhlPreparedPredictionStorage::BUILDS)->find($f['reference']))->toEqual($before)
         ->and(DB::table(NhlPreparedPredictionStorage::LINKS)->where('build_id', $f['reference'])->orderBy('id')->get())->toEqual($links);
+});
+
+it('publishes a historical correction without locking or writing the frozen build', function (): void {
+    $f = ($this->retainedDraft)(true);
+    ($this->finishDraft)($f['reference']);
+    $before = DB::table(NhlPreparedPredictionStorage::BUILDS)->find($f['reference']);
+    $beforeAdmissions = Bus::dispatched(QueueNhlPreparedPredictionInputsJob::class)->count();
+    $this->inputs->sourcesChanged(2024020001);
+    DB::table('nhl_games')->where('nhl_game_id', 2024020001)->increment('home_team_score');
+    $this->inputs->sourceReady(2024020001, '20242025');
+    expect(DB::table(NhlPreparedPredictionStorage::BUILDS)->find($f['reference']))->toEqual($before)
+        ->and(($this->source)(2024020001)->pending_token)->toBeNull()
+        ->and(Bus::dispatched(QueueNhlPreparedPredictionInputsJob::class)->count())->toBe($beforeAdmissions);
+    Bus::assertDispatched(\App\Jobs\RecordNhlPreparedSourceChangeJob::class,
+        fn ($job): bool => $job->buildId === $f['reference'] && $job->gameId === 2024020001 && $job->queue === 'games-processing');
+    $notice = Bus::dispatched(\App\Jobs\RecordNhlPreparedSourceChangeJob::class)->first(fn ($job): bool => $job->buildId === $f['reference']);
+    $notice->handle(app(\App\Services\NhlPreparedPredictionHistory::class));
+    $after = DB::table(NhlPreparedPredictionStorage::BUILDS)->find($f['reference']);
+    expect(json_decode($after->metadata, true)['deferred_source_game_ids'])->toBe([2024020001])
+        ->and($after->checkpoint)->toBe($before->checkpoint)->and($after->status)->toBe('prepared');
+    $notice->handle(app(\App\Services\NhlPreparedPredictionHistory::class));
+    expect(DB::table(NhlPreparedPredictionStorage::BUILDS)->find($f['reference']))->toEqual($after);
+});
+
+it('retains committed preparation when PostgreSQL asks a delivery to retry', function (string $state, string $kind): void {
+    $id = ($this->build)(['kind' => $kind, 'status' => 'running', 'phase' => 'history', 'cursor' => 10]);
+    $before = DB::table(NhlPreparedPredictionStorage::BUILDS)->find($id);
+    $pdo = new PDOException('retryable database conflict');
+    $pdo->errorInfo = [$state, 7, 'retryable database conflict'];
+    $error = new \Illuminate\Database\QueryException('pgsql', 'select 1', [], $pdo);
+    $reads = 0;
+    $armed = true;
+    DB::connection()->beforeExecuting(function (string $query) use (&$reads, &$armed, $error): void {
+        if ($armed && str_contains($query, 'from "nhl_prepared_prediction_builds"') && str_starts_with($query, 'select')) {
+            $reads++;
+            if ($reads === 2) {
+                $armed = false;
+                throw $error;
+            }
+        }
+    });
+    $queueJob = Mockery::mock(\Illuminate\Contracts\Queue\Job::class);
+    $queueJob->shouldReceive('release')->once()->with(5);
+    $job = new BuildNhlPreparedPredictionInputsJob($id, true);
+    $job->setJob($queueJob);
+    $job->handle($this->inputs);
+    expect($armed)->toBeFalse()
+        ->and(DB::table(NhlPreparedPredictionStorage::BUILDS)->find($id))->toEqual($before);
+})->with(['deadlock page' => ['40P01', 'reference'], 'serialization page' => ['40001', 'reference'],
+    'deadlock final inputs' => ['40P01', 'engine'], 'serialization final inputs' => ['40001', 'engine']]);
+
+it('does not hide a nonretryable database failure', function (): void {
+    $id = ($this->build)(['status' => 'running']);
+    $pdo = new PDOException('real data error');
+    $pdo->errorInfo = ['23505', 7, 'real data error'];
+    $error = new \Illuminate\Database\QueryException('pgsql', 'select 1', [], $pdo);
+    $reads = 0;
+    $armed = true;
+    DB::connection()->beforeExecuting(function (string $query) use (&$reads, &$armed, $error): void {
+        if ($armed && str_contains($query, 'from "nhl_prepared_prediction_builds"') && str_starts_with($query, 'select') && ++$reads === 2) {
+            $armed = false;
+            throw $error;
+        }
+    });
+    $queueJob = Mockery::mock(\Illuminate\Contracts\Queue\Job::class);
+    $queueJob->shouldNotReceive('release');
+    $job = new BuildNhlPreparedPredictionInputsJob($id);
+    $job->setJob($queueJob);
+    expect(fn () => $job->handle($this->inputs))->toThrow(\Illuminate\Database\QueryException::class);
+});
+
+it('resumes only the selected deadlock checkpoint and preserves its component ownership', function (): void {
+    $id = ($this->build)(['status' => 'failed', 'phase' => 'history', 'cursor' => 3990, 'total' => 4577,
+        'last_error' => 'SQLSTATE[40P01]: Deadlock detected']);
+    $paths = $this->storage->checkpoint($id, ['history' => ['saved' => 3990]]);
+    DB::table(NhlPreparedPredictionStorage::BUILDS)->where('id', $id)->update(['checkpoint' => json_encode($paths)]);
+    $before = DB::table(NhlPreparedPredictionStorage::LINKS)->where('build_id', $id)->get();
+    expect($this->inputs->retryDeadlockedBuild($id))->toBeTrue();
+    $after = DB::table(NhlPreparedPredictionStorage::BUILDS)->find($id);
+    expect($after->status)->toBe('queued')->and($after->cursor)->toBe(3990)->and($after->checkpoint)->toBe(json_encode($paths))
+        ->and($after->last_error)->toBeNull()->and(DB::table(NhlPreparedPredictionStorage::LINKS)->where('build_id', $id)->get())->toEqual($before);
+    Bus::assertDispatched(BuildNhlPreparedPredictionInputsJob::class, fn ($job): bool => $job->buildId === $id);
+});
+
+it('does not restart unrelated or deliberately inactive preparation', function (array $changes): void {
+    $id = ($this->build)(array_replace(['status' => 'failed', 'last_error' => 'SQLSTATE[40P01]: Deadlock detected'], $changes));
+    $before = DB::table(NhlPreparedPredictionStorage::BUILDS)->find($id);
+    expect($this->inputs->retryDeadlockedBuild($id))->toBeFalse()
+        ->and(DB::table(NhlPreparedPredictionStorage::BUILDS)->find($id))->toEqual($before);
+    Bus::assertNothingDispatched();
+})->with(['not a deadlock' => [['last_error' => 'Missing source data']], 'paused' => [['status' => 'paused']],
+    'active' => [['status' => 'running']], 'published' => [['status' => 'prepared']], 'stale' => [['stale' => true]],
+    'claimed' => [['claim_token' => 'owner']], 'changed definition' => [['definition_hash' => 'changed']]]);
+
+it('coalesces a deadlocked failure into its already running replacement', function (): void {
+    $id = ($this->build)(['status' => 'failed', 'last_error' => 'SQLSTATE[40P01]: Deadlock detected']);
+    $old = DB::table(NhlPreparedPredictionStorage::BUILDS)->find($id);
+    ($this->build)(['scope_key' => $old->scope_key, 'source_signature' => hash('sha256', 'replacement-source'), 'status' => 'running']);
+    expect($this->inputs->retryDeadlockedBuild($id))->toBeFalse()
+        ->and(DB::table(NhlPreparedPredictionStorage::BUILDS)->find($id))->toEqual($old);
+    Bus::assertNothingDispatched();
+});
+
+it('does not clear a newer repair token after source hashing finishes', function (): void {
+    $game = ($this->game)();
+    ($this->baseline)($game);
+    $this->inputs->sourcesChanged($game->nhl_game_id);
+    $firstToken = ($this->source)($game->nhl_game_id)->pending_token;
+    $armed = true;
+    DB::connection()->beforeExecuting(function (string $sql) use (&$armed, $game): void {
+        if ($armed && str_starts_with($sql, 'select * from "nhl_games"')) {
+            $armed = false;
+            $this->inputs->sourcesChanged($game->nhl_game_id);
+        }
+    });
+    $this->inputs->sourceReady($game->nhl_game_id, (string) $game->season_id);
+    expect($armed)->toBeFalse()->and(($this->source)($game->nhl_game_id)->pending_token)->not->toBeNull()
+        ->and(($this->source)($game->nhl_game_id)->pending_token)->not->toBe($firstToken);
+    Bus::assertNothingDispatched();
 });

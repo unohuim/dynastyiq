@@ -14,6 +14,7 @@ use Illuminate\Queue\InteractsWithQueue;
 use Illuminate\Queue\Middleware\WithoutOverlapping;
 use Illuminate\Queue\SerializesModels;
 use Illuminate\Support\Facades\DB;
+use Illuminate\Database\QueryException;
 use Throwable;
 
 /** Advance one resumable reference, source-fact or Pregame page on existing projections workers. */
@@ -69,8 +70,18 @@ final class BuildNhlPreparedPredictionInputsJob implements ShouldBeUnique, Shoul
 
             return;
         }
-        $complete = $build->kind === 'engine'
-            ? app(\App\Services\NhlPregameEngineInputs::class)->advance($this->buildId) : $inputs->advance($this->buildId);
+        try {
+            $complete = $build->kind === 'engine'
+                ? app(\App\Services\NhlPregameEngineInputs::class)->advance($this->buildId) : $inputs->advance($this->buildId);
+        } catch (QueryException $error) {
+            if (! in_array($error->errorInfo[0] ?? $error->getCode(), ['40P01', '40001'], true)) {
+                throw $error;
+            }
+            // The failed transaction already rolled back to its last committed page.
+            $this->release(5);
+
+            return;
+        }
         if (! $complete) {
             $this->release(0);
         }
