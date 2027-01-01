@@ -10,6 +10,7 @@ when_to_use:
   - Recomputing stats.is_prospect after NHL landing stats are imported.
   - Building future backfill or audit routines for prospect labeling.
   - Running an operator-triggered refresh of prospect flags after stats or identity data changes.
+  - Selecting season-report rookies independently of current prospect and drafting modes.
 when_not_to_use:
   - Deciding Calder Trophy award eligibility beyond the simplified DynastyIQ prospect definition.
   - Replacing stats row imports or NHL player identity matching.
@@ -20,6 +21,8 @@ rules:
   - A player with more than 25 total NHL regular-season games played in legacy stats is not a prospect.
   - isProspect accepts for_drafting defaulting to true after its existing asOf argument, preserving existing callers. Drafting requires at least one non-NHL legacy stats row with games played in the current evaluation season window. With for_drafting false, either NHL or non-NHL games in that same window qualify; draft evidence, age and career NHL GP checks remain unchanged.
   - eligibleNhlPlayerIds applies the identical rules in bulk for read-only leader selection. It must not issue eligibility queries per player or persist reporting eligibility back into drafting flags.
+  - eligibleSeasonRookieNhlPlayerIds is a separate bulk selection for positive-GP skater candidates in a displayed season. Retain local draft evidence and age below 26 on September 15 of that season's starting year. Count only legacy NHL regular-season GP from seasons strictly before the displayed season, allowing at most 25. Neither current nor future season games consume eligibility. This is the simplified DIQ season-rookie definition, not full award eligibility.
+  - Season-rookie activity is established by the dashboard's selected-season nhl_season_stats candidate population, not the prospect evaluation window or current legacy stats availability. Return canonical NHL IDs without changing flags. Historical selections use their displayed season year even when viewed later. isProspect and eligibleNhlPlayerIds retain their existing career totals and drafting/reporting behavior.
   - July through September use the previous NHL season as the evaluation season.
   - October uses either previous NHL season or current NHL season as the evaluation season.
   - November through June use the current NHL season as the evaluation season.
@@ -29,6 +32,7 @@ public_interface:
   - ProspectEligibilityService::isProspect()
   - ProspectEligibilityService::evaluationSeasonIds()
   - ProspectEligibilityService::eligibleNhlPlayerIds()
+  - ProspectEligibilityService::eligibleSeasonRookieNhlPlayerIds()
   - nhl:isprospects
 example_usage: |
   $isProspect = app(ProspectEligibilityService::class)->isProspect($nhlPlayerId);

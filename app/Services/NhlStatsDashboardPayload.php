@@ -117,6 +117,7 @@ class NhlStatsDashboardPayload
                 $work = ['phase' => 'on_ice', 'cursor' => 0, 'model' => $this->goalModelId($season),
                     'as_of' => now()->toIso8601String(), 'on_ice' => [], 'expected' => [], 'against' => [],
                     'team_totals' => [[], []], 'rookie_ids' => [],
+                    'rookie_rule_version' => ProspectEligibilityService::ROOKIE_RULE_VERSION,
                     'games' => DB::table('nhl_games')->where('season_id', $season)->where('game_type', 2)
                         ->whereIn('game_state', ['OFF', 'FINAL'])->orderBy('nhl_game_id')->pluck('nhl_game_id')->all(),
                     'players' => DB::table('nhl_season_stats as s')->join('players as p', 'p.nhl_id', '=', 's.nhl_player_id')
@@ -124,6 +125,15 @@ class NhlStatsDashboardPayload
                         ->where(fn ($q) => $q->whereNull('p.is_goalie')->orWhere('p.is_goalie', false))
                         ->where(fn ($q) => $q->whereNull('p.position')->orWhere('p.position', '<>', 'G'))
                         ->distinct()->orderBy('s.nhl_player_id')->pluck('s.nhl_player_id')->all()];
+            }
+            if (($work['rookie_rule_version'] ?? null) !== ProspectEligibilityService::ROOKIE_RULE_VERSION) {
+                // Preserve expensive fact pages; only old eligibility results need a fresh pass.
+                $work['rookie_ids'] = [];
+                if (in_array($work['phase'], ['rookies', 'publish'], true)) {
+                    $work['phase'] = 'rookies';
+                    $work['cursor'] = 0;
+                }
+                $work['rookie_rule_version'] = ProspectEligibilityService::ROOKIE_RULE_VERSION;
             }
             $phase = $work['phase'];
             $started = hrtime(true);
@@ -138,9 +148,7 @@ class NhlStatsDashboardPayload
                 $work = ['phase' => 'complete', 'diagnostics' => $work['diagnostics']];
             } elseif ($phase === 'rookies') {
                 $page = array_slice($work['players'], $work['cursor'], self::LEADERS_PAGE_PLAYERS);
-                $eligible = app(ProspectEligibilityService::class)->eligibleNhlPlayerIds(
-                    $page, \Illuminate\Support\Carbon::parse($work['as_of']), for_drafting: false,
-                );
+                $eligible = app(ProspectEligibilityService::class)->eligibleSeasonRookieNhlPlayerIds($page, $season);
                 $work['rookie_ids'] = array_values(array_unique([...$work['rookie_ids'], ...$eligible]));
                 $work['cursor'] += count($page);
                 if ($work['cursor'] >= count($work['players'])) {
@@ -239,10 +247,14 @@ class NhlStatsDashboardPayload
         }
     }
 
-    /** Version the expanded Teams snapshot without invalidating ready player and Leaders data. */
+    /** Version rookie selection only for Leaders; preserve prepared Teams and player tables. */
     public function cacheKey(string $season, string $view): string
     {
-        return $view === 'teams' ? self::TEAM_CACHE_PREFIX.$season : self::CACHE_PREFIX.$view.':'.$season;
+        return match ($view) {
+            'teams' => self::TEAM_CACHE_PREFIX.$season,
+            'leaders' => self::CACHE_PREFIX.'leaders:'.ProspectEligibilityService::ROOKIE_RULE_VERSION.':'.$season,
+            default => self::CACHE_PREFIX.$view.':'.$season,
+        };
     }
 
     /** Apply team/date selections to prepared game facts without source queries on warm reads. */
@@ -363,7 +375,7 @@ class NhlStatsDashboardPayload
         });
         $skaters = $players->where('goalie', false)->values();
         $rookieIds = $view === 'leaders'
-            ? ($prepared['rookie_ids'] ?? app(ProspectEligibilityService::class)->eligibleNhlPlayerIds($skaters->pluck('id')->all(), for_drafting: false))
+            ? ($prepared['rookie_ids'] ?? app(ProspectEligibilityService::class)->eligibleSeasonRookieNhlPlayerIds($skaters->pluck('id')->all(), $season))
             : [];
         $goalies = $players->where('goalie', true)->values();
         $goalieCategories = collect(['quality_starts' => 'Quality Starts', 'gsax' => 'GSAx', 'ev_sv_pct' => 'EVSV%'])

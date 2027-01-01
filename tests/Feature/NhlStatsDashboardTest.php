@@ -81,7 +81,7 @@ beforeEach(function (): void {
             $released = false;
             $job->handle(app(NhlStatsDashboardPayload::class));
             if (! $released) {
-                return Cache::get(NhlStatsDashboardPayload::CACHE_PREFIX.'leaders:20262027');
+                return Cache::get(app(NhlStatsDashboardPayload::class)->cacheKey('20262027', 'leaders'));
             }
         }
         throw new \RuntimeException('Leaders fixture did not finish within 100 bounded pages.');
@@ -99,6 +99,18 @@ beforeEach(function (): void {
         null, $perspective, $perspective->settings, true, '20262027', $query['slice'] ?? 'total', 2,
         Request::create('/api/stats', 'GET', $query), StatsFilterSet::fromRequest(Request::create('/api/stats', 'GET', $query)),
     );
+    $this->seasonRookie = function (int $priorGp = 14, int $currentGp = 38): void {
+        $this->player->update(['full_name' => 'Cole Hutson', 'dob' => '2006-06-28', 'is_prospect' => false]);
+        DB::table('player_external_identities')->insert(['player_id' => $this->player->id,
+            'provider' => 'nhl_draft', 'provider_player_id' => 'season-rookie-fixture']);
+        foreach (['20252026' => $priorGp, '20262027' => $currentGp] as $season => $gp) {
+            DB::table('stats')->insert(['player_id' => $this->player->id, 'season_id' => $season,
+                'league_abbrev' => 'NHL', 'game_type_id' => 2, 'gp' => $gp]);
+        }
+        DB::table('nhl_season_stats')->where('nhl_player_id', $this->player->nhl_id)->update([
+            'gp' => $currentGp, 'g' => 15, 'a' => 21, 'pts' => 36,
+        ]);
+    };
     $this->prospectRows = function (array $rows): Player {
         $player = Player::create(['first_name' => 'Pat', 'last_name' => 'Prospect', 'full_name' => 'Pat Prospect',
             'position' => 'C', 'pos_type' => 'F', 'is_goalie' => false]);
@@ -444,7 +456,7 @@ it('does not infer rookie eligibility from the prospect flag', function (): void
     $this->player->update(['is_prospect' => true]);
     expect(($this->facts)()['rookies'])->toBe([])->and(($this->facts)()['rookie_note'])->toContain('No eligible rookie skaters');
 });
-it('lists an NHL-only eligible rookie using the non-drafting service mode', function (): void {
+it('lists a season-eligible NHL rookie independently of drafting mode', function (): void {
     $this->player->update(['dob' => '2005-01-01', 'is_prospect' => false]);
     \App\Models\PlayerExternalIdentity::query()->create([
         'player_id' => $this->player->id, 'provider' => 'nhl_draft', 'provider_player_id' => 'rookie-fixture',
@@ -840,7 +852,7 @@ it('excludes empty net and shootout goals from matched team expectation calculat
 it('publishes prepared mobile prospect leaders through the public dashboard response', function (): void {
     ($this->prospectRows)([[]]);
     ($this->finishLeaders)();
-    expect(Cache::get(NhlStatsDashboardPayload::CACHE_PREFIX.'leaders:20262027')['mobile_leaders'][3]['cards'][0]['value'])->toBe(5);
+    expect(Cache::get(app(NhlStatsDashboardPayload::class)->cacheKey('20262027', 'leaders'))['mobile_leaders'][3]['cards'][0]['value'])->toBe(5);
     $this->get('/stats')->assertOk()->assertInertia(fn (Assert $page) => $page
         ->loadDeferredProps('stats-leaders', fn (Assert $reload) => $reload
             ->where('leaders.mobile_leaders.3.title', 'All Prospects')
@@ -860,7 +872,7 @@ it('does not add a minimum GP threshold to prospect rate leaders or include pros
 it('builds and retains missing Leaders during the requesting visit', function (): void {
     $facts = app(NhlStatsDashboardPayload::class)->build('20262027');
     expect($facts['cache_status'])->toBe('ready')->and($facts['hero']['name'])->toBe('Alex Leader')
-        ->and(Cache::has(NhlStatsDashboardPayload::CACHE_PREFIX.'leaders:20262027'))->toBeTrue();
+        ->and(Cache::has(app(NhlStatsDashboardPayload::class)->cacheKey('20262027', 'leaders')))->toBeTrue();
     Bus::assertNothingDispatched();
 });
 
@@ -1073,13 +1085,13 @@ describe('resumable Leaders preparation', function (): void {
     });
 
     it('retains the old dashboard while a Leaders delivery releases its unfinished batch task', function (): void {
-        Cache::forever(NhlStatsDashboardPayload::CACHE_PREFIX.'leaders:20262027', ['old' => true]);
+        Cache::forever(app(NhlStatsDashboardPayload::class)->cacheKey('20262027', 'leaders'), ['old' => true]);
         $job = new RefreshNhlStatsDashboardJob('20262027', 'leaders');
         $delivery = Mockery::mock(\Illuminate\Contracts\Queue\Job::class);
         $delivery->shouldReceive('release')->once()->with(0);
         $job->setJob($delivery);
         $job->handle(app(NhlStatsDashboardPayload::class));
-        expect(Cache::get(NhlStatsDashboardPayload::CACHE_PREFIX.'leaders:20262027'))->toBe(['old' => true])
+        expect(Cache::get(app(NhlStatsDashboardPayload::class)->cacheKey('20262027', 'leaders')))->toBe(['old' => true])
             ->and(Cache::get(($this->workKey)($job))['phase'])->toBe('xgf');
     });
 
@@ -1172,7 +1184,7 @@ describe('resumable Leaders preparation', function (): void {
         $original = ($this->finishLeaders)($job);
         DB::table('nhl_season_stats')->where('nhl_player_id', 9000001)->update(['pts' => 100]);
         expect(app(NhlStatsDashboardPayload::class)->advanceLeadersPreparation('20262027', $job->leadersRefreshId))->toBeTrue()
-            ->and(Cache::get(NhlStatsDashboardPayload::CACHE_PREFIX.'leaders:20262027'))->toBe($original);
+            ->and(Cache::get(app(NhlStatsDashboardPayload::class)->cacheKey('20262027', 'leaders')))->toBe($original);
     });
 
     it('records page diagnostics without replacing goalie refresh or rollup progress', function (): void {
@@ -1196,13 +1208,13 @@ describe('resumable Leaders preparation', function (): void {
         $run = NhlGameImportRun::create(['action' => 'season-sync', 'mode' => 'season', 'status' => 'running',
             'start_date' => '2026-09-01', 'end_date' => '2027-08-31', 'payload' => ['stats_cache' => ['status' => 'building']]]);
         $job = new RefreshNhlStatsDashboardJob('20262027', 'leaders', originatingRunId: $run->id);
-        Cache::forever(NhlStatsDashboardPayload::CACHE_PREFIX.'leaders:20262027', ['old' => true]);
+        Cache::forever(app(NhlStatsDashboardPayload::class)->cacheKey('20262027', 'leaders'), ['old' => true]);
         $service->advanceLeadersPreparation('20262027', $job->leadersRefreshId);
         $job->failed(new \RuntimeException('Worker timed out'));
         expect($run->fresh()->last_error)->toContain('Leaders stage: on_ice', 'elapsed 0s')
             ->and(Cache::get('nhl:stats:leaders-preparation:v1:20262027:owner'))->toBeNull()
             ->and(Cache::get(($this->workKey)($job)))->not->toBeNull()
-            ->and(Cache::get(NhlStatsDashboardPayload::CACHE_PREFIX.'leaders:20262027'))->toBe(['old' => true]);
+            ->and(Cache::get(app(NhlStatsDashboardPayload::class)->cacheKey('20262027', 'leaders')))->toBe(['old' => true]);
     });
 
     it('prevents an older failed refresh from replacing a newer successful snapshot', function (): void {
@@ -1214,13 +1226,13 @@ describe('resumable Leaders preparation', function (): void {
         DB::table('nhl_season_stats')->where('nhl_player_id', 9000001)->update(['pts' => 99]);
         $new = ($this->finishLeaders)();
         expect($service->advanceLeadersPreparation('20262027', $old->leadersRefreshId))->toBeTrue()
-            ->and(Cache::get(NhlStatsDashboardPayload::CACHE_PREFIX.'leaders:20262027'))->toBe($new);
+            ->and(Cache::get(app(NhlStatsDashboardPayload::class)->cacheKey('20262027', 'leaders')))->toBe($new);
     });
 
     it('does not publish a partial snapshot when cache publication fails and resumes at publication', function (): void {
         $service = app(NhlStatsDashboardPayload::class);
         $job = new RefreshNhlStatsDashboardJob('20262027', 'leaders');
-        Cache::forever(NhlStatsDashboardPayload::CACHE_PREFIX.'leaders:20262027', ['old' => true]);
+        Cache::forever(app(NhlStatsDashboardPayload::class)->cacheKey('20262027', 'leaders'), ['old' => true]);
         for ($page = 0; $page < 10; $page++) {
             $service->advanceLeadersPreparation('20262027', $job->leadersRefreshId);
             if (Cache::get(($this->workKey)($job))['phase'] === 'publish') {
@@ -1229,14 +1241,14 @@ describe('resumable Leaders preparation', function (): void {
         }
         $cacheManager = Cache::getFacadeRoot();
         Cache::partialMock()->shouldReceive('forever')->once()
-            ->with(NhlStatsDashboardPayload::CACHE_PREFIX.'leaders:20262027', Mockery::type('array'))->andReturn(false);
+            ->with(app(NhlStatsDashboardPayload::class)->cacheKey('20262027', 'leaders'), Mockery::type('array'))->andReturn(false);
         expect(fn () => $service->advanceLeadersPreparation('20262027', $job->leadersRefreshId))
             ->toThrow(\RuntimeException::class, 'Public stats cache publication failed.');
         expect(Cache::get(($this->workKey)($job))['phase'])->toBe('publish')
-            ->and(Cache::get(NhlStatsDashboardPayload::CACHE_PREFIX.'leaders:20262027'))->toBe(['old' => true]);
+            ->and(Cache::get(app(NhlStatsDashboardPayload::class)->cacheKey('20262027', 'leaders')))->toBe(['old' => true]);
         Cache::swap($cacheManager);
         expect($service->advanceLeadersPreparation('20262027', $job->leadersRefreshId))->toBeTrue()
-            ->and(Cache::get(NhlStatsDashboardPayload::CACHE_PREFIX.'leaders:20262027')['hero']['stats']['points'])->toBe(8);
+            ->and(Cache::get(app(NhlStatsDashboardPayload::class)->cacheKey('20262027', 'leaders'))['hero']['stats']['points'])->toBe(8);
     });
 
     it('retains missing-model behavior and handles an empty completed-game population', function (): void {
@@ -1317,7 +1329,7 @@ describe('resumable Leaders preparation', function (): void {
         $job->shouldReceive('batch')->once()->andReturn($batch);
         $job->handle($service);
         expect(Cache::get('nhl:stats:leaders-preparation:v1:20262027:owner'))->toBeNull()
-            ->and(Cache::has(NhlStatsDashboardPayload::CACHE_PREFIX.'leaders:20262027'))->toBeFalse();
+            ->and(Cache::has(app(NhlStatsDashboardPayload::class)->cacheKey('20262027', 'leaders')))->toBeFalse();
     });
 
     it('recovers legacy refresh ownership from an independently reconstructed failure callback', function (): void {
@@ -1848,4 +1860,83 @@ describe('advanced report column migration', function (): void {
         $migration->up();
         expect($report->fresh()->settings)->toBe($settings);
     });
+});
+
+
+it('keeps Cole Hutson in Rookie Leaders after thirty eight current season games', function (): void {
+    ($this->seasonRookie)();
+    $facts = ($this->facts)();
+    expect($facts['rookies'][0]['name'])->toBe('Cole Hutson')->and($facts['rookies'][0]['gp'])->toBe(38)
+        ->and($facts['rookies'][0]['stats']['points'])->toBe(36);
+    expect(app(\App\Services\ProspectEligibilityService::class)->isProspect($this->player->nhl_id, for_drafting: false))->toBeFalse();
+});
+
+it('serves season rookie eligibility and actual totals through public deferred HTTP reads', function (): void {
+    ($this->seasonRookie)();
+    ($this->facts)();
+    $this->assertDatabaseHas('nhl_season_stats', ['nhl_player_id' => $this->player->nhl_id, 'gp' => 38, 'pts' => 36]);
+    $this->get('/stats')->assertOk()->assertInertia(fn (Assert $page) => $page
+        ->loadDeferredProps('stats-leaders', fn (Assert $reload) => $reload
+            ->where('leaders.rookies.0.name', 'Cole Hutson')->where('leaders.rookies.0.gp', 38)
+            ->where('leaders.rookies.0.stats.points', 36)));
+});
+
+it('uses the same season rookie population in paged preparation and cold assembly', function (): void {
+    ($this->seasonRookie)();
+    $cold = ($this->facts)()['rookies'];
+    $paged = ($this->finishLeaders)()['rookies'];
+    expect(array_column($paged, 'id'))->toBe(array_column($cold, 'id'));
+});
+
+it('does not use the old prospect filtered Leaders cache after the rule change', function (): void {
+    $service = app(NhlStatsDashboardPayload::class);
+    $oldKey = NhlStatsDashboardPayload::CACHE_PREFIX.'leaders:20262027';
+    Cache::forever($oldKey, ['rookies' => [], 'old_rule' => true]);
+    ($this->seasonRookie)();
+    $facts = $service->build('20262027', 'leaders');
+    expect($service->cacheKey('20262027', 'leaders'))->not->toBe($oldKey)
+        ->and($facts['rookies'][0]['name'])->toBe('Cole Hutson')->and(Cache::get($oldKey)['old_rule'])->toBeTrue();
+});
+
+it('preserves prepared Teams and player table cache identities', function (): void {
+    $service = app(NhlStatsDashboardPayload::class);
+    expect($service->cacheKey('20262027', 'teams'))->toBe(NhlStatsDashboardPayload::TEAM_CACHE_PREFIX.'20262027')
+        ->and($service->cacheKey('20262027', 'skaters'))->toBe(NhlStatsDashboardPayload::CACHE_PREFIX.'skaters:20262027')
+        ->and($service->cacheKey('20262027', 'goalies'))->toBe(NhlStatsDashboardPayload::CACHE_PREFIX.'goalies:20262027');
+});
+
+it('rechecks only rookie pages when an unfinished old refresh reaches publication', function (): void {
+    ($this->seasonRookie)();
+    $job = new RefreshNhlStatsDashboardJob('20262027', 'leaders');
+    $service = app(NhlStatsDashboardPayload::class);
+    $key = 'nhl:stats:leaders-preparation:v1:20262027:'.$job->leadersRefreshId;
+    for ($page = 0; $page < 20; $page++) {
+        $service->advanceLeadersPreparation('20262027', $job->leadersRefreshId);
+        if ((Cache::get($key)['phase'] ?? '') === 'publish') {
+            break;
+        }
+    }
+    $saved = Cache::get($key);
+    unset($saved['rookie_rule_version']);
+    $saved['rookie_ids'] = [];
+    Cache::forever($key, $saved);
+    $service->advanceLeadersPreparation('20262027', $job->leadersRefreshId);
+    $upgraded = Cache::get($key);
+    expect($upgraded['on_ice'])->toBe($saved['on_ice'])->and($upgraded['expected'])->toBe($saved['expected'])
+        ->and($upgraded['rookie_ids'])->toContain($this->player->nhl_id)
+        ->and($upgraded['rookie_rule_version'])->toBe(\App\Services\ProspectEligibilityService::ROOKIE_RULE_VERSION);
+});
+
+it('excludes season rookie candidates who already exceeded the limit before the season', function (): void {
+    ($this->seasonRookie)(26, 2);
+    expect(($this->facts)()['rookies'])->toBe([]);
+});
+
+it('keeps current season production changes from removing an eligible rookie', function (): void {
+    ($this->seasonRookie)(14, 25);
+    expect(($this->facts)()['rookies'])->toHaveCount(1);
+    DB::table('stats')->where('player_id', $this->player->id)->where('season_id', '20262027')->update(['gp' => 70]);
+    DB::table('nhl_season_stats')->where('nhl_player_id', $this->player->nhl_id)->update(['gp' => 70, 'pts' => 60]);
+    $facts = ($this->facts)();
+    expect($facts['rookies'][0]['gp'])->toBe(70)->and($facts['rookies'][0]['stats']['points'])->toBe(60);
 });

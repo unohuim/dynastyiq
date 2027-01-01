@@ -586,9 +586,15 @@ tracked page diagnostics under `nhl_game_import_runs.payload.stats_cache.leaders
 - `xgf`: Merge deduplicated scored on-ice expected goals, retaining incomplete coverage.
 - `xga`: Merge goalie-facing expected goals and coverage counts.
 - `teams`: Merge offensive/defensive team shot populations and scored coverage.
-- `rookies`: Evaluate bounded candidate groups using the existing reporting eligibility rules.
+- `rookies`: Evaluate bounded candidate groups using the displayed season’s separate rookie eligibility rules.
 - `publish`: Assemble the unchanged Leaders response and publish its complete replacement.
 - `complete`: Retain a compact delivery marker; no further calculation or publication.
+
+`rookie_rule_version=season_start_v1` versions season-rookie selection in retained
+preparation work. Leaders public keys use
+`nhl:stats:leaders:v12:leaders:season_start_v1:{season}`. Teams and player-table
+keys and default-season metadata are unchanged. This is cache compatibility
+metadata, not a persisted player flag or a new preparation phase.
 
 Page diagnostics identify the last admitted stage and its start/end timing;
 `complete` is an internal checkpoint state, not a new import-run status.

@@ -15,6 +15,8 @@ use Illuminate\Support\Carbon;
  */
 final class ProspectEligibilityService
 {
+    public const ROOKIE_RULE_VERSION = 'season_start_v1';
+
     /**
      * Determine prospect eligibility from local draft evidence and legacy stats rows.
      * Drafting requires non-NHL games; reporting also accepts NHL games in the same window.
@@ -57,6 +59,40 @@ final class ProspectEligibilityService
 
         return $players->filter(fn (Player $player): bool => (int) ($career[$player->id] ?? 0) <= 25
             && in_array($player->id, $active, true))->map(fn (Player $player): int => (int) $player->nhl_id)->values()->all();
+    }
+
+    /**
+     * Select season-report rookies using NHL games strictly before the displayed season.
+     * Current-season activity comes from the dashboard candidate population, not prospect windows.
+     * Drafting/reporting prospect modes retain their separate, current-career rules.
+     *
+     * @param array<int, int> $nhlPlayerIds Skaters with positive GP in the displayed season.
+     * @return array<int, int>
+     */
+    public function eligibleSeasonRookieNhlPlayerIds(array $nhlPlayerIds, string $season): array
+    {
+        if (! preg_match('/^(\d{4})(\d{4})$/', $season, $years) || (int) $years[2] !== (int) $years[1] + 1) {
+            throw new \InvalidArgumentException('Rookie eligibility requires a consecutive NHL season.');
+        }
+        if ($nhlPlayerIds === []) {
+            return [];
+        }
+        $seasonStart = Carbon::create((int) $years[1], 9, 15)->startOfDay();
+        $players = Player::query()->whereIn('nhl_id', $nhlPlayerIds)
+            ->with(['externalIdentities' => fn ($query) => $query->whereIn('provider', [
+                PlayerExternalIdentity::PROVIDER_NHL_DRAFT, PlayerExternalIdentity::PROVIDER_NHL,
+            ])])
+            ->get()->filter(fn (Player $player): bool => $this->hasDraftEvidence($player)
+                && $this->isYoungerThanTwentySixOnCutoff($player, $seasonStart));
+        if ($players->isEmpty()) {
+            return [];
+        }
+        $priorGames = Stat::query()->whereIn('player_id', $players->modelKeys())
+            ->where('league_abbrev', 'NHL')->where('game_type_id', 2)->where('season_id', '<', $season)
+            ->groupBy('player_id')->selectRaw('player_id, SUM(gp) AS prior_gp')->pluck('prior_gp', 'player_id');
+
+        return $players->filter(fn (Player $player): bool => (int) ($priorGames[$player->id] ?? 0) <= 25)
+            ->map(fn (Player $player): int => (int) $player->nhl_id)->values()->all();
     }
 
     /**

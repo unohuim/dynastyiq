@@ -211,3 +211,72 @@ it('uses grouped stat reads rather than correlated totals for each player', func
     expect($queries->filter(fn (string $sql): bool => str_contains(strtolower($sql), 'group by'))->count())->toBe(1)
         ->and($queries->filter(fn (string $sql): bool => str_contains($sql, 'prospect_career_gp'))->count())->toBe(0);
 });
+
+
+it('keeps a season rookie with fourteen prior games and thirty eight current games', function (): void {
+    ($this->stat)(['season_id' => '20252026', 'gp' => 14]);
+    ($this->stat)(['gp' => 38]);
+    expect($this->service->eligibleSeasonRookieNhlPlayerIds([9000001], '20262027'))->toBe([9000001])
+        ->and($this->service->isProspect(9000001, for_drafting: false))->toBeFalse();
+});
+
+it('allows exactly twenty five prior NHL games for season rookies', function (): void {
+    ($this->stat)(['season_id' => '20252026', 'gp' => 25]);
+    expect($this->service->eligibleSeasonRookieNhlPlayerIds([9000001], '20262027'))->toBe([9000001]);
+});
+
+it('rejects twenty six prior NHL games for season rookies', function (): void {
+    ($this->stat)(['season_id' => '20252026', 'gp' => 26]);
+    expect($this->service->eligibleSeasonRookieNhlPlayerIds([9000001], '20262027'))->toBe([]);
+});
+
+it('sums only prior regular season NHL games for rookie selection', function (): void {
+    ($this->stat)(['season_id' => '20242025', 'gp' => 12]);
+    ($this->stat)(['season_id' => '20252026', 'gp' => 14]);
+    expect($this->service->eligibleSeasonRookieNhlPlayerIds([9000001], '20262027'))->toBe([]);
+});
+
+it('excludes future season results from a historical rookie decision', function (): void {
+    ($this->stat)(['season_id' => '20272028', 'gp' => 82]);
+    expect($this->service->eligibleSeasonRookieNhlPlayerIds([9000001], '20262027'))->toBe([9000001]);
+});
+
+it('does not count non NHL games against season rookie eligibility', function (): void {
+    ($this->stat)(['season_id' => '20252026', 'league_abbrev' => 'AHL', 'gp' => 70]);
+    expect($this->service->eligibleSeasonRookieNhlPlayerIds([9000001], '20262027'))->toBe([9000001]);
+});
+
+it('does not count prior playoff games against season rookie eligibility', function (): void {
+    ($this->stat)(['season_id' => '20252026', 'game_type_id' => 3, 'gp' => 30]);
+    expect($this->service->eligibleSeasonRookieNhlPlayerIds([9000001], '20262027'))->toBe([9000001]);
+});
+
+it('uses the displayed season year for the rookie age cutoff', function (): void {
+    $this->player->update(['dob' => '2000-09-15']);
+    expect($this->service->eligibleSeasonRookieNhlPlayerIds([9000001], '20252026'))->toBe([9000001])
+        ->and($this->service->eligibleSeasonRookieNhlPlayerIds([9000001], '20262027'))->toBe([]);
+});
+
+it('retains the draft evidence gate for season rookie reports', function (): void {
+    $this->identity->delete();
+    expect($this->service->eligibleSeasonRookieNhlPlayerIds([9000001], '20262027'))->toBe([]);
+});
+
+it('requires a known birth date for season rookie reports', function (): void {
+    $this->player->update(['dob' => null]);
+    expect($this->service->eligibleSeasonRookieNhlPlayerIds([9000001], '20262027'))->toBe([]);
+});
+
+it('never changes prospect flags while selecting season rookies', function (): void {
+    ($this->stat)(['gp' => 38]);
+    $this->service->eligibleSeasonRookieNhlPlayerIds([9000001], '20262027');
+    expect($this->player->fresh()->is_prospect)->toBeFalse();
+});
+
+it('rejects invalid or nonconsecutive season identifiers for rookies', function (string $season): void {
+    expect(fn () => $this->service->eligibleSeasonRookieNhlPlayerIds([9000001], $season))->toThrow(\InvalidArgumentException::class);
+})->with(['current', '20262028', '2026']);
+
+it('returns no season rookies for an empty candidate population', function (): void {
+    expect($this->service->eligibleSeasonRookieNhlPlayerIds([], '20262027'))->toBe([]);
+});

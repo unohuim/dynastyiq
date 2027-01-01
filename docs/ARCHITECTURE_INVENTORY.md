@@ -1111,8 +1111,9 @@ Determine and persist DynastyIQ prospect flags from local draft evidence and imp
 Prospects must be NHL-drafted, younger than 26 on the September 15 evaluation cutoff, under the NHL regular-season games-played limit, and active in current non-NHL legacy stats.
 The default drafting mode retains that activity requirement. Reporting passes
 `for_drafting: false` to accept NHL activity in the same evaluation window too.
-Rookie Leaders uses the service's bulk eligibility method without changing stored
-drafting flags. Authority: `docs/architecture/imports/ProspectEligibility.yaml`.
+Rookie Leaders uses the separate season-rookie bulk method, counting NHL GP only
+before the displayed season and using that season's age cutoff. Current games
+cannot remove a rookie; stored drafting flags remain unchanged. Authority: `docs/architecture/imports/ProspectEligibility.yaml`.
 
 **When to Use:**
 Recomputing `players.is_prospect`, recomputing `stats.is_prospect` after NHL landing stats imports, or building future prospect-label audits.
@@ -1125,6 +1126,7 @@ Award-specific Calder eligibility modeling, stats row import replacement, or NHL
 - `ProspectEligibilityService::isProspect()`
 - `ProspectEligibilityService::evaluationSeasonIds()`
 - `ProspectEligibilityService::eligibleNhlPlayerIds()`
+- `ProspectEligibilityService::eligibleSeasonRookieNhlPlayerIds()`
 - `nhl:isprospects`
 
 **Example Usage:**
