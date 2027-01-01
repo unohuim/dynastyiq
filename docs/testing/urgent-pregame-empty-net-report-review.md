@@ -65,3 +65,7 @@ The first combined attempt hit the local default 128 MB PHP memory limit; the
 recorded runs used `php -d memory_limit=1024M vendor/bin/pest --compact` with
 the listed suites. No application or production memory setting was changed.
 Production repair/publication must be verified independently after deployment.
+
+The separate source-interpretation preservation suite also passed **175 tests,
+10,726 assertions** (`/tmp/diq-source-interpretation-preservation.xml`). Together
+with the final focused run, this is **798 passing tests, 11,908 assertions**.
