@@ -1,5 +1,16 @@
 # Database Schema Inventory (DB_SCHEMA)
 
+## NHL game verification schedules
+
+Migration `2027_01_01_000003_create_nhl_game_verification_schedules_table.php`
+creates global `nhl_game_verification_schedules` keyed by NHL game and dataset.
+The game foreign key cascades on deletion. Rows retain validation version,
+check and invalidation times, the latest finding, retry timing and independent
+provider deadlines, success timestamps, claims, expiry and failure details.
+Indexes support dataset eligibility and correction dispatch. Existing monitor
+controls and statistical tables are unchanged. Adoption is lazy. Rollback drops
+only these scheduling records. See `imports/NhlGameVerificationSchedules.yaml`.
+
 ## Optional player Pregame trends
 
 Migration `2027_01_01_000002_create_nhl_player_game_pregame_trends.php` creates

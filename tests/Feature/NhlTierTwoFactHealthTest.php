@@ -886,11 +886,14 @@ it('leaves a queued paused monitor without checking any game', function (): void
     ($this->read)()->assertJsonPath('summary.assessed', 0);
 });
 
-it('keeps healthy checked scopes in routine monitoring', function (): void {
+it('keeps verified facts idle across scheduler ticks', function (): void {
     ($this->shot)();
     $row = ($this->play)();
     ($this->work)($row);
     expect($row->fresh()->status)->toBe('monitoring')->and($row->fresh()->next_check_at->isFuture())->toBeTrue();
+    $this->travel(2)->days();
+    $this->health->dispatchDue();
+    Bus::assertDispatchedTimes(CheckNhlTierTwoFactsJob::class, 1);
     Bus::assertNotDispatched(RepairNhlTierTwoFactsJob::class);
 });
 
@@ -898,7 +901,8 @@ it('continues incomplete scopes and dispatches the canonical repair job', functi
     ($this->shot)(false);
     $row = ($this->play)();
     ($this->work)($row);
-    expect($row->fresh()->status)->toBe('queued');
+    expect($row->fresh()->status)->toBe('monitoring');
+    Bus::assertDispatchedTimes(CheckNhlTierTwoFactsJob::class, 1);
     Bus::assertDispatched(RepairNhlTierTwoFactsJob::class, fn ($job): bool => $job->gameId === 2026020001 && $job->queue === 'games-processing');
 });
 
@@ -1908,4 +1912,33 @@ it('records the implementation actually executed when an older worker receives a
     $saved = $this->health->cache()->get($key);
     expect($saved['processing_version'])->toBe(NhlTierTwoFactHealth::REPAIR_PROCESSING_VERSION)
         ->and($saved['status'])->toBe('completed')->and($saved['checks_passed'])->toBeFalse();
+});
+
+
+it('leaves a passing game retired when a second game needs checking', function (): void {
+    ($this->shot)();
+    $row = ($this->play)();
+    ($this->work)($row);
+    ($this->game)(2026020002);
+    $this->travel(2)->minutes();
+    $this->health->dispatchDue();
+    $audit = new NhlTierTwoFactAudit();
+    $this->mock(NhlTierTwoFactAudit::class)->shouldReceive('assess')->once()
+        ->with(2026020002, 'shot_facts')->andReturnUsing(fn ($game, $fact) => $audit->assess($game, $fact));
+    ($this->work)($row->fresh());
+    expect($row->fresh()->cursor)->toBe(2026020002);
+});
+
+it('reopens only a dataset with obsolete validation rules', function (): void {
+    ($this->shot)();
+    $row = ($this->play)();
+    ($this->work)($row);
+    DB::table('nhl_game_verification_schedules')->where('dataset', 'shot_facts')->update(['rule_version' => 0]);
+    $this->travel(2)->minutes();
+    $this->health->dispatchDue();
+    ($this->work)($row->fresh());
+    $this->assertDatabaseHas('nhl_game_verification_schedules', [
+        'nhl_game_id' => 2026020001, 'dataset' => 'shot_facts', 'rule_version' => 1, 'next_check_at' => null,
+    ]);
+    Bus::assertDispatchedTimes(CheckNhlTierTwoFactsJob::class, 2);
 });

@@ -101,15 +101,45 @@ class ImportNHLPlayByPlay
             || str_starts_with(strtolower((string) ($details['descKey'] ?? '')), 'ps-');
     }
 
+    /** Compare fresh final events to the accepted checkpoint before running reconciliation. */
+    public function refreshCompletedGame(int $gameId): bool
+    {
+        $version = (int) floor(microtime(true) * 1000000);
+        $response = $this->getAPIData('nhl', 'pbp', ['gameId' => $gameId]);
+        app(NhlPbpReconciliation::class)->validate($gameId, $response);
+        $game = NhlGame::findOrFail($gameId);
+        if (! in_array($response['gameState'] ?? null, ['FINAL', 'OFF'], true)
+            || (int) $response['gameType'] !== (int) $game->game_type
+            || (int) $response['homeTeam']['id'] !== (int) $game->home_team_id
+            || (int) $response['awayTeam']['id'] !== (int) $game->away_team_id) {
+            throw new \RuntimeException('Expected a final NHL event snapshot.');
+        }
+        $state = \Illuminate\Support\Facades\DB::table('nhl_pbp_processing_states')->where('nhl_game_id', $gameId)->first();
+        if ($state && ! $state->removal_candidate && ! $state->last_error && $state->pending_version === $state->processed_version
+            && $state->fingerprint === hash('sha256', json_encode($response['plays'], JSON_THROW_ON_ERROR))) {
+            return false;
+        }
+        $this->processSnapshot($gameId, null, $response, $version);
+
+        return true;
+    }
+
+    /** Preserve ordinary provider and previously accepted snapshot entry points. */
     public function import($gameId, ?array $snapshot = null): int
+    {
+        return $this->processSnapshot($gameId, $snapshot);
+    }
+
+    /** A fresh follow-up still needs the normal removal confirmation and revision history. */
+    private function processSnapshot($gameId, ?array $snapshot, ?array $fresh = null, ?int $version = null): int
     {
         $shotGeometryService = app(ShotGeometryService::class);
 
         try {
             \Log::warning("Trying Pbp import for game {$gameId}");
 
-            $sourceVersion = (int) floor(microtime(true) * 1000000);
-            $response = $snapshot ?? $this->getAPIData('nhl', 'pbp', ['gameId' => $gameId]);
+            $sourceVersion = $version ?? (int) floor(microtime(true) * 1000000);
+            $response = $snapshot ?? $fresh ?? $this->getAPIData('nhl', 'pbp', ['gameId' => $gameId]);
 
             if ($snapshot === null && ! empty($response['plays'])) {
                 $reconciler = app(NhlPbpReconciliation::class);

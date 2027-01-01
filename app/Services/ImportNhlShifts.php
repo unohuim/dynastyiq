@@ -33,6 +33,23 @@ class ImportNhlShifts
      */
     public function import(string $nhlGameId): int
     {
+        return $this->importShifts($nhlGameId, false);
+    }
+
+    /** Keep existing verified intervals intact if the late provider response is unavailable. */
+    public function refreshCompletedGame(int $gameId): bool
+    {
+        $changed = false;
+        if ($this->importShifts((string) $gameId, true, $changed) < 1) {
+            throw new \RuntimeException('No usable final shifts were returned.');
+        }
+
+        return $changed;
+    }
+
+    /** A late comparison requires the primary feed and reuses every ordinary normalization. */
+    private function importShifts(string $nhlGameId, bool $followUp, bool &$changed = false): int
+    {
         $nhlGame = NhlGame::find($nhlGameId);
 
         if (!$nhlGame) {
@@ -46,6 +63,9 @@ class ImportNhlShifts
         try {
             $response = $this->getAPIDataFullUrl($url);
         } catch (ConnectionException|RequestException $exception) {
+            if ($followUp) {
+                throw $exception;
+            }
             $status = $exception instanceof RequestException ? $exception->response->status() : null;
             if ($status !== null && $status !== 429 && $status < 500) {
                 throw $exception;
@@ -63,6 +83,11 @@ class ImportNhlShifts
 
             // Keep an exhausted provider failure visible when the fallback has no usable shifts.
             throw $exception;
+        }
+
+        if ($followUp && (empty($response['data']) || ($response['total'] ?? count($response['data'])) != count($response['data'])
+            || collect($response['data'])->contains(fn ($row) => (int) ($row['gameId'] ?? 0) !== (int) $nhlGameId))) {
+            throw new \RuntimeException('Incomplete or mismatched final shift chart.');
         }
 
         NhlGameSourceStatus::query()->updateOrCreate([
@@ -83,7 +108,9 @@ class ImportNhlShifts
         $resolvedShifts = [];
         $candidateShifts = [];
 
-        NhlShift::where('nhl_game_id', $nhlGameId)->delete();
+        if (! $followUp) {
+            NhlShift::where('nhl_game_id', $nhlGameId)->delete();
+        }
 
         foreach ($shiftsData as $shift) {
             if (!$this->isShiftRow($shift) || !$this->isGameTeamShiftRow($shift, $nhlGame)) {
@@ -146,6 +173,27 @@ class ImportNhlShifts
             $candidateShifts,
             $boxscoreTargets
         );
+
+        if ($followUp) {
+            $saved = NhlShift::where('nhl_game_id', $nhlGameId)->get();
+            $interval = static fn ($player, $period, $number, $start, $end, $duration, $team): string =>
+                implode('|', [$player, $period, $number, $start, $end, $duration, $team]);
+            $prior = $saved->map(fn ($row) => $interval($row->nhl_player_id, $row->period, $row->shift_number,
+                $row->shift_start_seconds, $row->shift_end_seconds, $row->shift_duration_seconds, $row->team_abbrev));
+            $incoming = collect($normalizedShifts)->map(fn ($row) => $interval($row['player_id'], $row['shift']['period'] ?? 1,
+                $row['shift_number'], $row['shift_start_seconds'], $row['shift_end_seconds'], $row['shift_duration_seconds'],
+                $row['shift']['teamAbbrev'] ?? null));
+            if ($prior->sort()->values()->all() === $incoming->sort()->values()->all()) {
+                $this->reconcileUnusedGoalieAppearances($nhlGame, $shiftsData);
+
+                return $prior->count();
+            }
+            if ($incoming->isEmpty() || collect($normalizedShifts)->pluck('shift.teamAbbrev')->unique()->count() < 2) {
+                throw new \RuntimeException('Final shift evidence does not cover both teams.');
+            }
+            $changed = true;
+            NhlShift::where('nhl_game_id', $nhlGameId)->delete();
+        }
 
         foreach ($normalizedShifts as $resolvedShift) {
             $shift = $resolvedShift['shift'];

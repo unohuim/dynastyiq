@@ -12,7 +12,7 @@ use Illuminate\Support\Facades\Schema;
 use Illuminate\Support\Str;
 use Throwable;
 
-/** Check source evidence continuously and admit bounded repairs through existing import jobs. */
+/** Check due source evidence and admit bounded repairs through existing import jobs. */
 class NhlTierOneMonitoring
 {
     private const PAGE_SIZE = 10;
@@ -21,7 +21,7 @@ class NhlTierOneMonitoring
     /** Rolling deployments may inspect existing health before the migration is run. */
     public function available(): bool
     {
-        return Schema::hasTable('nhl_tier_one_source_monitors');
+        return Schema::hasTable('nhl_tier_one_source_monitors') && app(NhlGameVerificationSchedules::class)->available();
     }
 
     /** Change one source across the selected seasons without affecting any other source. */
@@ -73,6 +73,7 @@ class NhlTierOneMonitoring
                     }
                     $row = NhlTierOneSourceMonitor::query()->where('source', $source)->where('is_enabled', true)
                         ->where(fn ($query) => $query->whereNull('next_check_at')->orWhere('next_check_at', '<=', now()))
+                        ->where(app(NhlGameVerificationSchedules::class)->waitingScope('nhl_tier_one_source_monitors', $source))
                         ->orderByRaw(app(NhlPregameDependencies::class)->scopeOrder('one:'.$source))
                         ->orderBy('next_check_at')
                         ->orderByRaw('CASE WHEN last_checked_at IS NULL THEN 0 ELSE 1 END')
@@ -133,17 +134,14 @@ class NhlTierOneMonitoring
                     return false;
                 }
                 $pending = app(NhlPregameDependencies::class)->nextPending('one:'.$id, $monitor->pending_games ?? [], self::PAGE_SIZE);
-                if ($pending === [] && (int) $monitor->scan_through_id === 0) {
-                    $monitor->fill(['cursor' => 0, 'processed' => 0,
-                        'scan_through_id' => (int) $this->games($monitor)->max('nhl_game_id'),
-                        'total' => $this->games($monitor)->count()])->save();
+                $schedules = app(NhlGameVerificationSchedules::class);
+                $inventory = $this->games($monitor);
+                if ($pending === []) {
+                    $schedules->adopt($inventory, $monitor->season_id, (int) $monitor->game_type, $monitor->source);
                 }
-                $query = $this->games($monitor);
-                if ($pending !== []) {
-                    $query->whereIn('nhl_game_id', array_keys($pending));
-                } else {
-                    $query->where('nhl_game_id', '>', $monitor->cursor)->where('nhl_game_id', '<=', $monitor->scan_through_id);
-                }
+                $query = $pending !== []
+                    ? $inventory->whereIn('nhl_game_id', array_keys($pending))
+                    : $schedules->due($inventory, $monitor->source);
                 $games = $query->orderBy('nhl_game_id')->limit(self::PAGE_SIZE)->get();
                 $rows = [];
                 foreach ($games as $game) {
@@ -168,23 +166,19 @@ class NhlTierOneMonitoring
                         }
                     }
                     $row->pending_games = $remaining;
-                    $more = false;
-                    if ($pending === []) {
-                        $row->cursor = (int) ($games->last()?->nhl_game_id ?? $row->scan_through_id);
-                        $row->processed += $games->count();
-                        $more = $this->games($row)->where('nhl_game_id', '>', $row->cursor)
-                            ->where('nhl_game_id', '<=', $row->scan_through_id)->exists();
-                        if (! $more) {
-                            $row->fill(['scan_through_id' => 0, 'last_full_checked_at' => now()]);
-                        }
+                    $inventory = $this->games($row);
+                    $row->total = $inventory->count();
+                    $dueGames = app(NhlGameVerificationSchedules::class)->due($inventory, $row->source);
+                    $left = $dueGames->count();
+                    $more = $left > 0;
+                    $row->processed = max(0, $row->total - $left);
+                    $row->cursor = (int) ($games->last()?->nhl_game_id ?? $row->cursor);
+                    $row->scan_through_id = $more ? (int) $dueGames->max('nhl_game_id') : 0;
+                    if (! $more && $pending === [] && $games->isNotEmpty() && $row->last_full_checked_at === null) {
+                        $row->last_full_checked_at = now();
                     }
-                    $saved = app(NhlTierOneHealth::class)->cache()->get(app(NhlTierOneHealth::class)->key($row->season_id, (int) $row->game_type));
-                    $source = $saved['summary']['sources'][$row->source] ?? [];
-                    $needsWork = (int) ($source['total'] ?? 0) > 0
-                        && ((int) ($source['complete'] ?? 0) < (int) $source['total']
-                            || (int) ($source['pass'] ?? 0) < (int) $source['total']);
                     $continue = $row->is_enabled && ($remaining !== [] || $more);
-                    $due = $row->is_enabled && ($continue || $needsWork);
+                    $due = $continue;
                     if (app(NhlPregameDependencies::class)->yieldScope('one:'.$row->id)) {
                         $continue = false;
                     }
@@ -205,7 +199,7 @@ class NhlTierOneMonitoring
                 // Provider work remains in the canonical repair job, outside checking transactions.
                 app(NhlTierOneHealth::class)->queueAutomaticRepair((int) $monitor->id, array_keys($rows));
                 if (! $continue) {
-                    // A finished scan yields the source to another due season before scanning again.
+                    // Yield the source to another due season.
                     $this->dispatchDue([$monitor->source]);
                 }
 
@@ -245,6 +239,7 @@ class NhlTierOneMonitoring
                 if ($game === null || ! in_array($game->game_state, ['OFF', 'FINAL'], true)) {
                     return;
                 }
+                app(NhlGameVerificationSchedules::class)->invalidate($gameId, NhlTierOneHealth::SOURCES);
                 app(NhlPregameDependencies::class)->changed($gameId);
                 DB::transaction(function () use ($game, $gameId): void {
                     $rows = NhlTierOneSourceMonitor::query()->where('season_id', $game->season_id)->where('game_type', $game->game_type)
@@ -260,7 +255,7 @@ class NhlTierOneMonitoring
                     }
                 }, 3);
             } catch (Throwable $error) {
-                // Monitoring is observational; the rolling scan recovers missed notifications.
+                // A notification failure must not undo the committed import.
                 report($error);
             }
         });

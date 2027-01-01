@@ -84,6 +84,7 @@ class NhlTierOneHealth
                     throw new \RuntimeException('The selected game population changed. Start a new assessment after resolving its schedule.');
                 }
                 $checkpoint['rows'][$gameId] = $this->assessGame($game);
+                app(NhlGameVerificationSchedules::class)->recordPage((int) $gameId, $checkpoint['rows'][$gameId]['sources']);
             }
             $checkpoint['cursor'] += count($selected);
             $done = $checkpoint['cursor'] >= count($checkpoint['ids']);
@@ -214,8 +215,13 @@ class NhlTierOneHealth
         }
         $key = $this->key($season, $type);
         $this->cache()->lock($key.':lock', 120)->block(10, function () use ($key, $rows, $season, $type): void {
-            $saved = $this->cache()->get($key) ?? ['id' => (string) Str::uuid(), 'checked_at' => null, 'rows' => []];
+            $saved = $this->cache()->get($key) ?? ['id' => (string) Str::uuid(), 'checked_at' => null,
+                'rows' => app(NhlGameVerificationSchedules::class)->storedRows($season, $type, true)];
             $saved['rows'] = $this->mergeRows($saved['rows'], $rows);
+            foreach ($rows as $gameId => $row) {
+                $current = array_intersect_key($saved['rows'][$gameId]['sources'], $row['sources']);
+                app(NhlGameVerificationSchedules::class)->recordPage((int) $gameId, $current);
+            }
             $total = DB::table('nhl_games')->where('season_id', $season)->where('game_type', $type)
                 ->whereIn('game_state', ['OFF', 'FINAL'])->count();
             $saved['summary'] = $this->summarize($saved['rows'], $total);
@@ -231,6 +237,15 @@ class NhlTierOneHealth
                 app(NhlPregameDependencies::class)->published((int) $gameId);
             }
         }
+    }
+
+    /** Restore the previous full denominator without claiming a fresh assessment. */
+    public function restoredPublication(string $season, int $type, array $rows): array
+    {
+        $total = DB::table('nhl_games')->where('season_id', $season)->where('game_type', $type)
+            ->whereIn('game_state', ['OFF', 'FINAL'])->count();
+
+        return ['id' => (string) Str::uuid(), 'checked_at' => null, 'rows' => $rows, 'summary' => $this->summarize($rows, $total)];
     }
 
     /** Prefer the latest source observation when scans and repairs overlap. */
@@ -426,6 +441,7 @@ class NhlTierOneHealth
         $fresh = DB::table('nhl_games')->where('nhl_game_id', $gameId)->first();
         $row = $this->assessGame($fresh ?? $game, $id);
         $this->publishSources($season, $type, [$gameId => $row]);
+        app(NhlTierTwoFactHealth::class)->gameChanged($gameId);
         $this->cache()->forever($repairKey, [...$state, 'status' => 'completed', 'updated_at' => now()->toIso8601String(),
             'message' => 'Source refreshed and rechecked. Remaining findings are still shown.']);
         if (($state['reason'] ?? null) === 'tier_two_shift_conflict') {

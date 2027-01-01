@@ -176,11 +176,17 @@ previous figures and expose scoped confirmed recovery. Existing importer behavio
 is preserved; no derived-fact, pregame or prediction readiness is certified.
 Authority: `imports/NhlTierOneSourceHealth.yaml`.
 
+`app/Services/NhlGameVerificationSchedules.php` retains per-game verification
+for both tiers. Its `due` query selects outstanding work and `dispatchCorrections`
+admits one seven-day provider follow-up on existing workers. For example, an
+adjusted assist reopens its game while other verified games remain idle.
+See `imports/NhlGameVerificationSchedules.yaml`.
+
 Each Tier 1 source also supports persistent Play/Pause monitoring. Operational
 rows keep source/season checkpoints and leases; statistical findings remain in
 the shared source cache. Existing ingestion workers check independent bounded
 pages and recover abandoned deliveries. Import notifications request exact-game
-rechecks; unfinished scopes continue promptly and healthy scopes retain minute checks.
+rechecks. Verified games stay idle while other games retry.
 Enabled monitors admit bounded source-only repair jobs for schedule/PBP/boxscores/shifts,
 with source concurrency guards, per-game cooldown and pause-aware admission.
 Canonical player/arena reference maintenance remains separate.

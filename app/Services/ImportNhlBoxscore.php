@@ -23,8 +23,58 @@ class ImportNhlBoxscore
      */
     public function import($nhlGameId): int
     {
-        $response = $this->getAPIData('nhl', 'boxscore', ['gameId' => $nhlGameId]);
+        return $this->storeBoxscore($nhlGameId, $this->getAPIData('nhl', 'boxscore', ['gameId' => $nhlGameId]));
+    }
 
+    /** Reject partial or foreign responses before applying corrected player statistics. */
+    public function refreshCompletedGame(int $gameId): bool
+    {
+        $response = $this->getAPIData('nhl', 'boxscore', ['gameId' => $gameId]);
+        $game = NhlGame::findOrFail($gameId);
+        if ((int) ($response['id'] ?? 0) !== $gameId || ! in_array($response['gameState'] ?? null, ['OFF', 'FINAL'], true)) {
+            throw new \RuntimeException('Expected the requested final boxscore.');
+        }
+        foreach (['awayTeam' => $game->away_team_id, 'homeTeam' => $game->home_team_id] as $side => $teamId) {
+            $stats = $response['playerByGameStats'][$side] ?? [];
+            if ((int) ($response[$side]['id'] ?? 0) !== (int) $teamId
+                || empty($stats['forwards']) || empty($stats['defense']) || empty($stats['goalies'])) {
+                throw new \RuntimeException('Incomplete final player boxscore.');
+            }
+        }
+        $players = [];
+        foreach (['awayTeam', 'homeTeam'] as $side) {
+            foreach (['forwards', 'defense', 'goalies'] as $group) {
+                foreach ($response['playerByGameStats'][$side][$group] as $player) {
+                    $playerId = (int) ($player['playerId'] ?? 0);
+                    if ($playerId <= 0 || isset($players[$playerId])) {
+                        throw new \RuntimeException('Invalid or duplicated final boxscore player.');
+                    }
+                    $players[$playerId] = (int) $response[$side]['id'];
+                }
+            }
+        }
+        $before = $this->finalTotals($gameId);
+        foreach ($before as $row) {
+            if (($players[$row['nhl_player_id']] ?? null) !== (int) $row['nhl_team_id']) {
+                throw new \RuntimeException('Final boxscore omitted a saved participant. Review before replacing the roster.');
+            }
+        }
+        $this->storeBoxscore($gameId, $response);
+
+        return $before !== $this->finalTotals($gameId);
+    }
+
+    /** Compare normalized persisted totals without timestamps or database row identities. */
+    private function finalTotals(int $gameId): array
+    {
+        return DB::table('nhl_boxscores')->where('nhl_game_id', $gameId)
+            ->orderBy('nhl_team_id')->orderBy('nhl_player_id')->get()
+            ->map(fn ($row) => array_diff_key((array) $row, array_flip(['id', 'created_at', 'updated_at'])))->all();
+    }
+
+    /** Use the same normalizations and natural-key comparisons for initial and corrected data. */
+    private function storeBoxscore(int|string $nhlGameId, mixed $response): int
+    {
         if (is_array($response)) {
             $response = $this->reconcileGoalieShotTotals((int) $nhlGameId, $response);
             app(NhlStartingGoalieSelector::class)->lockBoxscoreStarters((int) $nhlGameId, $response);

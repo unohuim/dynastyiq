@@ -30,7 +30,7 @@ class NhlTierTwoFactHealth
     /** Permit deployment reads before the operational migration has been applied. */
     public function available(): bool
     {
-        return Schema::hasTable('nhl_tier_two_fact_monitors');
+        return Schema::hasTable('nhl_tier_two_fact_monitors') && app(NhlGameVerificationSchedules::class)->available();
     }
 
     /** Retain a stable publication identity across checks and repairs. */
@@ -78,6 +78,7 @@ class NhlTierTwoFactHealth
                     }
                     $row = NhlTierTwoFactMonitor::where('fact_type', $fact)->where('is_enabled', true)
                         ->where(fn ($query) => $query->whereNull('next_check_at')->orWhere('next_check_at', '<=', now()))
+                        ->where(app(NhlGameVerificationSchedules::class)->waitingScope('nhl_tier_two_fact_monitors', $fact))
                         ->orderByRaw(app(NhlPregameDependencies::class)->scopeOrder('two:'.$fact))
                         ->orderBy('next_check_at')->orderByRaw('CASE WHEN last_checked_at IS NULL THEN 0 ELSE 1 END')
                         ->orderBy('last_checked_at')->orderBy('id')->lockForUpdate()->first();
@@ -135,13 +136,14 @@ class NhlTierTwoFactHealth
                 return false;
             }
             $pending = app(NhlPregameDependencies::class)->nextPending('two:'.$id, $row->pending_games ?? [], 1);
-            if ($pending === [] && $row->scan_through_id === 0) {
-                $row->fill(['cursor' => 0, 'processed' => 0, 'scan_through_id' => (int) $this->games($row)->max('nhl_game_id'),
-                    'total' => $this->games($row)->count()])->save();
+            $schedules = app(NhlGameVerificationSchedules::class);
+            $inventory = $this->games($row);
+            if ($pending === []) {
+                $schedules->adopt($inventory, $row->season_id, (int) $row->game_type, $row->fact_type);
             }
-            $query = $this->games($row);
-            $pending !== [] ? $query->whereIn('nhl_game_id', array_keys($pending))
-                : $query->where('nhl_game_id', '>', $row->cursor)->where('nhl_game_id', '<=', $row->scan_through_id);
+            $query = $pending !== []
+                ? $inventory->whereIn('nhl_game_id', array_keys($pending))
+                : $schedules->due($inventory, $row->fact_type);
             $game = $query->orderBy('nhl_game_id')->first();
             $finding = null;
             if ($game !== null) {
@@ -165,20 +167,16 @@ class NhlTierTwoFactHealth
                     }
                 }
                 $fresh->pending_games = $remaining;
-                $fresh->total = $this->games($fresh)->count();
-                if ($pending === []) {
-                    $fresh->cursor = (int) ($game->nhl_game_id ?? $fresh->scan_through_id);
-                    $fresh->processed += (int) ($game !== null);
-                }
-                $more = $this->games($fresh)->where('nhl_game_id', '>', $fresh->cursor)->where('nhl_game_id', '<=', $fresh->scan_through_id)->exists();
-                if (! $more && $remaining === []) {
-                    $fresh->scan_through_id = 0;
-                }
-                $saved = $this->cache()->get($this->key($fresh->season_id, (int) $fresh->game_type), []);
-                $summary = $this->summarize($saved['rows'] ?? [], (int) $fresh->total, $fresh->fact_type);
-                $needsWork = $fresh->total > 0 && ($summary['complete'] < $fresh->total || $summary['pass'] < $fresh->total);
-                $continue = $fresh->is_enabled && ($more || $remaining !== []);
-                $due = $fresh->is_enabled && ($continue || $needsWork);
+                $inventory = $this->games($fresh);
+                $fresh->total = $inventory->count();
+                $dueGames = app(NhlGameVerificationSchedules::class)->due($inventory, $fresh->fact_type);
+                $left = $dueGames->count();
+                $more = $left > 0;
+                $fresh->processed = max(0, $fresh->total - $left);
+                $fresh->cursor = (int) ($game?->nhl_game_id ?? $fresh->cursor);
+                $fresh->scan_through_id = $more ? (int) $dueGames->max('nhl_game_id') : 0;
+                $continue = $fresh->is_enabled && ($remaining !== [] || $more);
+                $due = $continue;
                 if (app(NhlPregameDependencies::class)->yieldScope('two:'.$fresh->id)) {
                     $continue = false;
                 }
@@ -228,11 +226,12 @@ class NhlTierTwoFactHealth
     public function publish(string $season, int $type, string $fact, array $finding): void
     {
         $key = $this->key($season, $type);
-        $this->cache()->lock($key.':lock', 30)->block(5, function () use ($key, $fact, $finding): void {
-            $saved = $this->cache()->get($key, ['rows' => []]);
+        $this->cache()->lock($key.':lock', 30)->block(5, function () use ($key, $fact, $finding, $season, $type): void {
+            $saved = $this->cache()->get($key) ?? ['rows' => app(NhlGameVerificationSchedules::class)->storedRows($season, $type, false)];
             $prior = $saved['rows'][$finding['game_id']][$fact] ?? null;
             if ($prior === null || $prior['checked_at'] <= $finding['checked_at']) {
                 $saved['rows'][$finding['game_id']][$fact] = $finding;
+                app(NhlGameVerificationSchedules::class)->record((int) $finding['game_id'], $fact, $finding);
                 $this->cache()->forever($key, $saved);
             }
         });
@@ -315,7 +314,7 @@ class NhlTierTwoFactHealth
             try {
                 $this->markChanged($gameId);
             } catch (\Throwable $error) {
-                // The periodic scan recovers missed notifications without failing the source import.
+                // Keep the committed source import independent of queue notification failures.
                 report($error);
             }
         });
@@ -328,6 +327,7 @@ class NhlTierTwoFactHealth
         if ($game === null || ! in_array($game->game_state, ['OFF', 'FINAL'], true)) {
             return;
         }
+        app(NhlGameVerificationSchedules::class)->invalidate($gameId, self::TYPES);
         app(NhlPregameDependencies::class)->changed($gameId);
         DB::transaction(function () use ($game, $gameId): void {
             foreach (NhlTierTwoFactMonitor::where('season_id', $game->season_id)->where('game_type', $game->game_type)

@@ -71,6 +71,37 @@ class NhlScheduleRefresh
         'updated_at',
     ];
 
+    /** A seven-day correction must never replace a date or touch another game's schedule. */
+    public function refreshCompletedGame(object $game): bool
+    {
+        $date = $this->date($game->game_date);
+        $rows = $this->gameRows($this->schedulePayload($date), $date);
+        $row = collect($rows)->firstWhere('nhl_game_id', $game->nhl_game_id);
+        if (! $row || ! in_array($row['game_state'], ['FINAL', 'OFF'], true)
+            || (int) $row['game_type'] !== (int) $game->game_type || $row['season_id'] !== $game->season_id
+            || $row['game_date'] !== $game->game_date || (int) $row['home_team_id'] !== (int) $game->home_team_id
+            || (int) $row['away_team_id'] !== (int) $game->away_team_id
+            || ! isset($row['home_team_score'], $row['away_team_score'])) {
+            throw new \RuntimeException('Missing or mismatched final schedule evidence.');
+        }
+
+        $changes = [];
+        foreach (['home_team_score', 'away_team_score', 'home_team_sog', 'away_team_sog'] as $key) {
+            if ($row[$key] !== null && (! is_int($row[$key]) || $row[$key] < 0)) {
+                throw new \RuntimeException('Invalid final score or shot count.');
+            }
+            if ($row[$key] !== null && $row[$key] !== $game->{$key}) {
+                $changes[$key] = $row[$key];
+            }
+        }
+        if ($changes !== []) {
+            DB::table('nhl_games')->where('nhl_game_id', $game->nhl_game_id)->update([...$changes, 'updated_at' => now()]);
+            app(NhlScheduleSnapshots::class)->changedDate($game->game_date);
+        }
+
+        return $changes !== [];
+    }
+
     /**
      * Refresh one NHL schedule date.
      *

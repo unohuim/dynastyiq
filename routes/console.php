@@ -2,6 +2,12 @@
 
 use Illuminate\Support\Facades\Schedule;
 
+Schedule::call(fn () => app(\App\Services\NhlGameVerificationSchedules::class)->dispatchCorrections())
+    ->name('nhl-game-day-seven-corrections')
+    ->everyMinute()
+    ->onOneServer()
+    ->withoutOverlapping(2);
+
 Schedule::call(fn () => app(\App\Services\NhlPlayerPregameTrends::class)->recover())
     ->name('nhl-optional-player-trend-recovery')->everyMinute()->onOneServer()->withoutOverlapping(2);
 

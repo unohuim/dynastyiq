@@ -1,0 +1,35 @@
+name: NHL Game Verification Schedules
+type: Global Per-Game Verification Scheduling
+location:
+  - database/migrations/2027_01_01_000003_create_nhl_game_verification_schedules_table.php
+  - app/Services/NhlGameVerificationSchedules.php
+  - app/Jobs/RefreshNhlGameCorrectionsJob.php
+  - routes/console.php
+purpose: Retain independent game and dataset verification across restarts and cache clears. Season monitor leases alone cannot distinguish a verified game from a due sibling or remember a successful provider follow-up.
+when_to_use:
+  - Selecting work for enabled source and fact monitors, adopting existing checks and recording fresh findings.
+  - Looking for late NHL corrections once seven days after completion.
+when_not_to_use:
+  - Replacing NHL statistics, importing an entire historical season or certifying a prediction.
+  - Fetching data from providers or dispatching jobs during an HTTP read.
+rules:
+  - Only completed stored games enter monitoring. Each dataset retires independently when coverage is complete and verification passes. A missing, partial, failed or unchecked result cannot retire it. Keep full inventory denominators.
+  - Adopt existing published findings once per dataset. Preserve newer checks, outstanding change requests and known source mutations. Historical games older than seven days at first observation receive no retrospective provider requests.
+  - The minute scheduler checks eligibility. Passing results with current rules stay idle until an exact change, explicit reassessment, relevant validation version change or the single late follow-up. Failed findings retry individually after the repair cooldown. Existing repair admission and import exclusion remain authoritative.
+  - Book the deadline once when a recent game first appears final. For a game that started within the previous day use observation time plus seven days. Older recent finals use the end of the seventh day after the stored game date because the final whistle timestamp is unavailable. A later status change between completed states never restarts this deadline.
+  - Refresh enabled provider sources in canonical order under the shared game import lock. Check the lease, completed game, enabled source and active imports again at execution. Pause defers outstanding work. Commit successful sources individually so replay or a failed later source cannot repeat them.
+  - Refresh only the selected game. Preserve normal event reconciliation, final boxscore normalization and shift interval validation. Reject unusable or mismatched feeds. Provider failures retain previous data and retry with bounded backoff. Refresh completion does not establish quality.
+  - Request independent source and fact checks after the follow-up. Actual corrections invalidate affected Pregame inputs. Existing repair rules decide necessary rebuilds and verify their results. No new worker pool, public route or authorization scope is introduced.
+  - Durable findings can restore prepared cache entries without repeating audits. Lease tokens and internal scheduling metadata stay private. ENUMS.md owns dataset keys and monitor vocabulary.
+public_interface:
+  - NhlGameVerificationSchedules.due
+  - NhlGameVerificationSchedules.adopt
+  - NhlGameVerificationSchedules.recordPage
+  - NhlGameVerificationSchedules.record
+  - NhlGameVerificationSchedules.invalidate
+  - NhlGameVerificationSchedules.dispatchCorrections
+  - RefreshNhlGameCorrectionsJob
+example_usage: |
+  A completed game passes its first audits. The scheduler leaves those results
+  alone until its seven-day NHL follow-up. A corrected assist reopens that game
+  for verification and normal recovery. The rest of the season stays idle.

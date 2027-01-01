@@ -264,11 +264,16 @@ it('reports monitoring with no executing worker after catching up', function ():
 });
 
 describe('continuous source recovery', function (): void {
-    it('immediately admits another check when a full pass still has gaps', function (): void {
+    it('retries only a missing result when its cooldown expires', function (): void {
         ($this->game)();
         $row = ($this->play)();
         ($this->check)($row);
-        expect($row->fresh()->status)->toBe('queued')->and($row->fresh()->next_check_at->isFuture())->toBeFalse();
+        expect($row->fresh()->status)->toBe('monitoring');
+        $this->travel(14)->minutes();
+        $this->monitoring->dispatchDue();
+        Bus::assertDispatchedTimes(MonitorNhlTierOneSourceJob::class, 1);
+        $this->travel(2)->minutes();
+        $this->monitoring->dispatchDue();
         Bus::assertDispatchedTimes(MonitorNhlTierOneSourceJob::class, 2);
     });
 
@@ -307,7 +312,7 @@ describe('continuous source recovery', function (): void {
         foreach (['players', 'arenas'] as $source) {
             $row = ($this->play)($source);
             ($this->check)($row);
-            expect($row->fresh()->status)->toBe('queued');
+            expect($row->fresh()->status)->toBe('monitoring');
         }
         Bus::assertNotDispatched(RepairNhlTierOneSourceJob::class);
     });
@@ -563,14 +568,15 @@ it('does not replace a newer source finding with an older page', function (): vo
     ($this->read)()->assertJsonPath('summary.sources.schedule.pass', 1);
 });
 
-it('keeps enabled monitoring across completed scans and schedules another bounded check', function (): void {
+it('keeps a verified source enabled without dispatching another sweep', function (): void {
     ($this->game)();
     $row = ($this->play)('schedule');
     ($this->check)($row);
     expect($row->fresh()->is_enabled)->toBeTrue()->and($row->fresh()->next_check_at->isFuture())->toBeTrue();
     $this->travel(61)->seconds();
     $this->monitoring->dispatchDue();
-    expect($row->fresh()->status)->toBe('queued');
+    expect($row->fresh()->status)->toBe('monitoring');
+    Bus::assertDispatchedTimes(MonitorNhlTierOneSourceJob::class, 1);
 });
 
 it('does not call a source importer while checking health', function (): void {
@@ -744,4 +750,65 @@ describe('source confirmation and read-only season details', function (): void {
             ->assertJsonPath('monitors.pbp.by_season.20262027.workers', 0);
         Bus::assertDispatchedTimes(MonitorNhlTierOneSourceJob::class, 1);
     });
+});
+
+
+it('checks only the failed game after a mixed season cools down', function (): void {
+    foreach ([2026020001, 2026020002, 2026020003] as $id) {
+        ($this->game)($id);
+    }
+    DB::table('nhl_games')->where('nhl_game_id', 2026020002)->update(['home_team_sog' => null]);
+    $row = ($this->play)('schedule');
+    ($this->check)($row);
+    $checked = [];
+    $this->health->onCheck = function ($game) use (&$checked): void {
+        $checked[] = (int) $game->nhl_game_id;
+    };
+    $this->travel(16)->minutes();
+    $this->monitoring->dispatchDue();
+    ($this->check)($row->fresh());
+    expect($checked)->toBe([2026020002]);
+    ($this->read)()->assertJsonPath('summary.total', 3)->assertJsonPath('summary.sources.schedule.pass', 2);
+});
+
+it('adopts historical evidence even when deployment interrupted an old sweep', function (): void {
+    ($this->game)();
+    DB::table('nhl_games')->update(['game_date' => '2026-10-01']);
+    $finding = $this->health->assessGame(DB::table('nhl_games')->first(), onlySource: 'schedule');
+    $this->health->cache()->forever($this->health->key('20262027', 2), ['rows' => [2026020001 => $finding]]);
+    $row = ($this->play)('schedule');
+    $row->update(['scan_through_id' => 2026020001]);
+    $this->health->onCheck = fn () => throw new RuntimeException('Verified game was audited again.');
+    expect(($this->check)($row))->toBeFalse();
+    $this->assertDatabaseHas('nhl_game_verification_schedules', [
+        'nhl_game_id' => 2026020001, 'dataset' => 'schedule', 'next_check_at' => null,
+        'checked_at' => $finding['checked_at'],
+    ]);
+});
+
+it('restores a retired game after a cache flush without an audit', function (): void {
+    ($this->game)();
+    $row = ($this->play)('schedule');
+    ($this->check)($row);
+    $this->health->cache()->flush();
+    $this->travel(2)->minutes();
+    app(\App\Services\NhlGameVerificationSchedules::class)->dispatchCorrections();
+    $this->monitoring->dispatchDue();
+    Bus::assertDispatchedTimes(MonitorNhlTierOneSourceJob::class, 1);
+    ($this->read)()->assertOk()->assertJsonPath('summary.sources.schedule.pass', 1);
+});
+
+it('rediscovers changes made during pause when the monitor resumes', function (): void {
+    ($this->game)();
+    $row = ($this->play)('schedule');
+    ($this->check)($row);
+    $this->monitoring->setEnabled('schedule', ['20262027'], 2, false);
+    $this->monitoring->gameChanged(2026020001);
+    expect($row->fresh()->status)->toBe('paused');
+    $checked = [];
+    $this->health->onCheck = function ($game) use (&$checked): void {
+        $checked[] = $game->nhl_game_id;
+    };
+    ($this->check)(($this->play)('schedule'));
+    expect($checked)->toBe([2026020001]);
 });
