@@ -3704,6 +3704,21 @@ identifies a completed empty missing-work selection. Updates keep the existing
   separate invalidators for derived shot/strength facts.
 
 
+### Prepared prediction delivery metadata
+
+Existing preparation-build `metadata.delivery` may contain `generation` (nonnegative
+integer), `state` (`queued`, `running`, `waiting`, `prepared`, `failed`), `phase`
+(bounded execution description), `started_at`, `deadline_at`, `finished_at`,
+`recoveries`, `recovered_at`, `recovery_reason`, `recovery_checkpoint` and `error`.
+Times are ISO-8601 UTC; unfinished/cleared deadlines may be null. The checkpoint
+fingerprint binds the recovery budget to phase, cursor and saved checkpoint.
+Generation zero includes older serialized deliveries with no generation property.
+Generation-aware uniqueness adds `:generation:<integer>` after the existing
+build/urgency identity. Execution exclusion remains build-wide across generations
+and urgency. The health read exposes only the bounded delivery display fields,
+not arbitrary metadata or recovery fingerprints. These fields do not introduce
+new prediction statuses or alter stored statistical values.
+
 ### Prepared schedule snapshot keys
 
 `nhl_schedule_snapshots.snapshot_key` uses `week:YYYY-MM-DD` for a Monday-based

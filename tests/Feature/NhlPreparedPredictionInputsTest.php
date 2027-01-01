@@ -53,6 +53,10 @@ beforeEach(function (): void {
 
         return DB::table('nhl_games')->where('nhl_game_id', $id)->first();
     };
+    $this->abandoned = function (array $extra = [], array $delivery = []): int {
+        return ($this->build)(['updated_at' => now()->subMinutes(10), ...$extra,
+            'metadata' => json_encode(['urgent' => true, 'delivery' => $delivery], JSON_THROW_ON_ERROR)]);
+    };
     $this->enable = function (string $mode = 'legacy'): void {
         $this->model->update(['run_config' => ['prepared_prediction_inputs' => ['build_enabled' => true, 'mode' => $mode]]]);
     };
@@ -2650,4 +2654,218 @@ describe('finished frozen population reuse', function (): void {
         expect(fn () => $this->inputs->request($this->model, $f['game']))->toThrow(DomainException::class)
             ->and(DB::table(NhlPreparedPredictionStorage::BUILDS)->count())->toBe($count);
     });
+});
+
+it('records delivery ownership before loading saved history', function (): void {
+    $id = ($this->abandoned)();
+    expect($this->inputs->beginDelivery($id, 0))->toBeTrue();
+    $row = DB::table(NhlPreparedPredictionStorage::BUILDS)->find($id);
+    $delivery = json_decode($row->metadata, true)['delivery'];
+    expect($delivery['state'])->toBe('running')->and($delivery['phase'])->toBe('Loading saved history')
+        ->and($delivery['deadline_at'])->toBe(now()->addSeconds(180)->toIso8601String())
+        ->and($row->cursor)->toBe(0)->and($row->checkpoint)->toBeNull();
+});
+
+it('rejects obsolete delivery generations before any calculation', function (): void {
+    $id = ($this->abandoned)([], ['generation' => 2]);
+    $before = DB::table(NhlPreparedPredictionStorage::BUILDS)->find($id);
+    expect($this->inputs->beginDelivery($id, 1))->toBeFalse()
+        ->and($this->inputs->advance($id, 1))->toBeTrue()
+        ->and(DB::table(NhlPreparedPredictionStorage::BUILDS)->find($id))->toEqual($before);
+});
+
+it('gives replacement deliveries distinct uniqueness while preserving legacy identities', function (): void {
+    expect((new BuildNhlPreparedPredictionInputsJob(5, true))->uniqueId())->toBe('5:1')
+        ->and((new BuildNhlPreparedPredictionInputsJob(5, true, 1))->uniqueId())->toBe('5:1:generation:1')
+        ->and((new BuildNhlPreparedPredictionInputsJob(5, true, 2))->uniqueId())->toBe('5:1:generation:2');
+});
+
+it('recovers an abandoned queued delivery without deleting its old unique lock', function (): void {
+    $id = ($this->abandoned)();
+    $old = new BuildNhlPreparedPredictionInputsJob($id, true);
+    $unique = app(\Illuminate\Bus\UniqueLock::class);
+    expect($unique->acquire($old))->toBeTrue();
+    expect($this->inputs->recoverAbandonedBuilds([$id]))->toBe([$id]);
+    Bus::assertDispatched(BuildNhlPreparedPredictionInputsJob::class,
+        fn ($job): bool => $job->buildId === $id && $job->urgent && $job->generation === 1);
+    expect($unique->acquire($old))->toBeFalse()
+        ->and($unique->acquire(new BuildNhlPreparedPredictionInputsJob($id, true, 1)))->toBeFalse();
+});
+
+it('preserves committed history and component links during delivery recovery', function (): void {
+    $id = ($this->abandoned)(['status' => 'running', 'phase' => 'history', 'cursor' => 3900,
+        'claim_token' => 'expired', 'lease_expires_at' => now()->subMinutes(5)],
+        ['generation' => 1, 'deadline_at' => now()->subMinutes(4)->toIso8601String()]);
+    $state = ['metadata' => ['prepared_history_cursor' => ['2026-12-28 23:00:00', 3900]]];
+    $paths = $this->storage->checkpoint($id, $state);
+    DB::table(NhlPreparedPredictionStorage::BUILDS)->where('id', $id)->update(['checkpoint' => json_encode($paths)]);
+    $links = DB::table(NhlPreparedPredictionStorage::LINKS)->where('build_id', $id)->get();
+    expect($this->inputs->recoverAbandonedBuilds([$id]))->toBe([$id]);
+    $row = DB::table(NhlPreparedPredictionStorage::BUILDS)->find($id);
+    expect($row->cursor)->toBe(3900)->and($row->phase)->toBe('history')->and($row->checkpoint)->toBe(json_encode($paths))
+        ->and($row->claim_token)->toBeNull()->and($row->status)->toBe('queued')
+        ->and($this->storage->state($id, $paths))->toBe($state)
+        ->and(DB::table(NhlPreparedPredictionStorage::LINKS)->where('build_id', $id)->get())->toEqual($links);
+});
+
+it('leaves an executing build alone even when its observation is old', function (): void {
+    $id = ($this->abandoned)();
+    $job = new BuildNhlPreparedPredictionInputsJob($id);
+    $lock = Cache::lock($job->middleware()[0]->getLockKey($job), 180);
+    expect($lock->get())->toBeTrue();
+    $before = DB::table(NhlPreparedPredictionStorage::BUILDS)->find($id);
+    expect($this->inputs->recoverAbandonedBuilds([$id]))->toBe([])
+        ->and(DB::table(NhlPreparedPredictionStorage::BUILDS)->find($id))->toEqual($before);
+    Bus::assertNotDispatched(BuildNhlPreparedPredictionInputsJob::class);
+    $lock->release();
+});
+
+it('retains inactive terminal and prerequisite waiting builds during recovery', function (string $status): void {
+    $id = ($this->abandoned)(['status' => $status]);
+    $before = DB::table(NhlPreparedPredictionStorage::BUILDS)->find($id);
+    expect($this->inputs->recoverAbandonedBuilds([$id]))->toBe([])
+        ->and(DB::table(NhlPreparedPredictionStorage::BUILDS)->find($id))->toEqual($before);
+    Bus::assertNotDispatched(BuildNhlPreparedPredictionInputsJob::class);
+})->with(['paused', 'failed', 'prepared', 'waiting', 'superseded']);
+
+it('does not recover a delivery with a current deadline', function (): void {
+    $id = ($this->abandoned)([], ['generation' => 1, 'deadline_at' => now()->addMinute()->toIso8601String()]);
+    expect($this->inputs->recoverAbandonedBuilds([$id]))->toBe([]);
+    Bus::assertNotDispatched(BuildNhlPreparedPredictionInputsJob::class);
+});
+
+it('does not recover a recent admission which has not started yet', function (): void {
+    $id = ($this->abandoned)(['updated_at' => now()]);
+    expect($this->inputs->recoverAbandonedBuilds([$id]))->toBe([]);
+});
+
+it('retains a live database claim even after the execution cache lock disappeared', function (): void {
+    $id = ($this->abandoned)(['claim_token' => 'live', 'lease_expires_at' => now()->addMinute()],
+        ['deadline_at' => now()->subMinute()->toIso8601String()]);
+    expect($this->inputs->recoverAbandonedBuilds([$id]))->toBe([]);
+});
+
+it('does not recover a stale or definition incompatible build', function (array $changes): void {
+    $id = ($this->abandoned)($changes);
+    expect($this->inputs->recoverAbandonedBuilds([$id]))->toBe([]);
+    Bus::assertNotDispatched(BuildNhlPreparedPredictionInputsJob::class);
+})->with(['stale' => [['stale' => true]], 'definition' => [['definition_hash' => str_repeat('f', 64)]]]);
+
+it('does not implicitly resume disabled ordinary maintenance', function (): void {
+    $id = ($this->build)(['updated_at' => now()->subMinutes(10)]);
+    expect($this->inputs->recoverAbandonedBuilds([$id]))->toBe([]);
+});
+
+it('stops repeated stopped deliveries at the same checkpoint with an actionable failure', function (): void {
+    $checkpoint = hash('sha256', json_encode(['queued', 0, null], JSON_THROW_ON_ERROR));
+    $id = ($this->abandoned)([], ['generation' => 3, 'recoveries' => 3, 'recovery_checkpoint' => $checkpoint,
+        'phase' => 'Loading saved history', 'deadline_at' => now()->subMinute()->toIso8601String()]);
+    expect($this->inputs->recoverAbandonedBuilds([$id]))->toBe([]);
+    $row = DB::table(NhlPreparedPredictionStorage::BUILDS)->find($id);
+    expect($row->status)->toBe('failed')->and($row->last_error)->toContain('same checkpoint', 'Loading saved history');
+    Bus::assertNotDispatched(BuildNhlPreparedPredictionInputsJob::class);
+});
+
+it('resets the recovery budget after genuine committed progress', function (): void {
+    $id = ($this->abandoned)(['phase' => 'history', 'cursor' => 3901],
+        ['generation' => 3, 'recoveries' => 3, 'recovery_checkpoint' => 'older-checkpoint']);
+    expect($this->inputs->recoverAbandonedBuilds([$id]))->toBe([$id]);
+    $row = DB::table(NhlPreparedPredictionStorage::BUILDS)->find($id);
+    expect($row->status)->toBe('queued')->and(json_decode($row->metadata, true)['delivery']['recoveries'])->toBe(1);
+});
+
+it('does not replace a recovered delivery again during the admission grace period', function (): void {
+    $id = ($this->abandoned)();
+    $this->inputs->recoverAbandonedBuilds([$id]);
+    expect($this->inputs->recoverAbandonedBuilds([$id]))->toBe([]);
+    expect(Bus::dispatched(BuildNhlPreparedPredictionInputsJob::class))->toHaveCount(1);
+});
+
+it('dispatches the persisted generation for ordinary wakeups', function (): void {
+    $id = ($this->abandoned)([], ['generation' => 7]);
+    $this->inputs->dispatchBuild($id, true);
+    Bus::assertDispatched(BuildNhlPreparedPredictionInputsJob::class,
+        fn ($job): bool => $job->buildId === $id && $job->generation === 7 && $job->urgent);
+});
+
+it('makes a late old worker failure harmless to the replacement', function (): void {
+    $id = ($this->abandoned)([], ['generation' => 2]);
+    $before = DB::table(NhlPreparedPredictionStorage::BUILDS)->find($id);
+    (new BuildNhlPreparedPredictionInputsJob($id, true, 1))->failed(new RuntimeException('old worker'));
+    expect(DB::table(NhlPreparedPredictionStorage::BUILDS)->find($id))->toEqual($before);
+});
+
+it('makes late old delivery completion harmless to the replacement', function (): void {
+    $id = ($this->abandoned)([], ['generation' => 2]);
+    $before = DB::table(NhlPreparedPredictionStorage::BUILDS)->find($id);
+    $this->inputs->finishDelivery($id, 1);
+    expect(DB::table(NhlPreparedPredictionStorage::BUILDS)->find($id))->toEqual($before);
+});
+
+it('never enters historical calculation from an obsolete queued job', function (): void {
+    $id = ($this->abandoned)([], ['generation' => 2]);
+    $before = DB::table(NhlPreparedPredictionStorage::BUILDS)->find($id);
+    $job = new BuildNhlPreparedPredictionInputsJob($id, true, 1);
+    $job->handle($this->inputs);
+    expect(DB::table(NhlPreparedPredictionStorage::BUILDS)->find($id))->toEqual($before);
+    Http::assertNothingSent();
+});
+
+it('keeps intentionally paused work intact when a delivery finishes late', function (): void {
+    $id = ($this->abandoned)(['status' => 'paused'], ['generation' => 1]);
+    $before = DB::table(NhlPreparedPredictionStorage::BUILDS)->find($id);
+    expect($this->inputs->beginDelivery($id, 1))->toBeFalse();
+    $this->inputs->finishDelivery($id, 1);
+    expect(DB::table(NhlPreparedPredictionStorage::BUILDS)->find($id))->toEqual($before);
+});
+
+it('restores a many player checkpoint in bounded decode pages without changing values', function (): void {
+    $id = ($this->build)();
+    $state = ['train' => []];
+    foreach (range(1, 60) as $player) {
+        $state['train'][$player] = ['sat' => $player, 'goals' => $player % 4];
+    }
+    $paths = $this->storage->checkpoint($id, $state);
+    DB::enableQueryLog();
+    expect($this->storage->state($id, $paths))->toBe($state);
+    $reads = collect(DB::getQueryLog())->filter(fn ($q): bool => str_contains($q['query'], 'inner join')
+        && str_contains($q['query'], NhlPreparedPredictionStorage::COMPONENTS))->count();
+    DB::disableQueryLog();
+    expect($reads)->toBe(3);
+});
+
+it('retains ready deliveries rather than replacing jobs merely waiting for capacity', function (): void {
+    config(['queue.default' => 'redis']);
+    $id = ($this->abandoned)();
+    $payload = json_encode(['data' => ['commandName' => BuildNhlPreparedPredictionInputsJob::class,
+        'command' => serialize(new BuildNhlPreparedPredictionInputsJob($id, true))]], JSON_THROW_ON_ERROR);
+    $redis = Mockery::mock();
+    $redis->shouldReceive('llen')->andReturn(1);
+    $redis->shouldReceive('zcard')->andReturn(0);
+    $redis->shouldReceive('lrange')->andReturn([$payload]);
+    $redis->shouldReceive('zrange')->andReturn([]);
+    \Illuminate\Support\Facades\Redis::shouldReceive('connection')->andReturn($redis);
+    expect($this->inputs->recoverAbandonedBuilds([$id]))->toBe([]);
+    Bus::assertNotDispatched(BuildNhlPreparedPredictionInputsJob::class);
+});
+
+it('does not infer a missing delivery when queue inspection is unavailable', function (): void {
+    config(['queue.default' => 'redis']);
+    $id = ($this->abandoned)();
+    \Illuminate\Support\Facades\Redis::shouldReceive('connection')->andThrow(new RuntimeException('unavailable'));
+    expect($this->inputs->recoverAbandonedBuilds([$id]))->toBe([]);
+    Bus::assertNotDispatched(BuildNhlPreparedPredictionInputsJob::class);
+});
+
+it('exposes recorded delivery state through health without dispatching from the read', function (): void {
+    $id = ($this->abandoned)();
+    expect($this->inputs->beginDelivery($id, 0))->toBeTrue();
+    $this->assertDatabaseHas(NhlPreparedPredictionStorage::BUILDS, ['id' => $id, 'status' => 'queued']);
+    $this->actingAs(($this->admin)());
+    $response = $this->getJson('/admin/nhl-sat-models/pregame/health')->assertOk();
+    $build = collect($response->json('prepared_inputs.0.builds'))->firstWhere('id', $id);
+    expect($build['delivery']['state'])->toBe('running')
+        ->and($build['delivery']['phase'])->toBe('Loading saved history')
+        ->and($build['delivery']['generation'])->toBe(0)->and($build)->not->toHaveKey('metadata');
+    Bus::assertNothingDispatched();
 });

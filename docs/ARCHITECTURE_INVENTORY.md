@@ -14,6 +14,11 @@ Targeted player additions retain their own comparison-commit identities. Final-i
 publication refreshes full-roster context provenance while reusing unchanged player
 parts; historical-date repair completion also publishes inputs after midnight.
 Completed-game repairs cannot silently omit requested participants absent from summaries.
+Preparation delivery generations are recorded before checkpoint loading. Bounded
+scheduled recovery resumes abandoned queued/running work under execution and database
+fences without editing old reservations, discarding checkpoints or changing global
+queue retries. Late superseded deliveries cannot publish. Repeated failures at an
+unchanged checkpoint remain visible. Checkpoint restore uses bounded decode pages.
 Source repair notifications wait for semantic-content verification before replacing prepared evidence; unchanged repairs retain checkpoints. Active unpublished drafts also retain versioned per-game Train contributions across real corrections, reduce them in canonical order, and replay dependent history only when necessary; published evidence remains immutable. Urgent source waits feed bounded existing Tier One/Two priority queues. Exact urgent verification checks may use reserved Pregame capacity while routine checking and full rebuilds retain game-processing workers. Strictly verified totals-only on-ice failures reuse the existing summary calculator without rebuilding valid native unit/link inputs; source, graph and exposure faults retain full repair. Automatic Tier Two repairs retain source/output/version proof to stop unchanged failed rebuilds while preserving explicit manual retry and all quality gates. Explicit Test admission survives replacement and prioritizes Test comparisons over unrelated Train backlog. Scoring, lineup authority and saved partner responses are unchanged.
 
 

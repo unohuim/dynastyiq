@@ -127,7 +127,7 @@ final class NhlPregameEngineInputs
                     'metadata' => json_encode($metadata, JSON_THROW_ON_ERROR)]);
             }
             if (in_array($build->status, ['queued', 'running', 'waiting'], true)) {
-                BuildNhlPreparedPredictionInputsJob::dispatch((int) $build->id, $urgent)->afterCommit();
+                app(NhlPreparedPredictionInputs::class)->dispatchBuild((int) $build->id, $urgent);
             }
 
             return (int) $build->id;
@@ -266,10 +266,13 @@ final class NhlPregameEngineInputs
     }
 
     /** Advance one game's final assembly on a pregame worker, reusing unchanged player parts. */
-    public function advance(int $id): bool
+    public function advance(int $id, ?int $generation = null): bool
     {
-        return DB::transaction(function () use ($id): bool {
+        return DB::transaction(function () use ($id, $generation): bool {
             $build = DB::table(NhlPreparedPredictionStorage::BUILDS)->where('id', $id)->lock(NhlPreparedPredictionStorage::buildLock())->first();
+            if ($generation !== null && ! app(NhlPreparedPredictionInputs::class)->deliveryCurrent($id, $generation)) {
+                return true;
+            }
             if ($build === null || $build->stale || in_array($build->status, ['prepared', 'failed', 'paused', 'superseded'], true)) {
                 return true;
             }

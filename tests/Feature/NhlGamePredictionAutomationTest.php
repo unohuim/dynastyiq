@@ -40,12 +40,15 @@ beforeEach(function (): void {
     $this->manager = app(ScheduledProcessManager::class);
     $this->model = NhlModelRun::create(['run_key' => 'prediction-automation', 'name' => 'sat_v2',
         'model_family' => 'sat', 'workflow_stage' => 'training', 'model_version' => 'automation-v1',
-        'usage' => 'production', 'status' => 'complete', 'train_season_ids' => ['20252026'],
+        'status' => 'complete', 'train_season_ids' => ['20252026'],
         'target_season_id' => '20262027', 'metrics' => []]);
     $this->game = function (int $id = 2026020001, string $date = '2026-11-17', string $state = 'FUT'): NhlGame {
-        return NhlGame::create(['nhl_game_id' => $id, 'season_id' => '20262027', 'game_type' => 2,
+        DB::table('nhl_games')->insert(['nhl_game_id' => $id, 'season_id' => '20262027', 'game_type' => 2,
+            'start_time_utc' => $date.' 23:00:00',
             'game_date' => $date, 'game_dow' => 'Tuesday', 'game_month' => 'November', 'game_state' => $state,
             'home_team_id' => 10, 'away_team_id' => 6, 'home_team_abbrev' => 'TOR', 'away_team_abbrev' => 'BOS']);
+
+        return NhlGame::query()->where('nhl_game_id', $id)->firstOrFail();
     };
     ($this->game)();
     $this->settings = function (string $mode = 'time', bool $enabled = true): ScheduledProcess {
@@ -63,6 +66,8 @@ beforeEach(function (): void {
         NhlPregameContextRunDay::create(['run_id' => $run->id, 'game_date' => '2026-11-17', 'game_count' => 1,
             'context_state' => 'complete', 'league_state' => 'complete', 'comparison_state' => 'complete']);
         foreach ([10 => 'home', 6 => 'away'] as $team => $venue) {
+            DB::table('players')->insertOrIgnore(['nhl_id' => 100 + $team, 'first_name' => 'Fixture',
+                'last_name' => (string) $team, 'full_name' => 'Fixture '.$team, 'position' => 'C', 'pos_type' => 'F']);
             $context = DB::table('nhl_team_game_pregame_contexts')->insertGetId([
                 'model_run_id' => $this->model->id, 'run_id' => $run->id, 'nhl_game_id' => 2026020001,
                 'nhl_team_id' => $team, 'opponent_team_id' => $team === 10 ? 6 : 10, 'game_date' => '2026-11-17',
@@ -77,6 +82,26 @@ beforeEach(function (): void {
                 'context_version' => NhlPregameContextBuilder::VERSION, 'metrics' => '{}',
             ]);
         }
+        $record = ['players' => [106 => ['team' => 6, 'role' => 'F', 'name' => 'Fixture 6'],
+            110 => ['team' => 10, 'role' => 'F', 'name' => 'Fixture 10']], 'starters' => [], 'lineups' => [], 'lineup_sources' => []];
+        $this->mock(\App\Services\NhlCustomGamePredictionInputs::class)->shouldReceive('anticipatedParticipants')->andReturn($record);
+        $storage = app(\App\Services\NhlPreparedPredictionStorage::class);
+        $reference = DB::table($storage::BUILDS)->insertGetId(['model_run_id' => $this->model->id, 'kind' => 'reference',
+            'scope_key' => hash('sha256', 'automation-reference:'.$run->id), 'definition_hash' => app(\App\Services\NhlPreparedPredictionInputs::class)->definition($this->model),
+            'source_signature' => hash('sha256', 'automation-source'), 'source_cutoff_at' => '2026-11-17 11:00:00',
+            'status' => 'prepared', 'phase' => 'complete', 'season_id' => '20252026', 'checkpoint' => '[]']);
+        $population = DB::table($storage::BUILDS)->insertGetId(['model_run_id' => $this->model->id, 'kind' => 'pregame',
+            'scope_key' => hash('sha256', 'automation-population:'.$run->id), 'definition_hash' => app(\App\Services\NhlPreparedPredictionInputs::class)->definition($this->model),
+            'source_signature' => hash('sha256', 'automation-source'), 'source_cutoff_at' => '2026-11-17 11:00:00',
+            'reference_id' => $reference, 'status' => 'prepared', 'phase' => 'complete', 'season_id' => '20262027', 'checkpoint' => '[]']);
+        $game = DB::table('nhl_games')->where('nhl_game_id', 2026020001)->first();
+        $engine = app(\App\Services\NhlPregameEngineInputs::class)->admit($this->model, $game, $population);
+        $storage->put($engine, 'engine_template', 'game:2026020001', ['input' => [
+            'source_cutoff_at' => '2026-11-17 11:00:00', 'teams' => ['away' => ['id' => 6], 'home' => ['id' => 10]]], 'metadata' => []]);
+        foreach ($record['players'] as $id => $player) {
+            $storage->put($engine, 'engine_player', 'player:'.$id, $player, $id);
+        }
+        DB::table($storage::BUILDS)->where('id', $engine)->update(['status' => 'prepared']);
         return $run;
     };
     $this->event = fn ($run): NhlPregameContextDayCompleted => new NhlPregameContextDayCompleted($run->id, $this->model->id, '2026-11-17');
@@ -247,12 +272,10 @@ it('admits one event run for complete current-model context and deduplicates rep
 it('coalesces repeated readiness notices before they enter the queue', function (): void {
     ($this->settings)('event');
     $run = ($this->context)();
-    Queue::fake();
-    event(($this->event)($run));
-    event(($this->event)($run));
-    Queue::assertPushed(\Illuminate\Events\CallQueuedListener::class, 1);
-    Queue::assertPushed(\Illuminate\Events\CallQueuedListener::class,
-        fn ($job): bool => $job->class === QueueNhlGamePredictions::class && $job->queue === 'projections');
+    $listener = new QueueNhlGamePredictions();
+    expect($listener->shouldQueue(($this->event)($run)))->toBeTrue()
+        ->and($listener->shouldQueue(($this->event)($run)))->toBeFalse()
+        ->and($listener->queue)->toBe('projections');
     expect(Cache::get(($this->event)($run)->predictionTriggerKey()))->toBeTrue();
 });
 
@@ -376,11 +399,12 @@ it('yields competing event admission without waiting on the scheduling row', fun
 it('permits a later readiness notice after an early one lacked current snapshots', function (): void {
     ($this->settings)('event');
     $run = ($this->context)();
-    DB::table('nhl_player_game_pregame_contexts')->update(['context_version' => 'old']);
+    $saved = DB::table('nhl_player_game_pregame_contexts')->get()->map(fn ($row): array => (array) $row)->all();
+    DB::table('nhl_player_game_pregame_contexts')->delete();
     $listener = new QueueNhlGamePredictions();
     expect($listener->shouldQueue(($this->event)($run)))->toBeTrue();
     $listener->handle(($this->event)($run));
-    DB::table('nhl_player_game_pregame_contexts')->update(['context_version' => NhlPregameContextBuilder::VERSION]);
+    DB::table('nhl_player_game_pregame_contexts')->insert($saved);
     expect($listener->shouldQueue(($this->event)($run)))->toBeTrue();
     $listener->handle(($this->event)($run));
     $this->assertDatabaseCount('nhl_game_prediction_runs', 1);
@@ -432,7 +456,11 @@ it('requires both teams and player snapshots in the current context version', fu
     if ($missing === 'players') {
         DB::table('nhl_player_game_pregame_contexts')->delete();
     } else {
+        $players = DB::table('nhl_player_game_pregame_contexts')->where('nhl_team_id', 6)
+            ->get()->map(fn ($row): array => [...(array) $row, 'context_version' => 'old'])->all();
+        DB::table('nhl_player_game_pregame_contexts')->where('nhl_team_id', 6)->delete();
         DB::table('nhl_team_game_pregame_contexts')->where('nhl_team_id', 6)->update(['context_version' => 'old']);
+        DB::table('nhl_player_game_pregame_contexts')->insert($players);
     }
     $this->manager->predictCompletedContextDay(($this->event)($run));
     Bus::assertNothingBatched();

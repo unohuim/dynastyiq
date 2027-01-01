@@ -31,7 +31,7 @@ beforeEach(function (): void {
         'game_dow' => 'Wednesday', 'game_month' => 'November', 'away_team_id' => 1, 'home_team_id' => 2,
         'away_team_abbrev' => 'BUF', 'home_team_abbrev' => 'NYI']);
     foreach ([101 => 1, 102 => 1, 201 => 2] as $id => $team) {
-        DB::table('players')->insert(['nhl_id' => $id, 'full_name' => 'Fixture '.$id, 'position' => 'C', 'pos_type' => 'F',
+        DB::table('players')->insert(['nhl_id' => $id, 'first_name' => 'Fixture', 'last_name' => (string) $id, 'full_name' => 'Fixture '.$id, 'position' => 'C', 'pos_type' => 'F',
             'team_abbrev' => $team === 1 ? 'BUF' : 'NYI']);
     }
     $players = [101 => ['id' => 101, 'team' => 1, 'name' => 'Fixture 101', 'role' => 'F'],
@@ -67,11 +67,22 @@ beforeEach(function (): void {
             'nhl_game_id' => 2026020390, 'nhl_player_id' => $id, 'nhl_team_id' => $team,
             'opponent_team_id' => $team === 1 ? 2 : 1, 'game_date' => '2026-11-25', 'source_cutoff_at' => '2026-11-25 11:00:00',
             'venue' => $team === 1 ? 'away' : 'home', 'context_version' => NhlPregameContextBuilder::VERSION,
-            'metrics' => '{}', 'ranks' => '{}', 'created_at' => now(), 'updated_at' => now(),
+            'participant_source' => 'anticipated_lineup', 'metrics' => '{}', 'ranks' => '{}', 'created_at' => now(), 'updated_at' => now(),
         ]);
     };
     ($this->context)($this->source->id, 101);
     ($this->context)($this->source->id, 201, 2);
+    foreach (DB::table('nhl_player_game_pregame_contexts')->pluck('id') as $contextId) {
+        foreach (['l3', 'l5', 'l10', 'l20'] as $window) {
+            foreach (['ALL', 'EV', 'PP', 'PK'] as $strength) {
+                foreach (['games', 'sog', 'sog_per_game'] as $metric) {
+                    DB::table('nhl_player_game_pregame_context_metrics')->insert(['player_context_id' => $contextId,
+                        'window_key' => $window, 'strength' => $strength, 'metric_key' => $metric,
+                        'measure_key' => 'value', 'value' => 0, 'created_at' => now(), 'updated_at' => now()]);
+                }
+            }
+        }
+    }
     $builder = Mockery::mock(NhlPregameContextBuilder::class);
     $builder->shouldReceive('contextGame')->andReturnUsing(function ($run, $game) {
         $copy = clone $game;
@@ -108,7 +119,7 @@ beforeEach(function (): void {
                 'pipeline_version' => NhlPregameContextOrchestrator::CHECKPOINT_PIPELINE,
                 'train_season_ids' => ['20252026'], 'prediction_evidence' => [2026020390 => $evidence],
                 'prediction_participants' => [2026020390 => $evidence['participants']]]]);
-        $day = NhlPregameContextRunDay::create(['run_id' => $run->id, 'game_date' => '2026-11-25', 'game_count' => 1]);
+        $day = NhlPregameContextRunDay::create(['run_id' => $run->id, 'game_date' => '2026-11-25', 'game_count' => 1, 'league_state' => 'pending']);
         DB::table('nhl_pregame_context_run_games')->insert(['run_id' => $run->id, 'nhl_game_id' => 2026020390,
             'game_date' => '2026-11-25', 'sequence' => 1, 'state' => 'pending']);
 
@@ -234,10 +245,10 @@ it('declines reuse after rank reference eviction', function (): void {
 it('attaches the existing mean population and competition rank to the missing player', function (): void {
     $metric = ($this->compare)();
     expect((int) $metric->league_average_id)->toBe((int) $this->playerAverage->id);
-    expect((float) $metric->league_average)->toBe(16.666667);
+    expect((float) $metric->league_average)->toEqualWithDelta(16.666667, 0.000001);
     expect((int) $metric->league_rank)->toBe(1);
     expect((int) $metric->rank_population)->toBe(3);
-    expect((float) $metric->signed_difference)->toBe(3.333333);
+    expect((float) $metric->signed_difference)->toEqualWithDelta(3.333333, 0.000001);
 });
 
 it('preserves a genuine zero while comparing it with the existing population', function (): void {

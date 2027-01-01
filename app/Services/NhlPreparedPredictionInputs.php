@@ -26,6 +26,177 @@ final class NhlPreparedPredictionInputs
 
     private array $referenceFamilies = [];
 
+    /** Dispatch the current delivery generation without clearing an older reservation or unique lock. */
+    public function dispatchBuild(int $id, bool $urgent = false): void
+    {
+        $metadata = DB::table(NhlPreparedPredictionStorage::BUILDS)->where('id', $id)->value('metadata');
+        $generation = (int) data_get(json_decode($metadata ?? '{}', true), 'delivery.generation', 0);
+        BuildNhlPreparedPredictionInputsJob::dispatch($id, $urgent, $generation)->afterCommit();
+    }
+
+    /** Establish durable delivery ownership before restoring any potentially large saved history. */
+    public function beginDelivery(int $id, int $generation): bool
+    {
+        return DB::transaction(function () use ($id, $generation): bool {
+            $build = DB::table(NhlPreparedPredictionStorage::BUILDS)->where('id', $id)->lock(NhlPreparedPredictionStorage::buildLock())->first();
+            if ($build === null || $build->stale || ! in_array($build->status, ['queued', 'running', 'waiting', 'prepared'], true)) {
+                return false;
+            }
+            $metadata = json_decode($build->metadata ?? '{}', true, flags: JSON_THROW_ON_ERROR);
+            if ((int) data_get($metadata, 'delivery.generation', 0) !== $generation) {
+                return false;
+            }
+            $metadata['delivery'] = array_replace($metadata['delivery'] ?? [], ['generation' => $generation,
+                'state' => 'running', 'started_at' => now()->toIso8601String(),
+                'deadline_at' => now()->addSeconds(180)->toIso8601String(),
+                'phase' => $build->kind === 'engine' ? 'Assembling saved inputs' : 'Loading saved history']);
+            DB::table(NhlPreparedPredictionStorage::BUILDS)->where('id', $id)->update([
+                'metadata' => json_encode($metadata, JSON_THROW_ON_ERROR)]);
+
+            return true;
+        });
+    }
+
+    /** A replaced delivery can neither calculate another page nor publish a late failure. */
+    public function deliveryCurrent(int $id, int $generation): bool
+    {
+        $row = DB::table(NhlPreparedPredictionStorage::BUILDS)->where('id', $id)->first(['metadata', 'status', 'stale']);
+
+        return $row !== null && ! $row->stale && ! in_array($row->status, ['paused', 'superseded'], true)
+            && (int) data_get(json_decode($row->metadata ?? '{}', true), 'delivery.generation', 0) === $generation;
+    }
+
+    /** Finish only this generation's observation; keep all committed statistical components intact. */
+    public function finishDelivery(int $id, int $generation, ?string $error = null): void
+    {
+        DB::transaction(function () use ($id, $generation, $error): void {
+            $row = DB::table(NhlPreparedPredictionStorage::BUILDS)->where('id', $id)->lock(NhlPreparedPredictionStorage::buildLock())->first();
+            if ($row === null || $row->stale || in_array($row->status, ['paused', 'superseded'], true)) {
+                return;
+            }
+            $metadata = json_decode($row->metadata ?? '{}', true, flags: JSON_THROW_ON_ERROR);
+            if ((int) data_get($metadata, 'delivery.generation', 0) !== $generation) {
+                return;
+            }
+            $metadata['delivery'] = array_replace($metadata['delivery'] ?? [], [
+                'state' => $error === null ? ($row->status === 'running' ? 'queued' : $row->status) : 'failed', 'deadline_at' => null,
+                'finished_at' => now()->toIso8601String(), 'error' => $error]);
+            DB::table(NhlPreparedPredictionStorage::BUILDS)->where('id', $id)->update([
+                'metadata' => json_encode($metadata, JSON_THROW_ON_ERROR)]);
+        });
+    }
+
+    /** Recover bounded expired deliveries independently of another prediction or admission request. */
+    public function recoverAbandonedBuilds(?array $ids = null): array
+    {
+        $candidates = DB::table(NhlPreparedPredictionStorage::BUILDS)->where('stale', false)
+            ->whereIn('status', ['queued', 'running'])->when($ids !== null, fn ($q) => $q->whereIn('id', $ids))
+            ->where(fn ($q) => $q->where('metadata->delivery->deadline_at', '<=', now()->toIso8601String())
+                ->orWhere(fn ($legacy) => $legacy->whereNull('metadata->delivery->deadline_at')
+                    ->where('updated_at', '<=', now()->subMinutes(3))))
+            ->orderByDesc('metadata->urgent')->orderBy('updated_at')->limit(25)->get();
+        $recovered = [];
+        foreach ($candidates as $candidate) {
+            $generation = (int) data_get(json_decode($candidate->metadata ?? '{}', true), 'delivery.generation', 0);
+            if ($this->hasPendingDelivery((int) $candidate->id, $generation)) {
+                continue;
+            }
+            $job = new BuildNhlPreparedPredictionInputsJob((int) $candidate->id);
+            $lock = Cache::lock($job->middleware()[0]->getLockKey($job), 180);
+            if (! $lock->get()) {
+                continue;
+            }
+            try {
+                $result = DB::transaction(function () use ($candidate): bool {
+                    $build = DB::table(NhlPreparedPredictionStorage::BUILDS)->where('id', $candidate->id)
+                        ->lock(DB::getDriverName() === 'pgsql' ? 'for no key update nowait' : true)->first();
+                    if ($build === null || $build->stale || ! in_array($build->status, ['queued', 'running'], true)) {
+                        return false;
+                    }
+                    $metadata = json_decode($build->metadata ?? '{}', true, flags: JSON_THROW_ON_ERROR);
+                    $deadline = data_get($metadata, 'delivery.deadline_at');
+                    if (($deadline !== null && CarbonImmutable::parse($deadline)->isFuture())
+                        || ($deadline === null && CarbonImmutable::parse($build->updated_at)->greaterThan(now()->subMinutes(3)))
+                        || ($build->claim_token !== null && $build->lease_expires_at !== null && CarbonImmutable::parse($build->lease_expires_at)->isFuture())) {
+                        return false;
+                    }
+                    $model = NhlModelRun::find($build->model_run_id);
+                    if ($model === null || (! $this->buildEnabled($model) && ! ($metadata['urgent'] ?? false))
+                        || $this->definition($model) !== $build->definition_hash) {
+                        return false;
+                    }
+                    $checkpoint = hash('sha256', json_encode([$build->phase, $build->cursor, $build->checkpoint], JSON_THROW_ON_ERROR));
+                    $count = data_get($metadata, 'delivery.recovery_checkpoint') === $checkpoint
+                        ? (int) data_get($metadata, 'delivery.recoveries', 0) + 1 : 1;
+                    $generation = (int) data_get($metadata, 'delivery.generation', 0) + 1;
+                    $reason = 'Delivery stopped during '.data_get($metadata, 'delivery.phase', $build->phase).'. Saved checkpoint retained.';
+                    $metadata['delivery'] = array_replace($metadata['delivery'] ?? [], [
+                        'generation' => $generation, 'state' => $count > 3 ? 'failed' : 'queued',
+                        'deadline_at' => null, 'recoveries' => $count, 'recovery_checkpoint' => $checkpoint,
+                        'recovered_at' => now()->toIso8601String(), 'recovery_reason' => $reason, 'error' => $reason]);
+                    DB::table(NhlPreparedPredictionStorage::BUILDS)->where('id', $build->id)->update([
+                        'status' => $count > 3 ? 'failed' : 'queued', 'claim_token' => null, 'lease_expires_at' => null,
+                        'last_error' => $count > 3 ? 'Repeated delivery failure at the same checkpoint. '.$reason : $reason,
+                        'metadata' => json_encode($metadata, JSON_THROW_ON_ERROR), 'updated_at' => now()]);
+                    if ($count > 3) {
+                        return false;
+                    }
+                    $this->dispatchBuild((int) $build->id, (bool) ($metadata['urgent'] ?? false));
+
+                    return true;
+                });
+                if ($result) {
+                    $recovered[] = (int) $candidate->id;
+                }
+            } catch (\Illuminate\Database\QueryException $error) {
+                if (! in_array($error->errorInfo[0] ?? $error->getCode(), ['55P03', '40P01', '40001'], true)) {
+                    throw $error;
+                }
+            } finally {
+                $lock->release();
+            }
+        }
+
+        return $recovered;
+    }
+
+    /** Ready or deliberately delayed deliveries retain their place; unavailable queue proof fails closed. */
+    private function hasPendingDelivery(int $id, int $generation): bool
+    {
+        if (config('queue.connections.'.config('queue.default').'.driver') !== 'redis') {
+            return false;
+        }
+        try {
+            $redis = \Illuminate\Support\Facades\Redis::connection(config('queue.connections.redis.connection', 'default'));
+            foreach (['pregame-urgent', 'projections'] as $queue) {
+                $key = 'queues:'.$queue;
+                if ($redis->llen($key) > 1000 || $redis->zcard($key.':delayed') > 1000) {
+                    return true;
+                }
+                foreach ([$redis->lrange($key, 0, 999), $redis->zrange($key.':delayed', 0, 999)] as $rows) {
+                    foreach ($rows as $raw) {
+                        $payload = json_decode($raw, true);
+                        if (($payload['data']['commandName'] ?? null) !== BuildNhlPreparedPredictionInputsJob::class) {
+                            continue;
+                        }
+                        $command = $payload['data']['command'] ?? '';
+                        if (strlen($command) <= 262144 && preg_match('/s:7:"buildId";i:(\d+);/', $command, $build)
+                            && (int) $build[1] === $id) {
+                            preg_match('/s:10:"generation";i:(\d+);/', $command, $attempt);
+                            if ((int) ($attempt[1] ?? 0) === $generation) {
+                                return true;
+                            }
+                        }
+                    }
+                }
+            }
+
+            return false;
+        } catch (\Throwable) {
+            return true;
+        }
+    }
+
     /** Keep production on its existing reader until an explicit, separately verified model cutover. */
     public function enabled(NhlModelRun $model): bool
     {
@@ -216,7 +387,7 @@ final class NhlPreparedPredictionInputs
         }
         if (in_array($row->status, ['queued', 'running', 'waiting'], true)) {
             $this->recoverAbandonedAdmission($row, $urgent);
-            BuildNhlPreparedPredictionInputsJob::dispatch($id, $urgent)->afterCommit();
+            $this->dispatchBuild($id, $urgent);
         }
 
         return $id;
@@ -401,7 +572,7 @@ final class NhlPreparedPredictionInputs
                 DB::table(NhlPreparedPredictionStorage::BUILDS)->where('id', $id)->update([
                     'status' => 'queued', 'last_error' => null, 'lease_expires_at' => null, 'updated_at' => now()]);
                 app(\Illuminate\Bus\UniqueLock::class)->release($job);
-                BuildNhlPreparedPredictionInputsJob::dispatch($id, $urgent)->afterCommit();
+                $this->dispatchBuild($id, $urgent);
 
                 return true;
             });
@@ -411,11 +582,14 @@ final class NhlPreparedPredictionInputs
     }
 
     /** Advance one bounded canonical calculation page under a build-local commit fence. */
-    public function advance(int $id): bool
+    public function advance(int $id, ?int $generation = null): bool
     {
         try {
-            return DB::transaction(function () use ($id): bool {
+            return DB::transaction(function () use ($id, $generation): bool {
                 $build = DB::table(NhlPreparedPredictionStorage::BUILDS)->where('id', $id)->lock(NhlPreparedPredictionStorage::buildLock())->first();
+                if ($generation !== null && ! $this->deliveryCurrent($id, $generation)) {
+                    return true;
+                }
                 if ($build !== null && $build->status === 'prepared' && ! $build->stale) {
                     return $this->advanceTestAdmission($build);
                 }
@@ -513,6 +687,7 @@ final class NhlPreparedPredictionInputs
                     $reader->beginDurablePreparation($id, (int) $model->id,
                         $build->kind === 'reference' ? (string) ((int) $build->season_id + 10001) : $build->season_id,
                         $build->source_cutoff_at, $seed);
+                    unset($seed);
                 }
                 $token = (string) Str::uuid();
                 DB::table(NhlPreparedPredictionStorage::BUILDS)->where('id', $id)->update([
@@ -524,7 +699,9 @@ final class NhlPreparedPredictionInputs
                         if ($shared !== null) {
                             $reader->beginDurablePreparation($id, (int) $model->id, $build->season_id, $build->source_cutoff_at, $shared);
                         }
+                        unset($shared);
                     }
+                    unset($current);
                 }
                 if ($build->reference_id !== null) {
                     $reference = DB::table(NhlPreparedPredictionStorage::BUILDS)->find($build->reference_id);
@@ -570,6 +747,7 @@ final class NhlPreparedPredictionInputs
                     && ! DB::table(NhlPreparedPredictionStorage::LINKS)->where('build_id', $id)->where('role', 'history_checkpoint')->exists()) {
                     $this->retainHistoryResume($build, $beforeReconciliation, $versions, $paths);
                 }
+                unset($beforeReconciliation);
                 $step = $reader->advanceQueuedForecast();
                 if ($build->kind === 'reference' && (in_array($step['phase'], ['collect', 'reduce', 'fit'], true)
                     || ! $reader->durableFitCurrent())) {
@@ -635,6 +813,9 @@ final class NhlPreparedPredictionInputs
                         $step['consumed_source_game_ids'] ?? [], $metadata);
                 }
                 unset($metadata['source_reconciliation_pending']);
+                if ($generation !== null && ! $this->deliveryCurrent($id, $generation)) {
+                    throw new DomainException('This preparation delivery was replaced before its checkpoint could commit.');
+                }
                 $checkpoint = $storage->checkpoint($id, $readerState);
                 if (($step['consumed_source_game_ids'] ?? []) !== []) {
                     $this->retainHistoryResume($build, $readerState, $latest, $checkpoint);
@@ -668,7 +849,7 @@ final class NhlPreparedPredictionInputs
                     DB::table(NhlPreparedPredictionStorage::BUILDS)->whereIn('id', $waiting)
                         ->update(['status' => 'queued', 'updated_at' => now()]);
                     foreach ($waiting as $child) {
-                        BuildNhlPreparedPredictionInputsJob::dispatch((int) $child, (bool) data_get($metadata, 'urgent'))->afterCommit();
+                        $this->dispatchBuild((int) $child, (bool) data_get($metadata, 'urgent'));
                     }
                 }
 
@@ -679,8 +860,11 @@ final class NhlPreparedPredictionInputs
                 return $waitingSources !== [] || ($step['complete'] && ! isset($metadata['test_admission']));
             });
         } catch (NhlPreparedSourcePending $pending) {
-            return DB::transaction(function () use ($id, $pending): bool {
+            return DB::transaction(function () use ($id, $pending, $generation): bool {
                 $build = DB::table(NhlPreparedPredictionStorage::BUILDS)->where('id', $id)->lock(NhlPreparedPredictionStorage::buildLock())->first();
+                if ($generation !== null && ! $this->deliveryCurrent($id, $generation)) {
+                    return true;
+                }
                 if ($build === null || $build->stale || ! in_array($build->status, ['queued', 'running'], true)) {
                     return true;
                 }
@@ -732,7 +916,7 @@ final class NhlPreparedPredictionInputs
             $metadata['test_admission'] ??= ['cursor' => 0, 'complete' => false, 'season' => $model->target_season_id];
             DB::table(NhlPreparedPredictionStorage::BUILDS)->where('id', $id)->update([
                 'metadata' => json_encode($metadata, JSON_THROW_ON_ERROR), 'updated_at' => now()]);
-            BuildNhlPreparedPredictionInputsJob::dispatch($id)->afterCommit();
+            $this->dispatchBuild($id);
         });
     }
 
@@ -1416,7 +1600,7 @@ final class NhlPreparedPredictionInputs
                                 || $this->pendingSources($model, $dependency, $build->kind === 'engine') === [])) {
                                 DB::table(NhlPreparedPredictionStorage::BUILDS)->where('id', $build->id)->where('status', 'waiting')
                                     ->where('stale', false)->update(['status' => 'queued', 'last_error' => null, 'updated_at' => now()]);
-                                BuildNhlPreparedPredictionInputsJob::dispatch((int) $build->id, (bool) data_get(json_decode($build->metadata ?? '{}', true), 'urgent'))->afterCommit();
+                                $this->dispatchBuild((int) $build->id, (bool) data_get(json_decode($build->metadata ?? '{}', true), 'urgent'));
                             }
                         }
                         \App\Jobs\QueueNhlPreparedPredictionInputsJob::dispatch((int) $model->id, null, null,
@@ -1644,6 +1828,9 @@ final class NhlPreparedPredictionInputs
                         $row->progress['changed_games'] = max($row->progress['changed_games'] ?? 0, count($metadata['source_reconciliation_pending']));
                     }
                     $row->history_snapshot = $metadata['history_snapshot'] ?? null;
+                    $row->delivery = array_intersect_key($metadata['delivery'] ?? [], array_flip([
+                        'generation', 'state', 'phase', 'started_at', 'deadline_at', 'finished_at',
+                        'recoveries', 'recovered_at', 'recovery_reason', 'error']));
                     $row->deferred_source_game_ids = $metadata['deferred_source_game_ids'] ?? [];
                     if ($row->deferred_source_game_ids !== []) {
                         $row->progress['changed_games'] = max($row->progress['changed_games'] ?? 0, count($row->deferred_source_game_ids));
@@ -1801,7 +1988,7 @@ final class NhlPreparedPredictionInputs
                     ->orWhere(fn ($admission) => $admission->where('status', 'prepared')->where('metadata->test_admission->complete', false)))
                     ->pluck('id');
                 foreach ($ids as $id) {
-                    BuildNhlPreparedPredictionInputsJob::dispatch((int) $id)->afterCommit();
+                    $this->dispatchBuild((int) $id);
                 }
                 if (data_get($config, 'prepared_prediction_inputs.prepare_test', false)) {
                     \App\Jobs\CoordinateNhlPregameWorkstreamsJob::dispatch((int) $model->id)->afterCommit();

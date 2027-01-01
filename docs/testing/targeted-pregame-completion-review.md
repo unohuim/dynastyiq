@@ -50,8 +50,8 @@ These labels describe authored coverage, not a successful test execution.
 3. SATISFIED in authored code: separately repaired players retain their own comparison-commit identity.
 4. SATISFIED in authored code: earlier-date completion admits input publication without historical prediction admission.
 5. SATISFIED in authored code: unchanged player components and finished historical populations retain their existing reuse pathway.
-6. UNSATISFIED: automated execution has not been run for this change; requires explicit authorization under AGENTS.md.
-7. UNSATISFIED: deployment and three-game publication verification require the local changes to be reviewed and pushed first.
+6. SATISFIED: later approved execution passed all six relevant suites, including this change's regressions (754 tests, 2,623 assertions). See pregame-delivery-recovery-review.md.
+7. Pending operational verification: the completion/freshness code was deployed; final three-game input publication is assessed alongside delivery recovery.
 
 ## Endpoint and frontend checklist
 
@@ -71,10 +71,12 @@ reader. Frontend component checklist: not applicable; no frontend files change.
 
 ## Checks actually run
 
-`git diff --check` passed for the scoped files. No automated tests, CI, build,
-migrations or deployment were run for this change. No migration is required.
+`git diff --check` passed for the scoped files. The initial handoff had no test
+execution approval. Later approved execution passed all six relevant suites;
+the detailed report is pregame-delivery-recovery-review.md. No full CI or
+frontend build was run. No migration is required.
 
-Suggested targeted command, pending explicit execution approval:
+Original targeted command (now included in the executed six-suite regression):
 
 ```sh
 php -d memory_limit=1024M vendor/bin/pest --compact tests/Feature/NhlPregameEngineInputsTest.php tests/Feature/NhlPregameParticipantRepairTest.php tests/Feature/NhlGamePredictionAutomationTest.php tests/Feature/NhlCustomGamePredictionTest.php
@@ -83,4 +85,4 @@ php -d memory_limit=1024M vendor/bin/pest --compact tests/Feature/NhlPregameEngi
 Production source refreshes and context publication are operational evidence,
 not automated test results. They are tracked independently from this code review.
 
-INCOMPLETE: automated execution and deployed final-input verification remain.
+Pending: deployed final-input verification remains.

@@ -36,11 +36,11 @@ final class BuildNhlPreparedPredictionInputsJob implements ShouldBeUnique, Shoul
     /** Coalesce duplicate admissions while retaining this delivery's committed checkpoint. */
     public function uniqueId(): string
     {
-        return $this->buildId.':'.(int) $this->urgent;
+        return $this->buildId.':'.(int) $this->urgent.(($this->generation ?? 0) > 0 ? ':generation:'.$this->generation : '');
     }
 
     /** Admit only an existing build identity; never a slate-wide job. */
-    public function __construct(public readonly int $buildId, public readonly bool $urgent = false)
+    public function __construct(public readonly int $buildId, public readonly bool $urgent = false, public readonly int $generation = 0)
     {
         $this->onQueue($urgent ? \App\Services\NhlPregameEngineInputs::URGENT_QUEUE : 'projections');
         $this->afterCommit = true;
@@ -66,13 +66,18 @@ final class BuildNhlPreparedPredictionInputsJob implements ShouldBeUnique, Shoul
         }
         if (! $this->urgent && data_get(json_decode($build->metadata ?? '{}', true), 'urgent')
             && in_array($build->status, ['queued', 'running', 'waiting'], true)) {
-            self::dispatch($this->buildId, true);
+            $inputs->dispatchBuild($this->buildId, true);
 
             return;
         }
         try {
+            if (! $inputs->beginDelivery($this->buildId, $this->generation ?? 0)) {
+                return;
+            }
             $complete = $build->kind === 'engine'
-                ? app(\App\Services\NhlPregameEngineInputs::class)->advance($this->buildId) : $inputs->advance($this->buildId);
+                ? app(\App\Services\NhlPregameEngineInputs::class)->advance($this->buildId, $this->generation ?? 0)
+                : $inputs->advance($this->buildId, $this->generation ?? 0);
+            $inputs->finishDelivery($this->buildId, $this->generation ?? 0);
         } catch (QueryException $error) {
             if (! in_array($error->errorInfo[0] ?? $error->getCode(), ['40P01', '40001'], true)) {
                 throw $error;
@@ -90,13 +95,28 @@ final class BuildNhlPreparedPredictionInputsJob implements ShouldBeUnique, Shoul
     /** Retain committed checkpoints and report terminal failures without clearing valid publications. */
     public function failed(?Throwable $error): void
     {
-        DB::table(NhlPreparedPredictionStorage::BUILDS)->where('id', $this->buildId)
-            ->whereIn('status', ['queued', 'running', 'waiting'])->update(['status' => 'failed',
-                'last_error' => mb_substr($error?->getMessage() ?? 'Prepared input worker failed.', 0, 2000),
-                'claim_token' => null, 'lease_expires_at' => null, 'updated_at' => now()]);
+        $inputs = app(NhlPreparedPredictionInputs::class);
+        $failed = DB::transaction(function () use ($inputs, $error): bool {
+            DB::table(NhlPreparedPredictionStorage::BUILDS)->where('id', $this->buildId)->lock(NhlPreparedPredictionStorage::buildLock())->first();
+            if (! $inputs->deliveryCurrent($this->buildId, $this->generation ?? 0)) {
+                return false;
+            }
+            $changed = DB::table(NhlPreparedPredictionStorage::BUILDS)->where('id', $this->buildId)
+                ->whereIn('status', ['queued', 'running', 'waiting'])->update(['status' => 'failed',
+                    'last_error' => mb_substr($error?->getMessage() ?? 'Prepared input worker failed.', 0, 2000),
+                    'claim_token' => null, 'lease_expires_at' => null, 'updated_at' => now()]);
+            if ($changed) {
+                $inputs->finishDelivery($this->buildId, $this->generation ?? 0, mb_substr($error?->getMessage() ?? 'Prepared input worker failed.', 0, 2000));
+            }
+
+            return $changed > 0;
+        });
+        if (! $failed) {
+            return;
+        }
         foreach (DB::table(NhlPreparedPredictionStorage::BUILDS)->where('reference_id', $this->buildId)
             ->where('stale', false)->where('status', 'waiting')->get(['id', 'metadata']) as $child) {
-            self::dispatch((int) $child->id, (bool) data_get(json_decode($child->metadata ?? '{}', true), 'urgent'));
+            $inputs->dispatchBuild((int) $child->id, (bool) data_get(json_decode($child->metadata ?? '{}', true), 'urgent'));
         }
         $gameId = DB::table(NhlPreparedPredictionStorage::BUILDS)->where('id', $this->buildId)->value('nhl_game_id');
         if ($gameId !== null) {

@@ -32,6 +32,12 @@ Schedule::call(fn () => app(\App\Services\NhlPregameContextOrchestrator::class)-
     ->onOneServer()
     ->withoutOverlapping(2);
 
+Schedule::call(fn () => app(\App\Services\NhlPreparedPredictionInputs::class)->recoverAbandonedBuilds())
+    ->name('nhl-pregame-recover-prepared-deliveries')
+    ->everyMinute()
+    ->onOneServer()
+    ->withoutOverlapping(2);
+
 Schedule::call(fn () => app(\App\Services\NhlPregameWorkstreams::class)->tick())
     ->name('nhl-pregame-workstream-goals')
     ->everyMinute()

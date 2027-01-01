@@ -284,15 +284,18 @@ final class NhlPreparedPredictionStorage
             $requests[$name] = ['build_id' => $buildId, 'role' => 'checkpoint',
                 'slot' => hash('sha256', json_encode($path, JSON_THROW_ON_ERROR))];
         }
-        $values = $this->many($requests);
-        foreach ($selected as $name => $path) {
-            $value = $values[$name];
-            $target = &$state;
-            foreach ($path as $key) {
-                $target = &$target[$key];
+        // Do not retain a second complete decoded checkpoint while assembling the restored state.
+        foreach (array_chunk($requests, 25, true) as $page) {
+            $values = $this->many($page);
+            foreach ($values as $name => $value) {
+                $target = &$state;
+                foreach ($selected[$name] as $key) {
+                    $target = &$target[$key];
+                }
+                $target = $value;
+                unset($target);
             }
-            $target = $value;
-            unset($target);
+            unset($values, $value);
         }
 
         return $state;

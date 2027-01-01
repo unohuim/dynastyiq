@@ -137,7 +137,7 @@ beforeEach(function (): void {
             $teamId = DB::table('nhl_team_game_pregame_contexts')->insertGetId([
                 ...$base, 'schedule_metrics' => '{}', 'opponent_metrics' => '{}']);
             foreach ([$team * 100, $team * 100 + 1, $team + 800] as $player) {
-                DB::table('players')->insert(['nhl_id' => $player, 'full_name' => 'Fixture '.$player,
+                DB::table('players')->insert(['nhl_id' => $player, 'first_name' => 'Fixture', 'last_name' => (string) $player, 'full_name' => 'Fixture '.$player,
                     'position' => $player > 800 ? 'G' : 'C', 'pos_type' => $player > 800 ? 'G' : 'F']);
                 DB::table('nhl_player_game_pregame_contexts')->insert([
                     ...$base, 'nhl_player_id' => $player, 'team_context_id' => $teamId,
