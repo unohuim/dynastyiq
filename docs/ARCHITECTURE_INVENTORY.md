@@ -1,5 +1,16 @@
 # Architecture Inventory
 
+## Optional player Pregame trends
+
+`stats/NhlPlayerPregameTrends.yaml` owns the model-independent optional extension
+for EV/PP opportunity, individual strength SAT/SOG rates and actual played
+partners/units. It uses team-GP quarter baselines and the existing summarized
+facts, with two routine calculation slots and a separate versioned table.
+Tier Three exposes independent progress, inspection and game-specific repair.
+Verified descriptive families use the existing `player_trends` research producer.
+Missing extension storage or work never changes prediction readiness or core
+context identities. No historical Pregame backfill is required.
+
 ## Durable prediction preparation
 
 Pregame run/game records separately retain original request and full-publication

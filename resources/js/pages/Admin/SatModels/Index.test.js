@@ -2272,3 +2272,54 @@ it('ignores an old activity response after selecting a different timed build', a
     expect(host.querySelector('[data-timing-duration]').textContent).toBe('9m 0s');
     expect(mocks.get).toHaveBeenLastCalledWith(`${base}/pregame/activity`, expect.objectContaining({ params: { timing_run_id: 11, timing_page: 1 } }));
 });
+
+
+const optionalTrends = (extra = {}) => ({ available: true, version: 'player_trends_v1', games: [{ game_id: 2026020800,
+    date: '2026-11-26', matchup: 'TOR @ BOS', players: 36, complete: 30, partial: 4, failed: 1, queued: 1,
+    workers: [], cutoff: '2026-11-26T11:00:00Z' }], ...extra });
+async function mountOptionalTrends(value = optionalTrends()) {
+    mount({ pregame: pregame({ player_trends: value, data_health: { layers: fourLayers(), hygiene: { complete_pct: 80 } } }) });
+    await click('Pregame');
+    return host.querySelector('[data-optional-player-trends]');
+}
+
+it('keeps optional trend progress distinct from mandatory hygiene percentages', async () => {
+    const card = await mountOptionalTrends();
+    expect(card.textContent).toContain('Missing trends never block predictions');
+    expect(host.querySelector('[data-health-layer="hygiene"] [data-tier-complete]').textContent).toBe('80%');
+});
+it('starts optional trend disclosure collapsed with accessible controls', async () => {
+    const card = await mountOptionalTrends();
+    expect(card.querySelector('button[aria-controls="optional-player-trends"]').getAttribute('aria-expanded')).toBe('false');
+    card.querySelector('button[aria-controls="optional-player-trends"]').click(); await nextTick();
+    expect(card.querySelector('#optional-player-trends').getAttribute('aria-hidden')).toBe('false');
+});
+it('reports optional player completeness partial failures and queued work', async () => {
+    const card = await mountOptionalTrends();
+    expect(card.textContent).toContain('30 / 36 complete');
+    expect(card.textContent).toContain('1 queued · 4 partial · 1 failed');
+});
+it('keeps optional workers unknown when observations are unavailable', async () => {
+    const card = await mountOptionalTrends();
+    expect(card.textContent).toContain('— workers observed');
+});
+it('opens the existing inspector with the optional trend selection', async () => {
+    await mountOptionalTrends();
+    mocks.get.mockResolvedValue({ data: { contexts: [], metrics: [], truncated: false,
+        player_trends: { available: true, players: [], game_id: 2026020800 } } });
+    await click('Inspect trends');
+    expect(mocks.get).toHaveBeenCalledWith(`${base}/pregame/inspect`, expect.objectContaining({
+        params: { game_id: 2026020800, entity: 'player', metric: 'trends' } }));
+    expect(host.textContent).toContain('No saved player trends for this game yet');
+});
+it('repairs only the selected optional game rather than rebuilding context', async () => {
+    const fixture = optionalTrends(); fixture.games[0].queued = 0;
+    await mountOptionalTrends(fixture); await click('Repair trends');
+    expect(mocks.post).toHaveBeenCalledWith(`${base}/pregame/trends/repair`, { game_id: 2026020800 }, expect.anything());
+    expect(mocks.post.mock.calls.some(call => call[0].endsWith('/pregame/repair'))).toBe(false);
+});
+it('shows missing optional storage as a prerequisite without changing normal health', async () => {
+    const card = await mountOptionalTrends({ available: false, games: [], reason: 'Install the optional player-trend migration.' });
+    expect(card.textContent).toContain('Install the optional player-trend migration');
+    expect(host.querySelector('[data-health-layer="hygiene"] [data-tier-complete]').textContent).toBe('80%');
+});

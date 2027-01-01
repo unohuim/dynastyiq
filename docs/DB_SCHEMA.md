@@ -1,5 +1,19 @@
 # Database Schema Inventory (DB_SCHEMA)
 
+## Optional player Pregame trends
+
+Migration `2027_01_01_000002_create_nhl_player_game_pregame_trends.php` creates
+global `nhl_player_game_pregame_trends`, unique on NHL game/player, cutoff and
+rule version. It retains actual team/name, cohort identity/size/admission time,
+generation, optional status, payload/source hash, queued/dispatched/start/end
+timestamps, worker host/PID, fenced lease, recovery count and error details.
+The NHL game foreign key cascades on deletion; no SAT model, core context,
+prepared build or tenant foreign key is introduced. Read/work indexes support
+bounded cohort and abandoned-delivery metadata queries. Existing context tables
+are unchanged and no historical data is populated by migration. Rollback drops
+only the extension. Canonical vocabulary remains in ENUMS and domain invariants
+in `stats/NhlPlayerPregameTrends.yaml`.
+
 ## Pregame end-to-end build timing
 
 Migration `2027_01_01_000001_add_full_build_timing_to_nhl_pregame_runs.php`

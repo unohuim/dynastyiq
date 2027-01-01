@@ -1,5 +1,31 @@
 # ENUMS - Canonical Enum Authority
 
+## Optional player Pregame trends
+
+`nhl_player_game_pregame_trends.version` currently uses `player_trends_v1`.
+Statuses are `queued`, `running`, `complete`, `partial`, `failed`. Completion
+describes the optional calculation and saved source checks, not prediction readiness.
+Cutoffs, admission, queue, dispatch, lease and completion timestamps are UTC.
+`generation` fences replaced jobs; `recoveries` counts abandoned deliveries.
+`cohort_hash` and `cohort_size` describe the authoritative skater selection.
+
+The independent registry producer is `player_trends`. Stable keys are
+`player:{nhl_player_id}:{usage|shots|deployment}`; kinds are `player_usage_trend`,
+`player_shots_trend`, `player_deployment_trend`. Existing registry states apply.
+Windows are `last_5`, `last_10`, `last_20` team games. Metrics are
+`EV_toi_per_game`, `PP_toi_per_game`, `EV_share_pct`, `PP_share_pct`, plus
+`EV|PP|PK_sat_per_60` and `EV|PP|PK_sog_per_60`. Units are `seconds_per_game`,
+`percent` (0–100), and `shot_attempts_per_60` (SAT), and `shots_on_goal_per_60` (SOG).
+Comparison payloads include both sample components, absolute signed and relative
+change, with percentage-point change for shares.
+
+Unavailability reasons are `missing_source_inputs`, `no_recent_appearance`,
+`zero_strength_exposure`, `baseline_component_unavailable`; source issue reasons
+are `awaiting_source_verification`, `source_checks_unavailable`,
+`source_quality_failed`, `source_checks_incomplete_or_stale`. Missing values are
+null; known zeros retain their numeric value. No stronger/weaker or hot/cold label
+is assigned. The minute recovery key is `nhl-optional-player-trend-recovery`.
+
 ## Pregame build timing
 
 `nhl_pregame_context_runs.pregame_timing_scope` is `context` for historical

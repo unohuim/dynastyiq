@@ -2036,3 +2036,36 @@ it('keeps recorded timing reads free of database mutations', function (): void {
     DB::disableQueryLog(); DB::flushQueryLog();
     expect($writes)->toBeEmpty();
 });
+
+
+it('denies guests access to the optional trend repair action', function (): void {
+    $this->postJson('/admin/nhl-sat-models/pregame/trends/repair', ['game_id' => 2026020800])->assertUnauthorized();
+});
+it('denies ordinary members access to the optional trend repair action', function (): void {
+    $this->actingAs(User::factory()->create())->postJson('/admin/nhl-sat-models/pregame/trends/repair', ['game_id' => 2026020800])->assertForbidden();
+});
+it('validates the optional trend repair game identity', function (): void {
+    $this->actingAs($this->admin)->postJson('/admin/nhl-sat-models/pregame/trends/repair', ['game_id' => 0])->assertUnprocessable();
+});
+it('lets administrators inspect optional trends without consulting model context', function (): void {
+    $this->mock(\App\Services\NhlPlayerPregameTrends::class)->shouldReceive('inspect')->once()->with(2026020800)
+        ->andReturn(['available' => true, 'game_id' => 2026020800, 'players' => []]);
+    $this->actingAs($this->admin)->getJson('/admin/nhl-sat-models/pregame/inspect?game_id=2026020800&entity=player&metric=trends')
+        ->assertOk()->assertJsonPath('player_trends.available', true)->assertJsonCount(0, 'contexts');
+    Bus::assertNothingDispatched();
+});
+it('queues only an optional game job for administrator trend repair', function (): void {
+    DB::table('nhl_games')->insert(['nhl_game_id' => 2026020800, 'season_id' => '20262027', 'game_type' => 2,
+        'game_date' => '2026-11-26', 'game_dow' => 'Thu', 'game_month' => 'Nov', 'game_state' => 'FUT']);
+    $this->actingAs($this->admin)->postJson('/admin/nhl-sat-models/pregame/trends/repair', ['game_id' => 2026020800])->assertAccepted();
+    Bus::assertDispatched(\App\Jobs\QueueNhlPlayerPregameTrendsJob::class, fn ($job): bool => $job->gameId === 2026020800 && $job->repair);
+    Bus::assertNotDispatched(\App\Jobs\PrepareNhlPregameContextRunJob::class);
+    expect(DB::table('nhl_pregame_context_runs')->count())->toBe(0);
+});
+it('rejects optional repair before its storage is installed', function (): void {
+    DB::table('nhl_games')->insert(['nhl_game_id' => 2026020800, 'season_id' => '20262027', 'game_type' => 2,
+        'game_date' => '2026-11-26', 'game_dow' => 'Thu', 'game_month' => 'Nov', 'game_state' => 'FUT']);
+    $this->mock(\App\Services\NhlPlayerPregameTrends::class)->shouldReceive('available')->andReturnFalse();
+    $this->actingAs($this->admin)->postJson('/admin/nhl-sat-models/pregame/trends/repair', ['game_id' => 2026020800])->assertStatus(409);
+    Bus::assertNothingDispatched();
+});

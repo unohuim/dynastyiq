@@ -6,8 +6,14 @@ import { blockerFindings, errorFindings, findingTargets, recoveryProgress } from
 const props = defineProps({ health: { type: Object, default: () => ({}) }, assessment: { type: Object, default: () => ({}) }, goals: { type: Object, default: () => ({}) },
     busy: { type: Boolean, default: false }, checkedAt: { type: String, default: null }, pilotId: { type: Number, default: null },
     confirmation: { type: Number, default: null }, activityAvailable: { type: Boolean, default: true },
-    sourceActivity: { type: Object, default: () => ({ available: true, workers: [] }) }, sourceRepairs: { type: Array, default: () => [] } });
-const emit = defineEmits(['allocate', 'play', 'pause', 'refresh', 'repair', 'inspect', 'facts', 'navigate']);
+    sourceActivity: { type: Object, default: () => ({ available: true, workers: [] }) }, sourceRepairs: { type: Array, default: () => [] },
+    trends: { type: Object, default: null }, trendFleet: { type: Object, default: () => ({ available: false, workers: [] }) } });
+const emit = defineEmits(['allocate', 'play', 'pause', 'refresh', 'repair', 'inspect', 'facts', 'navigate', 'trend-inspect', 'trend-repair']);
+const trendsOpen = ref(false);
+const trendWorkers = game => props.trendFleet.available ? (game.workers ?? []).filter(worker => (props.trendFleet.workers ?? []).some(observed =>
+    observed.state === 'busy' && observed.job === 'BuildNhlPlayerPregameTrendsJob' && observed.server === worker.host
+    && Number(observed.pid) === Number(worker.pid) && Number(observed.player_trend_id) === Number(worker.id)
+    && Number(observed.player_trend_generation) === Number(worker.generation))) : null;
 const familiesOpen = reactive({});
 const familiesVisited = reactive({});
 const filters = reactive({});
@@ -214,6 +220,26 @@ const repairAllowed = sample => props.pilotId === sample.source_model_id && !sam
 
 <template>
     <div data-pregame-hygiene class="space-y-2 pt-2 text-[9px]">
+        <section v-if="trends" data-optional-player-trends class="border-y border-cyan-300/20 py-2">
+            <button type="button" aria-controls="optional-player-trends" :aria-expanded="trendsOpen" class="flex w-full items-center gap-2 px-1.5 text-left text-cyan-200 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-cyan-300 sm:px-0" @click="trendsOpen = !trendsOpen">
+                <svg aria-hidden="true" viewBox="0 0 16 16" fill="none" stroke="currentColor" class="size-3 transition-transform duration-300 ease-out motion-reduce:transition-none" :class="trendsOpen ? 'rotate-180' : ''"><path d="m4 6 4 4 4-4" /></svg>
+                <strong>Player opportunity &amp; shot trends</strong><span class="ml-auto text-slate-400">Optional</span>
+            </button>
+            <div id="optional-player-trends" :inert="!trendsOpen" :aria-hidden="!trendsOpen" class="grid transition-[grid-template-rows,opacity] duration-300 ease-out motion-reduce:transition-none" :class="trendsOpen ? 'grid-rows-[1fr] opacity-100' : 'grid-rows-[0fr] opacity-0'"><div class="min-h-0 overflow-hidden">
+                <p class="px-1.5 py-1 text-slate-400 sm:px-0">Separate from prediction readiness. Missing trends never block predictions.</p>
+                <p v-if="!trends.available" class="px-1.5 text-amber-200 sm:px-0">{{ trends.reason }}</p>
+                <p v-if="trends.research_available === false" class="px-1.5 text-amber-200 sm:px-0">Research-fact storage is unavailable. Saved trend calculations and predictions remain independent.</p>
+                <div v-if="trends.available" class="max-h-72 overflow-y-auto divide-y divide-slate-700/60">
+                    <article v-for="game in trends.games" :key="game.game_id" data-trend-game class="px-1.5 py-2 sm:px-0">
+                        <div class="flex justify-between gap-2"><strong class="text-slate-200">{{ game.matchup }} · {{ game.date }}</strong><span>{{ game.complete }} / {{ game.players || '—' }} complete</span></div>
+                        <p class="mt-0.5 text-slate-400">{{ game.players ? `${game.queued} queued · ${game.partial} partial · ${game.failed} failed` : 'Not assessed yet' }} · {{ trendWorkers(game)?.length ?? '—' }} workers observed</p>
+                        <p v-if="game.error" class="mt-0.5 break-words text-amber-200">{{ game.error }}</p>
+                        <p v-for="worker in trendWorkers(game) ?? []" :key="`${worker.host}:${worker.pid}`" class="text-cyan-200">{{ worker.host }} / {{ worker.pid }} · Player trend calculation</p>
+                        <div class="mt-1 flex gap-3"><button type="button" class="text-sky-300 underline focus-visible:ring-2 focus-visible:ring-sky-300" @click="emit('trend-inspect', game.game_id)">Inspect trends</button><button type="button" :disabled="busy || game.queued > 0 || game.workers.length > 0" class="text-sky-300 underline disabled:opacity-40 focus-visible:ring-2 focus-visible:ring-sky-300" @click="emit('trend-repair', game.game_id)">{{ game.partial || game.failed ? 'Repair trends' : 'Prepare missing trends' }}</button></div>
+                    </article>
+                </div>
+            </div></div>
+        </section>
         <div class="flex flex-wrap items-center gap-2 px-1.5 sm:px-0">
             <button type="button" class="rounded border border-cyan-300/30 px-2 py-1 text-cyan-200 disabled:opacity-40" :disabled="busy || goals.available === false" @click="emit('play')">Play all</button>
             <button type="button" class="rounded border border-slate-600 px-2 py-1 text-slate-300 disabled:opacity-40" :disabled="busy || goals.available === false" @click="emit('pause')">Pause all</button>

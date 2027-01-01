@@ -471,8 +471,16 @@ class NhlSatPregameWorkspace
             ->whereIn('payload->pregame_health_source_model_id', $this->sourceIds($pilot))->orderByDesc('id')->limit(20)
             ->get(['id', 'status', 'start_date', 'queued_jobs', 'last_error', 'updated_at', 'payload->pregame_repair_game_id as game_id'])->all();
 
+        try {
+            $playerTrends = app(NhlPlayerPregameTrends::class)->summary();
+        } catch (\Throwable $error) {
+            report($error);
+            $playerTrends = ['available' => false, 'games' => [], 'reason' => 'Optional trend activity is unavailable.'];
+        }
+
         return ['source_id' => (int) $pilot->id, 'inventory_activity' => $activities, 'layer_activity' => $layerActivity, 'source_imports' => $sourceImports,
             'build_timings' => $this->buildTimings($timingRunId, $timingPage),
+            'player_trends' => $playerTrends,
             'prepared_inputs' => array_map(fn ($source): array => app(NhlPreparedPredictionInputs::class)->summary($source), $this->sources($pilot)),
             'run' => $progress, 'workers' => $workers, 'workstreams' => $streams,
             'limits' => self::limits($pilot), 'goals_url' => route('admin.nhl-sat-models.workspace.goals'),

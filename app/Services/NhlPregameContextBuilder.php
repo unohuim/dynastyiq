@@ -650,7 +650,7 @@ class NhlPregameContextBuilder
     }
 
     /** Load only past result columns for one bounded player group. */
-    private function loadPlayerResultInputs(array $playerIds, CarbonInterface $cutoff): array
+    private function loadPlayerResultInputs(array $playerIds, CarbonInterface $cutoff, ?string $earliestSeason = null): array
     {
         $this->playerInputsStartedAt = now()->toIso8601String();
         $histories = DB::table('nhl_game_summaries as summaries')
@@ -659,6 +659,7 @@ class NhlPregameContextBuilder
             ->where('summaries.toi', '>', 0)
             ->where('games.game_type', 2)->whereIn('games.game_state', ['OFF', 'FINAL'])
             ->where('games.start_time_utc', '<', $cutoff)
+            ->when($earliestSeason !== null, fn ($query) => $query->where('games.season_id', '>=', $earliestSeason))
             ->orderByDesc('games.start_time_utc')->orderByDesc('games.nhl_game_id')
             ->select(['summaries.nhl_player_id', 'summaries.nhl_team_id', 'summaries.nhl_game_id',
                 'summaries.toi', 'summaries.sat', 'summaries.sog', 'summaries.g', 'summaries.a', 'summaries.pts',
@@ -694,6 +695,27 @@ class NhlPregameContextBuilder
             ->get()->groupBy('shooter_player_id')->map(fn (Collection $rows): Collection => $rows->groupBy('nhl_game_id'));
 
         return [$histories, $exposures, $attempts];
+    }
+
+    /** Reuse unfiltered canonical individual numerators for an independent optional extension. */
+    public function playerTrendInputs(int $playerId, CarbonInterface $cutoff, string $earliestSeason): array
+    {
+        [$histories, $exposure, $attempts] = $this->loadPlayerResultInputs([$playerId], $cutoff, $earliestSeason);
+        $history = $histories->get($playerId, collect());
+        $official = DB::table('nhl_boxscores as b')->join('nhl_games as g', 'g.nhl_game_id', '=', 'b.nhl_game_id')
+            ->where('b.nhl_player_id', $playerId)->where('b.toi_seconds', '>', 0)->where('g.game_type', 2)
+            ->whereIn('g.game_state', ['OFF', 'FINAL'])->where('g.start_time_utc', '<', $cutoff)
+            ->where('g.season_id', '>=', $earliestSeason)
+            ->get(['b.nhl_game_id', 'b.nhl_team_id', 'g.season_id', 'g.home_team_id', 'g.away_team_id', 'g.start_time_utc']);
+        foreach ($official as $row) {
+            if (! $history->contains('nhl_game_id', $row->nhl_game_id)) {
+                $row->has_shot_facts = false;
+                $row->missing_summary = true;
+                $history->push($row);
+            }
+        }
+
+        return [$history->sortByDesc('start_time_utc')->values(), $exposure->get($playerId, collect()), $attempts->get($playerId, collect())];
     }
 
     /** Apply a prediction run's frozen as-of cutoff without changing the stored schedule. */

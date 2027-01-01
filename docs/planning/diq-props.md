@@ -243,6 +243,20 @@ Each milestone can reuse an existing service or response. Record deviations from
 
 ### D2 · Trends, roles and stories | PROP-003
 
+Optional player opportunity, shot generation and played deployment extension is
+now authored for review (`player_trends_v1`), with its own migration and canonical
+[NhlPlayerPregameTrends architecture](../architecture/stats/NhlPlayerPregameTrends.yaml).
+Existing daily preparation admits upcoming skaters independently of mandatory
+prediction inputs. Historical facts are read directly; no historical Pregame
+rebuild or SAT model association is required. Recent 5/10/20 team-game windows
+use the approved 21-game baseline segments. SAT HQ has separate optional
+inspection and targeted repairs. Confirmed families publish through
+`player_trends` in the existing fact registry. Missing extension data never
+changes prediction readiness, input versions or engine calculations. Adjusted
+linemate/opponent ratings and the other D2 detectors below remain deferred.
+Population, runtime validation and production execution are not asserted.
+
+
 | Signal | Proposed rule and required evidence |
 | --- | --- |
 | Hot form | Three consecutive eligible appearances strictly above the same career per-game baseline. Freeze it before the streak with at least 20 prior regular-season appearances. Equality ends it. Return game values, baseline, sample and length. Agree cold thresholds separately. |

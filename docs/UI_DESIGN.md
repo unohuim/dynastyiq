@@ -1,5 +1,17 @@
 # UI_DESIGN.md - Canonical UI Direction & Constraints
 
+Tier Three includes a compact default-collapsed optional player-trend disclosure,
+separate from mandatory hygiene percentages and full-prediction-input timing.
+Show upcoming game coverage, queued/partial/failed records and only matching
+observed worker identities. Unknown telemetry remains unknown. Explicit Inspect
+opens the existing context inspector on saved trend data; explicit per-game repair
+queues only the extension. Show recent/baseline values, samples, percentage-point
+changes and source-verification reasons with links to the relevant Tier Two game.
+Played partners/units and leading-partner changes must not imply stronger players
+or official PP1 assignments. Retained older payloads during replacement are labelled
+as previous saved results. Reuse existing polling, accessible disclosures and toasts;
+never add a prediction-blocking overlay or visit-triggered calculation.
+
 Pregame build timing stays inside the existing Pregame data card at SAT HQ,
 with compact Build duration, Games complete and Time/game figures. A small
 build selector offers recent shared-source runs; a default-collapsed Game

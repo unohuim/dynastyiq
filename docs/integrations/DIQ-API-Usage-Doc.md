@@ -267,6 +267,52 @@ It does not call prediction restoration/preparation, import a source, refresh a
 lineup, backfill context or write a revision. Private coefficients, confidence
 breakdowns and bucket evidence are omitted. Missing data does not queue work.
 
+### Optional player opportunity and shot trends · PROP-003
+
+Use the existing authenticated facts endpoint:
+
+```http
+GET /api/nhl-research-facts?nhl_game_id=2026020800&producer=player_trends
+Authorization: Bearer <nhl-stats:read token>
+```
+
+Version `player_trends_v1` publishes stable keys `player:{nhl_id}:usage`,
+`player:{nhl_id}:shots`, and `player:{nhl_id}:deployment`; kinds are
+`player_usage_trend`, `player_shots_trend`, and `player_deployment_trend`.
+Facts identify the player, actual team, source cutoff, baseline components and
+recent sample. Only source-confirmed families publish. A partial assessment is
+not proof that omitted players or families have no trend. Use the existing
+change feed for corrections and withdrawals.
+
+Comparisons use recent 5/10/20 **team-game** windows. Baselines use the previous
+three seasons through team GP21, an equal historical/first-21 blend through
+GP42, first42 through GP63, and first63 afterward. Historical rates pool counts
+and exposure; the second-quarter blend combines component rates. Missing
+required components yield null rather than a substitute baseline.
+
+EV/PP TOI per appearance uses `seconds_per_game`; shares use `percent` on a
+0–100 scale. SAT/60 uses `shot_attempts_per_60`; SOG/60 uses
+`shots_on_goal_per_60`. Signed relative changes are percentages; share changes
+also include percentage-point differences. Zero baseline gives no relative
+percentage. Samples include appearances, counts and exposure seconds. Deployment
+reports played partners and native units; it does not claim better linemates,
+a confirmed future lineup, or adjusted player strength.
+
+This model-independent extension is prepared by optional background work.
+Missing storage or incomplete trends never block game predictions. Earlier
+completed results must precede the cutoff; corrected stored facts do not claim
+to recreate what was known historically. Historical Pregame population is not
+required. Inspect and target repairs in SAT HQ → Pregame → Player trends.
+
+**Migration required for optional trend storage:**
+
+```sh
+php artisan migrate --path=database/migrations/2027_01_01_000002_create_nhl_player_game_pregame_trends.php
+```
+
+The research registry migration below is also required for partner publication.
+Neither migration authorizes historical rebuilding or changes prediction math.
+
 ### Research facts and corrections · PROP-010
 
 **GET `/api/nhl-research-facts`** · current facts at a stable watermark.
@@ -275,8 +321,9 @@ breakdowns and bucket evidence are omitted. Missing data does not queue work.
 
 Both require a bearer token with `nhl-stats:read`. Contract version:
 `nhl-research-facts.v1`. These endpoints read a separate fact registry; they do
-not create trends from predictions or run detectors. **This foundation connects
-no live producers yet.** D2 will publish its approved findings later. An existing
+not create trends from predictions or run detectors. The optional `player_trends`
+producer publishes saved descriptive player context when its preparation and
+source checks succeed; deployment and population are separate from code publication. An existing
 game with no published assessment returns `assessment.status=unassessed` and an
 empty list; it is not a queued job or a successfully evaluated empty result.
 

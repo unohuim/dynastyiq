@@ -97,7 +97,9 @@ class NhlPregameWorkerActivity
             $job = is_string($job) && strlen($job) <= 240 && preg_match('/^[A-Za-z_][A-Za-z0-9_\\\\]*$/D', $job) ? $job : null;
             $taskId = null;
             $buildId = null;
-            if (in_array($job, [\App\Jobs\WorkNhlPregameWorkstreamTaskJob::class, \App\Jobs\BuildNhlPreparedPredictionInputsJob::class], true)
+            $trendId = $trendGeneration = null;
+            if (in_array($job, [\App\Jobs\WorkNhlPregameWorkstreamTaskJob::class, \App\Jobs\BuildNhlPreparedPredictionInputsJob::class,
+                \App\Jobs\BuildNhlPlayerPregameTrendsJob::class], true)
                 && is_string($payload['data']['command'] ?? null) && strlen($payload['data']['command']) <= 262144) {
                 $decoded = @unserialize($payload['data']['command'], ['allowed_classes' => false, 'max_depth' => 32]);
                 $properties = (array) $decoded;
@@ -105,11 +107,18 @@ class NhlPregameWorkerActivity
                     && is_int($properties['taskId'] ?? null) && $properties['taskId'] > 0 ? $properties['taskId'] : null;
                 $buildId = ($properties['__PHP_Incomplete_Class_Name'] ?? null) === $job
                     && is_int($properties['buildId'] ?? null) && $properties['buildId'] > 0 ? $properties['buildId'] : null;
+                if ($job === \App\Jobs\BuildNhlPlayerPregameTrendsJob::class && ($properties['__PHP_Incomplete_Class_Name'] ?? null) === $job
+                    && is_int($properties['id'] ?? null) && $properties['id'] > 0
+                    && is_int($properties['generation'] ?? null) && $properties['generation'] > 0) {
+                    $trendId = $properties['id'];
+                    $trendGeneration = $properties['generation'];
+                }
             }
             $record = ['id' => $id, ...$identity, 'connection' => $connection, 'queues' => $queues,
                 'queue' => $queue, 'state' => $state, 'job' => is_string($job) ? class_basename($job) : null,
                 'job_id' => $payload['uuid'] ?? null, 'task_id' => $taskId,
                 ...($buildId === null ? [] : ['prepared_build_id' => $buildId]),
+                ...($trendId === null ? [] : ['player_trend_id' => $trendId, 'player_trend_generation' => $trendGeneration]),
                 'started_at' => $state === 'busy' ? now()->toIso8601String() : null,
                 'observed_at' => now()->toIso8601String(), 'expires_at' => now()->addSeconds($seconds)->toIso8601String()];
             $redis->setex($key, $seconds, json_encode($record, JSON_THROW_ON_ERROR));
@@ -430,7 +439,8 @@ class NhlPregameWorkerActivity
                         in_array($worker['job'], ['CheckNhlTierTwoFactsJob', 'RepairNhlTierTwoFactsJob', 'BuildNhlShotAttemptFactsJob',
                             'RebuildNhlOnIceStatsJob', 'MakeShiftUnitsNhlJob', 'ConnectEventsShiftUnitsNhlJob', 'SumNhlGameUnitsJob', 'SummarizePbpNhlJob'], true) => 2,
                         $detail !== null || in_array($worker['job'], ['WorkNhlPregameWorkstreamTaskJob', 'CoordinateNhlPregameWorkstreamsJob',
-                            'BuildNhlPreparedPredictionInputsJob', 'QueueNhlPreparedPredictionInputsJob'], true) => 3,
+                            'BuildNhlPreparedPredictionInputsJob', 'QueueNhlPreparedPredictionInputsJob',
+                            'BuildNhlPlayerPregameTrendsJob', 'QueueNhlPlayerPregameTrendsJob'], true) => 3,
                         default => null,
                     },
                     'game_id' => $detail['game_id'] ?? null, 'game_date' => $detail['game_date'] ?? null,

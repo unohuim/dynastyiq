@@ -494,3 +494,31 @@ it('builds the operational payload entirely from published Pregame inputs and en
     }
     DB::disableQueryLog();
 });
+
+
+it('reads identical finished prediction inputs regardless of optional trend work state', function (string $status): void {
+    ($this->publish)();
+    $before = $this->owner->read($this->model, $this->game, false, [], null, false);
+    DB::table(\App\Services\NhlPlayerPregameTrends::TABLE)->insert([
+        'nhl_game_id' => $this->game->nhl_game_id, 'nhl_player_id' => 100, 'team_id' => 1, 'player_name' => 'Player 100',
+        'source_cutoff_at' => '2026-12-30 11:00:00', 'version' => \App\Services\NhlPlayerPregameTrends::VERSION,
+        'cohort_hash' => str_repeat('a', 64), 'admitted_at' => now(), 'queued_at' => now(), 'status' => $status,
+        'created_at' => now(), 'updated_at' => now(),
+    ]);
+    $this->mock(\App\Services\NhlPlayerPregameTrends::class)->shouldNotReceive('available', 'calculate', 'requestGame', 'notify');
+    $after = $this->owner->read($this->model, $this->game, false, [], null, false);
+    expect($after['input'])->toBe($before['input'])->and($after['source_fingerprint'])->toBe($before['source_fingerprint']);
+})->with(['queued', 'running', 'partial', 'failed']);
+
+it('reads finished prediction inputs with the entire optional trend table absent', function (): void {
+    ($this->publish)();
+    \Illuminate\Support\Facades\Schema::drop(\App\Services\NhlPlayerPregameTrends::TABLE);
+    $this->mock(\App\Services\NhlPlayerPregameTrends::class)->shouldNotReceive('available', 'calculate', 'requestGame', 'notify');
+    expect($this->owner->ready($this->model, $this->game))->toBeTrue();
+});
+
+it('keeps optional trend metrics outside mandatory context shape and version', function (): void {
+    $builder = app(\App\Services\NhlPregameContextBuilder::class);
+    expect(\App\Services\NhlPregameContextBuilder::VERSION)->toBe('pregame_context_v2')
+        ->and(json_encode($builder->storedMetricShape(true, []), JSON_THROW_ON_ERROR))->not->toContain('share_pct', 'player_trends');
+});

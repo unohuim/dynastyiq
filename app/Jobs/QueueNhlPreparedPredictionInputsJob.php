@@ -68,6 +68,10 @@ final class QueueNhlPreparedPredictionInputsJob implements ShouldBeUnique, Shoul
             $cutoff ??= DB::table('nhl_team_game_pregame_contexts')->where('model_run_id', $model->id)
                 ->where('source_cutoff_at', '<=', now('UTC'))->max('source_cutoff_at');
             $cutoff ??= now('UTC')->startOfDay()->toDateTimeString();
+            if ($game->game_date >= now('America/Toronto')->toDateString()
+                && ($game->start_time_utc === null || \Carbon\CarbonImmutable::parse($game->start_time_utc, 'UTC')->isFuture())) {
+                app(\App\Services\NhlPlayerPregameTrends::class)->notify((int) $game->nhl_game_id, (string) $cutoff);
+            }
             $record = app(\App\Services\NhlCustomGamePredictionInputs::class)->anticipatedParticipants($game,
                 $this->storedBoxscore || in_array($game->game_state, ['OFF', 'FINAL'], true), $this->rosterOverrides);
             app(\App\Services\NhlPregameEngineInputs::class)->requestScalar($model, $game, $record, $this->urgent);

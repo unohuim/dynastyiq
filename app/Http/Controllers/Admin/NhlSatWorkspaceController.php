@@ -207,9 +207,27 @@ class NhlSatWorkspaceController extends Controller
     {
         $input = $request->validate(['game_id' => ['required', 'integer', 'min:1'],
             'entity' => ['required', Rule::in(['team', 'player'])],
-            'metric' => ['nullable', 'string', Rule::in(['sog', 'sog_per_game', 'sog_per_60'])]]);
+            'metric' => ['nullable', 'string', Rule::in(['sog', 'sog_per_game', 'sog_per_60', 'trends'])]]);
+
+        if (($input['metric'] ?? null) === 'trends') {
+            return response()->json(['contexts' => [], 'metrics' => [], 'truncated' => false, 'source_models' => [],
+                'player_trends' => app(\App\Services\NhlPlayerPregameTrends::class)->inspect((int) $input['game_id'])])->header('Cache-Control', 'no-store');
+        }
 
         return response()->json($workspace->inspect((int) $input['game_id'], $input['entity'], $input['metric'] ?? null))
             ->header('Cache-Control', 'no-store');
+    }
+
+    /** Retry this optional game only; core inputs and historical snapshots are never rebuilt. */
+    public function repairTrends(Request $request): JsonResponse
+    {
+        $values = $request->validate(['game_id' => ['required', 'integer', 'exists:nhl_games,nhl_game_id']]);
+        abort_unless(app(\App\Services\NhlPlayerPregameTrends::class)->available(), 409, 'Install the optional player-trend migration first.');
+        abort_unless(DB::table('nhl_games')->where('nhl_game_id', $values['game_id'])->where('game_type', 2)->exists(), 422, 'Choose a regular-season game.');
+        $cutoff = DB::table(\App\Services\NhlPlayerPregameTrends::TABLE)->where('nhl_game_id', $values['game_id'])
+            ->where('version', \App\Services\NhlPlayerPregameTrends::VERSION)->max('source_cutoff_at');
+        \App\Jobs\QueueNhlPlayerPregameTrendsJob::dispatch((int) $values['game_id'], $cutoff ?? now('UTC')->toIso8601String(), true);
+
+        return response()->json(['message' => 'Optional player trends queued for this game. Prediction inputs are unchanged.'], 202);
     }
 }

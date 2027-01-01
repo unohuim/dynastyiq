@@ -1,0 +1,40 @@
+name: Optional NHL Player Pregame Trends
+type: Shared Pregame Extension
+location:
+  - app/Services/NhlPlayerPregameTrends.php
+  - app/Jobs/QueueNhlPlayerPregameTrendsJob.php
+  - app/Jobs/BuildNhlPlayerPregameTrendsJob.php
+  - database/migrations/2027_01_01_000002_create_nhl_player_game_pregame_trends.php
+purpose: Maintain independent descriptive opportunity, individual shot-generation and played-deployment comparisons without adding prediction prerequisites.
+when_to_use:
+  - Preparing optional PROP-003 facts for scheduled upcoming game participants.
+  - Inspecting or explicitly repairing one game's optional trend observations in Tier Three.
+when_not_to_use:
+  - Blocking or changing prediction readiness, scoring, core context versions, source fingerprints or full-input timing.
+  - Inferring player quality, opponent strength, statistically significant hot form or betting probabilities.
+  - Rebuilding all historical Pregame snapshots or migrating their model ownership.
+rules:
+  - Extension records are global NHL evidence with no model or tenant owner. Identity binds canonical game/player, frozen source cutoff and independent rule version. Keep numeric observations and provenance in this extension rather than adding mandatory core metric rows or changing core context timestamps. Missing storage, failed or partial extension work and incomplete historical populations cannot block predictions.
+  - Automatic admission accompanies existing upcoming game preparation only, on routine projections. It never backfills past game extensions automatically. Explicit admin repair may select one historical regular-season game. Clamp a requested cutoff to now and target start. Reuse authoritative participant resolution, admit skaters only and preserve unchanged player results. A roster addition does not recalculate other completed players. Explicit repair retains the selected saved cutoff and retries partial/failed or source-changed players, not every successful calculation.
+  - At most two optional calculations are admitted concurrently using an independent shared admission lock. Unadmitted rows stay in the extension table rather than flooding Horizon. Short per-player claims carry version, generation and fenced replacement identity; calculate outside owning-row locks and publish only with that generation/token and a live lease. The optional minute recovery is bounded and cannot edit mandatory queues, checkpoints or statuses. Three lost-delivery recoveries are permitted before visible failure. Failed admission remains visible as operational cache metadata.
+  - Quarter selection follows the target team's completed regular-season GP before the cutoff, plus its next game. Games 1-21 compare to the prior three NHL seasons; 22-42 blend that pooled historical rate and the player's first-21-team-game rate equally; 43-63 use the first 42; 64 onward uses the first 63. These are new descriptive definitions, not changes to legacy model quarter windows. Historical selection retains the actual team of each appearance and its game ordinal; recent windows select the target team's last 5/10/20 completed games. A trade never relabels older team evidence.
+  - Reuse canonical unfiltered player-result extraction and individual EV/PP/PK attempt normalization. Positive-TOI official appearances missing summaries remain unknown slots. Strength rates pool individual SAT/SOG numerators over matching player seconds. TOI/game uses actual appearances, not absences. Shares divide player seconds by distinct team-strength clock in those same appearances, unioning overlapping native forward/defense intervals. Do not use summed skater minutes or infer a missing denominator. No-opportunity rates and absent required baseline components remain null; known zero attempts retain zero rates when exposure exists.
+  - Retain both component samples, counts, exposure, signed change and relative change. Shares also expose percentage-point change; zero baselines have no relative percentage. Report unavailability explicitly. Missing recent or historical trend inputs do not invalidate other metrics or trigger a core rebuild. No predictive calibration or arbitrary hot/cold threshold is introduced.
+  - Deployment describes native played forward lines, defense pairs and special-teams units from prepared unit memberships and TOI. Leading partners and most-used groups retain exact identities and shared seconds; changes compare the leading-partner sets of the required baseline components. These are not inferred all-five EV rosters, official PP1 declarations, stronger-player labels or adjusted ratings.
+  - Read facts in a coherent calculation snapshot, then recheck canonical source revision/pending identities before extension publication. Source confirmation additionally requires complete passing saved Tier Two evidence no older than its relevant persisted rows. Never invoke checkers/imports to certify an extension. Pending, stale or missing proof stays partial and exposes exact dataset/game references. This is current corrected stored history restricted to prior outcomes, not reconstructed historical knowledge-at-cutoff.
+  - Cohort identity and expected size protect incremental roster admission. Publish only the latest cohort/cutoff for a game; an incompletely admitted roster or any unfinished/partial player cannot authorize complete registry publication or withdrawals. Stable player/family keys use the existing player_trends producer. Only source-confirmed families enter that feed; partial assessments preserve omissions. Validate registry generations, limits and monotone cutoffs through NhlResearchFacts. A malformed payload is never a successful empty assessment.
+  - Activity reads use bounded cohort metadata without hydrating payloads or scanning facts. Inspection reads at most 100 saved player payloads. No GET admits, repairs, calculates or changes storage. Actual worker presentation requires a matching observed Horizon host/PID, trend record and generation; a durable running row alone is not an observed worker. Optional coverage remains separate from mandatory hygiene percentages.
+public_interface:
+  - NhlPlayerPregameTrends::notify
+  - NhlPlayerPregameTrends::requestGame
+  - NhlPlayerPregameTrends::inspect
+  - POST /admin/nhl-sat-models/pregame/trends/repair
+  - GET /admin/nhl-sat-models/pregame/inspect with metric=trends
+  - GET /api/nhl-research-facts with producer=player_trends
+  - GET /api/nhl-research-facts/changes with producer=player_trends
+example_usage: |
+  Tomorrow's ordinary Pregame preparation notifies optional work for its current
+  skaters. Two routine workers prepare independent extensions from saved game
+  facts. Missing historical unit proof leaves that trend partial; the prediction
+  still reads its unchanged mandatory inputs. An administrator inspects the exact
+  source issue and later retries only that game's affected optional records.
