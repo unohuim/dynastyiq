@@ -2531,6 +2531,39 @@ describe('finished frozen population reuse', function (): void {
             ->and(DB::table(NhlPreparedPredictionStorage::BUILDS)->find($f['population']))->toEqual($old);
     });
 
+    it('continues a later cutoff with the frozen nontraining prefix after older live corrections', function (): void {
+        $f = ($this->finishedPopulation)();
+        $before = DB::table(NhlPreparedPredictionStorage::BUILDS)->find($f['population']);
+        $saved = $this->inputs->sourceVersions($f['population']);
+        ($this->correctDraftSource)($f, 2025020001);
+        $reads = $f['sourceReads']->calls;
+        $cutoff = CarbonImmutable::parse($before->source_cutoff_at)->addDay()->toDateTimeString();
+        $target = ($this->game)(2025020005, '2025-10-05');
+        $next = $this->inputs->request($this->model, $target, $cutoff);
+        $this->inputs->advance($next);
+        $row = DB::table(NhlPreparedPredictionStorage::BUILDS)->find($next);
+        $state = ($this->draftState)($next);
+        expect(json_decode($row->metadata, true))->toHaveKey('inherited_history_build_id', $f['population']);
+        expect($next)->not->toBe($f['population'])
+            ->and($this->inputs->sourceVersions($next)[2025020001]['history'])->toBe($saved[2025020001]['history'])
+            ->and($state['forecastWork']['history_replays'] ?? 0)->toBe(0)
+            ->and($f['sourceReads']->calls)->toBe($reads)
+            ->and(DB::table(NhlPreparedPredictionStorage::BUILDS)->find($f['population'])->checkpoint)->toBe($before->checkpoint);
+    });
+
+    it('does not inherit a frozen prefix into an explicit historical correction pass', function (): void {
+        $f = ($this->finishedPopulation)();
+        $before = DB::table(NhlPreparedPredictionStorage::BUILDS)->find($f['population']);
+        $cutoff = CarbonImmutable::parse($before->source_cutoff_at)->addDay()->toDateTimeString();
+        $target = ($this->game)(2025020005, '2025-10-05');
+        $next = $this->inputs->request($this->model, $target, $cutoff);
+        DB::table(NhlPreparedPredictionStorage::BUILDS)->where('id', $next)
+            ->update(['metadata' => json_encode(['allow_historical_refresh' => true])]);
+        $this->inputs->advance($next);
+        $metadata = json_decode(DB::table(NhlPreparedPredictionStorage::BUILDS)->find($next)->metadata, true);
+        expect($metadata)->not->toHaveKey('inherited_history_build_id');
+    });
+
     it('does not treat an earlier finished cutoff as readiness for a later cutoff', function (): void {
         $f = ($this->retainedDraft)(true);
         ($this->finishDraft)($f['reference']);
@@ -2868,4 +2901,28 @@ it('exposes recorded delivery state through health without dispatching from the 
         ->and($build['delivery']['phase'])->toBe('Loading saved history')
         ->and($build['delivery']['generation'])->toBe(0)->and($build)->not->toHaveKey('metadata');
     Bus::assertNothingDispatched();
+});
+
+it('retries only explicitly selected stopped deliveries after an implementation correction', function (): void {
+    $id = ($this->abandoned)(['status' => 'failed', 'phase' => 'history', 'cursor' => 3900,
+        'last_error' => 'Repeated delivery failure at the same checkpoint. Loading saved history.', 'updated_at' => now()],
+        ['generation' => 4, 'recoveries' => 4, 'state' => 'failed']);
+    expect($this->inputs->recoverAbandonedBuilds([$id], true))->toBe([$id]);
+    $row = DB::table(NhlPreparedPredictionStorage::BUILDS)->find($id);
+    expect($row->status)->toBe('queued')->and($row->cursor)->toBe(3900)
+        ->and(json_decode($row->metadata, true)['delivery']['recoveries'])->toBe(1);
+    Bus::assertDispatched(BuildNhlPreparedPredictionInputsJob::class,
+        fn ($job): bool => $job->buildId === $id && $job->generation === 5);
+});
+
+it('requires selected identities before retrying stopped preparation', function (): void {
+    expect(fn () => $this->inputs->recoverAbandonedBuilds(null, true))->toThrow(InvalidArgumentException::class);
+    Bus::assertNothingDispatched();
+});
+
+it('does not interpret unrelated failures as abandoned deliveries on explicit recovery', function (): void {
+    $id = ($this->abandoned)(['status' => 'failed', 'last_error' => 'Missing verified source facts.']);
+    $before = DB::table(NhlPreparedPredictionStorage::BUILDS)->find($id);
+    expect($this->inputs->recoverAbandonedBuilds([$id], true))->toBe([])
+        ->and(DB::table(NhlPreparedPredictionStorage::BUILDS)->find($id))->toEqual($before);
 });

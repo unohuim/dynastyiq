@@ -67,7 +67,7 @@ Frontend checklist: not applicable; no frontend component changes.
 
 | File | Literal tests | Expanded cases |
 | --- | ---: | ---: |
-| NhlPreparedPredictionInputsTest.php | 216 | 288 |
+| NhlPreparedPredictionInputsTest.php | 221 | 293 |
 | NhlPregameEngineInputsTest.php | 39 | 39 |
 | NhlPregameParticipantRepairTest.php | 33 | 33 |
 | NhlGamePredictionAutomationTest.php | 75 | 89 |
@@ -78,8 +78,9 @@ Frontend checklist: not applicable; no frontend component changes.
 
 - PHP syntax checks passed for the four modified PHP job/service files.
 - Scoped `git diff --check` passed.
-- Final six-suite run: **754 passed, 2,623 assertions**.
-- JUnit: `/tmp/diq-preparation-delivery-recovery-final.xml`.
+- Initial six-suite run: **754 passed, 2,623 assertions**.
+- Follow-up continuation/recovery run: **759 passed, 2,640 assertions**.
+- Final JUnit: `/tmp/diq-frozen-prefix-continuation-final.xml`.
 - No full CI or frontend build; no frontend files changed.
 
 Command:
@@ -106,5 +107,30 @@ admission recovery excluded queued builds. No failed-job error identified the
 earlier process exit. A read-only profile restored the saved population in 2.57
 seconds with a 358 MB peak; initialization took 2.66 seconds total. The worker's
 PHP memory ceiling is 512 MB. A second measured shared-boundary lookup found no
-newer boundary. These observations do not establish the exact prior exit cause;
-live resumed execution must validate the initialization changes.
+newer boundary. The subsequent live checks below established the exit cause.
+
+## Live follow-up and frozen-prefix regression
+
+Both servers deployed generation recovery. The minute-level watchdog admitted
+both selected replacements automatically. Their recorded generations/starts
+were visible while the original fitted reference and six finished population
+checkpoints/source identities remained unchanged. The worker daemon then
+confirmed PHP's 512 MB memory exhaustion in component decoding; the processes
+exited before their page committed.
+
+A read-only comparison found 4,577 retained games versus 4,585 current source
+games, with eleven mismatching hashes inside the retained non-Train prefix.
+The new population had retained accumulated history without inheriting that
+population's frozen source snapshot. Reconciliation consequently attempted a
+rewind and another fitted-state load. Continuations now copy the compatible
+predecessor's source snapshot through the existing integrity-checked component
+store before source reconciliation. Published data is unchanged; explicit
+correction passes remain separate. Default durable history pages consume one
+complete game boundary to bound decoded game facts without changing arithmetic
+or preparation identity.
+
+Added regressions cover a later cutoff after an older live correction (no
+history replay or raw reread), explicit historical-refresh exclusion, explicit
+stopped-build retry with preserved cursor, required retry IDs, and exclusion of
+unrelated failures. All six suites pass after these changes. Final live
+publication remains an operational verification step.

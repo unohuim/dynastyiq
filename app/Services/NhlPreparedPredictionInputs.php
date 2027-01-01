@@ -87,11 +87,15 @@ final class NhlPreparedPredictionInputs
     }
 
     /** Recover bounded expired deliveries independently of another prediction or admission request. */
-    public function recoverAbandonedBuilds(?array $ids = null): array
+    public function recoverAbandonedBuilds(?array $ids = null, bool $retryStopped = false): array
     {
+        if ($retryStopped && ($ids === null || $ids === [])) {
+            throw new \InvalidArgumentException('Retry stopped preparation only by explicitly selected build IDs.');
+        }
         $candidates = DB::table(NhlPreparedPredictionStorage::BUILDS)->where('stale', false)
-            ->whereIn('status', ['queued', 'running'])->when($ids !== null, fn ($q) => $q->whereIn('id', $ids))
-            ->where(fn ($q) => $q->where('metadata->delivery->deadline_at', '<=', now()->toIso8601String())
+            ->whereIn('status', $retryStopped ? ['queued', 'running', 'failed'] : ['queued', 'running'])->when($ids !== null, fn ($q) => $q->whereIn('id', $ids))
+            ->where(fn ($q) => $q->when($retryStopped, fn ($stopped) => $stopped->where('status', 'failed'))
+                ->orWhere('metadata->delivery->deadline_at', '<=', now()->toIso8601String())
                 ->orWhere(fn ($legacy) => $legacy->whereNull('metadata->delivery->deadline_at')
                     ->where('updated_at', '<=', now()->subMinutes(3))))
             ->orderByDesc('metadata->urgent')->orderBy('updated_at')->limit(25)->get();
@@ -107,16 +111,20 @@ final class NhlPreparedPredictionInputs
                 continue;
             }
             try {
-                $result = DB::transaction(function () use ($candidate): bool {
+                $result = DB::transaction(function () use ($candidate, $retryStopped): bool {
                     $build = DB::table(NhlPreparedPredictionStorage::BUILDS)->where('id', $candidate->id)
                         ->lock(DB::getDriverName() === 'pgsql' ? 'for no key update nowait' : true)->first();
-                    if ($build === null || $build->stale || ! in_array($build->status, ['queued', 'running'], true)) {
+                    if ($build === null || $build->stale || ! in_array($build->status, $retryStopped ? ['queued', 'running', 'failed'] : ['queued', 'running'], true)) {
+                        return false;
+                    }
+                    $stopped = $build->status === 'failed';
+                    if ($stopped && ! str_starts_with($build->last_error ?? '', 'Repeated delivery failure at the same checkpoint.')) {
                         return false;
                     }
                     $metadata = json_decode($build->metadata ?? '{}', true, flags: JSON_THROW_ON_ERROR);
                     $deadline = data_get($metadata, 'delivery.deadline_at');
                     if (($deadline !== null && CarbonImmutable::parse($deadline)->isFuture())
-                        || ($deadline === null && CarbonImmutable::parse($build->updated_at)->greaterThan(now()->subMinutes(3)))
+                        || (! $stopped && $deadline === null && CarbonImmutable::parse($build->updated_at)->greaterThan(now()->subMinutes(3)))
                         || ($build->claim_token !== null && $build->lease_expires_at !== null && CarbonImmutable::parse($build->lease_expires_at)->isFuture())) {
                         return false;
                     }
@@ -126,7 +134,7 @@ final class NhlPreparedPredictionInputs
                         return false;
                     }
                     $checkpoint = hash('sha256', json_encode([$build->phase, $build->cursor, $build->checkpoint], JSON_THROW_ON_ERROR));
-                    $count = data_get($metadata, 'delivery.recovery_checkpoint') === $checkpoint
+                    $count = ! $stopped && data_get($metadata, 'delivery.recovery_checkpoint') === $checkpoint
                         ? (int) data_get($metadata, 'delivery.recoveries', 0) + 1 : 1;
                     $generation = (int) data_get($metadata, 'delivery.generation', 0) + 1;
                     $reason = 'Delivery stopped during '.data_get($metadata, 'delivery.phase', $build->phase).'. Saved checkpoint retained.';
@@ -604,6 +612,7 @@ final class NhlPreparedPredictionInputs
                 if (! $this->buildEnabled($model) && ! data_get(json_decode($build->metadata ?? '{}', true), 'urgent')) {
                     return true;
                 }
+                $this->inheritPreparedPrefix($build);
                 $draft = in_array($build->kind, ['reference', 'pregame'], true);
                 $pageManifest = [];
                 $pageSource = $this->sourceSignature($model, $build->season_id, $build->source_cutoff_at, $build->kind === 'pregame', $viewDate, $pageManifest, $id);
@@ -886,6 +895,31 @@ final class NhlPreparedPredictionInputs
                 return $waiting;
             });
         }
+    }
+
+    /** Continue a published prefix using its frozen source evidence, never later historical corrections. */
+    private function inheritPreparedPrefix(object $build): void
+    {
+        $metadata = json_decode($build->metadata ?? '{}', true, flags: JSON_THROW_ON_ERROR);
+        if ($build->kind !== 'pregame' || $build->checkpoint !== null || $build->reference_id === null
+            || isset($metadata['history_snapshot']) || ($metadata['allow_historical_refresh'] ?? false)) {
+            return;
+        }
+        $previous = DB::table(NhlPreparedPredictionStorage::BUILDS)->where('reference_id', $build->reference_id)
+            ->where('kind', 'pregame')->where('model_run_id', $build->model_run_id)
+            ->where('definition_hash', $build->definition_hash)->where('status', 'prepared')->where('stale', false)
+            ->whereNotNull('checkpoint')->whereNotNull('metadata->history_snapshot')
+            ->where('source_cutoff_at', '<=', $build->source_cutoff_at)->where('id', '<>', $build->id)
+            ->orderByDesc('source_cutoff_at')->orderByDesc('id')->first();
+        if ($previous === null) {
+            return;
+        }
+        $snapshot = app(NhlPreparedPredictionStorage::class)->get((int) $previous->id, 'history_snapshot', 'sources');
+        app(NhlPreparedPredictionStorage::class)->put((int) $build->id, 'history_snapshot', 'sources', $snapshot);
+        $metadata['history_snapshot'] = json_decode($previous->metadata, true, flags: JSON_THROW_ON_ERROR)['history_snapshot'];
+        $metadata['inherited_history_build_id'] = (int) $previous->id;
+        $build->metadata = json_encode($metadata, JSON_THROW_ON_ERROR);
+        DB::table(NhlPreparedPredictionStorage::BUILDS)->where('id', $build->id)->update(['metadata' => $build->metadata]);
     }
 
     /** An explicit historical request survives replacement of its original admission build. */

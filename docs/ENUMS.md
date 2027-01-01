@@ -3713,6 +3713,8 @@ integer), `state` (`queued`, `running`, `waiting`, `prepared`, `failed`), `phase
 Times are ISO-8601 UTC; unfinished/cleared deadlines may be null. The checkpoint
 fingerprint binds the recovery budget to phase, cursor and saved checkpoint.
 Generation zero includes older serialized deliveries with no generation property.
+Build metadata may also contain `inherited_history_build_id`, the compatible
+published population whose frozen source snapshot initializes a daily continuation.
 Generation-aware uniqueness adds `:generation:<integer>` after the existing
 build/urgency identity. Execution exclusion remains build-wide across generations
 and urgency. The health read exposes only the bounded delivery display fields,

@@ -30,7 +30,8 @@ return [
         'away_fourth_b2b_home_probability_delta' => 0.0433712599,
     ],
     'batch_games' => 25,
-    'history_batch_games' => 5,
+    // Commit each complete game boundary before decoding another game's facts.
+    'history_batch_games' => 1,
     'history_page_seconds' => 10,
     'fit_bucket_batch' => 8,
     'preparation_seconds' => 21600,
