@@ -36,6 +36,10 @@ updates are recorded in `deferred_source_game_ids`; these are follow-up work, no
 unfinished calculations in the current snapshot. `allow_historical_refresh=true`
 is internal explicit correction-pass metadata, set before that pass starts;
 ordinary maintenance must not enable it on a frozen build.
+`reused_population_id` records the finished population selected when an empty
+duplicate and its waiting final-input children are superseded. Their saved data
+is retained; this pointer is operational recovery provenance, not a source
+freshness certificate or a new model/statistical definition.
 `deferred_source_game_ids` is eventually updated by
 `RecordNhlPreparedSourceChangeJob` after source publication commits. The unique
 job identity is `{build_id}:{nhl_game_id}` on the existing `games-processing`

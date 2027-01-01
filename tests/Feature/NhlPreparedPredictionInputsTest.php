@@ -2315,8 +2315,11 @@ it('keeps the published frozen reference and its population available after late
         expect($row->status)->toBe('prepared')->and($row->stale)->toBeFalsy()
             ->and(json_decode($row->metadata, true)['deferred_source_game_ids'])->toBe([2024020001]);
     }
+    $count = DB::table(NhlPreparedPredictionStorage::BUILDS)->count();
     $population = $this->inputs->request($this->model, $f['game']);
-    expect((int) DB::table(NhlPreparedPredictionStorage::BUILDS)->find($population)->reference_id)->toBe($f['reference'])
+    expect($population)->toBe($f['population'])
+        ->and(DB::table(NhlPreparedPredictionStorage::BUILDS)->count())->toBe($count)
+        ->and((int) DB::table(NhlPreparedPredictionStorage::BUILDS)->find($population)->reference_id)->toBe($f['reference'])
         ->and(($this->draftState)($f['population']))->toBe($before);
 });
 
@@ -2481,4 +2484,170 @@ it('does not clear a newer repair token after source hashing finishes', function
     expect($armed)->toBeFalse()->and(($this->source)($game->nhl_game_id)->pending_token)->not->toBeNull()
         ->and(($this->source)($game->nhl_game_id)->pending_token)->not->toBe($firstToken);
     Bus::assertNothingDispatched();
+});
+
+describe('finished frozen population reuse', function (): void {
+    beforeEach(function (): void {
+        $this->finishedPopulation = function (): array {
+            $fixture = ($this->retainedDraft)(true);
+            ($this->finishDraft)($fixture['reference']);
+            ($this->finishDraft)($fixture['population']);
+
+            return $fixture;
+        };
+        $this->emptyPopulationDuplicate = function (array $fixture, array $extra = []): int {
+            $row = (array) DB::table(NhlPreparedPredictionStorage::BUILDS)->find($fixture['population']);
+            unset($row['id']);
+
+            return (int) DB::table(NhlPreparedPredictionStorage::BUILDS)->insertGetId([
+                ...$row, 'source_signature' => str_repeat('b', 64), 'status' => 'queued', 'phase' => 'queued',
+                'cursor' => 0, 'total' => null, 'checkpoint' => null, 'published_at' => null,
+                'metadata' => json_encode(['urgent' => true]), ...$extra,
+            ]);
+        };
+    });
+
+    it('reuses the published population while a historical source is pending without reading or rebuilding facts', function (): void {
+        $f = ($this->finishedPopulation)();
+        $before = DB::table(NhlPreparedPredictionStorage::LINKS)->orderBy('id')->get();
+        $reads = $f['sourceReads']->calls;
+        $this->inputs->sourcesChanged(2024020001);
+        expect($this->inputs->request($this->model, $f['game']))->toBe($f['population'])
+            ->and($f['sourceReads']->calls)->toBe($reads)
+            ->and(DB::table(NhlPreparedPredictionStorage::LINKS)->orderBy('id')->get())->toEqual($before);
+    });
+
+    it('keeps distinct cutoff scopes separate from the finished population', function (): void {
+        $f = ($this->finishedPopulation)();
+        $old = DB::table(NhlPreparedPredictionStorage::BUILDS)->find($f['population']);
+        $cutoff = CarbonImmutable::parse($old->source_cutoff_at)->subDay()->toDateTimeString();
+        $next = $this->inputs->request($this->model, $f['game'], $cutoff);
+        expect($next)->not->toBe($f['population'])
+            ->and(DB::table(NhlPreparedPredictionStorage::BUILDS)->find($next)->source_cutoff_at)->toBe($cutoff)
+            ->and(DB::table(NhlPreparedPredictionStorage::BUILDS)->find($f['population']))->toEqual($old);
+    });
+
+    it('does not treat an earlier finished cutoff as readiness for a later cutoff', function (): void {
+        $f = ($this->retainedDraft)(true);
+        ($this->finishDraft)($f['reference']);
+        $cutoff = CarbonImmutable::parse($f['game']->start_time_utc)->subDay()->toDateTimeString();
+        $early = $this->inputs->request($this->model, $f['game'], $cutoff);
+        ($this->finishDraft)($early);
+        expect($this->inputs->request($this->model, $f['game']))->toBe($f['population'])
+            ->and($f['population'])->not->toBe($early)
+            ->and(DB::table(NhlPreparedPredictionStorage::BUILDS)->find($early)->status)->toBe('prepared');
+    });
+
+    it('keeps different model bucket definitions out of the finished population', function (): void {
+        $f = ($this->finishedPopulation)();
+        $old = DB::table(NhlPreparedPredictionStorage::BUILDS)->find($f['population']);
+        $this->model->update(['model_version' => 'different-bucket-definition']);
+        $next = $this->inputs->request($this->model, $f['game']);
+        expect($next)->not->toBe($f['population'])
+            ->and(DB::table(NhlPreparedPredictionStorage::BUILDS)->find($next)->definition_hash)->not->toBe($old->definition_hash)
+            ->and(DB::table(NhlPreparedPredictionStorage::BUILDS)->find($f['population']))->toEqual($old);
+    });
+
+    it('gives an explicitly paused or correction pass draft its existing admission identity', function (string $mode): void {
+        $f = ($this->finishedPopulation)();
+        $draft = ($this->emptyPopulationDuplicate)($f, $mode === 'paused' ? ['status' => 'paused']
+            : ['metadata' => json_encode(['allow_historical_refresh' => true])]);
+        expect($this->inputs->request($this->model, $f['game']))->toBe($draft);
+    })->with(['paused', 'explicit refresh']);
+
+    it('prefers the finished population over an empty duplicate during ordinary admission', function (): void {
+        $f = ($this->finishedPopulation)();
+        $duplicate = ($this->emptyPopulationDuplicate)($f);
+        expect($this->inputs->request($this->model, $f['game']))->toBe($f['population'])
+            ->and(DB::table(NhlPreparedPredictionStorage::BUILDS)->find($duplicate)->checkpoint)->toBeNull();
+    });
+
+    it('recovers an empty duplicate and readmits its waiting game using the original cutoff and options', function (): void {
+        $f = ($this->finishedPopulation)();
+        $duplicate = ($this->emptyPopulationDuplicate)($f);
+        $parent = DB::table(NhlPreparedPredictionStorage::BUILDS)->find($f['population']);
+        $child = ($this->build)(['kind' => 'engine', 'reference_id' => $duplicate, 'nhl_game_id' => $f['game']->nhl_game_id,
+            'status' => 'waiting', 'phase' => 'pregame', 'metadata' => json_encode([
+                'urgent' => true, 'boxscore' => true, 'overrides' => ['home' => ['starter' => 802]],
+            ])]);
+        $links = DB::table(NhlPreparedPredictionStorage::LINKS)->orderBy('id')->get();
+        $reads = $f['sourceReads']->calls;
+        expect($this->inputs->reuseFinishedPopulation($duplicate))->toBe($f['population']);
+        foreach ([$duplicate, $child] as $id) {
+            $row = DB::table(NhlPreparedPredictionStorage::BUILDS)->find($id);
+            expect($row->status)->toBe('superseded')->and($row->stale)->toBeTruthy()
+                ->and(json_decode($row->metadata, true)['reused_population_id'])->toBe($f['population']);
+        }
+        expect(DB::table(NhlPreparedPredictionStorage::BUILDS)->find($f['population']))->toEqual($parent)
+            ->and(DB::table(NhlPreparedPredictionStorage::LINKS)->orderBy('id')->get())->toEqual($links)
+            ->and($f['sourceReads']->calls)->toBe($reads);
+        $replacement = DB::table(NhlPreparedPredictionStorage::BUILDS)->where('kind', 'engine')
+            ->where('reference_id', $f['population'])->where('nhl_game_id', $f['game']->nhl_game_id)->first();
+        $options = json_decode($replacement->metadata, true);
+        expect($replacement->source_cutoff_at)->toBe($parent->source_cutoff_at)
+            ->and($options['urgent'])->toBeTrue()->and($options['boxscore'])->toBeTrue()
+            ->and($options['overrides'])->toBe(['home' => ['starter' => 802]]);
+        Bus::assertDispatched(BuildNhlPreparedPredictionInputsJob::class,
+            fn ($job): bool => $job->buildId === $replacement->id && $job->urgent);
+        Bus::assertNotDispatched(QueueNhlPreparedPredictionInputsJob::class);
+        Bus::assertNotDispatched(\App\Jobs\BuildNhlPregameContextDayBatchJob::class);
+        $count = Bus::dispatched(BuildNhlPreparedPredictionInputsJob::class)->count();
+        expect($this->inputs->reuseFinishedPopulation($duplicate))->toBeNull()
+            ->and(Bus::dispatched(BuildNhlPreparedPredictionInputsJob::class)->count())->toBe($count);
+    });
+
+    it('retires an empty duplicate in a normal delivery without entering history calculation', function (): void {
+        $f = ($this->finishedPopulation)();
+        $duplicate = ($this->emptyPopulationDuplicate)($f);
+        $reads = $f['sourceReads']->calls;
+        expect($this->inputs->advance($duplicate))->toBeTrue()
+            ->and(DB::table(NhlPreparedPredictionStorage::BUILDS)->find($duplicate)->status)->toBe('superseded')
+            ->and($f['sourceReads']->calls)->toBe($reads);
+    });
+
+    it('preserves drafts with progress explicit controls or active ownership during recovery', function (array $extra): void {
+        $f = ($this->finishedPopulation)();
+        $duplicate = ($this->emptyPopulationDuplicate)($f, $extra);
+        $before = DB::table(NhlPreparedPredictionStorage::BUILDS)->find($duplicate);
+        expect($this->inputs->reuseFinishedPopulation($duplicate))->toBeNull()
+            ->and(DB::table(NhlPreparedPredictionStorage::BUILDS)->find($duplicate))->toEqual($before);
+    })->with([
+        'checkpoint exists' => [['checkpoint' => '[]']], 'cursor progressed' => [['cursor' => 1]],
+        'paused' => [['status' => 'paused']], 'running' => [['status' => 'running']],
+        'failed' => [['status' => 'failed']], 'stale' => [['stale' => true]],
+        'claimed' => [['claim_token' => '00000000-0000-4000-8000-000000000001']],
+        'explicit correction' => [['metadata' => json_encode(['allow_historical_refresh' => true])]],
+    ]);
+
+    it('does not recover while the duplicate delivery owns its normal execution fence', function (): void {
+        $f = ($this->finishedPopulation)();
+        $duplicate = ($this->emptyPopulationDuplicate)($f);
+        $job = new BuildNhlPreparedPredictionInputsJob($duplicate, true);
+        $lock = Cache::lock($job->middleware()[0]->getLockKey($job), 180);
+        expect($lock->get())->toBeTrue();
+        try {
+            expect($this->inputs->reuseFinishedPopulation($duplicate))->toBeNull();
+        } finally {
+            $lock->release();
+        }
+        expect(DB::table(NhlPreparedPredictionStorage::BUILDS)->find($duplicate)->status)->toBe('queued');
+    });
+
+    it('retains a duplicate whose child is executing rather than superseding active work', function (): void {
+        $f = ($this->finishedPopulation)();
+        $duplicate = ($this->emptyPopulationDuplicate)($f);
+        $child = ($this->build)(['kind' => 'engine', 'reference_id' => $duplicate, 'status' => 'running']);
+        expect($this->inputs->reuseFinishedPopulation($duplicate))->toBeNull()
+            ->and(DB::table(NhlPreparedPredictionStorage::BUILDS)->find($child)->status)->toBe('running')
+            ->and(DB::table(NhlPreparedPredictionStorage::BUILDS)->find($duplicate)->status)->toBe('queued');
+    });
+
+    it('reports corrupt retained evidence instead of silently building another population', function (): void {
+        $f = ($this->finishedPopulation)();
+        $link = DB::table(NhlPreparedPredictionStorage::LINKS)->where('build_id', $f['population'])->where('role', 'history_snapshot')->first();
+        DB::table(NhlPreparedPredictionStorage::COMPONENTS)->where('hash', $link->component_hash)->update(['payload' => 'broken']);
+        $count = DB::table(NhlPreparedPredictionStorage::BUILDS)->count();
+        expect(fn () => $this->inputs->request($this->model, $f['game']))->toThrow(DomainException::class)
+            ->and(DB::table(NhlPreparedPredictionStorage::BUILDS)->count())->toBe($count);
+    });
 });

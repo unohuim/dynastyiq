@@ -186,15 +186,16 @@ final class NhlPreparedPredictionInputs
             }
             $draft = DB::table(NhlPreparedPredictionStorage::BUILDS)->where('scope_key', $scope)->where('stale', false)
                 ->whereIn('status', ['queued', 'running', 'waiting', 'paused'])->orderBy('id')->lock(NhlPreparedPredictionStorage::buildLock())->first();
-            if ($draft !== null) {
+            if ($draft !== null && ($draft->status === 'paused'
+                || data_get(json_decode($draft->metadata ?? '{}', true), 'allow_historical_refresh', false))) {
                 return (int) $draft->id;
             }
-            if ($kind === 'reference') {
-                $frozen = DB::table(NhlPreparedPredictionStorage::BUILDS)->where('scope_key', $scope)->where('stale', false)
-                    ->where('status', 'prepared')->whereNotNull('metadata->history_snapshot')->orderByDesc('id')->first();
-                if ($frozen !== null) {
-                    return (int) $frozen->id;
-                }
+            $frozen = $this->finishedFrozenScope($scope, $kind);
+            if ($frozen !== null) {
+                return (int) $frozen->id;
+            }
+            if ($draft !== null) {
+                return (int) $draft->id;
             }
             DB::table(NhlPreparedPredictionStorage::BUILDS)->insertOrIgnore(['model_run_id' => $model->id,
                 'kind' => $kind, 'scope_key' => $scope, 'definition_hash' => $definition, 'source_signature' => $source,
@@ -219,6 +220,94 @@ final class NhlPreparedPredictionInputs
         }
 
         return $id;
+    }
+
+    /** Reuse only the exact published model/reference/cutoff scope, never an explicit correction pass. */
+    private function finishedFrozenScope(string $scope, string $kind): ?object
+    {
+        if (! in_array($kind, ['reference', 'pregame'], true)) {
+            return null;
+        }
+        $row = DB::table(NhlPreparedPredictionStorage::BUILDS)->where('scope_key', $scope)->where('kind', $kind)
+            ->where('stale', false)->where('status', 'prepared')->where('phase', 'complete')
+            ->whereNotNull('checkpoint')->whereNotNull('metadata->history_snapshot')
+            ->where(fn ($q) => $q->whereNull('metadata->allow_historical_refresh')->orWhere('metadata->allow_historical_refresh', false))
+            ->orderByDesc('id')->first();
+        if ($row !== null) {
+            // A missing/corrupt retained manifest is an error, never permission to start over.
+            app(NhlPreparedPredictionStorage::class)->get((int) $row->id, 'history_snapshot', 'sources');
+        }
+
+        return $row;
+    }
+
+    /** Recover a redundant unstarted population through its normal execution fence, without replaying history. */
+    public function reuseFinishedPopulation(int $id): ?int
+    {
+        $row = DB::table(NhlPreparedPredictionStorage::BUILDS)->find($id);
+        if ($row === null) {
+            return null;
+        }
+        $job = new BuildNhlPreparedPredictionInputsJob($id, (bool) data_get(json_decode($row->metadata ?? '{}', true), 'urgent'));
+        $lock = Cache::lock($job->middleware()[0]->getLockKey($job), 180);
+        if (! $lock->get()) {
+            return null;
+        }
+        try {
+            return DB::transaction(function () use ($id): ?int {
+                $build = DB::table(NhlPreparedPredictionStorage::BUILDS)->where('id', $id)
+                    ->lock(NhlPreparedPredictionStorage::buildLock())->first();
+
+                return $build === null ? null : $this->reuseUnstartedPopulation($build);
+            }, 3);
+        } finally {
+            $lock->release();
+        }
+    }
+
+    /** Retire only empty duplicate work and readmit its waiting consumers with their original cutoff and options. */
+    private function reuseUnstartedPopulation(object $build): ?int
+    {
+        $metadata = json_decode($build->metadata ?? '{}', true, flags: JSON_THROW_ON_ERROR);
+        if ($build->kind !== 'pregame' || $build->stale || $build->status !== 'queued' || $build->phase !== 'queued'
+            || $build->checkpoint !== null || (int) $build->cursor !== 0 || $build->claim_token !== null
+            || ($metadata['allow_historical_refresh'] ?? false)) {
+            return null;
+        }
+        $frozen = $this->finishedFrozenScope($build->scope_key, 'pregame');
+        if ($frozen === null || (int) $frozen->model_run_id !== (int) $build->model_run_id
+            || $frozen->definition_hash !== $build->definition_hash || (int) $frozen->reference_id !== (int) $build->reference_id
+            || $this->definition(NhlModelRun::findOrFail($build->model_run_id)) !== $build->definition_hash) {
+            return null;
+        }
+        $children = DB::table(NhlPreparedPredictionStorage::BUILDS)->where('reference_id', $build->id)
+            ->where('stale', false)->orderBy('id')->lock(NhlPreparedPredictionStorage::buildLock())->get();
+        if ($children->contains(fn ($child): bool => $child->kind !== 'engine'
+            || ! in_array($child->status, ['queued', 'waiting'], true) || $child->claim_token !== null)) {
+            return null;
+        }
+        foreach ($children as $child) {
+            $options = json_decode($child->metadata ?? '{}', true, flags: JSON_THROW_ON_ERROR);
+            $owner = app(NhlPregameEngineInputs::class);
+            $game = DB::table('nhl_games')->where('nhl_game_id', $child->nhl_game_id)->firstOrFail();
+            // Reassemble saved final inputs only. Do not request scalar context or historical preparation again.
+            $replacement = $owner->admit(NhlModelRun::findOrFail($child->model_run_id), $game, (int) $frozen->id,
+                (bool) ($options['urgent'] ?? false), (bool) ($options['boxscore'] ?? false), $options['overrides'] ?? []);
+            if (DB::table(NhlPreparedPredictionStorage::BUILDS)->where('id', $replacement)->value('status') === 'prepared') {
+                DB::afterCommit(fn () => $owner->wake((int) $child->nhl_game_id));
+            }
+        }
+        $ids = [$build->id, ...$children->pluck('id')->all()];
+        foreach ($ids as $id) {
+            $row = $id === $build->id ? $build : $children->firstWhere('id', $id);
+            $state = json_decode($row->metadata ?? '{}', true, flags: JSON_THROW_ON_ERROR);
+            $state['reused_population_id'] = (int) $frozen->id;
+            DB::table(NhlPreparedPredictionStorage::BUILDS)->where('id', $id)->update([
+                'status' => 'superseded', 'stale' => true, 'metadata' => json_encode($state, JSON_THROW_ON_ERROR),
+                'last_error' => 'Reusing finished historical inputs #'.$frozen->id.'. Saved data retained.', 'updated_at' => now()]);
+        }
+
+        return (int) $frozen->id;
     }
 
     /** Retain only a complete committed chronological prefix whose current publications still match. */
@@ -331,6 +420,9 @@ final class NhlPreparedPredictionInputs
                     return $this->advanceTestAdmission($build);
                 }
                 if ($build === null || ! in_array($build->status, ['queued', 'running'], true) || $build->stale) {
+                    return true;
+                }
+                if ($this->reuseUnstartedPopulation($build) !== null) {
                     return true;
                 }
                 $model = NhlModelRun::query()->findOrFail($build->model_run_id);
