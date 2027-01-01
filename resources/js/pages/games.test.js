@@ -1869,7 +1869,7 @@ describe('public game preview and recap', () => {
             contributors: [{ id: 1, name: 'Forward', goals: .5, comparisons: [] }] } }, insights: [] } });
         await selectPreview('Factors');
         expect(document.querySelector('[data-prediction-explanation]').textContent).toContain('Historical comparisons unavailable');
-        expect(document.querySelector('[data-matchup-insights]').textContent).toContain('at least 5 GP and a 25% difference');
+        expect(document.querySelector('[data-matchup-insights]').textContent).toContain('Historical matchup insights are unavailable');
     });
     it('keeps pregame explanations and the selected tab after the game becomes live', async () => {
         mount({ mode: 'preview', preview_analysis: { teams: {}, insights: [] } });
@@ -1912,6 +1912,24 @@ describe('public game preview and recap', () => {
         mount({ pregame: { away: {}, home: {}, pregame_snapshot: { available: false, frozen: true, message: 'No matching pregame snapshot was saved before puck drop.' } } });
         await selectPreview('Factors');
         expect(document.querySelector('[data-pregame-snapshot]').textContent).toContain('No matching pregame snapshot');
+    });
+    it('labels existing saved pregame records separately from a combined page snapshot', async () => {
+        mount({ pregame: { away: {}, home: {}, pregame_snapshot: { available: true, frozen: true, source: 'saved_pregame_records', captured_at: '2026-10-26T20:00:00Z' }, preview_analysis: { teams: {}, insights: [] } } });
+        await selectPreview('Factors');
+        expect(document.querySelector('[data-pregame-snapshot]').textContent).toContain('Saved pregame records');
+        expect(document.querySelector('[data-pregame-snapshot]').textContent).not.toContain('Saved pregame view');
+    });
+    it('does not call missing saved insight context a lack of qualifying differences', async () => {
+        mount({ pregame: { away: {}, home: {}, preview_analysis: { teams: {}, insights: [], context_at: null } } });
+        await selectPreview('Factors');
+        expect(document.querySelector('[data-matchup-insights]').textContent).toContain('Historical matchup insights are unavailable');
+        expect(document.querySelector('[data-matchup-insights]').textContent).not.toContain('No qualifying differences');
+    });
+    it('does not display absent historical injuries as no current injuries', async () => {
+        mount({ pregame: { away: { injuries_available: false, injuries: [] }, home: { injuries_available: false, injuries: [] } } });
+        await selectPreview('Lineups');
+        expect(document.querySelector('[aria-label="Injured players"]').textContent).toContain('Historical injury details were not saved');
+        expect(document.querySelector('[aria-label="Injured players"]').textContent).not.toContain('No current injuries');
     });
     it('shows a local error without removing the overview or successful sections', async () => {
         vi.stubGlobal('fetch', vi.fn(async url => ({ ok: url.searchParams.get('section') !== 'goals', status: 200,

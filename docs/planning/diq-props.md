@@ -265,7 +265,10 @@ The public game page now has authored L5/L10/L20 opportunity summaries under
 Factors → Players and sample/deployment disclosures. A separately nullable public
 pregame snapshot preserves all four pregame tabs through live and final stages;
 new stages add tabs without removing prior ones. Background capture is fenced at
-puck drop; old games without captured evidence are explicitly unavailable.
+puck drop. Without that combined wrapper, existing pre-start canonical forecasts
+and eligible saved trends remain available through a labelled compatibility read.
+Only genuinely missing fields are unavailable; there is no rebuild or new
+historical snapshot on read.
 Migration `2027_01_01_000004_add_public_pregame_snapshot_to_nhl_games.php` is
 required for retention; no historical backfill or scoring change is included.
 Tests/build and live deployment validation remain unexecuted.

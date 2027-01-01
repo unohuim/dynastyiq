@@ -7,7 +7,10 @@ tab at transitions; new live/final visits still default to Summary. Pregame body
 content stays separate from live statistics and identifies its saved capture time.
 Show saved pregame probabilities/score inside these panels without changing the
 live score header.
-Older unavailable archives have a direct message. Live-feed failure cannot hide
+When the combined archive is missing, show independently saved pregame records
+with that source label; only genuinely absent section details are unavailable.
+Do not label missing historical injuries as no current injuries, or missing insight
+context as no qualifying differences. Live-feed failure cannot hide
 pregame navigation, and a frozen lineup has no management controls.
 
 Factors → Players adds compact Opportunity trends beneath existing player rows,

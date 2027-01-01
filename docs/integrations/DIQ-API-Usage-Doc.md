@@ -351,7 +351,9 @@ Players. Its saved public pregame view freezes before puck drop and remains
 available during live/final stages. This is a separate display archive, not a new
 field in the prediction API. The current research-facts feed can contain later
 corrections; compare cutoff, recorded time and revision before treating it as the
-same historical observation. Existing saved prediction player_pregame fields
+same historical observation. Older website games without a combined page snapshot
+can show independently saved pre-start prediction records and eligible completed
+trends. That read does not create a snapshot or trigger calculations. Existing saved prediction player_pregame fields
 and revision matching remain unchanged.
 
 This model-independent extension is prepared by optional background work.

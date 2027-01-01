@@ -6,6 +6,9 @@
 game record. Existing background public preparation captures curated pregame
 sections before start; live/final reads retain them independently of disposable
 cache and current availability. Tabs are additive and keep user selection.
+Without that wrapper, the page reads eligible existing pre-start prediction and
+trend records with an explicit compatibility source. It does not hide valid saved
+evidence, build missing history or substitute current injuries/lineups.
 Factors player rows show saved, source-confirmed opportunity trends with L5/L10/L20
 controls and samples. Optional publication notifies only a presentation-only
 variant of the existing job. Prediction storage and scoring are unchanged.

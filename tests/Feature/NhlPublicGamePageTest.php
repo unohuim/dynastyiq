@@ -171,7 +171,7 @@ describe('saved pregame explanations and insights', function (): void {
                     'nhl_game_id' => 2026020001, 'nhl_player_id' => 601, 'team_id' => 6, 'player_name' => 'BOS Player 1',
                     'source_cutoff_at' => '2026-10-27 10:00:00', 'version' => \App\Services\NhlPlayerPregameTrends::VERSION,
                     'cohort_hash' => str_repeat('a', 64), 'cohort_size' => 1, 'admitted_at' => now(), 'queued_at' => now(),
-                    'status' => 'complete', 'payload' => json_encode($payload, JSON_THROW_ON_ERROR), 'created_at' => now(), 'updated_at' => now(),
+                    'status' => 'complete', 'payload' => json_encode($payload, JSON_THROW_ON_ERROR), 'completed_at' => now(), 'created_at' => now(), 'updated_at' => now(),
                 ], $extra));
             };
             $this->savePublicPregame = function (): array {
@@ -283,10 +283,10 @@ describe('saved pregame explanations and insights', function (): void {
             expect($this->getJson('/games/2026020001/details?section=factors')->assertOk()->json('data.pregame_snapshot.captured_at'))->toBe($saved['captured_at']);
         });
 
-        it('does not fabricate a historical snapshot when none was saved', function (): void {
+        it('reads saved pregame records without fabricating a combined page snapshot', function (): void {
             NhlGame::findOrFail(2026020001)->update(['game_state' => 'OFF']);
             $this->getJson('/games/2026020001/details?section=factors')->assertOk()
-                ->assertJsonPath('data.pregame_snapshot.available', false)->assertJsonPath('data.preview_analysis.teams', []);
+                ->assertJsonPath('data.pregame_snapshot.available', true)->assertJsonPath('data.pregame_snapshot.source', 'saved_pregame_records');
             expect(NhlGame::findOrFail(2026020001)->public_pregame_snapshot)->toBeNull();
         });
 
@@ -353,6 +353,90 @@ describe('saved pregame explanations and insights', function (): void {
             Cache::flush();
             $this->getJson('/games/2026020001/details?section=factors')->assertOk()
                 ->assertJsonPath('data.pregame_snapshot.captured_at', $saved['captured_at']);
+        });
+
+        it('shows saved player analysis and trends for a live game without a combined snapshot', function (): void {
+            ($this->trend)();
+            NhlGame::findOrFail(2026020001)->update(['game_state' => 'LIVE']);
+            $response = $this->getJson('/games/2026020001/details?section=factors')->assertOk()
+                ->assertJsonPath('data.pregame_snapshot.source', 'saved_pregame_records')
+                ->assertJsonPath('data.preview_analysis.teams.away.abbrev', 'BOS');
+            $player = collect($response->json('data.preview_analysis.teams.away.contributors'))->firstWhere('id', 601);
+            expect($player['opportunity_trends']['comparisons'][0]['recent'])->toBe(40)
+                ->and(NhlGame::findOrFail(2026020001)->public_pregame_snapshot)->toBeNull();
+        });
+
+        it('does not use trend records completed after puck drop in the compatibility view', function (): void {
+            ($this->trend)(['completed_at' => '2026-10-28 00:00:00']);
+            NhlGame::findOrFail(2026020001)->update(['game_state' => 'OFF']);
+            $players = $this->getJson('/games/2026020001/details?section=factors')->assertOk()->json('data.preview_analysis.teams.away.contributors');
+            expect(collect($players)->firstWhere('id', 601)['opportunity_trends']['available'])->toBeFalse();
+        });
+
+        it('does not use trend records corrected after puck drop in the compatibility view', function (): void {
+            ($this->trend)(['updated_at' => '2026-10-28 00:00:00']);
+            NhlGame::findOrFail(2026020001)->update(['game_state' => 'OFF']);
+            $players = $this->getJson('/games/2026020001/details?section=factors')->assertOk()->json('data.preview_analysis.teams.away.contributors');
+            expect(collect($players)->firstWhere('id', 601)['opportunity_trends']['available'])->toBeFalse();
+        });
+
+        it('selects the saved pregame revision instead of a later postgame prediction', function (): void {
+            $before = DB::table('nhl_game_prediction_revisions')->where('nhl_game_id', 2026020001)->max('id');
+            $this->travelTo(\Illuminate\Support\Carbon::parse('2026-10-28 01:00:00 UTC'));
+            ($this->publishInsights)();
+            NhlGame::findOrFail(2026020001)->update(['game_state' => 'OFF']);
+            $this->getJson('/games/2026020001/details?section=factors')->assertOk()
+                ->assertJsonPath('data.pregame_snapshot.revision_id', $before)
+                ->assertJsonPath('data.preview_analysis.revision_id', $before);
+        });
+
+        it('does not substitute another revision for an explicit invalid compatibility request', function (): void {
+            NhlGame::findOrFail(2026020001)->update(['game_state' => 'OFF']);
+            $this->getJson('/games/2026020001/details?section=factors&prediction_revision_id=999999')->assertOk()
+                ->assertJsonPath('data.pregame_snapshot.available', false);
+        });
+
+        it('keeps a real public snapshot ahead of the compatibility records', function (): void {
+            $snapshot = ($this->savePublicPregame)();
+            NhlGame::findOrFail(2026020001)->update(['game_state' => 'OFF']);
+            $this->getJson('/games/2026020001/details?section=factors')->assertOk()
+                ->assertJsonPath('data.pregame_snapshot.source', 'public_snapshot')
+                ->assertJsonPath('data.pregame_snapshot.captured_at', $snapshot['captured_at']);
+        });
+
+        it('serves existing pregame records without dispatching jobs or writing a new snapshot', function (): void {
+            ($this->trend)();
+            NhlGame::findOrFail(2026020001)->update(['game_state' => 'OFF']);
+            Bus::fake();
+            DB::enableQueryLog();
+            $this->getJson('/games/2026020001/details?section=factors')->assertOk();
+            $writes = collect(DB::getQueryLog())->filter(fn ($query): bool => preg_match('/^\s*(insert|update|delete)/i', $query['query']) === 1);
+            DB::disableQueryLog();
+            DB::flushQueryLog();
+            expect($writes)->toBeEmpty();
+            Bus::assertNothingDispatched();
+        });
+
+        it('marks absent legacy section details unavailable while retaining the saved forecast', function (): void {
+            NhlGame::findOrFail(2026020001)->update(['game_state' => 'OFF']);
+            $this->getJson('/games/2026020001/details?section=meetings')->assertOk()
+                ->assertJsonPath('data.pregame_snapshot.available', false)
+                ->assertJsonPath('data.pregame_snapshot.source', 'saved_pregame_records')
+                ->assertJsonPath('data.pregame_snapshot.prediction.probabilities.home', .57);
+        });
+
+        it('reads only the saved forecast roster and marks historical injuries unknown', function (): void {
+            $this->mock(NhlStartingGoalieSelector::class)->shouldNotReceive('select');
+            NhlGame::findOrFail(2026020001)->update(['game_state' => 'OFF']);
+            $response = $this->getJson('/games/2026020001/details?section=lineups')->assertOk()
+                ->assertJsonPath('data.pregame_snapshot.available', true)->assertJsonPath('data.away.injuries_available', false);
+            expect(array_column($response->json('data.away.predictions'), 'nhl_player_id'))->toBe([601, 602, 603, 604]);
+        });
+
+        it('keeps genuinely absent saved prediction evidence unavailable', function (): void {
+            DB::table('nhl_game_prediction_revisions')->where('nhl_game_id', 2026020001)->update(['prediction_available' => false]);
+            NhlGame::findOrFail(2026020001)->update(['game_state' => 'OFF']);
+            $this->getJson('/games/2026020001/details?section=factors')->assertOk()->assertJsonPath('data.pregame_snapshot.available', false);
         });
 
         it('routes optional completion to a coalesced public-only refresh', function (): void {

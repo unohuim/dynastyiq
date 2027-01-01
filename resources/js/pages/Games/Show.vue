@@ -261,7 +261,7 @@ onBeforeUnmount(() => { disposed = true; cancelPanels(); request?.cancel(); });
         <Transition v-if="showingPregame" mode="out-in" enter-active-class="transition-opacity duration-200 motion-reduce:transition-none" enter-from-class="opacity-0" enter-to-class="opacity-100" leave-active-class="transition-opacity duration-150 motion-reduce:transition-none" leave-from-class="opacity-100" leave-to-class="opacity-0">
           <div :id="`preview-panel-${previewTab}`" :key="previewTab" role="tabpanel" :aria-labelledby="`preview-tab-${previewTab}`" tabindex="0" :class="mode !== 'preview' ? 'lg:min-h-0 lg:flex-1 lg:overflow-y-auto' : ''">
           <p v-if="pregameGame.pregame_snapshot?.frozen" class="mb-3 text-[10px] text-[#91A8BA]" data-pregame-snapshot>
-            {{ pregameGame.pregame_snapshot.available ? `Saved pregame view · ${analysisTime(pregameGame.pregame_snapshot.captured_at)}` : pregameGame.pregame_snapshot.message }}
+            {{ pregameGame.pregame_snapshot.available ? `${pregameGame.pregame_snapshot.source === 'saved_pregame_records' ? 'Saved pregame records' : 'Saved pregame view'} · ${analysisTime(pregameGame.pregame_snapshot.captured_at)}` : pregameGame.pregame_snapshot.message }}
           </p>
           <div v-if="pregameGame.pregame_snapshot?.prediction" class="mb-3 flex flex-wrap gap-x-3 gap-y-1 text-[10px] text-[#A6B9C9]" data-saved-pregame-forecast>
             <span>Pregame forecast</span><span v-for="side in sides" :key="side">{{ analysis.teams?.[side]?.abbrev ?? pregameGame[side].team_abbrev ?? side }} {{ pregameGame.pregame_snapshot.prediction.probabilities?.[side] == null ? '—' : `${number(pregameGame.pregame_snapshot.prediction.probabilities[side] * 100, 1)}%` }}</span>
@@ -280,7 +280,7 @@ onBeforeUnmount(() => { disposed = true; cancelPanels(); request?.cancel(); });
 
                 </div>
               </div>
-              <p v-else class="mt-3 text-xs text-[#91A8BA]">Saved prediction details are not yet available.</p>
+              <p v-else class="mt-3 text-xs text-[#91A8BA]">{{ pregameGame.pregame_snapshot?.prediction ? 'Individual player details were not saved with this forecast.' : 'Saved prediction details are not available for this game.' }}</p>
               <div v-if="Object.keys(analysis.teams ?? {}).length" class="mt-4" data-player-factors>
                 <h3 class="text-xs font-semibold">Players · Last 10 Games</h3>
                 <p class="mt-1 text-[10px] text-[#91A8BA]">Changes compared with {{ (analysis.baseline_label ?? 'historical seasons').toLowerCase() }}.</p>
@@ -319,7 +319,7 @@ onBeforeUnmount(() => { disposed = true; cancelPanels(); request?.cancel(); });
                   <p class="mt-1 text-[11px] text-[#A6B9C9]">{{ number(fact.delta_pct, 1) }}% {{ fact.direction }} · {{ fact.games }} GP vs {{ fact.baseline_games }} GP</p>
                 </li>
               </ul>
-              <p v-else class="mt-3 text-xs text-[#91A8BA]">No qualifying differences in the available context. Insights require at least 5 GP and a 25% difference from historical averages.</p>
+              <p v-else class="mt-3 text-xs text-[#91A8BA]">{{ analysis.context_at ? 'No qualifying differences in the available context. Insights require at least 5 GP and a 25% difference from historical averages.' : 'Historical matchup insights are unavailable in the saved pregame records.' }}</p>
             </div>
           </section>
           </template>
@@ -356,7 +356,7 @@ onBeforeUnmount(() => { disposed = true; cancelPanels(); request?.cancel(); });
               <p v-if="drivers.home_probability_schedule_change_points != null && drivers.home_probability_schedule_change_points !== 0" class="mt-2 text-[10px] text-[#91A8BA]">Schedule adjustment to {{ game.home.team_abbrev }} win probability: {{ drivers.home_probability_schedule_change_points > 0 ? '+' : '' }}{{ number(drivers.home_probability_schedule_change_points, 2) }} percentage points.</p>
             </div>
             <div class="mx-auto mt-4 grid max-w-xl grid-cols-2 gap-4 border-t border-[#29404F] pt-3">
-              <div v-for="side in sides" :key="side" class="text-center"><p class="text-[10px] uppercase tracking-wider text-[#91A8BA]">{{ game[side].team_abbrev }} · Starting goalie</p><p class="mt-1 text-sm font-semibold">{{ pregameGame[side].starting_goalie?.name ?? 'Not reported' }}</p><p v-if="pregameGame[side].starting_goalie" class="mt-1 text-xs capitalize text-[#91A8BA]">{{ pregameGame[side].starting_goalie.status ?? 'Projected' }}</p></div>
+              <div v-for="side in sides" :key="side" class="text-center"><p class="text-[10px] uppercase tracking-wider text-[#91A8BA]">{{ game[side].team_abbrev }} · Starting goalie</p><p class="mt-1 text-sm font-semibold">{{ pregameGame[side].starting_goalie?.name ?? (pregameGame.pregame_snapshot?.source === 'saved_pregame_records' ? 'Not saved' : 'Not reported') }}</p><p v-if="pregameGame[side].starting_goalie" class="mt-1 text-xs capitalize text-[#91A8BA]">{{ pregameGame[side].starting_goalie.status ?? 'Projected' }}</p></div>
             </div>
           </section>
           </template>
@@ -374,7 +374,7 @@ onBeforeUnmount(() => { disposed = true; cancelPanels(); request?.cancel(); });
             <h2 class="mb-3 text-sm font-semibold">Last five meetings</h2>
             <div v-if="pregameGame.head_to_head?.length" class="divide-y divide-[#29404F]">
               <Link v-for="meeting in pregameGame.head_to_head" :key="meeting.id" :href="`/games/${meeting.id}`" prefetch class="flex items-center justify-between gap-3 rounded py-3 text-xs transition-colors duration-150 hover:text-sky-300 focus-visible:ring-2 focus-visible:ring-sky-400 motion-reduce:transition-none"><span class="text-[#91A8BA]">{{ shortDate(meeting.date) }}</span><span>{{ meeting.away }} <b class="font-mono">{{ meeting.away_score }}–{{ meeting.home_score }}</b> {{ meeting.home }}</span><span aria-hidden="true">›</span></Link>
-            </div><p v-else class="text-xs text-[#91A8BA]">No previous completed meetings available.</p>
+            </div><p v-else class="text-xs text-[#91A8BA]">{{ pregameGame.pregame_snapshot?.available === false ? 'Previous-meeting details were not saved in the pregame records.' : 'No previous completed meetings available.' }}</p>
           </section>
           </template>
           </div>

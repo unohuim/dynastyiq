@@ -10,7 +10,11 @@ an engine context version, provider field or new game status.
 
 Deferred pregame responses in live/final stages add `pregame_snapshot` metadata:
 `available`, `frozen`, nullable `captured_at`, nullable `revision_id`, nullable
-public `prediction`, nullable `message`. Mode continues to describe the current game. The additive public
+public `prediction`, nullable `source`, nullable `message`. Sources are
+`public_snapshot` and `saved_pregame_records`. The latter identifies existing
+pre-start prediction/trend evidence, not a newly captured or rebuilt archive.
+Historical lineup responses may set `injuries_available=false`; an empty injury
+array then means the historical report is unavailable, not that no one was injured. Mode continues to describe the current game. The additive public
 contributor block is `opportunity_trends`: `available`, `cutoff_at`, confirmed
 `comparisons`, `baseline`, `findings`, `deployment`; vocabulary for its saved
 metrics/windows remains in Optional player Pregame trends below.

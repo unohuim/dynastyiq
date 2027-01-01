@@ -377,14 +377,17 @@ final class NhlPublicGamePage
         });
     }
 
-    /** Archived sections never consult current injuries, lineups, histories or optional trend rows. */
+    /** Prefer the page archive; compatibility reads use only independently saved pregame evidence. */
     private function archivedPregamePanel(NhlGame $game, string $section, string $mode, ?int $revisionId): array
     {
         $saved = $game->public_pregame_snapshot;
         $available = ($saved['version'] ?? null) === 'public_pregame_v1'
             && isset($saved['sections'][$section]) && ($revisionId === null || (int) ($saved['revision_id'] ?? 0) === $revisionId);
+        if (! $available && ($records = $this->savedPregameRecords($game, $section, $mode, $revisionId)) !== null) {
+            return $records;
+        }
         $emptyTeam = ['form' => null, 'starting_goalie' => null, 'lineup' => null, 'display_lineup' => null,
-            'is_projected' => false, 'predictions' => [], 'injuries' => []];
+            'is_projected' => false, 'predictions' => [], 'injuries' => [], 'injuries_available' => false];
         $empty = match ($section) {
             'factors' => ['preview_analysis' => ['teams' => [], 'insights' => []]],
             'meetings' => ['head_to_head' => []],
@@ -395,13 +398,86 @@ final class NhlPublicGamePage
             'captured_at' => $available ? $saved['captured_at'] : null,
             'revision_id' => $available ? $saved['revision_id'] : null,
             'prediction' => $available ? ($saved['prediction'] ?? null) : null,
+            'source' => $available ? 'public_snapshot' : null,
             'message' => $available ? null : 'No matching pregame snapshot was saved before puck drop.'];
 
         return ['nhl_game_id' => (int) $game->nhl_game_id, 'mode' => $mode, 'section' => $section, 'data' => $data];
     }
 
+    /** Read an existing successful pre-start revision without creating history or consulting current context. */
+    private function savedPregameRecords(NhlGame $game, string $section, string $mode, ?int $revisionId): ?array
+    {
+        if ($game->start_time_utc === null) {
+            return null;
+        }
+        $revision = DB::table('nhl_game_prediction_revisions')->where('nhl_game_id', $game->nhl_game_id)
+            ->where('is_canonical', true)->where('prediction_available', true)
+            ->where('predicted_at', '<', $game->start_time_utc)->where('predicted_at', '<=', now('UTC'))
+            ->when($revisionId !== null, fn ($query) => $query->where('id', $revisionId))
+            ->orderByDesc('predicted_at')->orderByDesc('id')->first(['id', 'predicted_at',
+                'payload->matchup as matchup', 'payload->anticipated_lineups as lineups',
+                'payload->teams as teams', 'payload->goalies as goalies',
+                'payload->inputs->away_goalie_id as away_goalie_id', 'payload->inputs->home_goalie_id as home_goalie_id',
+                'payload->inputs->away_lineup_source as away_lineup_source', 'payload->inputs->home_lineup_source as home_lineup_source']);
+        if ($revision === null) {
+            return null;
+        }
+        $data = [];
+        $available = false;
+        if ($section === 'factors') {
+            $analysis = $this->savedPlayerAnalysis((int) $revision->id);
+            $data['preview_analysis'] = $this->withPlayerTrends($game, $analysis, beforeStartOnly: true);
+            $available = ! empty($analysis['teams']);
+        } elseif ($section === 'matchup') {
+            $matchup = json_decode($revision->matchup ?? '{}', true) ?? [];
+            $goalies = json_decode($revision->goalies ?? '{}', true) ?? [];
+            foreach (['away', 'home'] as $side) {
+                $goalie = $matchup[$side]['starting_goalie'] ?? $goalies[$side] ?? null;
+                $data[$side] = ['form' => $matchup[$side]['form'] ?? null, 'starting_goalie' => is_array($goalie)
+                    ? Arr::only($goalie, ['name', 'nhl_player_id', 'status', 'selection_source', 'avatar_url']) : null];
+                $available = $available || is_array($data[$side]['form']);
+            }
+            $data['matchup_expected_pending'] = false;
+            $data['prediction_drivers'] = $this->predictionDrivers($game, (int) $revision->id, historical: true);
+            $available = $available || $data['prediction_drivers'] !== null;
+        } elseif ($section === 'lineups') {
+            $payload = NhlGamePredictionPayload::synchronizePredictionLineups([
+                'game' => ['nhl_game_id' => (int) $game->nhl_game_id],
+                'inputs' => ['away_goalie_id' => $revision->away_goalie_id, 'home_goalie_id' => $revision->home_goalie_id,
+                    'away_lineup_source' => $revision->away_lineup_source ?? 'projected_roster',
+                    'home_lineup_source' => $revision->home_lineup_source ?? 'projected_roster'],
+                'anticipated_lineups' => json_decode($revision->lineups ?? '{}', true) ?? [],
+                'teams' => json_decode($revision->teams ?? '{}', true) ?? [],
+                'goalies' => json_decode($revision->goalies ?? '{}', true) ?? [],
+            ]);
+            foreach (['away', 'home'] as $side) {
+                $team = $payload['teams'][$side] ?? [];
+                if (($team['team_abbrev'] ?? null) !== $game->{$side.'_team_abbrev'}) {
+                    $data[$side] = ['lineup' => null, 'display_lineup' => null, 'predictions' => [], 'injuries' => [], 'injuries_available' => false];
+                    continue;
+                }
+                $lineup = $payload['anticipated_lineups'][$side] ?? null;
+                $data[$side] = ['lineup' => $lineup, 'display_lineup' => $lineup,
+                    'is_projected' => ($lineup['prediction_source'] ?? '') !== 'anticipated_lineup', 'injuries' => [], 'injuries_available' => false,
+                    'predictions' => array_map(fn ($player): array => [...$player,
+                        'game_projected_toi_seconds' => $player['toi_seconds'] ?? null], $team['roster'] ?? [])];
+                $available = $available || $lineup !== null || $data[$side]['predictions'] !== [];
+            }
+        } elseif ($section === 'meetings') {
+            $matchup = json_decode($revision->matchup ?? '{}', true) ?? [];
+            $data['head_to_head'] = is_array($matchup['head_to_head'] ?? null) ? $matchup['head_to_head'] : [];
+            $available = array_key_exists('head_to_head', $matchup) && is_array($matchup['head_to_head']);
+        }
+        $data['pregame_snapshot'] = ['available' => $available, 'frozen' => true, 'source' => 'saved_pregame_records',
+            'captured_at' => \Carbon\CarbonImmutable::parse($revision->predicted_at, 'UTC')->toIso8601String(),
+            'revision_id' => (int) $revision->id, 'prediction' => $this->prediction($game, (int) $revision->id, historical: true),
+            'message' => $available ? null : 'The prediction was saved; these section details were not saved with it.'];
+
+        return ['nhl_game_id' => (int) $game->nhl_game_id, 'mode' => $mode, 'section' => $section, 'data' => $data];
+    }
+
     /** Attach only saved, source-confirmed, same-game/player/team trend evidence to displayed contributors. */
-    private function withPlayerTrends(NhlGame $game, array $analysis): array
+    private function withPlayerTrends(NhlGame $game, array $analysis, bool $beforeStartOnly = false): array
     {
         $ids = collect($analysis['teams'] ?? [])->flatMap(fn ($team) => array_column($team['contributors'] ?? [], 'id'))->unique()->take(100)->all();
         $rows = collect();
@@ -411,6 +487,8 @@ final class NhlPublicGamePage
                     ->where('version', NhlPlayerPregameTrends::VERSION)->whereIn('nhl_player_id', $ids)
                     ->whereIn('status', ['complete', 'partial'])->where('source_cutoff_at', '<=', now('UTC'))
                     ->where('source_cutoff_at', '<', $game->start_time_utc)
+                    ->when($beforeStartOnly, fn ($query) => $query->whereNotNull('completed_at')->where('completed_at', '<', $game->start_time_utc)
+                        ->whereNotNull('updated_at')->where('updated_at', '<', $game->start_time_utc))
                     ->select(['id', 'nhl_player_id', 'team_id', 'source_cutoff_at', 'payload'])
                     ->selectRaw('ROW_NUMBER() OVER (PARTITION BY nhl_player_id, team_id ORDER BY source_cutoff_at DESC, admitted_at DESC, id DESC) as preference');
                 $rows = DB::query()->fromSub($latest, 'latest')->where('preference', 1)->limit(100)->get()->groupBy('nhl_player_id');
@@ -595,13 +673,16 @@ final class NhlPublicGamePage
     /** Read only public prediction outputs from the latest successful canonical revision.
      * @return array<string,mixed>|null
      */
-    private function prediction(NhlGame $game): ?array
+    private function prediction(NhlGame $game, ?int $revisionId = null, bool $historical = false): ?array
     {
         $row = DB::table('nhl_game_prediction_revisions')->where('nhl_game_id', $game->nhl_game_id)
-            ->where('is_canonical', true)->where('prediction_available', true)->orderByDesc('id')
+            ->where('is_canonical', true)->where('prediction_available', true)
+            ->when($revisionId !== null, fn ($query) => $query->where('id', $revisionId))
+            ->when($historical, fn ($query) => $query->where('predicted_at', '<', $game->start_time_utc)->where('predicted_at', '<=', now('UTC')))
+            ->orderByDesc('id')
             ->first(['id', 'payload->market_probabilities as markets', 'payload->prediction->predicted_score as score',
                 'payload->prediction->predicted_total_goals as total_goals', 'predicted_at']);
-        if ($row === null || app(NhlLineupAvailability::class)->revisionErrors($game, (int) $row->id) !== []) {
+        if ($row === null || (! $historical && app(NhlLineupAvailability::class)->revisionErrors($game, (int) $row->id) !== [])) {
             return null;
         }
         $markets = is_string($row->markets) ? json_decode($row->markets, true, 512, JSON_THROW_ON_ERROR) : $row->markets;
@@ -627,7 +708,7 @@ final class NhlPublicGamePage
     /** Curate actual saved scoring inputs/effects for Matchup without recalculating forecasts.
      * @return array<string,mixed>|null
      */
-    private function predictionDrivers(NhlGame $game, ?int $revisionId): ?array
+    private function predictionDrivers(NhlGame $game, ?int $revisionId, bool $historical = false): ?array
     {
         $fields = ['id', 'predicted_at', 'payload->inputs->algorithm_definition as definition',
             'payload->inputs->algorithm_version as algorithm_version',
@@ -651,7 +732,7 @@ final class NhlPublicGamePage
             ->where('is_canonical', true)->where('prediction_available', true)
             ->when($revisionId !== null, fn ($query) => $query->where('id', $revisionId))
             ->orderByDesc('id')->first($fields);
-        if ($row === null || app(NhlLineupAvailability::class)->revisionErrors($game, (int) $row->id) !== []
+        if ($row === null || (! $historical && app(NhlLineupAvailability::class)->revisionErrors($game, (int) $row->id) !== [])
             || ! str_starts_with((string) $row->algorithm_version, 'custom_ev_pp_')
             || $row->away_abbrev !== $game->away_team_abbrev || $row->home_abbrev !== $game->home_team_abbrev) {
             return null;

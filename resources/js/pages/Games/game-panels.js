@@ -1,6 +1,6 @@
 const teamFields = {
     matchup: ['form', 'starting_goalie'],
-    lineups: ['lineup', 'display_lineup', 'is_projected', 'predictions', 'injuries'],
+    lineups: ['lineup', 'display_lineup', 'is_projected', 'predictions', 'injuries', 'injuries_available'],
     summary: ['pp_goals', 'pp_opportunities'],
     boxscore: ['boxscore'],
 };

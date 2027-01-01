@@ -127,7 +127,8 @@ const label = (value) => String(value ?? 'not_reported')
 
     <section class="border-t border-gray-100 px-5 py-4" aria-label="Injured players">
       <h3 class="text-xs font-semibold uppercase tracking-wide text-gray-500">Injuries</h3>
-      <ul v-if="team.injuries?.length" class="mt-3 divide-y divide-gray-100">
+      <p v-if="team.injuries_available === false" class="mt-2 text-sm text-gray-500">Historical injury details were not saved.</p>
+      <ul v-else-if="team.injuries?.length" class="mt-3 divide-y divide-gray-100">
         <li v-for="(injury, index) in team.injuries" :key="injury.nhl_player_id ?? index" class="py-2 text-sm">
           <div class="flex justify-between gap-3"><span class="font-medium text-gray-900">{{ injury.player_name }}</span><span class="text-xs text-gray-600">{{ label(injury.availability) }}</span></div>
           <p class="mt-1 text-xs text-gray-500">{{ injury.body_part ?? 'Unspecified' }}<template v-if="injury.anticipated_return_text"> · {{ injury.anticipated_return_text }}</template></p>
