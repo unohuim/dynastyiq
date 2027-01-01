@@ -2,6 +2,12 @@
 
 ## Durable prediction preparation
 
+Pregame run/game records separately retain original request and full-publication
+timing. SAT HQ's existing activity read exposes bounded per-game duration,
+whole-build wall time and effective time/game, including waits and retries.
+Historical context-only scopes and unavailable legacy timings stay explicit.
+Authority and completion rules remain in `stats/NhlPreparedPredictionInputs.yaml`.
+
 Authority: `docs/architecture/stats/NhlPreparedPredictionInputs.yaml`.
 `NhlPreparedPredictionInputs` and `NhlPregameEngineInputs` use existing integrity-checked
 component storage for Train references, chronological evidence, goalie diagnostics,

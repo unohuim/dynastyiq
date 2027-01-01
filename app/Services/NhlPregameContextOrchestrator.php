@@ -134,6 +134,11 @@ class NhlPregameContextOrchestrator
                     'action' => NhlPregameContextRun::ACTION_BACKFILL,
                     'status' => NhlPregameContextRun::STATUS_QUEUED,
                     'season_ids' => $seasons,
+                    ...(\Illuminate\Support\Facades\Schema::hasColumn('nhl_pregame_context_runs', 'pregame_requested_at') ? [
+                        'pregame_requested_at' => now('UTC'),
+                        'pregame_timing_scope' => ($runOptions['trigger'] ?? null) === 'prediction'
+                            || isset($runOptions['target_date']) ? 'full_inputs' : 'context',
+                    ] : []),
                     'created_by' => $createdBy,
                     'options' => array_merge([
                         'context_version' => NhlPregameContextBuilder::VERSION,
@@ -666,6 +671,7 @@ class NhlPregameContextOrchestrator
                 'nhl_game_id' => $game->nhl_game_id,
                 'game_date' => $game->game_date,
                 'sequence' => $index + 1,
+                ...($fresh->pregame_requested_at === null ? [] : ['pregame_requested_at' => $fresh->pregame_requested_at]),
                 'state' => isset($blockers[$game->nhl_game_id]) ? NhlPregameContextRunGame::STATE_BLOCKED : NhlPregameContextRunGame::STATE_PENDING,
                 ...((bool) data_get($options, 'source_preflight', false) ? [
                     'readiness' => json_encode(['source_blockers' => $blockers[$game->nhl_game_id] ?? [], 'source_diagnostics' => $sourceAudit[$game->nhl_game_id] ?? []], JSON_THROW_ON_ERROR),
@@ -715,6 +721,7 @@ class NhlPregameContextOrchestrator
                 'total_games' => count($rows),
                 'blocked_games' => count($blockers),
                 'last_error' => null,
+                ...($rows === [] && $fresh->pregame_requested_at !== null ? ['pregame_completed_at' => $now] : []),
             ]);
             if (data_get($fresh->options, 'trigger') === 'prediction') {
                 foreach ($fresh->days()->get() as $day) {
@@ -903,6 +910,91 @@ class NhlPregameContextOrchestrator
         foreach (DB::table('nhl_team_game_pregame_contexts')->where('model_run_id', $modelId)->where('nhl_game_id', $gameId)
             ->distinct()->pluck('run_id') as $runId) {
             $this->announceCompletedPredictionDay((int) $runId);
+        }
+    }
+
+    /** Bind unfinished full-build timing to the exact input admitted from its context. */
+    public function bindPreparedTiming(int $buildId): void
+    {
+        if (! \Illuminate\Support\Facades\Schema::hasColumn('nhl_pregame_context_run_games', 'prepared_input_build_id')) {
+            return;
+        }
+        $build = DB::table(NhlPreparedPredictionStorage::BUILDS)->find($buildId);
+        if ($build === null || $build->kind !== 'engine' || $build->stale) {
+            return;
+        }
+        $owners = DB::table('nhl_team_game_pregame_contexts')->where('model_run_id', $build->model_run_id)
+            ->where('nhl_game_id', $build->nhl_game_id)->pluck('run_id')->all();
+        $runs = NhlPregameContextRun::query()->where('model_run_id', $build->model_run_id)
+            ->where('pregame_timing_scope', 'full_inputs')->whereNotNull('pregame_requested_at')
+            ->whereNull('pregame_completed_at')->whereNotIn('status', ['stopped', 'failed', 'paused', 'pausing'])
+            ->whereHas('games', fn ($q) => $q->where('nhl_game_id', $build->nhl_game_id)->whereNull('pregame_completed_at'))->get();
+        foreach ($runs as $run) {
+            $requestedCutoff = data_get($run->options, 'prediction_evidence.'.$build->nhl_game_id.'.cutoff_at');
+            if (! in_array($run->id, $owners) && ($requestedCutoff === null
+                || ! \Carbon\CarbonImmutable::parse($requestedCutoff, 'UTC')->equalTo(\Carbon\CarbonImmutable::parse($build->source_cutoff_at)))) {
+                continue;
+            }
+            DB::transaction(function () use ($run, $build): void {
+                NhlPregameContextRun::query()->whereKey($run->id)->lockForUpdate()->first();
+                NhlPregameContextRunGame::query()->where('run_id', $run->id)->where('nhl_game_id', $build->nhl_game_id)
+                    ->whereNull('pregame_completed_at')->whereNotNull('pregame_requested_at')
+                    ->update(['prepared_input_build_id' => $build->id]);
+            });
+        }
+        if ($build->status === 'prepared') {
+            $this->recordPreparedTiming($buildId);
+        }
+    }
+
+    /** Commit timing after input publication, outside the calculation's preparation-row lock. */
+    public function recordPreparedTiming(int $buildId): void
+    {
+        if (! \Illuminate\Support\Facades\Schema::hasColumn('nhl_pregame_context_run_games', 'prepared_input_build_id')) {
+            return;
+        }
+        $build = DB::table(NhlPreparedPredictionStorage::BUILDS)->find($buildId);
+        if ($build === null || $build->kind !== 'engine' || $build->status !== 'prepared'
+            || $build->stale || $build->published_at === null) {
+            return;
+        }
+        $runs = NhlPregameContextRunGame::query()->where('prepared_input_build_id', $buildId)
+            ->whereNull('pregame_completed_at')->pluck('run_id')->unique();
+        foreach ($runs as $runId) {
+            DB::transaction(function () use ($runId, $buildId, $build): void {
+                $run = NhlPregameContextRun::query()->whereKey($runId)->lockForUpdate()->first();
+                if ($run === null || $run->pregame_timing_scope !== 'full_inputs') {
+                    return;
+                }
+                foreach ($run->games()->where('prepared_input_build_id', $buildId)->whereNull('pregame_completed_at')
+                    ->whereNotNull('pregame_requested_at')->get() as $game) {
+                    $at = \Carbon\CarbonImmutable::parse($build->published_at)->max($game->pregame_requested_at);
+                    $game->update(['pregame_completed_at' => $at]);
+                }
+                $this->refreshPregameTiming($run);
+            });
+        }
+    }
+
+    /** Finish only the explicitly requested scope; scalar completion cannot finish a full build. */
+    public function refreshPregameTiming(NhlPregameContextRun $run): void
+    {
+        if ($run->pregame_requested_at === null || $run->pregame_completed_at !== null) {
+            return;
+        }
+        if ($run->pregame_timing_scope === 'context') {
+            $games = $run->games()->where('state', 'complete')->whereNotNull('pregame_requested_at')
+                ->whereNull('pregame_completed_at')->whereNotNull('completed_at');
+            if (in_array(data_get($run->options, 'pipeline_version'), [self::CHECKPOINT_PIPELINE, self::THREE_STAGE_PIPELINE, self::RESULTS_PIPELINE], true)) {
+                $games->whereNotNull('comparisons_completed_at');
+            }
+            $games->update(['pregame_completed_at' => DB::raw('COALESCE(comparisons_completed_at, completed_at)')]);
+        }
+        $counts = $run->games()->selectRaw('COUNT(*) as total, COUNT(pregame_completed_at) as completed, MAX(pregame_completed_at) as ended')->first();
+        if ((int) $counts->total === (int) $run->total_games && (int) $counts->total === (int) $counts->completed
+            && ((int) $counts->total > 0 || $run->status === 'completed')) {
+            NhlPregameContextRun::query()->whereKey($run->id)->whereNull('pregame_completed_at')
+                ->update(['pregame_completed_at' => $counts->ended ?? now('UTC')]);
         }
     }
 
@@ -1319,5 +1411,6 @@ class NhlPregameContextOrchestrator
             'blocked_games' => (int) ($counts->blocked_games ?? 0),
             'failed_games' => (int) ($counts->failed_games ?? 0),
         ]);
+        $this->refreshPregameTiming($run);
     }
 }

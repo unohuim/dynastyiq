@@ -21,6 +21,19 @@ const lastFleet = ref(null);
 const healthFailure = ref('');
 const healthLoading = ref(false);
 const activityUnavailable = ref(false);
+const timingRunId = ref(null);
+const timingPage = ref(1);
+const buildGamesOpen = ref(false);
+const buildTimings = computed(() => pregame.value?.build_timings ?? null);
+const buildDuration = value => {
+    if (value == null || !Number.isFinite(Number(value)) || Number(value) < 0) return '—';
+    const seconds = Math.floor(Number(value));
+    if (seconds < 60) return `${seconds}s`;
+    if (seconds < 3600) return `${Math.floor(seconds / 60)}m ${seconds % 60}s`;
+    return `${Math.floor(seconds / 3600)}h ${Math.floor(seconds % 3600 / 60)}m`;
+};
+function selectTimingRun(event) { timingRunId.value = Number(event.target.value) || null; timingPage.value = 1; loadActivity(); }
+function changeTimingPage(delta) { timingPage.value = Math.max(1, Math.min(buildTimings.value?.pages ?? 1, timingPage.value + delta)); loadActivity(); }
 const workerFilter = ref('all');
 const fleet = computed(() => pregame.value?.worker_fleet?.available ? pregame.value.worker_fleet
     : lastFleet.value && lastFleet.value.source_id === pregame.value?.source?.id ? lastFleet.value.fleet : pregame.value?.worker_fleet ?? {});
@@ -539,7 +552,7 @@ const sourceRepairCounts = computed(() => ({ total: sourceRepairs.value.length,
     failed: sourceRepairs.value.filter(game => game.state === 'failed').length }));
 const repairStep = state => ({ queued: 'Queued', discovering: 'Discovering', importing: 'Importing',
     building_context: 'Building context', repaired: 'Repaired', failed: 'Failed', paused: 'Paused' }[state] ?? label(state));
-const active = computed(() => ['queued', 'running'].includes(prerequisiteResolution.value?.pregame?.status) || gameRepairs.value.some(row => row.status === 'passed' && row.pregame?.state !== 'complete' && row.pregame?.run_status === 'running') || gameRepairs.value.some(row => ['queued', 'running', 'checking', 'waiting', 'waiting_import', 'pausing'].includes(row.status)) || Object.values(tierTwo.value.monitors ?? {}).some(monitor => ['queued', 'checking', 'pausing'].includes(monitor.status)
+const active = computed(() => (buildTimings.value?.selected?.provisional && buildTimings.value?.selected?.requested_at && !['stopped', 'failed', 'paused'].includes(buildTimings.value.selected.status)) || ['queued', 'running'].includes(prerequisiteResolution.value?.pregame?.status) || gameRepairs.value.some(row => row.status === 'passed' && row.pregame?.state !== 'complete' && row.pregame?.run_status === 'running') || gameRepairs.value.some(row => ['queued', 'running', 'checking', 'waiting', 'waiting_import', 'pausing'].includes(row.status)) || Object.values(tierTwo.value.monitors ?? {}).some(monitor => ['queued', 'checking', 'pausing'].includes(monitor.status)
     || ['queued', 'running'].includes(monitor.automatic_repair?.status))
     || goalAreas.value.some(area => ['working', 'queued', 'assessing', 'outdated'].includes(area.state)) || (fleet.value.busy ?? 0) > 0
     || (fleet.value.queues ?? []).some(queue => queue.ready > 0) || (pregame.value?.worker_activity?.workers ?? []).some(worker => worker.state === 'running') || props.models.some(model => model.status === 'running' || ['queued', 'running', 'pausing'].includes(model.pregame?.status)) || ['queued', 'running', 'pausing'].includes(run.value?.status));
@@ -822,11 +835,19 @@ async function loadHealth() {
 async function loadActivity() {
     if (activityLoading || disposed) return;
     activityLoading = true;
+    const requestedRun = timingRunId.value;
+    const requestedPage = timingPage.value;
     try {
-        const { data } = await axios.get(`${base}/pregame/activity`, { ...requestOptions, timeout: 15000 });
-        if (!disposed && data?.source_id != null) { lastActivity.value = data; activityUnavailable.value = false; }
+        const { data } = await axios.get(`${base}/pregame/activity`, { ...requestOptions, timeout: 15000,
+            params: { ...(requestedRun ? { timing_run_id: requestedRun } : {}), timing_page: requestedPage } });
+        if (!disposed && data?.source_id != null && requestedRun === timingRunId.value && requestedPage === timingPage.value) {
+            lastActivity.value = data; activityUnavailable.value = false;
+        }
     } catch { if (!disposed) activityUnavailable.value = true; }
-    finally { activityLoading = false; }
+    finally {
+        activityLoading = false;
+        if (!disposed && (requestedRun !== timingRunId.value || requestedPage !== timingPage.value)) loadActivity();
+    }
 }
 function loadInitialHealth() { if (!pregame.value) loadHealth(); if (!lastActivity.value) loadActivity(); loadGameRepairs(); }
 watch(tab, value => { if (value === 'pregame') loadInitialHealth(); });
@@ -1048,6 +1069,39 @@ const findingDescription = computed(() => {
                     </section>
                     <section aria-label="Pregame data health" class="mb-3 rounded-md border border-[#2b4358] bg-[#101d29] px-3 py-3">
                         <div class="flex flex-wrap items-center gap-2"><h3 class="text-[12px] font-bold">Pregame data</h3><p class="text-[10px] text-slate-400">{{ dataHealth.scope ?? 'Shared Pregame facts · completed regular-season games' }}</p><p v-if="pregame.health_snapshot" class="text-[9px] text-slate-500">Last assessed: {{ time(pregame.health_snapshot.checked_at) }}</p><span class="ml-auto text-[10px] text-slate-400">Active workers: <strong class="text-sky-300">{{ sharedRunningWorkers ?? '—' }}</strong></span></div>
+                        <section v-if="buildTimings" aria-label="Pregame build timing" data-build-timings class="mt-3 border-y border-slate-700/70 py-2 text-[10px]">
+                            <header class="flex flex-wrap items-center gap-2">
+                                <h4 class="font-semibold text-slate-200">Build timing</h4>
+                                <select v-if="buildTimings.runs?.length" aria-label="Select timed pregame build" :value="timingRunId ?? buildTimings.selected?.id" class="ml-auto max-w-full rounded border-slate-700 bg-[#101923] py-1 pl-2 pr-7 text-[10px] text-slate-200" @change="selectTimingRun">
+                                    <option v-for="item in buildTimings.runs" :key="item.id" :value="item.id">#{{ item.id }} · {{ time(item.requested_at) }} · {{ models.find(model => model.id === item.source_id)?.name ?? `Source ${item.source_id}` }}</option>
+                                </select>
+                            </header>
+                            <p v-if="!buildTimings.available" class="mt-1 text-slate-400">{{ buildTimings.reason }}</p>
+                            <template v-else-if="buildTimings.selected">
+                                <p class="mt-1 text-slate-400"><span data-timing-scope>{{ buildTimings.selected.scope === 'full_inputs' ? 'Full pregame inputs' : buildTimings.selected.scope === 'context' ? 'Historical context only' : 'Legacy build · timing unavailable' }}</span> · <span data-timing-status>{{ label(buildTimings.selected.status) }}</span></p>
+                                <div class="mt-2 grid grid-cols-3 gap-2 tabular-nums">
+                                    <div><p class="text-slate-400">Build duration</p><strong data-timing-duration class="text-sm text-slate-100">{{ buildDuration(buildTimings.selected.elapsed_seconds) }}</strong></div>
+                                    <div><p class="text-slate-400">Games complete</p><strong data-timing-count class="text-sm text-slate-100">{{ buildTimings.selected.completed_games ?? '—' }} / {{ buildTimings.selected.total_games }}</strong></div>
+                                    <div><p class="text-slate-400">Time/game<span v-if="buildTimings.selected.provisional && buildTimings.selected.requested_at"> · provisional</span></p><strong data-timing-average class="text-sm text-slate-100">{{ buildDuration(buildTimings.selected.average_seconds) }}</strong></div>
+                                </div>
+                                <p class="mt-1 text-[9px] text-slate-500">Includes queue and dependency waits. Time/game = build duration ÷ completed games.</p>
+                                <p v-if="activityUnavailable" role="status" class="mt-1 text-amber-200">Timing update unavailable · showing the last observation.</p>
+                                <button type="button" aria-controls="pregame-timing-games" :aria-expanded="buildGamesOpen" class="mt-2 flex w-full items-center gap-2 text-left text-sky-300 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-sky-300" @click="buildGamesOpen = !buildGamesOpen"><svg aria-hidden="true" class="size-3 transition-transform duration-300 ease-out motion-reduce:transition-none" :class="buildGamesOpen ? 'rotate-180' : ''" viewBox="0 0 16 16" fill="none" stroke="currentColor"><path d="m4 6 4 4 4-4" /></svg>Game durations</button>
+                                <div id="pregame-timing-games" :inert="!buildGamesOpen" :aria-hidden="!buildGamesOpen" class="grid transition-[grid-template-rows,opacity] duration-300 ease-out motion-reduce:transition-none" :class="buildGamesOpen ? 'grid-rows-[1fr] opacity-100' : 'grid-rows-[0fr] opacity-0'"><div class="min-h-0 overflow-hidden">
+                                    <div class="mt-1 max-h-80 overflow-y-auto divide-y divide-slate-700/60">
+                                        <article v-for="game in buildTimings.games" :key="game.game_id" data-timing-game class="py-2">
+                                            <div class="flex justify-between gap-2"><strong>{{ game.matchup }} · {{ game.date }}</strong><span class="tabular-nums text-slate-100">{{ buildDuration(game.elapsed_seconds) }}</span></div>
+                                            <p class="mt-0.5 text-sky-200">{{ label(game.status) }} · {{ game.stage }}</p>
+                                            <p class="mt-0.5 text-[9px] text-slate-400">Requested {{ time(game.requested_at) }} · Completed {{ time(game.completed_at) }}</p>
+                                            <p v-if="game.error && game.status !== 'completed'" class="mt-0.5 break-words text-amber-200">{{ game.error }}</p>
+                                        </article>
+                                    </div>
+                                    <p v-if="!buildTimings.games?.length" class="py-2 text-slate-400">No games selected.</p>
+                                    <div v-if="buildTimings.pages > 1" class="mt-1 flex items-center justify-between text-sky-300"><button type="button" :disabled="buildTimings.page <= 1" class="rounded px-2 py-1 disabled:opacity-40 focus-visible:ring-2 focus-visible:ring-sky-300" @click="changeTimingPage(-1)">Previous games</button><span class="text-slate-400">{{ buildTimings.page }} / {{ buildTimings.pages }}</span><button type="button" :disabled="buildTimings.page >= buildTimings.pages" class="rounded px-2 py-1 disabled:opacity-40 focus-visible:ring-2 focus-visible:ring-sky-300" @click="changeTimingPage(1)">Next games</button></div>
+                                </div></div>
+                            </template>
+                            <p v-else class="mt-1 text-slate-400">No pregame builds recorded.</p>
+                        </section>
                         <div v-if="pregame.health_snapshot && !pregame.health_snapshot.available" class="mt-3 flex flex-wrap items-center gap-2 text-[11px] text-slate-400" data-health-preparation><span>{{ pregame.health_snapshot.message ?? 'The first health summary is being prepared. Worker activity is available independently.' }}</span><button type="button" :disabled="busy" class="rounded border border-sky-500/40 px-3 py-1 text-sky-300 disabled:opacity-40" @click="mutate('post', pregame.health_snapshot.refresh_url)">{{ pregame.health_snapshot.status === 'failed' ? 'Retry health refresh' : 'Prepare health summary' }}</button></div>
                         <div v-if="inventorySources.length" class="mt-3 grid gap-2 sm:grid-cols-2" aria-label="Pregame fact sources"><article v-for="source in inventorySources" :key="source.id ?? source.name" class="rounded border border-[#294052] bg-[#0b1823] px-3 py-2 text-[10px]"><strong>{{ source.name }}</strong><span class="ml-2 text-slate-400">{{ source.role === 'base' ? 'Base facts' : 'Additional matching facts' }}</span><p class="mt-1 text-slate-400">{{ source.available ? `${number(source.team_snapshots)} team snapshots · ${number(source.player_snapshots)} player snapshots` : 'Source missing or ambiguous; no records borrowed' }}</p><p v-if="source.id" class="mt-1 text-slate-400">{{ sourceWorkers(source.id) }}</p><button v-if="source.id && models.some(model => model.id === source.id)" type="button" class="mt-1 text-sky-300" @click="sourceActions(source.id)">Source maintenance</button></article></div>
                         <div class="mt-3 grid grid-cols-2 gap-x-4 gap-y-3 sm:grid-cols-3 xl:grid-cols-5">

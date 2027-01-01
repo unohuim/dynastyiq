@@ -129,6 +129,7 @@ final class NhlPregameEngineInputs
             if (in_array($build->status, ['queued', 'running', 'waiting'], true)) {
                 app(NhlPreparedPredictionInputs::class)->dispatchBuild((int) $build->id, $urgent);
             }
+            DB::afterCommit(fn () => app(NhlPregameContextOrchestrator::class)->bindPreparedTiming((int) $build->id));
 
             return (int) $build->id;
         });
@@ -273,7 +274,12 @@ final class NhlPregameEngineInputs
             if ($generation !== null && ! app(NhlPreparedPredictionInputs::class)->deliveryCurrent($id, $generation)) {
                 return true;
             }
-            if ($build === null || $build->stale || in_array($build->status, ['prepared', 'failed', 'paused', 'superseded'], true)) {
+            if ($build !== null && ! $build->stale && $build->status === 'prepared') {
+                DB::afterCommit(fn () => app(NhlPregameContextOrchestrator::class)->recordPreparedTiming($id));
+
+                return true;
+            }
+            if ($build === null || $build->stale || in_array($build->status, ['failed', 'paused', 'superseded'], true)) {
                 return true;
             }
             $population = DB::table(NhlPreparedPredictionStorage::BUILDS)->find($build->reference_id);
@@ -382,7 +388,8 @@ final class NhlPregameEngineInputs
             DB::table(NhlPreparedPredictionStorage::BUILDS)->where('id', $id)->update([
                 'status' => 'prepared', 'phase' => 'complete', 'cursor' => count($cached), 'total' => count($record['players']),
                 'published_at' => now(), 'last_error' => null, 'updated_at' => now()]);
-            DB::afterCommit(function () use ($game, $model): void {
+            DB::afterCommit(function () use ($game, $model, $id): void {
+                app(NhlPregameContextOrchestrator::class)->recordPreparedTiming($id);
                 $this->wake((int) $game->nhl_game_id);
                 app(NhlPregameContextOrchestrator::class)->engineInputsPublished((int) $model->id, (int) $game->nhl_game_id);
             });

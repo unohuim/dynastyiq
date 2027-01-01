@@ -1,5 +1,17 @@
 # Database Schema Inventory (DB_SCHEMA)
 
+## Pregame end-to-end build timing
+
+Migration `2027_01_01_000001_add_full_build_timing_to_nhl_pregame_runs.php`
+adds nullable `pregame_timing_scope`, UTC-aware `pregame_requested_at` and
+`pregame_completed_at` to the existing global `nhl_pregame_context_runs` table.
+The existing global `nhl_pregame_context_run_games` receives the two timestamps
+and nullable indexed `prepared_input_build_id`, referencing
+`nhl_prepared_prediction_builds.id` with null-on-delete semantics. Original
+scalar timestamps and statistical rows are retained. Older rows remain null;
+there is no historical timing backfill. Rollback removes only these timing fields.
+Canonical scope and payload semantics live in ENUMS and the preparation architecture.
+
 ## Tier 2 summarized-fact monitoring controls
 
 Migration `2026_12_03_000001_create_nhl_tier_two_fact_monitors_table.php` adds

@@ -1,5 +1,17 @@
 # UI_DESIGN.md - Canonical UI Direction & Constraints
 
+Pregame build timing stays inside the existing Pregame data card at SAT HQ,
+with compact Build duration, Games complete and Time/game figures. A small
+build selector offers recent shared-source runs; a default-collapsed Game
+durations disclosure shows each matchup, stage, requested/completed times and
+elapsed duration, with bounded pagination. Explicitly label historical context
+only versus full pregame inputs. Explain included waits and the effective-average
+denominator beside the figures. Provisional averages remain labelled; missing
+older timing stays unavailable. Reuse quiet activity polling, preserve the
+selected run and page, reject late responses after selection changes, and retain
+last observations with an unavailable-update indication on network failure.
+No page overhaul, new global state, loading overlay or visit-triggered rebuild.
+
 Tier 3's Prediction inputs disclosure remains inside the existing Pregame card
 and mobile accordion. Use compact model rows, explicit play/pause/retry/Test
 actions, the shared toast provider and quiet existing polling. Reader mode

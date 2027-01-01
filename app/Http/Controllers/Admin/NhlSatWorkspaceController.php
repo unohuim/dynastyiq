@@ -38,9 +38,12 @@ class NhlSatWorkspaceController extends Controller
     }
 
     /** Read worker and task activity independently of the historical health audit. */
-    public function activity(NhlSatPregameWorkspace $workspace): JsonResponse
+    public function activity(Request $request, NhlSatPregameWorkspace $workspace): JsonResponse
     {
-        return response()->json($workspace->activity());
+        $values = $request->validate(['timing_run_id' => ['sometimes', 'integer', 'min:1'], 'timing_page' => ['sometimes', 'integer', 'min:1', 'max:100000']]);
+
+        return response()->json($workspace->activity(isset($values['timing_run_id']) ? (int) $values['timing_run_id'] : null,
+            (int) ($values['timing_page'] ?? 1)));
     }
 
     /** Explicitly request a coalesced summary audit without rebuilding context or blocking this response. */

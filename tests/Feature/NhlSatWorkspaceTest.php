@@ -1793,3 +1793,246 @@ it('preserves confirmation for the assessed scope while an unrelated game is rec
         ->and($partial['areas'][0]['confirmed_pct'])->toBe(70.0)
         ->and($partial['areas'][0]['complete_pct'])->toBe(80.0);
 });
+
+
+beforeEach(function (): void {
+    $this->timedBuild = function (array $values = [], array $games = []): NhlPregameContextRun {
+        $run = ($this->build)([
+            'pregame_requested_at' => now()->subMinutes(2), 'pregame_timing_scope' => 'context',
+            'total_games' => count($games), ...$values,
+        ]);
+        foreach ($games as $index => $game) {
+            DB::table('nhl_pregame_context_run_games')->insert([
+                'run_id' => $run->id, 'nhl_game_id' => 2026020800 + $index, 'game_date' => '2026-11-26',
+                'sequence' => $index, 'state' => 'pending', 'pregame_requested_at' => $run->pregame_requested_at,
+                'created_at' => now(), 'updated_at' => now(), ...$game,
+            ]);
+        }
+
+        return $run;
+    };
+    $this->timingInput = function (array $values = []): int {
+        $n = DB::table(\App\Services\NhlPreparedPredictionStorage::BUILDS)->count() + 1;
+
+        return (int) DB::table(\App\Services\NhlPreparedPredictionStorage::BUILDS)->insertGetId([
+            'model_run_id' => $this->pilot->id, 'nhl_game_id' => 2026020800, 'kind' => 'engine',
+            'scope_key' => hash('sha256', 'timing-scope-'.$n), 'definition_hash' => str_repeat('a', 64),
+            'source_signature' => hash('sha256', 'timing-source-'.$n), 'source_cutoff_at' => '2026-11-26 12:00:00+00:00',
+            'season_id' => '20262027', 'status' => 'queued', 'phase' => 'engine_inputs', 'stale' => false,
+            'metadata' => '{}', 'created_at' => now(), 'updated_at' => now(), ...$values,
+        ]);
+    };
+});
+
+it('includes queue and dependency waits in the full build duration', function (): void {
+    ($this->timedBuild)([], [['state' => 'pending']]);
+    $timing = app(NhlSatPregameWorkspace::class)->buildTimings();
+    expect($timing['selected']['elapsed_seconds'])->toBe(120)->and($timing['selected']['provisional'])->toBeTrue()
+        ->and($timing['games'][0]['elapsed_seconds'])->toBe(120);
+});
+
+it('uses whole build elapsed time rather than summing parallel game durations', function (): void {
+    ($this->timedBuild)(['pregame_completed_at' => now()], [
+        ['pregame_completed_at' => now()->subMinute()], ['pregame_completed_at' => now()],
+    ]);
+    $timing = app(NhlSatPregameWorkspace::class)->buildTimings();
+    expect($timing['selected']['elapsed_seconds'])->toBe(120)->and($timing['selected']['average_seconds'])->toBe(60.0)
+        ->and(array_column($timing['games'], 'elapsed_seconds'))->toBe([60, 120]);
+});
+
+it('keeps average time unavailable until a game has fully completed', function (): void {
+    ($this->timedBuild)([], [[]]);
+    expect(app(NhlSatPregameWorkspace::class)->buildTimings()['selected']['average_seconds'])->toBeNull();
+});
+
+it('labels an unfinished per game average provisional', function (): void {
+    ($this->timedBuild)([], [['pregame_completed_at' => now()], []]);
+    $timing = app(NhlSatPregameWorkspace::class)->buildTimings();
+    expect($timing['selected']['completed_games'])->toBe(1)->and($timing['selected']['provisional'])->toBeTrue()
+        ->and($timing['selected']['average_seconds'])->toBe(120.0);
+});
+
+it('freezes completed build durations across later observations', function (): void {
+    ($this->timedBuild)(['pregame_completed_at' => now()], [['pregame_completed_at' => now()]]);
+    $this->travel(1)->hours();
+    expect(app(NhlSatPregameWorkspace::class)->buildTimings()['selected']['elapsed_seconds'])->toBe(120);
+});
+
+it('does not infer full timing from legacy scalar completion', function (): void {
+    ($this->timedBuild)(['pregame_requested_at' => null, 'status' => 'completed'], [
+        ['pregame_requested_at' => null, 'state' => 'complete', 'completed_at' => now()],
+    ]);
+    $timing = app(NhlSatPregameWorkspace::class)->buildTimings();
+    expect($timing['selected']['elapsed_seconds'])->toBeNull()->and($timing['selected']['status'])->toBe('unavailable')
+        ->and($timing['games'][0]['elapsed_seconds'])->toBeNull();
+});
+
+it('continues full timing after the scalar run reports completed', function (): void {
+    ($this->timedBuild)(['pregame_timing_scope' => 'full_inputs', 'status' => 'completed'], [['state' => 'complete']]);
+    $timing = app(NhlSatPregameWorkspace::class)->buildTimings();
+    expect($timing['selected']['status'])->toBe('preparing')->and($timing['selected']['completed_games'])->toBe(0)
+        ->and($timing['games'][0]['status'])->toBe('waiting');
+});
+
+it('keeps historical context timing separate from final engine inputs', function (): void {
+    $run = ($this->timedBuild)([], [['state' => 'complete', 'completed_at' => now(), 'comparisons_completed_at' => now()]]);
+    app(NhlPregameContextOrchestrator::class)->refreshPregameTiming($run);
+    expect($run->fresh()->pregame_completed_at)->not->toBeNull()
+        ->and(app(NhlSatPregameWorkspace::class)->buildTimings()['selected']['scope'])->toBe('context');
+});
+
+it('does not finish historical timing before comparisons are saved', function (): void {
+    $run = ($this->timedBuild)([], [['state' => 'complete', 'completed_at' => now()]]);
+    app(NhlPregameContextOrchestrator::class)->refreshPregameTiming($run);
+    expect($run->fresh()->pregame_completed_at)->toBeNull();
+});
+
+it('does not finish a full build from saved scalar timestamps', function (): void {
+    $run = ($this->timedBuild)(['pregame_timing_scope' => 'full_inputs'], [
+        ['state' => 'complete', 'completed_at' => now(), 'comparisons_completed_at' => now()],
+    ]);
+    app(NhlPregameContextOrchestrator::class)->refreshPregameTiming($run);
+    expect($run->fresh()->pregame_completed_at)->toBeNull();
+});
+
+it('finishes an empty assessed build without a fabricated per game average', function (): void {
+    $run = ($this->timedBuild)(['status' => 'completed']);
+    app(NhlPregameContextOrchestrator::class)->refreshPregameTiming($run);
+    $timing = app(NhlSatPregameWorkspace::class)->buildTimings();
+    expect($timing['selected']['status'])->toBe('completed')->and($timing['selected']['average_seconds'])->toBeNull();
+});
+
+it('retains the original request time when a paused build resumes', function (): void {
+    $run = ($this->timedBuild)(['status' => 'paused'], [[]]);
+    $start = $run->pregame_requested_at;
+    $this->travel(3)->minutes();
+    $run->update(['status' => 'running']);
+    expect($run->fresh()->pregame_requested_at->equalTo($start))->toBeTrue()
+        ->and(app(NhlSatPregameWorkspace::class)->buildTimings()['selected']['elapsed_seconds'])->toBe(300);
+});
+
+it('preserves successful games while reporting an incomplete failed build', function (): void {
+    ($this->timedBuild)(['status' => 'failed'], [['pregame_completed_at' => now()], ['state' => 'failed', 'last_error' => 'Source missing']]);
+    $timing = app(NhlSatPregameWorkspace::class)->buildTimings();
+    expect($timing['selected']['status'])->toBe('failed')->and($timing['selected']['provisional'])->toBeTrue()
+        ->and($timing['selected']['completed_games'])->toBe(1)->and($timing['games'][1]['error'])->toBe('Source missing');
+});
+
+it('pages game durations in bounded sets without losing aggregate counts', function (): void {
+    $run = ($this->timedBuild)([], array_fill(0, 51, []));
+    $timing = app(NhlSatPregameWorkspace::class)->buildTimings($run->id, 2);
+    expect($timing['games'])->toHaveCount(1)->and($timing['selected']['total_games'])->toBe(51)
+        ->and($timing['pages'])->toBe(2)->and($timing['page'])->toBe(2);
+});
+
+it('clamps an out of range timing page to the last available page', function (): void {
+    $run = ($this->timedBuild)([], [[]]);
+    expect(app(NhlSatPregameWorkspace::class)->buildTimings($run->id, 10)['page'])->toBe(1);
+});
+
+it('selects production build timings in the shared Pregame tab', function (): void {
+    $run = ($this->timedBuild)(['model_run_id' => $this->production->id], [[]]);
+    $this->actingAs($this->admin)->getJson('/admin/nhl-sat-models/pregame/activity?timing_run_id='.$run->id)
+        ->assertOk()->assertJsonPath('build_timings.selected.id', $run->id);
+});
+
+it('rejects a timing selection outside the shared Pregame sources', function (): void {
+    $other = NhlModelRun::create(['run_key' => 'outside-timing', 'name' => 'Other', 'model_family' => 'sat',
+        'workflow_stage' => 'training', 'model_version' => 'other', 'status' => 'complete']);
+    $run = ($this->timedBuild)(['model_run_id' => $other->id], [[]]);
+    $this->actingAs($this->admin)->getJson('/admin/nhl-sat-models/pregame/activity?timing_run_id='.$run->id)->assertNotFound();
+});
+
+it('validates timing selection and pagination parameters', function (): void {
+    $this->actingAs($this->admin)->getJson('/admin/nhl-sat-models/pregame/activity?timing_run_id=invalid&timing_page=-1')
+        ->assertUnprocessable()->assertJsonValidationErrors(['timing_run_id', 'timing_page']);
+});
+
+it('retains guest protection for per game timing reads', function (): void {
+    $this->getJson('/admin/nhl-sat-models/pregame/activity?timing_run_id=1')->assertUnauthorized();
+});
+
+it('retains ordinary member denial for per game timing reads', function (): void {
+    $this->actingAs(User::factory()->create())->getJson('/admin/nhl-sat-models/pregame/activity?timing_run_id=1')->assertForbidden();
+});
+
+it('does not dispatch preparation while reading timing history', function (): void {
+    ($this->timedBuild)([], [[]]);
+    app(NhlSatPregameWorkspace::class)->buildTimings();
+    Bus::assertNothingDispatched();
+});
+
+it('binds full timing to a matching requested context cutoff', function (): void {
+    $run = ($this->timedBuild)(['pregame_timing_scope' => 'full_inputs', 'options' => [
+        'prediction_evidence' => [2026020800 => ['cutoff_at' => '2026-11-26 12:00:00+00:00']],
+    ]], [[]]);
+    $id = ($this->timingInput)();
+    app(NhlPregameContextOrchestrator::class)->bindPreparedTiming($id);
+    expect($run->games()->first()->prepared_input_build_id)->toBe($id);
+});
+
+it('does not attach unrelated context cutoffs to unfinished full timing', function (): void {
+    $run = ($this->timedBuild)(['pregame_timing_scope' => 'full_inputs', 'options' => [
+        'prediction_evidence' => [2026020800 => ['cutoff_at' => '2026-11-25 12:00:00+00:00']],
+    ]], [[]]);
+    app(NhlPregameContextOrchestrator::class)->bindPreparedTiming(($this->timingInput)());
+    expect($run->games()->first()->prepared_input_build_id)->toBeNull();
+});
+
+it('ignores a late obsolete input publication after timing was rebound', function (): void {
+    $old = ($this->timingInput)(['status' => 'prepared', 'published_at' => now()]);
+    $new = ($this->timingInput)();
+    $run = ($this->timedBuild)(['pregame_timing_scope' => 'full_inputs'], [['prepared_input_build_id' => $new]]);
+    app(NhlPregameContextOrchestrator::class)->recordPreparedTiming($old);
+    expect($run->games()->first()->pregame_completed_at)->toBeNull()->and($run->fresh()->pregame_completed_at)->toBeNull();
+});
+
+it('records final publication once and retains it through duplicate notices', function (): void {
+    $id = ($this->timingInput)(['status' => 'prepared', 'published_at' => now()]);
+    $run = ($this->timedBuild)(['pregame_timing_scope' => 'full_inputs'], [['prepared_input_build_id' => $id]]);
+    app(NhlPregameContextOrchestrator::class)->recordPreparedTiming($id);
+    $at = $run->fresh()->pregame_completed_at;
+    $this->travel(1)->hours();
+    app(NhlPregameContextOrchestrator::class)->recordPreparedTiming($id);
+    expect($at)->not->toBeNull()->and($run->fresh()->pregame_completed_at->equalTo($at))->toBeTrue();
+});
+
+it('completes reused published inputs at the new request boundary', function (): void {
+    $id = ($this->timingInput)(['status' => 'prepared', 'published_at' => now()->subHour()]);
+    $run = ($this->timedBuild)(['pregame_timing_scope' => 'full_inputs'], [['prepared_input_build_id' => $id]]);
+    app(NhlPregameContextOrchestrator::class)->recordPreparedTiming($id);
+    expect($run->games()->first()->pregame_completed_at->equalTo($run->pregame_requested_at))->toBeTrue()
+        ->and(app(NhlSatPregameWorkspace::class)->buildTimings()['selected']['elapsed_seconds'])->toBe(0);
+});
+
+it('does not finish a batch until every linked game has published', function (): void {
+    $id = ($this->timingInput)(['status' => 'prepared', 'published_at' => now()]);
+    $run = ($this->timedBuild)(['pregame_timing_scope' => 'full_inputs'], [['prepared_input_build_id' => $id], []]);
+    app(NhlPregameContextOrchestrator::class)->recordPreparedTiming($id);
+    expect($run->games()->whereNotNull('pregame_completed_at')->count())->toBe(1)
+        ->and($run->fresh()->pregame_completed_at)->toBeNull();
+});
+
+it('does not certify failed or stale prepared input publications', function (): void {
+    $id = ($this->timingInput)(['status' => 'prepared', 'stale' => true, 'published_at' => now()]);
+    $run = ($this->timedBuild)(['pregame_timing_scope' => 'full_inputs'], [['prepared_input_build_id' => $id]]);
+    app(NhlPregameContextOrchestrator::class)->recordPreparedTiming($id);
+    expect($run->fresh()->pregame_completed_at)->toBeNull();
+});
+
+
+it('keeps timing unavailable before the additive timing migration is installed', function (): void {
+    \Illuminate\Support\Facades\Schema::shouldReceive('hasColumn')->once()
+        ->with('nhl_pregame_context_runs', 'pregame_requested_at')->andReturnFalse();
+    $timing = app(NhlSatPregameWorkspace::class)->buildTimings();
+    expect($timing['available'])->toBeFalse()->and($timing['selected'])->toBeNull()->and($timing['games'])->toBe([]);
+});
+
+it('keeps recorded timing reads free of database mutations', function (): void {
+    ($this->timedBuild)([], [[]]);
+    DB::enableQueryLog();
+    app(NhlSatPregameWorkspace::class)->buildTimings();
+    $writes = collect(DB::getQueryLog())->filter(fn ($query): bool => preg_match('/^\\s*(insert|update|delete|alter)/i', $query['query']) === 1);
+    DB::disableQueryLog(); DB::flushQueryLog();
+    expect($writes)->toBeEmpty();
+});

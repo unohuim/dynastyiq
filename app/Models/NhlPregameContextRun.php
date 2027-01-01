@@ -34,6 +34,8 @@ class NhlPregameContextRun extends Model
         'season_ids' => 'array',
         'options' => 'array',
         'model_run_id' => 'integer',
+        'pregame_requested_at' => 'immutable_datetime',
+        'pregame_completed_at' => 'immutable_datetime',
         'start_date' => 'date',
         'end_date' => 'date',
         'current_game_date' => 'date',

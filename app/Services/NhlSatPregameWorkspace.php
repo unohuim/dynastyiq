@@ -415,7 +415,7 @@ class NhlSatPregameWorkspace
     }
 
     /** Live task/worker state is independent of cached historical completeness. */
-    public function activity(): array
+    public function activity(?int $timingRunId = null, int $timingPage = 1): array
     {
         $pilot = $this->pilot();
         if ($pilot === null) {
@@ -472,6 +472,7 @@ class NhlSatPregameWorkspace
             ->get(['id', 'status', 'start_date', 'queued_jobs', 'last_error', 'updated_at', 'payload->pregame_repair_game_id as game_id'])->all();
 
         return ['source_id' => (int) $pilot->id, 'inventory_activity' => $activities, 'layer_activity' => $layerActivity, 'source_imports' => $sourceImports,
+            'build_timings' => $this->buildTimings($timingRunId, $timingPage),
             'prepared_inputs' => array_map(fn ($source): array => app(NhlPreparedPredictionInputs::class)->summary($source), $this->sources($pilot)),
             'run' => $progress, 'workers' => $workers, 'workstreams' => $streams,
             'limits' => self::limits($pilot), 'goals_url' => route('admin.nhl-sat-models.workspace.goals'),
@@ -483,6 +484,74 @@ class NhlSatPregameWorkspace
             'worker_fleet' => app(NhlPregameWorkerActivity::class)->fleet($executions
                 ->merge($layerActivity['sources']['workers'] ?? [])->values()->all()),
             'worker_activity' => $primaryActivity];
+    }
+
+    /** Read bounded timing evidence independently of cached health; never prepare data from this read. */
+    public function buildTimings(?int $selectedId = null, int $page = 1): array
+    {
+        if (! \Illuminate\Support\Facades\Schema::hasColumn('nhl_pregame_context_runs', 'pregame_requested_at')) {
+            return ['available' => false, 'reason' => 'Install the Pregame timing migration.', 'runs' => [], 'selected' => null, 'games' => []];
+        }
+        $pilot = $this->pilot();
+        if ($pilot === null) {
+            return ['available' => false, 'reason' => 'Pregame sources are unavailable.', 'runs' => [], 'selected' => null, 'games' => []];
+        }
+        $sourceIds = $this->sourceIds($pilot);
+        $runs = NhlPregameContextRun::query()->whereIn('model_run_id', $sourceIds)->orderByDesc('id')->limit(20)
+            ->get(['id', 'model_run_id', 'status', 'created_at', 'pregame_requested_at', 'pregame_completed_at', 'pregame_timing_scope', 'total_games']);
+        $run = $selectedId === null ? $runs->first() : NhlPregameContextRun::query()
+            ->whereIn('model_run_id', $sourceIds)->findOrFail($selectedId);
+        if ($run === null) {
+            return ['available' => true, 'runs' => [], 'selected' => null, 'games' => []];
+        }
+        $at = \Carbon\CarbonImmutable::now('UTC');
+        $seconds = static fn ($start, $end): ?int => $start === null ? null : (int) max(0,
+            \Carbon\CarbonImmutable::parse($start, 'UTC')->diffInSeconds(\Carbon\CarbonImmutable::parse($end, 'UTC'), false));
+        $counts = $run->games()->selectRaw('COUNT(*) as total, COUNT(pregame_completed_at) as completed')->first();
+        $completed = (int) $counts->completed;
+        $total = (int) $counts->total;
+        $elapsed = $seconds($run->pregame_requested_at, $run->pregame_completed_at ?? $at);
+        $page = max(1, min($page, max(1, (int) ceil($total / 50))));
+        $rows = DB::table('nhl_pregame_context_run_games as work')->leftJoin('nhl_games as game', 'game.nhl_game_id', '=', 'work.nhl_game_id')
+            ->leftJoin('nhl_prepared_prediction_builds as input', 'input.id', '=', 'work.prepared_input_build_id')
+            ->leftJoin('nhl_prepared_prediction_builds as population', 'population.id', '=', 'input.reference_id')
+            ->where('work.run_id', $run->id)->orderBy('work.sequence')->orderBy('work.id')->offset(($page - 1) * 50)->limit(50)
+            ->get(['work.nhl_game_id', 'work.game_date', 'work.state', 'work.last_error', 'work.pregame_requested_at',
+                'work.pregame_completed_at', 'work.prepared_input_build_id', 'work.snapshot_completed_at', 'work.comparisons_completed_at',
+                'game.home_team_abbrev', 'game.away_team_abbrev', 'input.phase as input_phase', 'input.status as input_status',
+                'input.last_error as input_error', 'population.phase as population_phase']);
+        $games = $rows->map(function ($row) use ($run, $seconds, $at): array {
+            $status = $row->pregame_requested_at === null ? 'unavailable' : ($row->pregame_completed_at !== null ? 'completed'
+                : ($row->input_status === 'failed' ? 'failed' : match ($row->state) {
+                    'complete' => 'waiting', 'pending', 'ready' => 'queued', 'processing' => 'running', default => $row->state,
+                }));
+            $stage = $row->pregame_completed_at !== null ? 'Complete' : ($row->pregame_requested_at === null ? 'Timing unavailable'
+                : ($row->input_status === 'waiting' ? 'Waiting for shared preparation · '.($row->population_phase ?? 'pregame')
+                    : ($row->input_phase ?? ($row->comparisons_completed_at !== null && $run->pregame_timing_scope === 'full_inputs'
+                        ? 'Waiting for final input admission' : ($row->snapshot_completed_at !== null ? 'Comparisons' : 'Context')))));
+
+            return ['game_id' => (int) $row->nhl_game_id, 'date' => $row->game_date,
+                'matchup' => ($row->away_team_abbrev ?? '?').' @ '.($row->home_team_abbrev ?? '?'),
+                'status' => $status, 'stage' => $stage, 'requested_at' => $row->pregame_requested_at === null ? null
+                    : \Carbon\CarbonImmutable::parse($row->pregame_requested_at)->toIso8601String(),
+                'completed_at' => $row->pregame_completed_at === null ? null : \Carbon\CarbonImmutable::parse($row->pregame_completed_at)->toIso8601String(),
+                'elapsed_seconds' => $seconds($row->pregame_requested_at, $row->pregame_completed_at ?? $at),
+                'input_build_id' => $row->prepared_input_build_id, 'error' => $row->input_error ?? $row->last_error];
+        })->all();
+
+        return ['available' => true, 'observed_at' => $at->toIso8601String(), 'runs' => $runs->map(fn ($item): array => [
+            'id' => (int) $item->id, 'source_id' => (int) $item->model_run_id, 'status' => $item->status,
+            'requested_at' => ($item->pregame_requested_at ?? $item->created_at)?->toIso8601String(),
+            'scope' => $item->pregame_timing_scope])->all(),
+            'selected' => ['id' => (int) $run->id, 'scope' => $run->pregame_timing_scope,
+                'status' => $run->pregame_requested_at === null ? 'unavailable' : ($run->pregame_completed_at !== null ? 'completed'
+                    : ($run->status === 'completed' ? 'preparing' : $run->status)),
+                'requested_at' => $run->pregame_requested_at?->toIso8601String(),
+                'completed_at' => $run->pregame_completed_at?->toIso8601String(), 'elapsed_seconds' => $elapsed,
+                'completed_games' => $run->pregame_requested_at === null ? null : $completed, 'total_games' => $total,
+                'average_seconds' => $elapsed !== null && $completed > 0 ? round($elapsed / $completed, 1) : null,
+                'provisional' => $run->pregame_completed_at === null],
+            'games' => $games, 'page' => $page, 'pages' => max(1, (int) ceil($total / 50)), 'page_size' => 50];
     }
 
     /** Match the explicitly approved historical pilot, never the newest or default model. */

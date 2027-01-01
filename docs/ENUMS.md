@@ -1,5 +1,26 @@
 # ENUMS - Canonical Enum Authority
 
+## Pregame build timing
+
+`nhl_pregame_context_runs.pregame_timing_scope` is `context` for historical
+context maintenance or `full_inputs` for daily/prediction context admissions.
+Null indicates an older uninstrumented run. These are timing scopes, not new
+statistical ownership or calculation modes. Existing run/game statuses remain
+unchanged. The read-only `build_timings.selected.status` additionally uses
+`preparing` when scalar work has completed but full inputs have not, and
+`unavailable` for uninstrumented timing. Game presentation maps pending/ready
+to `queued`, processing to `running`, and scalar-complete/full-unpublished to
+`waiting`; saved full completion displays `completed`.
+
+The protected activity GET accepts optional positive integer `timing_run_id`
+within the shared workspace sources and `timing_page` (1–100000). Timing history
+offers the latest 20 run identities; a selected older admitted-source run can
+still be read by ID. Game pages contain at most 50 rows. Numeric elapsed and
+effective-average values are seconds; unavailable values remain null. The
+average uses full elapsed build time divided by fully completed games and is
+provisional until full completion. Original requests survive retries; independent
+build requests have separate run identities. No partner API fields change.
+
 ## Durable prediction preparation
 
 Authority: `docs/architecture/stats/NhlPreparedPredictionInputs.yaml`.

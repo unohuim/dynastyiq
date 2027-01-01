@@ -1672,3 +1672,34 @@ it('invalidates on processed PBP corrections while ignoring repeated observation
     $db::table('nhl_pbp_processing_states')->where('nhl_game_id', 2024020001)->update(['processed_version' => 2, 'pending_version' => 2]);
     expect($service->contextEvidence($this->model, $target, $record)['fingerprint'])->not->toBe($first);
 });
+
+
+it('starts end to end timing when a daily pregame build is requested', function (): void {
+    $run = app(NhlPregameContextOrchestrator::class)->queueBackfill(['20252026'], $this->model->id, null,
+        ['trigger' => 'auto_sync', 'target_date' => '2026-10-09']);
+    expect($run->pregame_timing_scope)->toBe('full_inputs')->and($run->pregame_requested_at->equalTo(now()))->toBeTrue()
+        ->and($run->pregame_completed_at)->toBeNull();
+});
+
+it('marks historical maintenance timing as context only', function (): void {
+    $run = app(NhlPregameContextOrchestrator::class)->queueBackfill(['20252026'], $this->model->id);
+    expect($run->pregame_timing_scope)->toBe('context')->and($run->pregame_requested_at)->not->toBeNull();
+});
+
+it('starts a separately requested rebuild with its own timing boundary', function (): void {
+    $first = app(NhlPregameContextOrchestrator::class)->queueBackfill(['20252026'], $this->model->id);
+    $first->update(['status' => 'completed', 'pregame_completed_at' => now()]);
+    $this->travel(10)->minutes();
+    $next = app(NhlPregameContextOrchestrator::class)->queueBackfill(['20252026'], $this->model->id);
+    expect($next->id)->not->toBe($first->id)->and($next->pregame_requested_at->greaterThan($first->pregame_requested_at))->toBeTrue()
+        ->and($first->fresh()->pregame_completed_at)->not->toBeNull();
+});
+
+
+it('keeps existing pregame admission available before timing is installed', function (): void {
+    \Illuminate\Support\Facades\Schema::shouldReceive('hasColumn')->once()
+        ->with('nhl_pregame_context_runs', 'pregame_requested_at')->andReturnFalse();
+    $run = app(NhlPregameContextOrchestrator::class)->queueBackfill(['20252026'], $this->model->id);
+    expect($run->status)->toBe('queued')->and($run->pregame_requested_at)->toBeNull();
+    Bus::assertDispatched(PrepareNhlPregameContextRunJob::class);
+});

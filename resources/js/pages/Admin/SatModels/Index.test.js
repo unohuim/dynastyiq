@@ -2161,3 +2161,114 @@ it('retains unknown shared totals when supplemental execution evidence is unavai
     mount({ pregame: data });
     expect(host.querySelector('[aria-label="Pregame data health"]').textContent).toContain('Active workers: —');
 });
+
+
+const timingFixture = (extra = {}) => ({ available: true, observed_at: '2026-11-26T16:00:00Z',
+    runs: [{ id: 10, source_id: 1, requested_at: '2026-11-26T15:58:00Z', scope: 'full_inputs' }],
+    selected: { id: 10, scope: 'full_inputs', status: 'preparing', elapsed_seconds: 120,
+        requested_at: '2026-11-26T15:58:00Z', completed_at: null, completed_games: 1, total_games: 2,
+        average_seconds: 120, provisional: true },
+    games: [{ game_id: 2026020800, date: '2026-11-26', matchup: 'TOR @ BOS', status: 'waiting',
+        stage: 'Waiting for shared preparation · history', requested_at: '2026-11-26T15:58:00Z',
+        completed_at: null, elapsed_seconds: 120, error: null }], page: 1, pages: 1, ...extra });
+async function mountTiming(value = timingFixture()) {
+    mount({ pregame: pregame({ build_timings: value }) });
+    await click('Pregame');
+    return host.querySelector('[data-build-timings]');
+}
+
+it('shows full build duration completed games and effective time per game', async () => {
+    const panel = await mountTiming();
+    expect(panel.querySelector('[data-timing-duration]').textContent).toBe('2m 0s');
+    expect(panel.querySelector('[data-timing-count]').textContent).toBe('1 / 2');
+    expect(panel.querySelector('[data-timing-average]').textContent).toBe('2m 0s');
+    expect(panel.textContent).toContain('Time/game · provisional');
+});
+
+it('explains timing waits and the average denominator beside the numbers', async () => {
+    const panel = await mountTiming();
+    expect(panel.textContent).toContain('Includes queue and dependency waits');
+    expect(panel.textContent).toContain('build duration ÷ completed games');
+});
+
+it('expands game timing details with an accessible disclosure', async () => {
+    await mountTiming();
+    expect(host.querySelector('[aria-controls="pregame-timing-games"]').getAttribute('aria-expanded')).toBe('false');
+    await click('Game durations');
+    expect(host.querySelector('[aria-controls="pregame-timing-games"]').getAttribute('aria-expanded')).toBe('true');
+    expect(host.querySelector('[data-timing-game]').textContent).toContain('TOR @ BOS');
+    expect(host.querySelector('[data-timing-game]').textContent).toContain('Waiting for shared preparation · history');
+    expect(host.querySelector('[data-timing-game]').textContent).toContain('Requested');
+    expect(host.querySelector('[data-timing-game]').textContent).toContain('Completed');
+});
+
+it('updates timing values from live activity without page navigation', async () => {
+    const panel = await mountTiming();
+    props.pregameActivity = { source_id: 1, build_timings: timingFixture({ selected: {
+        ...timingFixture().selected, elapsed_seconds: 180, average_seconds: 90, completed_games: 2,
+        completed_at: '2026-11-26T16:01:00Z', provisional: false, status: 'completed',
+    } }) };
+    await nextTick();
+    expect(panel.querySelector('[data-timing-duration]').textContent).toBe('3m 0s');
+    expect(panel.querySelector('[data-timing-average]').textContent).toBe('1m 30s');
+    expect(panel.textContent).not.toContain('provisional');
+});
+
+it('keeps legacy durations unavailable instead of inventing zero time', async () => {
+    const fixture = timingFixture();
+    fixture.selected = { ...fixture.selected, elapsed_seconds: null, average_seconds: null, requested_at: null,
+        status: 'unavailable', scope: null };
+    const panel = await mountTiming(fixture);
+    expect(panel.querySelector('[data-timing-duration]').textContent).toBe('—');
+    expect(panel.querySelector('[data-timing-average]').textContent).toBe('—');
+    expect(panel.textContent).toContain('Legacy build · timing unavailable');
+});
+
+it('labels historical context only timing explicitly', async () => {
+    const fixture = timingFixture(); fixture.selected.scope = 'context';
+    const panel = await mountTiming(fixture);
+    expect(panel.querySelector('[data-timing-scope]').textContent).toBe('Historical context only');
+});
+
+it('selects build history using the existing read only activity endpoint', async () => {
+    await mountTiming(timingFixture({ runs: [...timingFixture().runs, { id: 11, source_id: 1, requested_at: '2026-11-25T12:00:00Z' }] }));
+    const select = host.querySelector('[aria-label="Select timed pregame build"]');
+    select.value = '11'; select.dispatchEvent(new Event('change', { bubbles: true })); await settle();
+    expect(mocks.get).toHaveBeenCalledWith(`${base}/pregame/activity`, expect.objectContaining({ params: { timing_run_id: 11, timing_page: 1 } }));
+    expect(mocks.post).not.toHaveBeenCalled(); expect(mocks.put).not.toHaveBeenCalled();
+});
+
+it('pages per game timings without dispatching any repair work', async () => {
+    await mountTiming(timingFixture({ pages: 2 }));
+    await click('Game durations'); await click('Next games');
+    expect(mocks.get).toHaveBeenCalledWith(`${base}/pregame/activity`, expect.objectContaining({ params: { timing_page: 2 } }));
+    expect(mocks.post).not.toHaveBeenCalled();
+});
+
+it('shows the migration prerequisite without fabricated timing data', async () => {
+    const panel = await mountTiming({ available: false, reason: 'Install the Pregame timing migration.', runs: [], selected: null });
+    expect(panel.textContent).toContain('Install the Pregame timing migration.');
+    expect(panel.querySelector('[data-timing-duration]')).toBeNull();
+});
+
+it('shows per game timing failures without marking the build completed', async () => {
+    const fixture = timingFixture(); fixture.games[0].status = 'failed'; fixture.games[0].error = 'Missing source evidence';
+    const panel = await mountTiming(fixture);
+    await click('Game durations');
+    expect(panel.querySelector('[data-timing-game]').textContent).toContain('Missing source evidence');
+    expect(panel.querySelector('[data-timing-status]').textContent).toBe('Preparing');
+});
+
+
+it('ignores an old activity response after selecting a different timed build', async () => {
+    let resolveOld;
+    mocks.get.mockImplementationOnce(() => new Promise(resolve => { resolveOld = resolve; }));
+    await mountTiming(timingFixture({ runs: [...timingFixture().runs, { id: 11, source_id: 1, requested_at: '2026-11-25T12:00:00Z' }] }));
+    const newer = timingFixture(); newer.selected = { ...newer.selected, id: 11, elapsed_seconds: 540 };
+    mocks.get.mockResolvedValue({ data: { source_id: 1, build_timings: newer } });
+    const select = host.querySelector('[aria-label="Select timed pregame build"]');
+    select.value = '11'; select.dispatchEvent(new Event('change', { bubbles: true })); await settle();
+    resolveOld({ data: { source_id: 1, build_timings: timingFixture() } }); await settle();
+    expect(host.querySelector('[data-timing-duration]').textContent).toBe('9m 0s');
+    expect(mocks.get).toHaveBeenLastCalledWith(`${base}/pregame/activity`, expect.objectContaining({ params: { timing_run_id: 11, timing_page: 1 } }));
+});

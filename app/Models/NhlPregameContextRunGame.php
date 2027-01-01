@@ -29,6 +29,9 @@ class NhlPregameContextRunGame extends Model
         'comparisons_completed_at' => 'datetime',
         'context_seconds' => 'float',
         'comparison_seconds' => 'float',
+        'pregame_requested_at' => 'immutable_datetime',
+        'pregame_completed_at' => 'immutable_datetime',
+        'prepared_input_build_id' => 'integer',
     ];
 
     public function run(): BelongsTo
