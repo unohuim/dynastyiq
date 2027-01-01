@@ -1,5 +1,27 @@
 # UI_DESIGN.md - Canonical UI Direction & Constraints
 
+Game-detail tabs accumulate by stage. Matchup, Lineups, Head-to-head and Factors
+remain available during live/final stages; add the existing Summary, Boxscore,
+Play-by-play, Game map and Game flow tabs when play begins. Preserve the selected
+tab at transitions; new live/final visits still default to Summary. Pregame body
+content stays separate from live statistics and identifies its saved capture time.
+Show saved pregame probabilities/score inside these panels without changing the
+live score header.
+Older unavailable archives have a direct message. Live-feed failure cannot hide
+pregame navigation, and a frozen lineup has no management controls.
+
+Factors → Players adds compact Opportunity trends beneath existing player rows,
+without replacing the saved forecast's personal comparisons. Shared L5/L10/L20
+controls default to L10 team games. Show baseline → recent EV share, PP time per
+appearance and EV SOG/60; format time as minutes:seconds, shares as percentages
+and their changes as percentage points. Positive/negative numeric direction uses
+green/red with arrows and text, never a claim of betting value. Details use the
+existing reduced-motion caret disclosure pattern and display quarter baseline,
+actual appearance/exposure samples, strength SAT/SOG rates and named played
+partners/groups with shared time. Missing source families stay unavailable. Keep
+mobile rows compact, wrap values and avoid document-level horizontal scrolling.
+
+
 Tier Three includes a compact default-collapsed optional player-trend disclosure,
 separate from mandatory hygiene percentages and full-prediction-input timing.
 Show upcoming game coverage, queued/partial/failed records and only matching

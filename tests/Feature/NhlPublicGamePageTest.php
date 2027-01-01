@@ -31,7 +31,7 @@ beforeEach(function (): void {
     $this->makeGame = fn (int $id = 2026020001, array $extra = []): NhlGame => NhlGame::create([
         'nhl_game_id' => $id, 'season_id' => '20262027', 'game_type' => 2,
         'game_date' => '2026-10-26', 'game_dow' => 'Mon', 'game_month' => 'Oct',
-        'start_time_utc' => '2026-10-26 23:00:00', 'game_state' => 'OFF',
+        'start_time_utc' => ($extra['game_date'] ?? '2026-10-26').' 23:00:00', 'game_state' => 'OFF',
         'away_team_id' => 6, 'home_team_id' => 10, 'away_team_abbrev' => 'BOS', 'home_team_abbrev' => 'TOR',
         'away_team_common_name' => 'Bruins', 'home_team_common_name' => 'Maple Leafs',
         'away_team_score' => 2, 'home_team_score' => 4, 'away_team_sog' => 20, 'home_team_sog' => 30,
@@ -153,6 +153,213 @@ describe('saved pregame explanations and insights', function (): void {
                 ->update(['metrics' => json_encode($metrics), ...$extra]);
         };
 
+    });
+
+    describe('saved opportunity trends and additive game stages', function (): void {
+        beforeEach(function (): void {
+            $this->trend = function (array $extra = [], array $payloadExtra = []): int {
+                $sample = ['games' => 4, 'toi_seconds' => 2400, 'missing_games' => 0];
+                $payload = array_replace(['proof' => ['usage' => true, 'shots' => true, 'deployment' => true],
+                    'baseline' => ['quarter' => 2, 'historical_weight' => .5, 'season_weight' => .5, 'season_through_gp' => 21],
+                    'comparisons' => [['window' => 'last_10', 'metric' => 'EV_share_pct', 'unit' => 'percent',
+                        'recent' => 40, 'baseline' => 30, 'signed_change' => 10, 'percentage_point_change' => 10,
+                        'sample' => $sample, 'historical_sample' => $sample, 'season_sample' => $sample]],
+                    'findings' => ['usage' => [], 'shots' => [], 'deployment' => []], 'deployment' => [],
+                    'source_game_ids' => [999], 'private_evidence' => 'NEVER_PUBLIC'], $payloadExtra);
+
+                return DB::table(\App\Services\NhlPlayerPregameTrends::TABLE)->insertGetId(array_replace([
+                    'nhl_game_id' => 2026020001, 'nhl_player_id' => 601, 'team_id' => 6, 'player_name' => 'BOS Player 1',
+                    'source_cutoff_at' => '2026-10-27 10:00:00', 'version' => \App\Services\NhlPlayerPregameTrends::VERSION,
+                    'cohort_hash' => str_repeat('a', 64), 'cohort_size' => 1, 'admitted_at' => now(), 'queued_at' => now(),
+                    'status' => 'complete', 'payload' => json_encode($payload, JSON_THROW_ON_ERROR), 'created_at' => now(), 'updated_at' => now(),
+                ], $extra));
+            };
+            $this->savePublicPregame = function (): array {
+                $pages = app(NhlPublicGamePage::class);
+                $pages->payload(2026020001);
+                $pages->capturePregame(2026020001);
+
+                return NhlGame::findOrFail(2026020001)->public_pregame_snapshot;
+            };
+            $this->publicTrend = fn (): array => collect(($this->analysis)()['teams']['away']['contributors'])->firstWhere('id', 601)['opportunity_trends'];
+        });
+
+        it('attaches saved player trends to the same team and player in Factors', function (): void {
+            ($this->trend)();
+            expect(($this->publicTrend)()['comparisons'][0]['recent'])->toBe(40);
+        });
+
+        it('does not attach a player trend belonging to the other team', function (): void {
+            ($this->trend)(['team_id' => 10]);
+            expect(($this->publicTrend)()['available'])->toBeFalse();
+        });
+
+        it('does not attach future cutoff observations to the pregame page', function (): void {
+            ($this->trend)(['source_cutoff_at' => '2026-10-27 13:00:00']);
+            expect(($this->publicTrend)()['available'])->toBeFalse();
+        });
+
+        it('does not attach unfinished optional payloads as current trends', function (): void {
+            ($this->trend)(['status' => 'running']);
+            expect(($this->publicTrend)()['available'])->toBeFalse();
+        });
+
+        it('keeps unrelated optional games out of the displayed trend', function (): void {
+            ($this->makeGame)(2026020099, ['game_date' => '2026-10-27', 'game_state' => 'FUT']);
+            ($this->trend)(['nhl_game_id' => 2026020099]);
+            expect(($this->publicTrend)()['available'])->toBeFalse();
+        });
+
+        it('withholds unconfirmed trend families while retaining confirmed ones', function (): void {
+            ($this->trend)([], ['proof' => ['usage' => false, 'shots' => true, 'deployment' => false]]);
+            expect(($this->publicTrend)()['comparisons'])->toBe([]);
+        });
+
+        it('never exposes optional worker source or private evidence through Factors', function (): void {
+            ($this->trend)();
+            $data = $this->getJson('/games/2026020001/details?section=factors')->assertOk()->getContent();
+            expect($data)->not->toContain('NEVER_PUBLIC')->not->toContain('source_game_ids')->not->toContain('lease_token');
+        });
+
+        it('saves all four pregame sections without altering the prediction revision', function (): void {
+            ($this->trend)();
+            $before = DB::table('nhl_game_prediction_revisions')->orderByDesc('id')->value('payload');
+            $saved = ($this->savePublicPregame)();
+            expect(array_keys($saved['sections']))->toBe(['matchup', 'lineups', 'meetings', 'factors'])
+                ->and(DB::table('nhl_game_prediction_revisions')->orderByDesc('id')->value('payload'))->toBe($before);
+        });
+
+        it('keeps archived Factors available after the game becomes live', function (): void {
+            ($this->trend)();
+            ($this->savePublicPregame)();
+            NhlGame::findOrFail(2026020001)->update(['game_state' => 'LIVE']);
+            $this->getJson('/games/2026020001/details?section=factors')->assertOk()
+                ->assertJsonPath('mode', 'live')->assertJsonPath('data.pregame_snapshot.available', true)
+                ->assertJsonPath('data.preview_analysis.teams.away.abbrev', 'BOS');
+        });
+
+        it('retains archived pregame lineups through the final stage', function (): void {
+            ($this->savePublicPregame)();
+            NhlGame::findOrFail(2026020001)->update(['game_state' => 'OFF']);
+            $this->getJson('/games/2026020001/details?section=lineups')->assertOk()
+                ->assertJsonPath('mode', 'recap')->assertJsonPath('data.pregame_snapshot.available', true);
+        });
+
+        it('retains archived matchup and meetings through the final stage', function (string $section): void {
+            ($this->savePublicPregame)();
+            NhlGame::findOrFail(2026020001)->update(['game_state' => 'OFF']);
+            $this->getJson('/games/2026020001/details?section='.$section)->assertOk()
+                ->assertJsonPath('data.pregame_snapshot.available', true);
+        })->with(['matchup', 'meetings']);
+
+        it('does not read current player preparation when serving a final snapshot', function (): void {
+            ($this->trend)();
+            $saved = ($this->savePublicPregame)();
+            $row = collect($saved['sections']['factors']['preview_analysis']['teams']['away']['contributors'])->firstWhere('id', 601);
+            DB::table(\App\Services\NhlPlayerPregameTrends::TABLE)->delete();
+            NhlGame::findOrFail(2026020001)->update(['game_state' => 'OFF']);
+            $result = $this->getJson('/games/2026020001/details?section=factors')->assertOk()->json('data.preview_analysis.teams.away.contributors');
+            expect(collect($result)->firstWhere('id', 601)['opportunity_trends'])->toBe($row['opportunity_trends']);
+        });
+
+        it('never replaces a saved snapshot after puck drop', function (): void {
+            $saved = ($this->savePublicPregame)();
+            $this->travelTo(\Illuminate\Support\Carbon::parse('2026-10-28 01:00:00 UTC'));
+            app(NhlPublicGamePage::class)->capturePregame(2026020001);
+            expect(NhlGame::findOrFail(2026020001)->public_pregame_snapshot)->toBe($saved);
+        });
+
+        it('never replaces a saved snapshot after a live state arrives early', function (): void {
+            $saved = ($this->savePublicPregame)();
+            NhlGame::findOrFail(2026020001)->update(['game_state' => 'LIVE']);
+            app(NhlPublicGamePage::class)->capturePregame(2026020001);
+            expect(NhlGame::findOrFail(2026020001)->public_pregame_snapshot)->toBe($saved);
+        });
+
+        it('survives disposable public cache invalidation without losing the archive', function (): void {
+            $saved = ($this->savePublicPregame)();
+            app(NhlPublicGamePage::class)->forget(2026020001);
+            NhlGame::findOrFail(2026020001)->update(['game_state' => 'OFF']);
+            expect($this->getJson('/games/2026020001/details?section=factors')->assertOk()->json('data.pregame_snapshot.captured_at'))->toBe($saved['captured_at']);
+        });
+
+        it('does not fabricate a historical snapshot when none was saved', function (): void {
+            NhlGame::findOrFail(2026020001)->update(['game_state' => 'OFF']);
+            $this->getJson('/games/2026020001/details?section=factors')->assertOk()
+                ->assertJsonPath('data.pregame_snapshot.available', false)->assertJsonPath('data.preview_analysis.teams', []);
+            expect(NhlGame::findOrFail(2026020001)->public_pregame_snapshot)->toBeNull();
+        });
+
+        it('does not mix an explicitly pinned revision with another saved snapshot', function (): void {
+            ($this->savePublicPregame)();
+            NhlGame::findOrFail(2026020001)->update(['game_state' => 'OFF']);
+            $this->getJson('/games/2026020001/details?section=factors&prediction_revision_id=999999')->assertOk()
+                ->assertJsonPath('data.pregame_snapshot.available', false);
+        });
+
+        it('does not write snapshots or dispatch prediction work from an archived GET', function (): void {
+            ($this->savePublicPregame)();
+            NhlGame::findOrFail(2026020001)->update(['game_state' => 'OFF']);
+            Bus::fake();
+            DB::enableQueryLog();
+            $this->getJson('/games/2026020001/details?section=factors')->assertOk();
+            $writes = collect(DB::getQueryLog())->filter(fn ($query): bool => preg_match('/^\s*(insert|update|delete)/i', $query['query']) === 1);
+            DB::disableQueryLog();
+            DB::flushQueryLog();
+            expect($writes)->toBeEmpty();
+            Bus::assertNothingDispatched();
+        });
+
+        it('lets ordinary members read the preserved pregame view', function (): void {
+            ($this->savePublicPregame)();
+            NhlGame::findOrFail(2026020001)->update(['game_state' => 'OFF']);
+            $this->actingAs(User::factory()->create())->getJson('/games/2026020001/details?section=factors')->assertOk()
+                ->assertJsonPath('data.pregame_snapshot.available', true);
+        });
+
+        it('preserves pregame probabilities without replacing the final scoreboard', function (): void {
+            ($this->savePublicPregame)();
+            NhlGame::findOrFail(2026020001)->update(['game_state' => 'OFF', 'home_team_score' => 7]);
+            $this->getJson('/games/2026020001/details?section=factors')->assertOk()
+                ->assertJsonPath('data.pregame_snapshot.prediction.probabilities.home', .57);
+            $this->get('/games/2026020001')->assertOk()->assertInertia(fn (Assert $page) => $page->where('game.home.score', 7));
+        });
+
+        it('does not embed the archived sections in generic game serialization', function (): void {
+            ($this->savePublicPregame)();
+            expect(NhlGame::findOrFail(2026020001)->toArray())->not->toHaveKey('public_pregame_snapshot');
+        });
+
+        it('ignores postgame changes to canonical prediction evidence in archived Factors', function (): void {
+            $saved = ($this->savePublicPregame)();
+            NhlGame::findOrFail(2026020001)->update(['game_state' => 'OFF']);
+            DB::table('nhl_game_prediction_revisions')->where('nhl_game_id', 2026020001)->update(['payload' => '{}', 'evidence' => '{}']);
+            $actual = $this->getJson('/games/2026020001/details?section=factors')->assertOk()->json('data.preview_analysis');
+            expect($actual)->toBe($saved['sections']['factors']['preview_analysis']);
+        });
+
+        it('captures presentation without dispatching expected-rate or prediction preparation', function (): void {
+            $pages = app(NhlPublicGamePage::class);
+            $pages->payload(2026020001);
+            Bus::fake();
+            $pages->capturePregame(2026020001);
+            Bus::assertNothingDispatched();
+            expect(NhlGame::findOrFail(2026020001)->public_pregame_snapshot)->not->toBeNull();
+        });
+
+        it('reads the persisted archive after the disposable cache is cleared', function (): void {
+            $saved = ($this->savePublicPregame)();
+            NhlGame::findOrFail(2026020001)->update(['game_state' => 'OFF']);
+            Cache::flush();
+            $this->getJson('/games/2026020001/details?section=factors')->assertOk()
+                ->assertJsonPath('data.pregame_snapshot.captured_at', $saved['captured_at']);
+        });
+
+        it('routes optional completion to a coalesced public-only refresh', function (): void {
+            $job = new RefreshNhlPublicGamePageJob(2026020001, pregameOnly: true);
+            expect($job->queue)->toBe('default')->and($job->uniqueId())->toBe('2026020001:pregame')
+                ->and($job->predictionFingerprint)->toBeNull();
+        });
     });
 
     it('serves the published player snapshot through the saved prediction API path', function (): void {

@@ -551,11 +551,28 @@ class NhlPlayerPregameTrends
             }
         }
         if (! $registryAvailable) {
+            $this->notifyPublicPregame((int) $latest->nhl_game_id);
+
             return;
         }
         app(NhlResearchFacts::class)->publish((int) $latest->nhl_game_id, self::PRODUCER, (int) ($scope->generation ?? 0), [
             'status' => $complete ? 'complete' : 'partial', 'source_version' => hash('sha256', json_encode($sources, JSON_THROW_ON_ERROR)),
             'rule_version' => self::VERSION.':'.self::FINDINGS_VERSION, 'data_cutoff_at' => CarbonImmutable::parse($latest->source_cutoff_at)->toIso8601String(), 'facts' => $facts]);
+        $this->notifyPublicPregame((int) $latest->nhl_game_id);
+    }
+
+    /** Refresh only public saved presentation; this never rebuilds game expectations or predictions. */
+    private function notifyPublicPregame(int $gameId): void
+    {
+        try {
+            $game = DB::table('nhl_games')->where('nhl_game_id', $gameId)->first(['game_state', 'start_time_utc']);
+            if ($game !== null && in_array($game->game_state, ['FUT', 'PRE'], true) && $game->start_time_utc !== null
+                && CarbonImmutable::parse($game->start_time_utc, 'UTC')->isFuture()) {
+                \App\Jobs\RefreshNhlPublicGamePageJob::dispatch($gameId, pregameOnly: true)->afterCommit();
+            }
+        } catch (Throwable $error) {
+            report($error);
+        }
     }
 
     /** Describe saved evidence deterministically; no raw history, significance or predictive claims. */

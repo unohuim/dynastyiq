@@ -3,6 +3,7 @@ import { Head, Link, router } from '@inertiajs/vue3';
 import { computed, defineAsyncComponent, nextTick, onBeforeUnmount, onMounted, reactive, ref, watch } from 'vue';
 import GameSectionState from './GameSectionState.vue';
 import GameLiveDetails from './GameLiveDetails.vue';
+import PlayerOpportunityTrends from './PlayerOpportunityTrends.vue';
 import { applyGamePanel } from './game-panels';
 const LineupTeam = defineAsyncComponent(() => import('./LineupTeam.vue'));
 const GameCard = defineAsyncComponent(() => import('./GameCard.vue'));
@@ -10,33 +11,44 @@ import { useLiveGameFeed } from '../../layouts/live-game-feed';
 import { scoreboardStatus } from '../../layouts/scoreboard';
 
 const props = defineProps({ game: { type: Object, required: true }, canManageLineups: { type: Boolean, default: false }, detailsUrl: { type: String, default: null } });
-const game = ref(props.game);
+function mergePregame(base, value) {
+  let result = base ?? { away: {}, home: {} };
+  for (const section of ['matchup', 'lineups', 'meetings', 'factors']) result = applyGamePanel(result, section, value);
+  return result;
+}
+const game = ref({ ...props.game, pregame: props.game.pregame ?? mergePregame(null, props.game) });
 watch(() => props.game, value => {
-  if (Number(game.value.nhl_game_id) !== Number(value.nhl_game_id)) { game.value = value; return; }
+  if (Number(game.value.nhl_game_id) !== Number(value.nhl_game_id)) { game.value = { ...value, pregame: value.pregame ?? mergePregame(null, value) }; return; }
   if (game.value.mode !== 'preview' && value.mode === 'preview') return;
-  game.value = { ...game.value, ...value, away: { ...game.value.away, ...value.away }, home: { ...game.value.home, ...value.home } };
+  game.value = { ...game.value, ...value, pregame: value.pregame ?? mergePregame(game.value.pregame, value), away: { ...game.value.away, ...value.away }, home: { ...game.value.home, ...value.home } };
 });
 const busy = ref(false);
 const mode = computed(() => game.value.mode ?? 'preview');
 const sides = ['away', 'home'];
 const title = computed(() => `${game.value.away.team_abbrev ?? 'Away'} at ${game.value.home.team_abbrev ?? 'Home'} · ${mode.value === 'recap' ? 'Recap' : mode.value === 'live' ? 'Live' : 'Preview'}`);
 const status = computed(() => mode.value === 'live' ? scoreboardStatus(game.value) : game.value.status);
-const sections = computed(() => mode.value === 'preview'
-  ? [['matchup', 'Matchup'], ['lineups', 'Lineups'], ['meetings', 'Head-to-head'], ['factors', 'Factors']]
-  : [['summary', 'Game stats'], ['goals', 'Scoring'], ['boxscore', 'Boxscore'], ['play_by_play', 'Play-by-play']]);
+const pregameSections = [['matchup', 'Matchup'], ['lineups', 'Lineups'], ['meetings', 'Head-to-head'], ['factors', 'Factors']];
+const sections = computed(() => mode.value === 'preview' ? pregameSections : [['summary', 'Game stats'], ['goals', 'Scoring'], ['boxscore', 'Boxscore'], ['play_by_play', 'Play-by-play']]);
 const liveTabs = [['summary', 'Summary'], ['boxscore', 'Boxscore'], ['play_by_play', 'Play-by-play'], ['shot_map', 'Game map'], ['game_flow', 'Game flow']];
-const activeTab = ref('summary');
-const previewTab = ref('matchup');
+const availableTabs = computed(() => [...pregameSections, ...(mode.value === 'preview' ? [] : liveTabs)]);
+const activeTab = ref(mode.value === 'preview' ? 'matchup' : 'summary');
+const previewTab = activeTab;
+const showingPregame = computed(() => pregameSections.some(([id]) => id === activeTab.value));
+const trendWindow = ref('last_10');
+const pregameGame = computed(() => ({ ...game.value, ...game.value.pregame,
+  away: { ...game.value.away, ...game.value.pregame?.away }, home: { ...game.value.home, ...game.value.pregame?.home } }));
+const tabId = name => `${pregameSections.some(([id]) => id === name) ? 'preview-tab' : 'tab'}-${name}`;
 function selectPreviewTab(name, focus = false) {
-  if (!sections.value.some(([id]) => id === name)) return;
-  previewTab.value = name;
+  if (!availableTabs.value.some(([id]) => id === name)) return;
+  activeTab.value = name;
   cancelPanels();
-  if (!panelReady(name) || (name === 'matchup' && game.value.matchup_expected_pending)) void loadPanel(name);
-  if (focus) void nextTick(() => document.getElementById(`preview-tab-${name}`)?.focus());
+  if (showingPregame.value && (!panelReady(name) || (name === 'matchup' && pregameGame.value.matchup_expected_pending))) void loadPanel(name);
+  if (!showingPregame.value) for (const [section] of sections.value) if (!panelReady(section)) void loadPanel(section);
+  if (focus) void nextTick(() => document.getElementById(tabId(name))?.focus());
 }
 function navigatePreviewTabs(event) {
-  const tabs = sections.value;
-  const index = tabs.findIndex(([name]) => name === previewTab.value);
+  const tabs = availableTabs.value;
+  const index = tabs.findIndex(([name]) => name === activeTab.value);
   const next = event.key === 'ArrowRight' ? (index + 1) % tabs.length
     : event.key === 'ArrowLeft' ? (index + tabs.length - 1) % tabs.length
       : event.key === 'Home' ? 0 : event.key === 'End' ? tabs.length - 1 : null;
@@ -44,11 +56,7 @@ function navigatePreviewTabs(event) {
   event.preventDefault();
   selectPreviewTab(tabs[next][0], true);
 }
-function selectLiveTab(name) {
-  if (!liveTabs.some(([id]) => id === name)) return;
-  activeTab.value = name;
-  void nextTick(() => document.getElementById(`tab-${name}`)?.focus());
-}
+function selectLiveTab(name) { selectPreviewTab(name, true); }
 const clockLabel = computed(() => {
   if (mode.value !== 'live') return status.value;
   if (game.value.in_intermission) return status.value;
@@ -61,16 +69,6 @@ const periodHeading = computed(() => {
   return period > 3 ? `${period === 4 ? '' : period - 3}Overtime` : ['1st period', '2nd period', '3rd period'][period - 1] ?? 'In progress';
 });
 const detailStates = computed(() => Object.fromEntries(sections.value.map(([name]) => [name, panelState(name)])));
-function navigateTabs(event) {
-  const index = liveTabs.findIndex(([name]) => name === activeTab.value);
-  const next = event.key === 'ArrowRight' ? (index + 1) % liveTabs.length
-    : event.key === 'ArrowLeft' ? (index + liveTabs.length - 1) % liveTabs.length
-      : event.key === 'Home' ? 0 : event.key === 'End' ? liveTabs.length - 1 : null;
-  if (next === null) return;
-  event.preventDefault();
-  activeTab.value = liveTabs[next][0];
-  void nextTick(() => document.getElementById(`tab-${activeTab.value}`)?.focus());
-}
 const panels = reactive({});
 const panelRequests = new Map();
 const panelTimers = new Map();
@@ -117,7 +115,11 @@ async function loadPanel(name, attempt = 0) {
       || mode.value !== requestMode || panelRequests.get(name) !== controller) return;
     if (payload.mode !== mode.value || payload.section !== name || Number(payload.nhl_game_id) !== Number(requestId))
       throw new Error('This section changed while loading. Please retry.');
-    game.value = applyGamePanel(game.value, name, payload.data);
+    if (pregameSections.some(([id]) => id === name)) {
+      game.value = { ...game.value, pregame: applyGamePanel(game.value.pregame ?? { away: {}, home: {} }, name, payload.data) };
+    } else {
+      game.value = applyGamePanel(game.value, name, payload.data);
+    }
     panels[name] = { status: 'ready' };
     if (name === 'matchup' && payload.data.matchup_expected_pending && attempt < 30 && previewTab.value === 'matchup')
       panelTimers.set(name, window.setTimeout(() => { panelTimers.delete(name); void loadPanel(name, attempt + 1); }, 2000));
@@ -134,22 +136,23 @@ async function loadPanel(name, attempt = 0) {
 function loadPanels() {
   cancelPanels();
   if (mode.value === 'preview') {
-    if (props.detailsUrl) for (const [name] of sections.value) panels[name] = { status: 'loading' };
+    if (props.detailsUrl) for (const [name] of pregameSections) if (!panels[name]) panels[name] = { status: 'loading' };
     void loadPanel(previewTab.value);
     return;
   }
   for (const [name] of sections.value) void loadPanel(name);
+  if (showingPregame.value) void loadPanel(activeTab.value);
 }
 const number = (value, digits = 2) => value == null || !Number.isFinite(Number(value)) ? '—' : Number(value).toFixed(digits);
 const probability = (side) => game.value.prediction?.probabilities?.[side] == null ? '—' : `${number(game.value.prediction.probabilities[side] * 100, 1)}%`;
-const analysis = computed(() => game.value.preview_analysis ?? { teams: {}, insights: [] });
+const analysis = computed(() => pregameGame.value.preview_analysis ?? { teams: {}, insights: [] });
 const analysisTime = value => value ? new Date(/(?:Z|[+-]\d\d:\d\d)$/.test(value) ? value : `${value.replace(' ', 'T')}Z`).toLocaleString() : '—';
 const insightValue = (value, percentage) => value == null ? '—' : `${number(value)}${percentage ? '%' : ''}`;
 const matchupRows = [['record', 'Season record'], ['l10_record', 'Last 10 Games'], ['l5_record', 'Last 5 Games'],
   ['h2h_record', 'Head-to-head · Last 10'],
   ['gf_gp', 'GF/GP'], ['ga_gp', 'GA/GP'], ['xgf_gp', 'xGF/GP'], ['xga_gp', 'xGA/GP'],
   ['pp_pct', 'PP%'], ['pk_pct', 'PK%'], ['pp_opps_gp', 'PP opportunities/GP'], ['pp_opps_allowed_gp', 'PP opportunities allowed/GP']];
-const drivers = computed(() => game.value.prediction_drivers);
+const drivers = computed(() => pregameGame.value.prediction_drivers);
 const driverRows = [
   ['l5_used', 'Last 5 wins used'], ['ev_form_change_pct', 'EV attempts · Recent form'],
   ['ev_goals_before_form', 'EV goals · Before recent form'], ['ev_goals', 'Projected EV goals'],
@@ -192,9 +195,10 @@ useLiveGameFeed({
     if (snapshot.game.mode === 'preview') {
       game.value = { ...game.value, game_state: snapshot.game.game_state, status: snapshot.game.status };
     } else if (detail) {
-      game.value = snapshot.game;
+      game.value = { ...snapshot.game, pregame: game.value.pregame };
       cancelPanels();
       for (const [name] of sections.value) panels[name] = { status: 'ready' };
+      if (showingPregame.value && !game.value.pregame?.pregame_snapshot?.frozen) void loadPanel(activeTab.value);
     }
     else {
       game.value = { ...game.value, ...snapshot.game,
@@ -202,10 +206,10 @@ useLiveGameFeed({
     }
   },
 });
-watch(mode, (next, previous) => { if (next === 'preview' || previous === 'preview') activeTab.value = 'summary'; loadPanels(); }, { flush: 'sync' });
+watch(mode, () => { loadPanels(); }, { flush: 'sync' });
 watch(() => props.game.nhl_game_id, () => {
-  activeTab.value = 'summary';
-  previewTab.value = 'matchup';
+  activeTab.value = mode.value === 'preview' ? 'matchup' : 'summary';
+  trendWindow.value = 'last_10';
   for (const name of Object.keys(panels)) delete panels[name];
   loadPanels();
 });
@@ -222,8 +226,7 @@ onBeforeUnmount(() => { disposed = true; cancelPanels(); request?.cancel(); });
         <span role="status" class="text-[#91A8BA]">{{ busy ? 'Updating…' : dateTime }}</span>
       </div>
       <p v-if="game.live_data_unavailable" role="status" class="rounded-xl border border-[#29404F] bg-[#0D1D29] p-6 text-sm text-[#B6C7D5]">Live NHL data is temporarily unavailable. This page will retry automatically.</p>
-      <template v-else>
-        <header class="shrink-0 overflow-hidden rounded-xl border border-[#29404F] bg-[#0D1D29]">
+        <header v-if="!game.live_data_unavailable" class="shrink-0 overflow-hidden rounded-xl border border-[#29404F] bg-[#0D1D29]">
           <div class="flex items-center justify-between gap-3 border-b border-[#29404F] bg-[#0B1924] px-4 py-1.5 sm:px-5">
             <h1 class="inline-flex shrink-0 items-center gap-2 text-xs font-semibold uppercase tracking-[0.12em] text-[#B8D5EA] sm:text-xs"><i v-if="mode === 'live'" aria-hidden="true" class="size-3 rounded-full bg-rose-500" />{{ mode === 'recap' ? 'Game recap' : mode === 'live' ? 'Live game' : 'Game preview' }}</h1>
             <span class="inline-flex items-center gap-1.5 text-[10px] font-semibold" :class="mode === 'live' ? 'text-emerald-400' : 'text-[#91A8BA]'"><i v-if="mode === 'live'" aria-hidden="true" class="size-1.5 rounded-full bg-emerald-400" />{{ mode === 'live' ? status : game.status }}<span class="hidden font-normal text-[#A6B9C9] md:inline">｜ {{ game.venue }} · {{ dateTime }}</span></span>
@@ -252,14 +255,18 @@ onBeforeUnmount(() => { disposed = true; cancelPanels(); request?.cancel(); });
             <template v-if="mode === 'preview' && game.prediction?.score"><span class="font-mono text-sky-300">Projected score {{ number(game.prediction.score.away) }} – {{ number(game.prediction.score.home) }}</span><span v-if="game.prediction?.total_goals != null" class="font-mono">Total goals {{ number(game.prediction.total_goals) }}</span></template>
           </div>
         </header>
-        <div v-if="mode === 'preview'" role="tablist" aria-label="Game sections" class="my-5 flex gap-5 overflow-x-auto border-b border-[#29404F] text-xs font-semibold sm:text-sm" @keydown="navigatePreviewTabs">
-          <button v-for="[id, label] in sections" :id="`preview-tab-${id}`" :key="id" type="button" role="tab" :aria-selected="previewTab === id" :aria-controls="`preview-panel-${id}`" :tabindex="previewTab === id ? 0 : -1" class="min-h-9 shrink-0 border-b-2 pb-3 transition-colors duration-200 focus-visible:ring-2 focus-visible:ring-sky-400 motion-reduce:transition-none" :class="previewTab === id ? 'border-sky-400 text-sky-300' : 'border-transparent text-[#A6B9C9] hover:border-sky-400 hover:text-white'" @click="selectPreviewTab(id)">{{ label }}</button>
+        <div role="tablist" aria-label="Game sections" class="my-3 flex shrink-0 gap-4 overflow-x-auto border-b border-[#29404F] text-xs font-semibold sm:text-sm" @keydown="navigatePreviewTabs">
+          <button v-for="[id, label] in availableTabs" :id="tabId(id)" :key="id" type="button" role="tab" :aria-selected="activeTab === id" :aria-controls="pregameSections.some(([key]) => key === id) ? `preview-panel-${id}` : `panel-${id === 'shot_map' ? 'summary' : id}`" :tabindex="activeTab === id ? 0 : -1" class="min-h-9 shrink-0 border-b-2 pb-2 transition-colors duration-200 focus-visible:ring-2 focus-visible:ring-sky-400 motion-reduce:transition-none" :class="activeTab === id ? 'border-sky-400 text-sky-300' : 'border-transparent text-[#A6B9C9] hover:border-sky-400 hover:text-white'" @click="selectPreviewTab(id)">{{ label }}</button>
         </div>
-        <div v-else role="tablist" aria-label="Game sections" class="my-1 flex shrink-0 overflow-x-auto border-b border-[#29404F]" @keydown="navigateTabs">
-          <button v-for="[id, label] in liveTabs" :id="`tab-${id}`" :key="id" type="button" role="tab" :aria-selected="activeTab === id" :aria-controls="`panel-${id === 'shot_map' ? 'summary' : id}`" :tabindex="activeTab === id ? 0 : -1" class="min-h-9 shrink-0 border-b-2 px-4 text-xs font-semibold transition-colors duration-200 hover:text-white focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-sky-400 motion-reduce:transition-none sm:px-6 sm:text-sm" :class="activeTab === id ? 'border-sky-400 text-sky-300' : 'border-transparent text-[#91A8BA]'" @click="activeTab = id">{{ label }}</button>
-        </div>
-        <Transition v-if="mode === 'preview'" mode="out-in" enter-active-class="transition-opacity duration-200 motion-reduce:transition-none" enter-from-class="opacity-0" enter-to-class="opacity-100" leave-active-class="transition-opacity duration-150 motion-reduce:transition-none" leave-from-class="opacity-100" leave-to-class="opacity-0">
-          <div :id="`preview-panel-${previewTab}`" :key="previewTab" role="tabpanel" :aria-labelledby="`preview-tab-${previewTab}`" tabindex="0">
+        <Transition v-if="showingPregame" mode="out-in" enter-active-class="transition-opacity duration-200 motion-reduce:transition-none" enter-from-class="opacity-0" enter-to-class="opacity-100" leave-active-class="transition-opacity duration-150 motion-reduce:transition-none" leave-from-class="opacity-100" leave-to-class="opacity-0">
+          <div :id="`preview-panel-${previewTab}`" :key="previewTab" role="tabpanel" :aria-labelledby="`preview-tab-${previewTab}`" tabindex="0" :class="mode !== 'preview' ? 'lg:min-h-0 lg:flex-1 lg:overflow-y-auto' : ''">
+          <p v-if="pregameGame.pregame_snapshot?.frozen" class="mb-3 text-[10px] text-[#91A8BA]" data-pregame-snapshot>
+            {{ pregameGame.pregame_snapshot.available ? `Saved pregame view · ${analysisTime(pregameGame.pregame_snapshot.captured_at)}` : pregameGame.pregame_snapshot.message }}
+          </p>
+          <div v-if="pregameGame.pregame_snapshot?.prediction" class="mb-3 flex flex-wrap gap-x-3 gap-y-1 text-[10px] text-[#A6B9C9]" data-saved-pregame-forecast>
+            <span>Pregame forecast</span><span v-for="side in sides" :key="side">{{ analysis.teams?.[side]?.abbrev ?? pregameGame[side].team_abbrev ?? side }} {{ pregameGame.pregame_snapshot.prediction.probabilities?.[side] == null ? '—' : `${number(pregameGame.pregame_snapshot.prediction.probabilities[side] * 100, 1)}%` }}</span>
+            <span v-if="pregameGame.pregame_snapshot.prediction.score">Projected score {{ number(pregameGame.pregame_snapshot.prediction.score.away) }}–{{ number(pregameGame.pregame_snapshot.prediction.score.home) }}</span>
+          </div>
           <template v-if="previewTab === 'factors'">
           <GameSectionState name="factors" title="Prediction factors" :state="panelState('factors')" @retry="loadPanel('factors')" />
           <section v-if="panelReady('factors')" id="factors" class="rounded-xl border border-[#29404F] bg-[#0D1D29] p-4 sm:p-6">
@@ -277,6 +284,7 @@ onBeforeUnmount(() => { disposed = true; cancelPanels(); request?.cancel(); });
               <div v-if="Object.keys(analysis.teams ?? {}).length" class="mt-4" data-player-factors>
                 <h3 class="text-xs font-semibold">Players · Last 10 Games</h3>
                 <p class="mt-1 text-[10px] text-[#91A8BA]">Changes compared with {{ (analysis.baseline_label ?? 'historical seasons').toLowerCase() }}.</p>
+                <div class="mt-3 flex flex-wrap items-center gap-2 text-[10px]"><span class="text-[#91A8BA]">Opportunity trends · team games</span><button v-for="[key, label] in [['last_5', 'L5'], ['last_10', 'L10'], ['last_20', 'L20']]" :key="key" type="button" :aria-pressed="trendWindow === key" class="rounded px-2 py-1 transition-colors duration-150 focus-visible:ring-2 focus-visible:ring-sky-400 motion-reduce:transition-none" :class="trendWindow === key ? 'bg-sky-400/15 text-sky-300' : 'text-[#91A8BA]'" @click="trendWindow = key">{{ label }}</button></div>
                 <div v-for="(team, side) in analysis.teams" :key="side" class="mt-3">
                   <h4 class="mb-1 text-[11px] font-semibold text-sky-300">{{ team.abbrev }}</h4>
                   <ol v-if="team.contributors?.length" class="divide-y divide-[#29404F]">
@@ -294,6 +302,7 @@ onBeforeUnmount(() => { disposed = true; cancelPanels(); request?.cancel(); });
                         </div>
                       </dl>
                       <p v-else class="mt-1 text-[10px] text-[#91A8BA]">Historical comparisons unavailable for this saved prediction.</p>
+                      <PlayerOpportunityTrends :player-id="player.id" :trends="player.opportunity_trends ?? null" :window="trendWindow" />
                     </li>
                   </ol>
                   <p v-else class="text-xs text-[#91A8BA]">Individual contributions unavailable for this saved prediction.</p>
@@ -321,16 +330,16 @@ onBeforeUnmount(() => { disposed = true; cancelPanels(); request?.cancel(); });
             <p class="mt-1 text-[11px] text-[#91A8BA]">GF, GA, xGF and xGA: Last 5 Games, with change versus each team’s norm. Other averages: season to date. Head-to-head: last 10 meetings. Small Home/Away records use matching games from this season.</p>
             <p v-if="game.matchup_expected_pending" role="status" class="mt-1 text-[10px] text-[#91A8BA]">Preparing expected-goal statistics…</p>
             <table class="mx-auto mt-4 w-full max-w-xl table-fixed text-xs" data-matchup-comparison>
-              <thead><tr><th scope="col" class="w-[44%] py-2 text-left text-[#91A8BA]">Statistic</th><th v-for="side in sides" :key="side" scope="col" class="py-2 text-center text-sky-300">{{ game[side].team_abbrev }}<span class="ml-1 text-[9px] font-normal text-[#91A8BA]">{{ side === 'home' ? 'Home' : 'Away' }}</span><span v-if="game[side].form?.scoring_trend" class="mt-1 block text-[9px] font-normal text-[#91A8BA]">Norm: {{ normLabel(game[side].form.scoring_trend) }} · {{ game[side].form.scoring_trend.norm_games }} GP</span></th></tr></thead>
+              <thead><tr><th scope="col" class="w-[44%] py-2 text-left text-[#91A8BA]">Statistic</th><th v-for="side in sides" :key="side" scope="col" class="py-2 text-center text-sky-300">{{ game[side].team_abbrev }}<span class="ml-1 text-[9px] font-normal text-[#91A8BA]">{{ side === 'home' ? 'Home' : 'Away' }}</span><span v-if="pregameGame[side].form?.scoring_trend" class="mt-1 block text-[9px] font-normal text-[#91A8BA]">Norm: {{ normLabel(pregameGame[side].form.scoring_trend) }} · {{ pregameGame[side].form.scoring_trend.norm_games }} GP</span></th></tr></thead>
               <tbody>
                 <tr v-for="[key, label] in matchupRows" :key="key" class="border-t border-[#29404F]/50">
                   <th scope="row" class="py-2 text-left font-normal text-[#91A8BA]">{{ label }}</th>
                   <td v-for="side in sides" :key="side" class="py-2 text-center font-mono">
-                    <span data-matchup-value>{{ matchupValue(game[side].form, key) }}</span>
-                    <span v-if="venueRecordWindows[key]" class="mt-0.5 block font-sans text-[9px] leading-tight text-[#91A8BA]" data-venue-record>{{ side === 'home' ? 'Home' : 'Away' }} {{ record(game[side].form?.venue_records?.[venueRecordWindows[key]]) }}</span>
-                    <span v-if="scoringChange(game[side].form, key) != null" class="ml-1 whitespace-nowrap text-[10px]"
-                      :class="scoringChange(game[side].form, key) > 0 ? 'text-emerald-400' : scoringChange(game[side].form, key) < 0 ? 'text-red-400' : 'text-[#91A8BA]'"
-                      :aria-label="`${scoringChange(game[side].form, key) > 0 ? 'Up' : scoringChange(game[side].form, key) < 0 ? 'Down' : 'Unchanged'} ${number(Math.abs(scoringChange(game[side].form, key)), 1)}% versus ${normLabel(game[side].form.scoring_trend)}`">({{ scoringChange(game[side].form, key) > 0 ? '↑' : scoringChange(game[side].form, key) < 0 ? '↓' : '' }}{{ number(Math.abs(scoringChange(game[side].form, key)), 1) }}%)</span>
+                    <span data-matchup-value>{{ matchupValue(pregameGame[side].form, key) }}</span>
+                    <span v-if="venueRecordWindows[key]" class="mt-0.5 block font-sans text-[9px] leading-tight text-[#91A8BA]" data-venue-record>{{ side === 'home' ? 'Home' : 'Away' }} {{ record(pregameGame[side].form?.venue_records?.[venueRecordWindows[key]]) }}</span>
+                    <span v-if="scoringChange(pregameGame[side].form, key) != null" class="ml-1 whitespace-nowrap text-[10px]"
+                      :class="scoringChange(pregameGame[side].form, key) > 0 ? 'text-emerald-400' : scoringChange(pregameGame[side].form, key) < 0 ? 'text-red-400' : 'text-[#91A8BA]'"
+                      :aria-label="`${scoringChange(pregameGame[side].form, key) > 0 ? 'Up' : scoringChange(pregameGame[side].form, key) < 0 ? 'Down' : 'Unchanged'} ${number(Math.abs(scoringChange(pregameGame[side].form, key)), 1)}% versus ${normLabel(pregameGame[side].form.scoring_trend)}`">({{ scoringChange(pregameGame[side].form, key) > 0 ? '↑' : scoringChange(pregameGame[side].form, key) < 0 ? '↓' : '' }}{{ number(Math.abs(scoringChange(pregameGame[side].form, key)), 1) }}%)</span>
                   </td>
                 </tr>
               </tbody>
@@ -347,7 +356,7 @@ onBeforeUnmount(() => { disposed = true; cancelPanels(); request?.cancel(); });
               <p v-if="drivers.home_probability_schedule_change_points != null && drivers.home_probability_schedule_change_points !== 0" class="mt-2 text-[10px] text-[#91A8BA]">Schedule adjustment to {{ game.home.team_abbrev }} win probability: {{ drivers.home_probability_schedule_change_points > 0 ? '+' : '' }}{{ number(drivers.home_probability_schedule_change_points, 2) }} percentage points.</p>
             </div>
             <div class="mx-auto mt-4 grid max-w-xl grid-cols-2 gap-4 border-t border-[#29404F] pt-3">
-              <div v-for="side in sides" :key="side" class="text-center"><p class="text-[10px] uppercase tracking-wider text-[#91A8BA]">{{ game[side].team_abbrev }} · Starting goalie</p><p class="mt-1 text-sm font-semibold">{{ game[side].starting_goalie?.name ?? 'Not reported' }}</p><p v-if="game[side].starting_goalie" class="mt-1 text-xs capitalize text-[#91A8BA]">{{ game[side].starting_goalie.status ?? 'Projected' }}</p></div>
+              <div v-for="side in sides" :key="side" class="text-center"><p class="text-[10px] uppercase tracking-wider text-[#91A8BA]">{{ game[side].team_abbrev }} · Starting goalie</p><p class="mt-1 text-sm font-semibold">{{ pregameGame[side].starting_goalie?.name ?? 'Not reported' }}</p><p v-if="pregameGame[side].starting_goalie" class="mt-1 text-xs capitalize text-[#91A8BA]">{{ pregameGame[side].starting_goalie.status ?? 'Projected' }}</p></div>
             </div>
           </section>
           </template>
@@ -355,23 +364,22 @@ onBeforeUnmount(() => { disposed = true; cancelPanels(); request?.cancel(); });
           <GameSectionState name="lineups" title="Lineups" :state="panelState('lineups')" @retry="loadPanel('lineups')" />
           <section v-if="panelReady('lineups')" id="lineups" class="mt-5 scroll-mt-5">
             <h2 class="mb-3 text-sm font-semibold">Lineups</h2>
-            <details v-if="canManageLineups" class="mb-4 rounded-lg border border-[#29404F] p-3"><summary class="cursor-pointer text-xs font-semibold text-sky-300">Manage lineups and starters</summary><GameCard :game="game" :can-manage-lineups="true" class="mt-3" @lineup-submitted="refresh" @goalie-selected="refresh" /></details>
-            <div class="grid gap-4 xl:grid-cols-2"><LineupTeam :team="game.away" side="Away" /><LineupTeam :team="game.home" side="Home" /></div>
+            <details v-if="canManageLineups && mode === 'preview' && !pregameGame.pregame_snapshot?.frozen" class="mb-4 rounded-lg border border-[#29404F] p-3"><summary class="cursor-pointer text-xs font-semibold text-sky-300">Manage lineups and starters</summary><GameCard :game="game" :can-manage-lineups="true" class="mt-3" @lineup-submitted="refresh" @goalie-selected="refresh" /></details>
+            <div class="grid gap-4 xl:grid-cols-2"><LineupTeam :team="pregameGame.away" side="Away" /><LineupTeam :team="pregameGame.home" side="Home" /></div>
           </section>
           </template>
           <template v-else-if="previewTab === 'meetings'">
           <GameSectionState name="meetings" title="Last five meetings" :state="panelState('meetings')" @retry="loadPanel('meetings')" />
           <section v-if="panelReady('meetings')" id="meetings" class="mt-5 scroll-mt-5 rounded-xl border border-[#29404F] bg-[#0D1D29] p-4 sm:p-6">
             <h2 class="mb-3 text-sm font-semibold">Last five meetings</h2>
-            <div v-if="game.head_to_head?.length" class="divide-y divide-[#29404F]">
-              <Link v-for="meeting in game.head_to_head" :key="meeting.id" :href="`/games/${meeting.id}`" prefetch class="flex items-center justify-between gap-3 rounded py-3 text-xs transition-colors duration-150 hover:text-sky-300 focus-visible:ring-2 focus-visible:ring-sky-400 motion-reduce:transition-none"><span class="text-[#91A8BA]">{{ shortDate(meeting.date) }}</span><span>{{ meeting.away }} <b class="font-mono">{{ meeting.away_score }}–{{ meeting.home_score }}</b> {{ meeting.home }}</span><span aria-hidden="true">›</span></Link>
+            <div v-if="pregameGame.head_to_head?.length" class="divide-y divide-[#29404F]">
+              <Link v-for="meeting in pregameGame.head_to_head" :key="meeting.id" :href="`/games/${meeting.id}`" prefetch class="flex items-center justify-between gap-3 rounded py-3 text-xs transition-colors duration-150 hover:text-sky-300 focus-visible:ring-2 focus-visible:ring-sky-400 motion-reduce:transition-none"><span class="text-[#91A8BA]">{{ shortDate(meeting.date) }}</span><span>{{ meeting.away }} <b class="font-mono">{{ meeting.away_score }}–{{ meeting.home_score }}</b> {{ meeting.home }}</span><span aria-hidden="true">›</span></Link>
             </div><p v-else class="text-xs text-[#91A8BA]">No previous completed meetings available.</p>
           </section>
           </template>
           </div>
         </Transition>
-        <GameLiveDetails v-else :game="game" :tab="activeTab" :states="detailStates" @retry="loadPanel" @navigate="selectLiveTab" />
-      </template>
+        <GameLiveDetails v-else-if="!game.live_data_unavailable" :game="game" :tab="activeTab" :states="detailStates" @retry="loadPanel" @navigate="selectLiveTab" />
     </div>
   </main>
 </template>

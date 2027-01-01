@@ -9,6 +9,7 @@ const pageFields = { matchup: ['matchup_expected_pending', 'prediction_drivers']
 /** Deferred sections may fill their own fields, never replace the live overview. */
 export function applyGamePanel(game, section, data) {
     const next = { ...game };
+    if (['matchup', 'lineups', 'meetings', 'factors'].includes(section) && Object.hasOwn(data, 'pregame_snapshot')) next.pregame_snapshot = data.pregame_snapshot;
     for (const side of ['away', 'home']) {
         next[side] = { ...game[side] };
         for (const key of teamFields[section] ?? []) {

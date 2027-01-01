@@ -27,17 +27,20 @@ final class RefreshNhlPublicGamePageJob implements ShouldQueue, ShouldBeUniqueUn
     /** Optional source-bound prediction dependency; older queued public refreshes retain null. */
     public ?string $predictionFingerprint = null;
 
+    public bool $pregameOnly = false;
+
     /** Route prediction dependencies separately from ordinary public-page refreshes. */
-    public function __construct(public int $gameId, ?string $predictionFingerprint = null)
+    public function __construct(public int $gameId, ?string $predictionFingerprint = null, bool $pregameOnly = false)
     {
         $this->predictionFingerprint = $predictionFingerprint;
+        $this->pregameOnly = $pregameOnly;
         $this->onQueue($predictionFingerprint === null ? 'default' : 'projections');
     }
 
     /** Coalesce pending refreshes while allowing updates during an active build. */
     public function uniqueId(): string
     {
-        return (string) $this->gameId.($this->predictionFingerprint === null ? '' : ':prediction:'.$this->predictionFingerprint);
+        return (string) $this->gameId.($this->predictionFingerprint === null ? ($this->pregameOnly ? ':pregame' : '') : ':prediction:'.$this->predictionFingerprint);
     }
 
     /** Refresh the current snapshot; deleted schedule rows require no work. */
@@ -46,6 +49,8 @@ final class RefreshNhlPublicGamePageJob implements ShouldQueue, ShouldBeUniqueUn
         if (NhlGame::query()->whereKey($this->gameId)->exists()) {
             if ($this->predictionFingerprint !== null) {
                 $pages->preparePredictionMatchup($this->gameId, $this->predictionFingerprint);
+            } elseif ($this->pregameOnly) {
+                $pages->capturePregame($this->gameId);
             } else {
                 $pages->prepare($this->gameId, true);
             }

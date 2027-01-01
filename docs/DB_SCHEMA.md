@@ -1,5 +1,15 @@
 # Database Schema Inventory (DB_SCHEMA)
 
+## Retained public pregame snapshot
+
+Migration `2027_01_01_000004_add_public_pregame_snapshot_to_nhl_games.php` adds
+nullable JSON `nhl_games.public_pregame_snapshot`. It stores one bounded curated
+public view per global NHL game, including captured sections, revision identity
+and capture/start times. Existing schedule, canonical Pregame and prediction
+columns are unchanged. No rows are backfilled; rollback drops only this field.
+Canonical vocabulary remains in ENUMS and preservation rules in
+`ui/NhlPublicGamePage.yaml`.
+
 ## NHL game verification schedules
 
 Migration `2027_01_01_000003_create_nhl_game_verification_schedules_table.php`

@@ -1,5 +1,15 @@
 # Architecture Inventory
 
+## Preserved public pregame view
+
+`ui/NhlPublicGamePage.yaml` owns a nullable public snapshot on the global NHL
+game record. Existing background public preparation captures curated pregame
+sections before start; live/final reads retain them independently of disposable
+cache and current availability. Tabs are additive and keep user selection.
+Factors player rows show saved, source-confirmed opportunity trends with L5/L10/L20
+controls and samples. Optional publication notifies only a presentation-only
+variant of the existing job. Prediction storage and scoring are unchanged.
+
 ## Optional player Pregame trends
 
 `stats/NhlPlayerPregameTrends.yaml` owns the model-independent optional extension

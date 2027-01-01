@@ -12,6 +12,7 @@ import GameCard from './Games/GameCard.vue';
 import GamesIndex from './Games/Index.vue';
 import LineupTeam from './Games/LineupTeam.vue';
 import GameShow from './Games/Show.vue';
+import PlayerOpportunityTrends from './Games/PlayerOpportunityTrends.vue';
 import WeeklySchedule from './Tools/Schedule.vue';
 import { applyGamePanel } from './Games/game-panels';
 import {
@@ -1870,14 +1871,47 @@ describe('public game preview and recap', () => {
         expect(document.querySelector('[data-prediction-explanation]').textContent).toContain('Historical comparisons unavailable');
         expect(document.querySelector('[data-matchup-insights]').textContent).toContain('at least 5 GP and a 25% difference');
     });
-    it('keeps preview explanations hidden after the game becomes live', async () => {
+    it('keeps pregame explanations and the selected tab after the game becomes live', async () => {
         mount({ mode: 'preview', preview_analysis: { teams: {}, insights: [] } });
         await selectPreview('Factors');
         expect(document.querySelector('[data-prediction-explanation]')).not.toBeNull();
         state.game = { ...state.game, mode: 'live', game_state: 'LIVE' };
         await nextTick(); await vi.advanceTimersByTimeAsync(400); await settle();
-        expect(document.querySelector('[data-prediction-explanation]')).toBeNull();
-        expect(document.querySelector('[data-matchup-insights]')).toBeNull();
+        expect(document.querySelector('[data-prediction-explanation]')).not.toBeNull();
+        expect(document.querySelector('[data-matchup-insights]')).not.toBeNull();
+        expect(document.querySelector('#preview-tab-factors').getAttribute('aria-selected')).toBe('true');
+        expect(document.querySelector('#tab-summary')).not.toBeNull();
+    });
+    it('keeps all pregame tabs available when a final game is opened', async () => {
+        mount();
+        expect([...document.querySelectorAll('[role=tab]')].map(tab => tab.textContent)).toEqual([
+            'Matchup', 'Lineups', 'Head-to-head', 'Factors', 'Summary', 'Boxscore', 'Play-by-play', 'Game map', 'Game flow',
+        ]);
+        await selectPreview('Factors');
+        expect(document.querySelector('#factors')).not.toBeNull();
+    });
+    it('retains the selected pregame tab when live becomes final', async () => {
+        mount({ mode: 'live', game_state: 'LIVE', preview_analysis: { teams: {}, insights: [] } });
+        await selectPreview('Factors');
+        state.game = { ...state.game, mode: 'recap', game_state: 'OFF' };
+        await nextTick(); await settle();
+        expect(document.querySelector('#preview-tab-factors').getAttribute('aria-selected')).toBe('true');
+    });
+    it('keeps pregame navigation available when live provider details are unavailable', async () => {
+        mount({ mode: 'live', live_data_unavailable: true });
+        await selectPreview('Factors');
+        expect(document.querySelector('#factors')).not.toBeNull();
+        expect(document.querySelector('header')).toBeNull();
+    });
+    it('shows the snapshot capture time separately from current live state', async () => {
+        mount({ mode: 'live', pregame: { away: {}, home: {}, pregame_snapshot: { available: true, frozen: true, captured_at: '2026-10-26T20:00:00Z' }, preview_analysis: { teams: {}, insights: [] } } });
+        await selectPreview('Factors');
+        expect(document.querySelector('[data-pregame-snapshot]').textContent).toContain('Saved pregame view');
+    });
+    it('reports a missing historical snapshot without hiding the pregame tab', async () => {
+        mount({ pregame: { away: {}, home: {}, pregame_snapshot: { available: false, frozen: true, message: 'No matching pregame snapshot was saved before puck drop.' } } });
+        await selectPreview('Factors');
+        expect(document.querySelector('[data-pregame-snapshot]').textContent).toContain('No matching pregame snapshot');
     });
     it('shows a local error without removing the overview or successful sections', async () => {
         vi.stubGlobal('fetch', vi.fn(async url => ({ ok: url.searchParams.get('section') !== 'goals', status: 200,
@@ -2123,4 +2157,51 @@ describe('public game preview and recap', () => {
         expect(main.textContent).not.toContain('Reconnecting');
     });
 
+});
+
+
+describe('public player opportunity trends', () => {
+    let app;
+    let state;
+    const settle = async () => { for (let i = 0; i < 8; i++) await Promise.resolve(); await nextTick(); };
+    const sample = { games: 4, toi_seconds: 2400 };
+    const comparison = (metric, unit, recent, baseline) => ({ window: 'last_10', metric, unit, recent, baseline,
+        percentage_point_change: unit === 'percent' ? 10 : null, percentage_change: 50,
+        sample, historical_sample: sample, season_sample: sample });
+    const mount = (extra = {}) => {
+        state = reactive({ playerId: 601, window: 'last_10', trends: { available: true, cutoff_at: '2026-10-27T10:00:00Z',
+            baseline: { quarter: 2, historical_weight: .5, season_weight: .5, season_through_gp: 21 },
+            comparisons: [comparison('EV_share_pct', 'percent', 40, 30), comparison('PP_toi_per_game', 'seconds_per_game', 120, 80), comparison('EV_sog_per_60', 'shots_on_goal_per_60', 9, 6)],
+            findings: {}, deployment: {}, ...extra } });
+        app = createApp({ render: () => h(PlayerOpportunityTrends, state) });
+        app.mount('#opportunity-test');
+    };
+    const expand = async () => { document.querySelector('#opportunity-test button').click(); await settle(); };
+    beforeEach(() => {
+        vi.useFakeTimers(); vi.setSystemTime(new Date('2026-10-27T12:00:00Z'));
+        vi.stubGlobal('fetch', vi.fn()); document.body.innerHTML = '<div id="opportunity-test"></div>';
+    });
+    afterEach(() => { app?.unmount(); app = null; vi.useRealTimers(); vi.unstubAllGlobals(); document.body.innerHTML = ''; });
+    it('shows exactly three compact summary metrics', () => { mount(); expect(document.querySelectorAll('[data-trend-summary]')).toHaveLength(3); });
+    it('shows baseline and recent EV shares distinctly', () => { mount(); expect(document.querySelector('[data-trend-summary]').textContent).toContain('30.0% → 40.0%'); });
+    it('formats PP time as a clock per appearance', () => { mount(); expect(document.querySelectorAll('[data-trend-summary]')[1].textContent).toContain('1:20 → 2:00'); });
+    it('formats SOG per sixty without a percentage suffix on the rate', () => { mount(); expect(document.querySelectorAll('[data-trend-summary]')[2].textContent).toContain('6.0 → 9.0'); });
+    it('uses percentage points for share changes', () => { mount(); expect(document.querySelector('[data-trend-summary]').textContent).toContain('10.0 pp'); });
+    it('defaults to the last ten team games', async () => { mount(); await expand(); expect(document.body.textContent).toContain('last 10 team games'); });
+    it('starts the details collapsed and inert', () => { mount(); expect(document.querySelector('button').getAttribute('aria-expanded')).toBe('false'); expect(document.querySelector('#opportunity-601').getAttribute('aria-hidden')).toBe('true'); });
+    it('opens details with an accessible named control', async () => { mount(); await expand(); expect(document.querySelector('button').getAttribute('aria-controls')).toBe('opportunity-601'); expect(document.querySelector('button').getAttribute('aria-expanded')).toBe('true'); });
+    it('can collapse the detail region again', async () => { mount(); await expand(); await expand(); expect(document.querySelector('#opportunity-601').getAttribute('aria-hidden')).toBe('true'); });
+    it('preserves reduced-motion behavior on disclosure transitions', () => { mount(); expect(document.querySelector('#opportunity-601').className).toContain('motion-reduce:transition-none'); });
+    it('explains the blended quarter baseline', async () => { mount(); await expand(); expect(document.body.textContent).toContain('half previous three seasons, half the first 21 team games'); });
+    it('explains the first quarter historical baseline', async () => { mount({ baseline: { quarter: 1, historical_weight: 1 } }); await expand(); expect(document.body.textContent).toContain('Baseline: previous three seasons'); });
+    it('explains the later season baseline without calling it career', async () => { mount({ baseline: { quarter: 3, historical_weight: 0, season_weight: 1, season_through_gp: 42 } }); await expand(); expect(document.body.textContent).toContain('first 42 team games'); });
+    it('shows actual appearance samples instead of the team window count', async () => { mount(); await expand(); expect(document.body.textContent).toContain('Recent: 4 appearances'); });
+    it('keeps known zero rates visible', () => { mount({ comparisons: [comparison('EV_sog_per_60', 'shots_on_goal_per_60', 0, 6)] }); expect(document.querySelectorAll('[data-trend-summary]')[2].textContent).toContain('6.0 → 0.0'); });
+    it('keeps missing comparisons unavailable rather than zero', () => { mount({ comparisons: [] }); expect(document.querySelectorAll('[data-trend-summary]')[0].textContent).toContain('— → —'); });
+    it('shows one compact unavailable state without a misleading expander', () => { mount({ available: false }); expect(document.body.textContent).toContain('Opportunity trends unavailable'); expect(document.querySelector('button')).toBeNull(); });
+    it('changes windows locally without fetching or calculating data', async () => { mount(); state.window = 'last_5'; await settle(); expect(document.querySelectorAll('[data-trend-summary]')[0].textContent).toContain('— → —'); expect(fetch).not.toHaveBeenCalled(); });
+    it('shows saved finding text only for the selected window', async () => { mount({ findings: { usage: [{ key: 'five', text: 'Five game finding', evidence: { window: 'last_5' } }, { key: 'ten', text: 'Ten game finding', evidence: { window: 'last_10' } }] } }); await expand(); expect(document.body.textContent).toContain('Ten game finding'); expect(document.body.textContent).not.toContain('Five game finding'); });
+    it('shows named leading partners and their shared time', async () => { mount({ deployment: { recent: { last_10: { partners: { EV: [{ player_id: 602, name: 'Linemate Name', shared_seconds: 300 }] } } } } }); await expand(); expect(document.body.textContent).toContain('Linemate Name (5:00)'); });
+    it('does not claim better linemates or an official PP1 assignment', async () => { mount(); await expand(); expect(document.body.textContent).toContain('no player-strength rating or official PP1 assignment'); });
+    it('rounds time into valid clock minutes and seconds', () => { mount({ comparisons: [comparison('PP_toi_per_game', 'seconds_per_game', 119.9, 80)] }); expect(document.querySelectorAll('[data-trend-summary]')[1].textContent).toContain('2:00'); expect(document.body.textContent).not.toContain('1:60'); });
 });

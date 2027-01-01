@@ -261,6 +261,14 @@ samples in the same API family. Existing numeric results can be annotated by
 background publication without historical recalculation. Current/changes feed
 identities are preserved. This remains descriptive evidence, without significance
 thresholds or betting probabilities; validation execution is still outstanding.
+The public game page now has authored L5/L10/L20 opportunity summaries under
+Factors → Players and sample/deployment disclosures. A separately nullable public
+pregame snapshot preserves all four pregame tabs through live and final stages;
+new stages add tabs without removing prior ones. Background capture is fenced at
+puck drop; old games without captured evidence are explicitly unavailable.
+Migration `2027_01_01_000004_add_public_pregame_snapshot_to_nhl_games.php` is
+required for retention; no historical backfill or scoring change is included.
+Tests/build and live deployment validation remain unexecuted.
 
 
 | Signal | Proposed rule and required evidence |

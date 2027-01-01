@@ -346,6 +346,14 @@ Stable family fact IDs remain unchanged; changed evidence or description rules
 arrive as revisions through `/changes`. Findings have their own rule version and
 require no additional migration beyond the existing trend/registry tables.
 
+The DIQ website displays these descriptive comparisons under Game → Factors →
+Players. Its saved public pregame view freezes before puck drop and remains
+available during live/final stages. This is a separate display archive, not a new
+field in the prediction API. The current research-facts feed can contain later
+corrections; compare cutoff, recorded time and revision before treating it as the
+same historical observation. Existing saved prediction player_pregame fields
+and revision matching remain unchanged.
+
 This model-independent extension is prepared by optional background work.
 Missing storage or incomplete trends never block game predictions. Earlier
 completed results must precede the cutoff; corrected stored facts do not claim

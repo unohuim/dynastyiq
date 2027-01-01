@@ -1,5 +1,26 @@
 # ENUMS - Canonical Enum Authority
 
+## Saved public pregame view
+
+`nhl_games.public_pregame_snapshot` is nullable JSON for the global public view.
+Version is `public_pregame_v1`; keys are `version`, `captured_at`, `revision_id`,
+`prediction`, `start_time_utc`, `sections`. Sections are `matchup`, `lineups`,
+`meetings`, `factors`. Capture timestamps are UTC with microseconds. This is not
+an engine context version, provider field or new game status.
+
+Deferred pregame responses in live/final stages add `pregame_snapshot` metadata:
+`available`, `frozen`, nullable `captured_at`, nullable `revision_id`, nullable
+public `prediction`, nullable `message`. Mode continues to describe the current game. The additive public
+contributor block is `opportunity_trends`: `available`, `cutoff_at`, confirmed
+`comparisons`, `baseline`, `findings`, `deployment`; vocabulary for its saved
+metrics/windows remains in Optional player Pregame trends below.
+
+The existing RefreshNhlPublicGamePageJob adds default-false `pregameOnly`.
+Its unique suffix is `:pregame`; it uses the existing default queue. Existing
+ordinary/source-bound job identities are unchanged. It is not a new queue or
+prediction mode. Browser selected window starts at `last_10`, with `last_5` and
+`last_20` alternatives; selection never requests new statistics.
+
 ## Optional player Pregame trends
 
 `nhl_player_game_pregame_trends.version` currently uses `player_trends_v1`.

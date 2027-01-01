@@ -55,10 +55,14 @@ class NhlGame extends Model
 
     protected $guarded = [];
 
+    /** Public sections are served explicitly, never embedded in generic schedule serialization. */
+    protected $hidden = ['public_pregame_snapshot'];
+
     protected $primaryKey = 'nhl_game_id';
 
 
     protected $casts = [
+        'public_pregame_snapshot' => 'array',
         'home_pp_goals' => 'integer',
         'home_pp_opportunities' => 'integer',
         'away_pp_goals' => 'integer',
