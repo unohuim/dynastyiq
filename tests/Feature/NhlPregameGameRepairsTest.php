@@ -8,6 +8,7 @@ use App\Models\NhlGameImportRun;
 use App\Models\NhlModelRun;
 use App\Models\Role;
 use App\Models\User;
+use App\Services\NhlGameVerificationSchedules;
 use App\Services\NhlPregameSourceRepairs;
 use App\Services\NhlSatPregameWorkspace;
 use App\Services\NhlTierOneHealth;
@@ -94,6 +95,8 @@ beforeEach(function (): void {
         return $state;
     });
     $two = $this->mock(NhlTierTwoFactHealth::class);
+    $two->shouldReceive('cache')->andReturn(Cache::store('array'));
+    $two->shouldReceive('key')->andReturnUsing(fn ($season, $type) => 'fact-health:'.$season.':'.$type);
     $two->shouldReceive('publish')->byDefault()->andReturnNull();
     $two->shouldReceive('admitRepair')->byDefault()->andReturnUsing(function ($season, $type, $fact, $gameId, $checkedAt): array {
         $this->factRequests[] = $fact;
@@ -115,6 +118,11 @@ beforeEach(function (): void {
         for ($cursor = 0; $cursor < 10; $cursor++) {
             app(NhlPregameSourceRepairs::class)->verifyGameRepair($runId, $cursor);
         }
+    };
+    $this->publishedChecks = function (): array {
+        return array_fill_keys([...NhlTierOneHealth::SOURCES, ...NhlTierTwoFactHealth::TYPES], [
+            'coverage' => 'complete', 'quality' => 'pass', 'checked_at' => '2026-12-04T16:05:00.000+00:00',
+        ]);
     };
 });
 
@@ -290,6 +298,82 @@ it('retains exact derived discrepancies when the import succeeds', function (): 
     }
     ($this->read)()->assertJsonPath('games.0.status', 'attention')
         ->assertJsonPath('games.0.checks.6.issues.0', 'Event 388 has unmatched exposure.');
+});
+
+it('resolves a stopped automatic repair from later publications without rewriting its history', function (): void {
+    $this->sourceFailures = ['arenas'];
+    $run = ($this->automatic)();
+    ($this->checkAutomatic)($run->id);
+    app(NhlPregameSourceRepairs::class)->advanceAutomaticRepair($run->id, 'initial');
+    $original = $run->fresh()->payload;
+    expect($original['game_repair']['status'])->toBe('attention');
+    ($this->read)()->assertJsonPath('games.0.status', 'attention');
+
+    $checks = ($this->publishedChecks)();
+    Cache::store('array')->forever('source-health:20262027:2', ['rows' => [2026020001 => [
+        'sources' => array_intersect_key($checks, array_flip(NhlTierOneHealth::SOURCES)),
+    ]]]);
+    Cache::store('array')->forever('fact-health:20262027:2', ['rows' => [
+        2026020001 => array_intersect_key($checks, array_flip(NhlTierTwoFactHealth::TYPES)),
+    ]]);
+    Bus::fake();
+    $row = ($this->read)()->assertOk()->assertJsonPath('games.0.status', 'passed')
+        ->assertJsonPath('games.0.error', null)->assertJsonPath('games.0.checked_at', $checks['arenas']['checked_at'])
+        ->assertJsonPath('games.0.requests', $original['game_repair']['requests'])->json('games.0');
+    expect(array_column($row['checks'], 'passed'))->toBe(array_fill(0, 10, true))
+        ->and($row['checks'][5]['issues'])->toBe([])
+        ->and($run->fresh()->payload)->toBe($original);
+    Bus::assertNothingDispatched();
+    Http::assertNothingSent();
+});
+
+it('requires current evidence for every dataset after a failed full import check', function (): void {
+    $this->factFailures = ['on_ice'];
+    $run = ($this->imported)();
+    ($this->checkAutomatic)($run->id);
+    $checks = ($this->publishedChecks)();
+    $schedules = app(NhlGameVerificationSchedules::class);
+    $schedules->recordPage(2026020001, array_diff_key($checks, ['units' => true]));
+    ($this->read)()->assertJsonPath('games.0.status', 'attention');
+    $schedules->record(2026020001, 'units', [...$checks['units'], 'quality' => 'fail']);
+    ($this->read)()->assertJsonPath('games.0.status', 'attention');
+    $schedules->record(2026020001, 'units', [...$checks['units'], 'checked_at' => '2026-12-04T16:06:00Z']);
+    ($this->read)()->assertJsonPath('games.0.status', 'passed')
+        ->assertJsonPath('games.0.checked_at', '2026-12-04T16:06:00Z')
+        ->assertJsonPath('games.0.checks.8.issues', []);
+
+    $this->travelTo(\Carbon\CarbonImmutable::parse('2026-12-04T16:07:00Z'));
+    $schedules->invalidate(2026020001, ['units']);
+    Cache::store('array')->forever('fact-health:20262027:2', ['rows' => [2026020001 => ['units' => $checks['units']]]]);
+    ($this->read)()->assertJsonPath('games.0.status', 'attention');
+});
+
+it('keeps stale findings open until the failed dataset passes after the repair and latest change', function (): void {
+    $this->factFailures = ['on_ice'];
+    $run = ($this->imported)();
+    ($this->checkAutomatic)($run->id);
+    $checks = ($this->publishedChecks)();
+    $checks['on_ice']['checked_at'] = '2026-12-04T11:00:00-05:00';
+    $schedules = app(NhlGameVerificationSchedules::class);
+    $schedules->recordPage(2026020001, $checks);
+    ($this->read)()->assertJsonPath('games.0.status', 'attention');
+    Cache::store('array')->forever('pregame-dependency-change:2026020001', '2026-12-04T16:02:00Z');
+    $schedules->record(2026020001, 'on_ice', [...$checks['on_ice'], 'checked_at' => '2026-12-04T16:01:00Z']);
+    ($this->read)()->assertJsonPath('games.0.status', 'attention');
+    $schedules->record(2026020001, 'on_ice', [...$checks['on_ice'], 'checked_at' => '2026-12-04T16:03:00Z']);
+    ($this->read)()->assertJsonPath('games.0.status', 'passed');
+});
+
+it('accepts a later pass for the only failed check while verified siblings stay retired', function (): void {
+    $this->factFailures = ['units'];
+    $run = ($this->imported)();
+    ($this->checkAutomatic)($run->id);
+    $checks = array_map(fn ($finding) => [...$finding, 'checked_at' => now()->toIso8601String()], ($this->publishedChecks)());
+    $checks['units']['checked_at'] = now()->addMinute()->toIso8601String();
+    app(NhlGameVerificationSchedules::class)->recordPage(2026020001, $checks);
+    ($this->read)()->assertJsonPath('games.0.status', 'passed')
+        ->assertJsonPath('games.0.checks.0.checked_at', $checks['schedule']['checked_at'])
+        ->assertJsonPath('games.0.checks.9.checked_at', $checks['units']['checked_at']);
 });
 
 it('ignores duplicate committed verification deliveries', function (): void {
@@ -510,6 +594,7 @@ it('retains actionable findings when a selected repair job fails', function (): 
     $repairs->advanceAutomaticRepair($run->id, 'initial');
     Cache::store('array')->forever('nhl-tier-one-repair:2026020001', ['id' => 'source-repair', 'status' => 'failed', 'error' => 'Provider unavailable.']);
     $repairs->advanceAutomaticRepair($run->id, 'initial');
+    app(NhlGameVerificationSchedules::class)->recordPage(2026020001, ($this->publishedChecks)());
     ($this->read)()->assertJsonPath('games.0.status', 'attention')->assertJsonPath('games.0.error', 'Provider unavailable.');
 });
 

@@ -184,8 +184,12 @@ const failedRepairChecks = row => (row.checks ?? []).filter(check => !check.pass
 const remainingRepairCheck = row => failedRepairChecks(row)[0];
 const openGameRepairs = computed(() => gameRepairs.value.filter(row => !repairComplete(row)));
 const completedGameRepairs = computed(() => gameRepairs.value.filter(repairComplete));
-const repairGroups = computed(() => [{ key: 'active', rows: openGameRepairs.value }, { key: 'completed', rows: completedGameRepairs.value }]);
+const repairGroups = computed(() => [
+    { key: 'active', rows: openGameRepairs.value },
+    { key: 'completed', rows: completedGameRepairs.value },
+].filter(group => group.rows.length));
 const gameRepairsError = ref('');
+const showRepairPanel = computed(() => openGameRepairs.value.length > 0 || !!gameRepairsError.value);
 const gameRepairConfirmation = ref(null);
 const canRepairCard = row => stoppedRepair(row) || row.status === 'cancelled';
 let gameRepairsLoading = false;
@@ -999,13 +1003,17 @@ const findingDescription = computed(() => {
             </section>
 
             <section v-show="tab === 'pregame'" aria-label="Pregame health">
-                <section aria-label="Game Repairs" class="mb-3 rounded-md border border-[#2b4358] bg-[#101820] px-3 py-2">
-                    <div class="flex items-center justify-between gap-2"><h2 class="text-xs font-semibold">Game Repairs <span class="text-slate-400">{{ openGameRepairs.length }}</span></h2><button type="button" class="text-[10px] text-sky-300" @click="loadGameRepairs">Refresh repairs</button></div>
+                <section v-if="showRepairPanel || completedGameRepairs.length"
+                    :aria-label="showRepairPanel ? 'Game Repairs' : 'Repair history'"
+                    :class="showRepairPanel ? 'mb-3 rounded-md border border-[#2b4358] bg-[#101820] px-3 py-2' : 'mb-1'">
+                    <div v-if="showRepairPanel" class="flex items-center justify-between gap-2"><h2 class="text-xs font-semibold">Game Repairs <span class="text-slate-400">{{ openGameRepairs.length }}</span></h2><button type="button" class="text-[10px] text-sky-300" @click="loadGameRepairs">Refresh repairs</button></div>
                     <p v-if="gameRepairsError" role="status" class="text-[10px] text-amber-200">{{ gameRepairsError }}</p>
-                    <p v-if="!openGameRepairs.length" class="py-2 text-[10px] text-slate-400">No open game repairs.</p>
                     <div class="max-h-72 overflow-y-auto divide-y divide-slate-700">
                         <div v-for="group in repairGroups" :key="group.key">
-                            <button v-if="group.key === 'completed' && group.rows.length" type="button" :aria-expanded="completedRepairsOpen" aria-controls="completed-game-repairs" class="flex w-full items-center gap-2 py-2 text-left text-[10px] text-slate-300" @click="toggleCompletedRepairs">Completed repairs · {{ group.rows.length }}<svg aria-hidden="true" viewBox="0 0 20 20" fill="none" stroke="currentColor" class="ml-auto size-3 transition-transform duration-300 ease-out motion-reduce:transition-none" :class="completedRepairsOpen ? 'rotate-180' : ''"><path d="m4 7 6 6 6-6" /></svg></button>
+                            <div v-if="group.key === 'completed'" class="flex items-center gap-3" :class="{ 'justify-end': !showRepairPanel }">
+                                <button v-if="!showRepairPanel && completedRepairsOpen" type="button" class="text-[10px] text-sky-300" @click="loadGameRepairs">Refresh repairs</button>
+                                <button type="button" :aria-expanded="completedRepairsOpen" aria-controls="completed-game-repairs" class="flex items-center gap-2 text-left text-[10px] text-slate-300 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-sky-300" :class="showRepairPanel ? 'w-full py-2' : 'px-1 py-1'" @click="toggleCompletedRepairs">Completed repairs · {{ group.rows.length }}<svg aria-hidden="true" viewBox="0 0 20 20" fill="none" stroke="currentColor" class="ml-auto size-3 transition-transform duration-300 ease-out motion-reduce:transition-none" :class="completedRepairsOpen ? 'rotate-180' : ''"><path d="m4 7 6 6 6-6" /></svg></button>
+                            </div>
                             <div :id="group.key === 'completed' ? 'completed-game-repairs' : undefined" :aria-hidden="group.key === 'completed' && !completedRepairsOpen" :inert="group.key === 'completed' && !completedRepairsOpen" class="grid transition-[grid-template-rows,opacity] duration-300 ease-out motion-reduce:transition-none" :class="group.key === 'active' || completedRepairsOpen ? 'grid-rows-[1fr] opacity-100' : 'grid-rows-[0fr] opacity-0'"><div class="min-h-0 overflow-hidden">
                         <article v-for="row in group.key === 'active' || completedRepairsVisited ? group.rows : []" :key="row.game_id" :data-game-repair="row.game_id" class="py-2 text-[10px]">
                             <button type="button" class="flex w-full items-center gap-2 text-left focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-sky-300" @click="inspectGameRepair(row)"><strong>{{ row.matchup }}</strong><span class="text-slate-400">{{ row.date }}</span><span class="ml-auto" :class="row.status === 'passed' ? 'text-emerald-300' : ['attention','failed'].includes(row.status) ? 'text-amber-200' : 'text-sky-200'">{{ gameRepairStatus(row) }} →</span></button>
@@ -1022,7 +1030,7 @@ const findingDescription = computed(() => {
                             </div></div>
                         </div>
                     </div>
-                    <p v-if="gameRepairs.length === 50" class="text-[9px] text-slate-500">Latest 50 games.</p>
+                    <p v-if="gameRepairs.length === 50 && (showRepairPanel || completedRepairsOpen)" class="text-[9px] text-slate-500">Latest 50 games.</p>
                 </section>
                 <div v-if="!pregame" role="status" class="rounded-md border border-[#263d52] bg-[#0d1925] p-8 text-xs text-slate-400"><template v-if="healthFailure"><span>{{ healthFailure }}</span><button type="button" class="ml-3 rounded border border-sky-500/40 px-3 py-1 text-sky-300" :disabled="healthLoading" @click="loadHealth">Retry health loading</button></template><template v-else><span class="mr-2 inline-block size-3 animate-pulse rounded-full bg-sky-400 motion-reduce:animate-none" />Loading pregame health…</template></div>
                 <template v-else>

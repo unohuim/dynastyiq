@@ -234,6 +234,54 @@ class NhlGameVerificationSchedules
         }
     }
 
+    /**
+     * Read published regular-season checks without adopting or refreshing them.
+     *
+     * @param array<int, string> $gameSeasons Season IDs keyed by NHL game ID.
+     * @return array<int, array<string, array>> Findings keyed by game ID and dataset.
+     */
+    public function publishedFindings(array $gameSeasons): array
+    {
+        if ($gameSeasons === []) {
+            return [];
+        }
+
+        $findings = [];
+        if ($this->available()) {
+            $rows = DB::table(self::TABLE)->whereIn('nhl_game_id', array_keys($gameSeasons))
+                ->whereIn('dataset', array_keys(self::RULES))
+                ->get(['nhl_game_id', 'dataset', 'finding', 'checked_at', 'next_check_at', 'rule_version']);
+            foreach ($rows as $row) {
+                $current = (int) $row->rule_version === self::RULES[$row->dataset]
+                    && $row->next_check_at === null && $row->checked_at && $row->finding;
+                $findings[$row->nhl_game_id][$row->dataset] = $current
+                    ? json_decode($row->finding, true, flags: JSON_THROW_ON_ERROR) : [];
+            }
+        }
+
+        // During adoption, load each missing tier at most once per season and retain only the requested games.
+        foreach ([1 => NhlTierOneHealth::SOURCES, 2 => NhlTierTwoFactHealth::TYPES] as $tier => $datasets) {
+            $missing = [];
+            foreach ($gameSeasons as $id => $season) {
+                if (array_diff($datasets, array_keys($findings[$id] ?? []))) {
+                    $missing[$season][] = $id;
+                }
+            }
+            foreach ($missing as $season => $ids) {
+                $health = $tier === 1 ? app(NhlTierOneHealth::class) : app(NhlTierTwoFactHealth::class);
+                $saved = $health->cache()->get($health->key((string) $season, 2))['rows'] ?? [];
+                foreach ($ids as $id) {
+                    $published = $tier === 1 ? ($saved[$id]['sources'] ?? []) : ($saved[$id] ?? []);
+                    // The left side includes explicitly invalidated datasets, which must stay unverified.
+                    $findings[$id] = ($findings[$id] ?? []) + array_intersect_key($published, array_flip($datasets));
+                }
+                unset($saved);
+            }
+        }
+
+        return $findings;
+    }
+
     /** Reconstruct the existing read contract from the last independently published findings. */
     public function storedRows(string $season, int $type, bool $one): array
     {

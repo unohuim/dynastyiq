@@ -7,6 +7,7 @@ namespace App\Services;
 use App\Jobs\NhlDiscoveryJob;
 use App\Models\NhlGameImportRun;
 use App\Models\NhlPregameContextRun;
+use Carbon\CarbonImmutable;
 use Illuminate\Support\Facades\DB;
 
 /** Coordinate confirmed per-game maintenance through existing source, fact and import pathways. */
@@ -331,6 +332,38 @@ class NhlPregameSourceRepairs
         });
     }
 
+    /** Project later passing checks without modifying the original repair, its requests or worker checkpoints. */
+    private function reconcileChecks(array $repair, array $findings, ?string $changed): array
+    {
+        $previous = array_column($repair['checks'], null, 'dataset');
+        $stopped = CarbonImmutable::parse($repair['checked_at']);
+        $dependencies = app(NhlPregameDependencies::class);
+        $latest = $stopped;
+        $lastChecked = $repair['checked_at'];
+        $checks = [];
+        foreach ([...NhlTierOneHealth::SOURCES, ...NhlTierTwoFactHealth::TYPES] as $dataset) {
+            $check = $previous[$dataset] ?? null;
+            $finding = $findings[$dataset] ?? [];
+            if (! $check || empty($finding['checked_at']) || ($finding['blocked'] ?? false)
+                || ! $dependencies->verified($finding, $changed)) {
+                return $repair;
+            }
+            $checked = CarbonImmutable::parse($finding['checked_at']);
+            // A passing sibling may already be retired. Only failures need a strictly newer check.
+            if ($checked->lt(CarbonImmutable::parse($check['checked_at'] ?? $repair['checked_at']))
+                || (! $check['passed'] && $checked->lte($stopped))) {
+                return $repair;
+            }
+            $checks[] = [...$check, 'passed' => true, 'issues' => [], 'repairable' => false, 'checked_at' => $finding['checked_at']];
+            if ($checked->gt($latest)) {
+                $latest = $checked;
+                $lastChecked = $finding['checked_at'];
+            }
+        }
+
+        return [...$repair, 'status' => 'passed', 'checks' => $checks, 'checked_at' => $lastChecked, 'error' => null];
+    }
+
     /** Read the latest fifty requested games across drawers and maintenance runs, without executing checks. */
     public function gameRepairRows(): array
     {
@@ -352,7 +385,22 @@ class NhlPregameSourceRepairs
                 ->distinct()->pluck('nhl_game_id')->flip();
         $changes = app(NhlTierOneHealth::class)->cache()->many($games->keys()->map(fn ($id): string => 'pregame-dependency-change:'.$id)->all());
 
-        return $runs->map(function ($run) use ($progress, $games, $contexts, $contextRun, $changes, $failedContextGames): array {
+        $candidates = [];
+        foreach ($runs as $run) {
+            $id = (int) data_get($run->payload, 'pregame_repair_game_id');
+            $game = $games->get($id);
+            $repair = $run->payload['game_repair'];
+            if ($run->status === 'completed' && ! $run->last_error && $repair['status'] === 'attention'
+                && (($repair['automatic'] ?? false) || ! empty($run->payload['post_process_enrichment_completed_at']))
+                && (empty($repair['error']) || str_starts_with($repair['error'], 'Checks still need attention.'))
+                && ! empty($repair['checked_at']) && collect($repair['checks'])->containsStrict('passed', false)
+                && (int) $game?->game_type === 2 && in_array($game->game_state, ['FINAL', 'OFF'], true)) {
+                $candidates[$id] = (string) $game->season_id;
+            }
+        }
+        $published = app(NhlGameVerificationSchedules::class)->publishedFindings($candidates);
+
+        return $runs->map(function ($run) use ($progress, $games, $contexts, $contextRun, $changes, $failedContextGames, $published): array {
             $id = (int) data_get($run->payload, 'pregame_repair_game_id');
             $repair = $run->payload['game_repair'];
             $game = $games->get($id);
@@ -362,6 +410,9 @@ class NhlPregameSourceRepairs
             $readiness = json_decode($context?->readiness ?? '{}', true);
             $contextComplete = $context?->state === 'complete' && $context->snapshot_completed_at !== null && $context->comparisons_completed_at !== null;
             $changed = $changes['pregame-dependency-change:'.$id] ?? null;
+            if (isset($published[$id])) {
+                $repair = $this->reconcileChecks($repair, $published[$id], $changed);
+            }
             $contextComplete = $contextComplete && ($changed === null
                 || \Carbon\CarbonImmutable::parse($context->comparisons_completed_at)->gt(\Carbon\CarbonImmutable::parse($changed)));
             $state = $automatic || $imported ? $repair['status'] : $run->status;

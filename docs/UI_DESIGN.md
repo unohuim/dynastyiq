@@ -1411,6 +1411,9 @@ passed** so history does not imply completed pregame context. Preserve the histo
 disclosure during quiet refreshes; its records stay inspectable. A pending context
 offers **View Tier 3 pregame progress** to expand and focus the matching blocker
 area without starting work. Keep open counts independent of pregame completion.
+Hide the Game Repairs panel when the open count reaches zero. Keep a compact
+history disclosure when records exist. Refresh errors remain visible with a retry
+action even when no records have loaded.
 
 Stopped repairs show the failed-check count, the current failed finding and
 **Next: inspect remaining issue**. Open the actual failing dataset rather than
