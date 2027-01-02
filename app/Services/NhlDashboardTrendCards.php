@@ -179,7 +179,7 @@ class NhlDashboardTrendCards
     /** Observe current metadata only, not whole private trend histories or source event tables. */
     private function metadata(int $gameId): Collection
     {
-        $latest = DB::table(NhlPlayerPregameTrends::TABLE)->where('nhl_game_id', $gameId)->whereIn('version', NhlPlayerPregameTrends::VERSIONS)
+        $latest = DB::table(NhlPlayerPregameTrends::TABLE)->where('nhl_game_id', $gameId)->whereIn('version', [NhlPlayerPregameTrends::VERSION, NhlPlayerPregameTrends::STORY_VERSION])
             ->select(['version', 'source_cutoff_at', 'cohort_hash'])
             ->selectRaw('ROW_NUMBER() OVER (PARTITION BY version ORDER BY source_cutoff_at DESC, admitted_at DESC, id DESC) AS preference');
         return DB::table(NhlPlayerPregameTrends::TABLE.' as t')->joinSub(DB::query()->fromSub($latest, 'heads')->where('preference', 1), 'h', fn ($j) => $j

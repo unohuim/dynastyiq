@@ -50,7 +50,7 @@ async function mount(extra = {}) {
         { key: 'players', enrolled: true, worker_limit: 3, state: 'queued', remaining: 5, workers: [] },
     ] }, pilotId: 1, busy: false, confirmation: null,
     onPlay: () => events.push(['play']), onPause: () => events.push(['pause']), onRefresh: () => events.push(['refresh']),
-    onAllocate: value => events.push(['allocate', value]), onRepair: value => events.push(['repair', value.game_id]),
+    onMilestoneRepair: value => events.push(['milestone-repair', value]), onAllocate: value => events.push(['allocate', value]), onRepair: value => events.push(['repair', value.game_id]),
     onNavigate: value => events.push(['navigate', value]),
     ...extra });
     const component = ref(null);
@@ -763,4 +763,21 @@ it('identifies the observed story worker by record and delivery generation', asy
             partial: 0, failed: 0, workers: [{ id: 5, generation: 1, host: 'worker', pid: 99 }] } }] } });
     expect(root.querySelector('[data-story-progress]').textContent).toContain('1 workers observed');
     expect(root.textContent).toContain('worker / 99 · Pregame stories');
+});
+
+it('shows independently saved milestone progress without changing mandatory health', async () => {
+    await mount({ trends: { available: true, games: [{ game_id: 10, matchup: 'TOR @ BOS', players: 36, complete: 36, partial: 0, failed: 0, queued: 0, workers: [],
+        milestones: { players: 40, complete: 25, partial: 10, failed: 1, queued: 4, workers: [] } }] } });
+    expect(root.querySelector('[data-milestone-progress]').textContent).toContain('25 / 40 complete');
+    expect(root.querySelector('[data-hygiene-area="players"] [data-metric="confirmed"]').textContent).toBe('50%');
+});
+it('emits a milestone-only repair without a full trends retry', async () => {
+    const { events } = await mount({ trends: { available: true, games: [{ game_id: 10, players: 1, complete: 1, partial: 0, failed: 0, queued: 0, workers: [],
+        milestones: { players: 1, complete: 0, partial: 1, failed: 0, queued: 0, workers: [] } }] } });
+    root.querySelector('[data-milestone-progress] button').click(); expect(events).toEqual([['milestone-repair', 10]]);
+});
+it('only counts milestone workers matched to an observed delivery', async () => {
+    await mount({ trendFleet: { available: true, workers: [] }, trends: { available: true, games: [{ game_id: 10, players: 1, complete: 1, partial: 0, failed: 0, queued: 0, workers: [],
+        milestones: { players: 1, complete: 0, partial: 0, failed: 0, queued: 0, workers: [{ id: 5, generation: 1, host: 'worker', pid: 99 }] } }] } });
+    expect(root.querySelector('[data-milestone-progress]').textContent).toContain('0 workers observed');
 });

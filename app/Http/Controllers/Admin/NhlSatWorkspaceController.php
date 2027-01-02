@@ -42,8 +42,10 @@ class NhlSatWorkspaceController extends Controller
     {
         $values = $request->validate(['timing_run_id' => ['sometimes', 'integer', 'min:1'], 'timing_page' => ['sometimes', 'integer', 'min:1', 'max:100000']]);
 
-        return response()->json($workspace->activity(isset($values['timing_run_id']) ? (int) $values['timing_run_id'] : null,
-            (int) ($values['timing_page'] ?? 1)));
+        return response()->json($workspace->activity(
+            isset($values['timing_run_id']) ? (int) $values['timing_run_id'] : null,
+            (int) ($values['timing_page'] ?? 1)
+        ));
     }
 
     /** Explicitly request a coalesced summary audit without rebuilding context or blocking this response. */
@@ -94,8 +96,12 @@ class NhlSatWorkspaceController extends Controller
             $candidate = collect($evidence['repairs'] ?? [])->first(fn ($row): bool =>
                 (int) $row['game_id'] === (int) $input['hygiene_game_id'] && (int) $row['source_model_id'] === (int) $pilot->id);
             abort_if($candidate === null, 409, 'No supported pilot repair is recorded for this game. Repair source blockers first.');
-            $run = app(NhlPregameWorkstreams::class)->repair($pilot, $request->user()?->id,
-                [(int) $input['hygiene_game_id']], hygiene: true);
+            $run = app(NhlPregameWorkstreams::class)->repair(
+                $pilot,
+                $request->user()?->id,
+                [(int) $input['hygiene_game_id']],
+                hygiene: true
+            );
 
             return response()->json(['message' => 'Pregame values repair queued for this game. Existing inputs and source ownership are retained.',
                 'progress' => $workspace->progress($run)], 202);
@@ -127,8 +133,11 @@ class NhlSatWorkspaceController extends Controller
             abort_if(isset($input['area']) || isset($input['game_id']), 422, 'Choose one repair scope.');
             $latest = NhlPregameContextRun::latestForModel((int) $pilot->id);
             abort_unless($latest !== null && (int) $latest->id === (int) $input['run_id'], 409, 'The current run changed. Refresh the diagnoses before repairing.');
-            abort_if(in_array($latest->status, ['queued', 'running', 'pausing', 'paused'], true), 409,
-                'Finish or stop the current run before starting this repair. Replace an outdated repair using its confirmation control.');
+            abort_if(
+                in_array($latest->status, ['queued', 'running', 'pausing', 'paused'], true),
+                409,
+                'Finish or stop the current run before starting this repair. Replace an outdated repair using its confirmation control.'
+            );
             $diagnosis = collect(app(\App\Services\NhlPregameSourceRepairs::class)->diagnoses($latest))->firstWhere('code', $input['issue_code']);
             abort_if($diagnosis === null, 409, 'This issue is no longer recorded. Refresh the health check.');
             $run = app(NhlPregameWorkstreams::class)->repair($pilot, $request->user()?->id, $diagnosis['game_ids'], expectedRunId: (int) $latest->id);
@@ -221,12 +230,13 @@ class NhlSatWorkspaceController extends Controller
     /** Retry this optional game only; core inputs and historical snapshots are never rebuilt. */
     public function repairTrends(Request $request): JsonResponse
     {
-        $values = $request->validate(['game_id' => ['required', 'integer', 'exists:nhl_games,nhl_game_id']]);
+        $values = $request->validate(['game_id' => ['required', 'integer', 'exists:nhl_games,nhl_game_id'],
+            'version' => ['sometimes', 'required', 'string', \Illuminate\Validation\Rule::in(\App\Services\NhlPlayerPregameTrends::VERSIONS)]]);
         abort_unless(app(\App\Services\NhlPlayerPregameTrends::class)->available(), 409, 'Install the optional player-trend migration first.');
         abort_unless(DB::table('nhl_games')->where('nhl_game_id', $values['game_id'])->where('game_type', 2)->exists(), 422, 'Choose a regular-season game.');
         $cutoff = DB::table(\App\Services\NhlPlayerPregameTrends::TABLE)->where('nhl_game_id', $values['game_id'])
-            ->where('version', \App\Services\NhlPlayerPregameTrends::VERSION)->max('source_cutoff_at');
-        \App\Jobs\QueueNhlPlayerPregameTrendsJob::dispatch((int) $values['game_id'], $cutoff ?? now('UTC')->toIso8601String(), true);
+            ->where('version', $values['version'] ?? \App\Services\NhlPlayerPregameTrends::VERSION)->max('source_cutoff_at');
+        \App\Jobs\QueueNhlPlayerPregameTrendsJob::dispatch((int) $values['game_id'], $cutoff ?? now('UTC')->toIso8601String(), true, $values['version'] ?? null);
 
         return response()->json(['message' => 'Optional player trends queued for this game. Prediction inputs are unchanged.'], 202);
     }

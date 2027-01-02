@@ -8,7 +8,7 @@ const props = defineProps({ health: { type: Object, default: () => ({}) }, asses
     confirmation: { type: Number, default: null }, activityAvailable: { type: Boolean, default: true },
     sourceActivity: { type: Object, default: () => ({ available: true, workers: [] }) }, sourceRepairs: { type: Array, default: () => [] },
     trends: { type: Object, default: null }, trendFleet: { type: Object, default: () => ({ available: false, workers: [] }) } });
-const emit = defineEmits(['allocate', 'play', 'pause', 'refresh', 'repair', 'inspect', 'facts', 'navigate', 'trend-inspect', 'trend-repair']);
+const emit = defineEmits(['allocate', 'play', 'pause', 'refresh', 'repair', 'inspect', 'facts', 'navigate', 'milestone-repair', 'trend-inspect', 'trend-repair']);
 const trendsOpen = ref(false);
 const trendWorkers = game => props.trendFleet.available ? (game.workers ?? []).filter(worker => (props.trendFleet.workers ?? []).some(observed =>
     observed.state === 'busy' && observed.job === 'BuildNhlPlayerPregameTrendsJob' && observed.server === worker.host
@@ -223,7 +223,7 @@ const repairAllowed = sample => props.pilotId === sample.source_model_id && !sam
         <section v-if="trends" data-optional-player-trends class="border-y border-cyan-300/20 py-2">
             <button type="button" aria-controls="optional-player-trends" :aria-expanded="trendsOpen" class="flex w-full items-center gap-2 px-1.5 text-left text-cyan-200 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-cyan-300 sm:px-0" @click="trendsOpen = !trendsOpen">
                 <svg aria-hidden="true" viewBox="0 0 16 16" fill="none" stroke="currentColor" class="size-3 transition-transform duration-300 ease-out motion-reduce:transition-none" :class="trendsOpen ? 'rotate-180' : ''"><path d="m4 6 4 4 4-4" /></svg>
-                <strong>Player trends &amp; stories</strong><span class="ml-auto text-slate-400">Optional</span>
+                <strong>Player trends, stories &amp; milestones</strong><span class="ml-auto text-slate-400">Optional</span>
             </button>
             <div id="optional-player-trends" :inert="!trendsOpen" :aria-hidden="!trendsOpen" class="grid transition-[grid-template-rows,opacity] duration-300 ease-out motion-reduce:transition-none" :class="trendsOpen ? 'grid-rows-[1fr] opacity-100' : 'grid-rows-[0fr] opacity-0'"><div class="min-h-0 overflow-hidden">
                 <p class="px-1.5 py-1 text-slate-400 sm:px-0">Separate from prediction readiness. Missing trends never block predictions.</p>
@@ -235,6 +235,11 @@ const repairAllowed = sample => props.pilotId === sample.source_model_id && !sam
                         <p class="mt-0.5 text-slate-400">{{ game.players ? `${game.queued} queued · ${game.partial} partial · ${game.failed} failed` : 'Not assessed yet' }} · {{ trendWorkers(game)?.length ?? '—' }} workers observed</p>
                         <p v-if="game.stories" data-story-progress class="mt-0.5 text-cyan-200">Stories · {{ game.stories.complete }} / {{ game.stories.players || '—' }} complete · {{ game.stories.queued }} queued · {{ game.stories.partial }} partial · {{ game.stories.failed }} failed · {{ trendWorkers(game.stories)?.length ?? '—' }} workers observed</p>
                         <p v-for="worker in trendWorkers(game.stories ?? {}) ?? []" :key="`story:${worker.host}:${worker.pid}`" class="text-cyan-200">{{ worker.host }} / {{ worker.pid }} · Pregame stories</p>
+                        <div v-if="game.milestones" data-milestone-progress class="mt-0.5 text-cyan-200">
+                            <p>Milestones · {{ game.milestones.complete }} / {{ game.milestones.players || '—' }} complete · {{ game.milestones.queued }} queued · {{ game.milestones.partial }} partial · {{ game.milestones.failed }} failed · {{ trendWorkers(game.milestones)?.length ?? '—' }} workers observed</p>
+                            <p v-for="worker in trendWorkers(game.milestones) ?? []" :key="`milestone:${worker.host}:${worker.pid}`">{{ worker.host }} / {{ worker.pid }} · Milestones</p>
+                            <button type="button" :disabled="busy || game.milestones.queued > 0 || game.milestones.workers.length > 0" class="text-sky-300 underline disabled:opacity-40 focus-visible:ring-2 focus-visible:ring-sky-300" @click="emit('milestone-repair', game.game_id)">Prepare / repair milestones</button>
+                        </div>
                         <p v-if="game.error" class="mt-0.5 break-words text-amber-200">{{ game.error }}</p>
                         <p v-for="worker in trendWorkers(game) ?? []" :key="`${worker.host}:${worker.pid}`" class="text-cyan-200">{{ worker.host }} / {{ worker.pid }} · Player trend calculation</p>
                         <div class="mt-1 flex gap-3"><button type="button" class="text-sky-300 underline focus-visible:ring-2 focus-visible:ring-sky-300" @click="emit('trend-inspect', game.game_id)">Inspect trends</button><button type="button" :disabled="busy || game.queued > 0 || game.workers.length > 0 || (game.stories?.queued ?? 0) > 0 || (game.stories?.workers?.length ?? 0) > 0" class="text-sky-300 underline disabled:opacity-40 focus-visible:ring-2 focus-visible:ring-sky-300" @click="emit('trend-repair', game.game_id)">{{ game.partial || game.failed || game.stories?.partial || game.stories?.failed ? 'Repair trends' : 'Prepare missing trends' }}</button></div>

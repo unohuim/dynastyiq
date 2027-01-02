@@ -638,3 +638,28 @@ date range is offered until comparable saved facts exist for that range.
 No new migration, production write, historical backfill or Gner8 change is part
 of this increment. Runtime population and human acceptance are separate. Local
 checks and baseline limitations: `docs/testing/homepage-saved-trending-review.md`.
+
+
+### PROP-004 / D3 · First season milestone increment · 2027-01-02
+
+Human approved implementation and push after two plan critiques. Scope is
+regular-season round targets, last-season comparisons and the highest verified
+stored prior-season totals. Career totals, all-time/franchise/country ranks,
+live achievement processing, notifications and homepage redesign remain deferred.
+The exact comparison scope is explicit rather than claiming a career personal
+best from incomplete history. Goalies retain native decisions and shutout credit.
+
+`NhlPlayerPregameMilestones` owns these rules under the canonical milestone YAML.
+The independent version/producer reuses optional storage, admission/recovery,
+shared two-calculation capacity and existing authenticated inspector/repair
+routes. Same-source player totals are cached across upcoming targets; corrections
+replace only affected optional records. No historical Pregame rebuild, migration
+or prediction-engine change is required. Partner current/changes reads return
+saved per-statistic confirmation and semantic milestone identifiers alongside
+existing game-scoped fact revisions.
+
+SAT HQ exposes independent progress, executing workers, saved comparisons and
+source issue links. The API usage guide documents sample and incomplete/pending
+handling. Production execution is separate from code publication; the existing
+D2 read-only check and actual local validation results are recorded in
+`docs/testing/pregame-milestones-review.md`. Human completion review remains open.

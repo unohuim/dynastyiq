@@ -17,7 +17,9 @@ use Illuminate\Support\Facades\Schema;
 
 beforeEach(function (): void {
     $this->travelTo(CarbonImmutable::parse('2027-01-01 11:00:00 UTC'));
-    Bus::fake(); Http::preventStrayRequests(); config(['cache.default' => 'array']);
+    Bus::fake();
+    Http::preventStrayRequests();
+    config(['cache.default' => 'array']);
     $this->trends = app(NhlPlayerPregameTrends::class);
     $this->player = DB::table('players')->insertGetId(['nhl_id' => 101, 'first_name' => 'Test', 'last_name' => 'Skater',
         'full_name' => 'Test Skater', 'pos_type' => 'F', 'position' => 'C']);
@@ -121,19 +123,22 @@ it('is idempotent for repeated admission of the same roster and cutoff', functio
     expect(($this->admit)())->toBe($first)->and(DB::table(NhlPlayerPregameTrends::TABLE)->count())->toBe(1);
 });
 it('preserves completed players while admitting a newly added participant', function (): void {
-    $id = ($this->admit)(); DB::table(NhlPlayerPregameTrends::TABLE)->where('id', $id)->update(['status' => 'complete', 'payload' => '{"saved":true}']);
+    $id = ($this->admit)();
+    DB::table(NhlPlayerPregameTrends::TABLE)->where('id', $id)->update(['status' => 'complete', 'payload' => '{"saved":true}']);
     $this->record['players'][102] = ['team' => 1, 'role' => 'D', 'name' => 'Added Player'];
     $ids = $this->trends->requestGame(2026020800, '2027-01-01T11:00:00Z');
     expect($ids)->toHaveCount(2)->and(json_decode(DB::table(NhlPlayerPregameTrends::TABLE)->find($id)->payload, true)['saved'])->toBeTrue()
         ->and(DB::table(NhlPlayerPregameTrends::TABLE)->find($id)->generation)->toBe(1);
 });
 it('does not reset completed rows during an explicit partial repair', function (): void {
-    $id = ($this->admit)(); DB::table(NhlPlayerPregameTrends::TABLE)->where('id', $id)->update(['status' => 'complete']);
+    $id = ($this->admit)();
+    DB::table(NhlPlayerPregameTrends::TABLE)->where('id', $id)->update(['status' => 'complete']);
     ($this->admit)(true);
     expect(DB::table(NhlPlayerPregameTrends::TABLE)->find($id)->generation)->toBe(1);
 });
 it('gives an explicit failed repair a new generation', function (): void {
-    $id = ($this->admit)(); DB::table(NhlPlayerPregameTrends::TABLE)->where('id', $id)->update(['status' => 'failed']);
+    $id = ($this->admit)();
+    DB::table(NhlPlayerPregameTrends::TABLE)->where('id', $id)->update(['status' => 'failed']);
     ($this->admit)(true);
     expect(DB::table(NhlPlayerPregameTrends::TABLE)->find($id)->generation)->toBe(2);
 });
@@ -144,11 +149,13 @@ it('rejects obsolete worker generations before calculation', function (): void {
     expect(DB::table(NhlPlayerPregameTrends::TABLE)->find($id)->status)->toBe('queued');
 });
 it('makes late old worker failures harmless to replacement rows', function (): void {
-    $id = ($this->admit)(); $this->trends->failed($id, 0, 'Old failure');
+    $id = ($this->admit)();
+    $this->trends->failed($id, 0, 'Old failure');
     expect(DB::table(NhlPlayerPregameTrends::TABLE)->find($id)->status)->toBe('queued');
 });
 it('records optional failure without creating a core context run', function (): void {
-    $id = ($this->admit)(); $this->trends->failed($id, 1, 'Missing facts');
+    $id = ($this->admit)();
+    $this->trends->failed($id, 1, 'Missing facts');
     expect(DB::table(NhlPlayerPregameTrends::TABLE)->find($id)->status)->toBe('failed')
         ->and(DB::table('nhl_pregame_context_runs')->count())->toBe(0)
         ->and(DB::table('nhl_prepared_prediction_builds')->count())->toBe(0);
@@ -162,22 +169,32 @@ it('keeps uninstalled optional storage readable as unavailable', function (): vo
     expect($this->trends->inspect(2026020800)['available'])->toBeFalse()->and($this->trends->requestGame(2026020800, '2027-01-01'))->toBe([]);
 });
 it('keeps timing and source data unchanged on an optional inspection', function (): void {
-    ($this->admit)(); DB::enableQueryLog(); $this->trends->inspect(2026020800);
+    ($this->admit)();
+    DB::enableQueryLog();
+    $this->trends->inspect(2026020800);
     $writes = collect(DB::getQueryLog())->filter(fn ($r): bool => preg_match('/^\s*(insert|update|delete)/i', $r['query']) === 1);
-    DB::disableQueryLog(); DB::flushQueryLog(); expect($writes)->toBeEmpty();
+    DB::disableQueryLog();
+    DB::flushQueryLog();
+    expect($writes)->toBeEmpty();
 });
 it('uses team GP rather than individual appearances for quarter selection', function (): void {
-    for ($n = 1; $n <= 21; $n++) { ($this->game)(2026020000 + $n, sprintf('2026-11-%02d', $n)); }
-    $id = ($this->admit)(); $payload = $this->trends->calculate(DB::table(NhlPlayerPregameTrends::TABLE)->find($id));
+    for ($n = 1; $n <= 21; $n++) {
+        ($this->game)(2026020000 + $n, sprintf('2026-11-%02d', $n));
+    }
+    $id = ($this->admit)();
+    $payload = $this->trends->calculate(DB::table(NhlPlayerPregameTrends::TABLE)->find($id));
     expect($payload['team_game_number'])->toBe(22)->and($payload['baseline']['quarter'])->toBe(2);
 });
 it('excludes the target game and later outcomes from all reference samples', function (): void {
-    ($this->appearance)(2026020799, '2026-12-31'); ($this->appearance)(2026020801, '2027-01-02');
-    $id = ($this->admit)(); $p = $this->trends->calculate(DB::table(NhlPlayerPregameTrends::TABLE)->find($id));
+    ($this->appearance)(2026020799, '2026-12-31');
+    ($this->appearance)(2026020801, '2027-01-02');
+    $id = ($this->admit)();
+    $p = $this->trends->calculate(DB::table(NhlPlayerPregameTrends::TABLE)->find($id));
     expect($p['source_game_ids'])->not->toContain(2026020800, 2026020801);
 });
 it('uses exactly the three prior NHL seasons independent of SAT models', function (): void {
-    $id = ($this->admit)(); $p = $this->trends->calculate(DB::table(NhlPlayerPregameTrends::TABLE)->find($id));
+    $id = ($this->admit)();
+    $p = $this->trends->calculate(DB::table(NhlPlayerPregameTrends::TABLE)->find($id));
     expect($p['baseline']['historical_season_ids'])->toBe(['20232024', '20242025', '20252026'])
         ->and(DB::table('nhl_model_runs')->count())->toBe(0);
 });
@@ -189,45 +206,56 @@ it('retains unknown official appearances when a historical summary is missing', 
 });
 it('marks unchecked source data partial without changing prediction readiness records', function (): void {
     ($this->appearance)(2026020799, '2026-12-31');
-    $id = ($this->admit)(); $this->trends->build($id, 1);
+    $id = ($this->admit)();
+    $this->trends->build($id, 1);
     $row = DB::table(NhlPlayerPregameTrends::TABLE)->find($id);
     expect($row->status)->toBe('partial')->and(json_decode($row->payload, true)['source_issues'])->not->toBeEmpty()
         ->and(DB::table('nhl_prepared_prediction_builds')->count())->toBe(0);
 });
 it('recovers a lost queued optional delivery with a new generation', function (): void {
-    $id = ($this->admit)(); DB::table(NhlPlayerPregameTrends::TABLE)->where('id', $id)->update(['queued_at' => now()->subMinutes(4)]);
+    $id = ($this->admit)();
+    DB::table(NhlPlayerPregameTrends::TABLE)->where('id', $id)->update(['queued_at' => now()->subMinutes(4)]);
     $this->trends->recover();
     expect(DB::table(NhlPlayerPregameTrends::TABLE)->find($id)->generation)->toBe(2);
     Bus::assertDispatched(BuildNhlPlayerPregameTrendsJob::class, fn ($job): bool => $job->id === $id && $job->generation === 2);
 });
 it('does not recover a live optional lease', function (): void {
-    $id = ($this->admit)(); DB::table(NhlPlayerPregameTrends::TABLE)->where('id', $id)->update(['status' => 'running', 'lease_expires_at' => now()->addMinute()]);
-    $this->trends->recover(); expect(DB::table(NhlPlayerPregameTrends::TABLE)->find($id)->generation)->toBe(1);
+    $id = ($this->admit)();
+    DB::table(NhlPlayerPregameTrends::TABLE)->where('id', $id)->update(['status' => 'running', 'lease_expires_at' => now()->addMinute()]);
+    $this->trends->recover();
+    expect(DB::table(NhlPlayerPregameTrends::TABLE)->find($id)->generation)->toBe(1);
 });
 it('bounds repeated abandoned optional work and retains its payload', function (): void {
-    $id = ($this->admit)(); DB::table(NhlPlayerPregameTrends::TABLE)->where('id', $id)->update(['queued_at' => now()->subMinutes(4), 'recoveries' => 3, 'payload' => '{"retained":true}']);
-    $this->trends->recover(); $row = DB::table(NhlPlayerPregameTrends::TABLE)->find($id);
+    $id = ($this->admit)();
+    DB::table(NhlPlayerPregameTrends::TABLE)->where('id', $id)->update(['queued_at' => now()->subMinutes(4), 'recoveries' => 3, 'payload' => '{"retained":true}']);
+    $this->trends->recover();
+    $row = DB::table(NhlPlayerPregameTrends::TABLE)->find($id);
     expect($row->status)->toBe('failed')->and($row->payload)->toBe('{"retained":true}');
 });
 
 it('keeps new calendar samples inside the requested team game window after an injury absence', function (): void {
     ($this->appearance)(2026020701, '2026-12-20');
-    for ($n = 21; $n <= 26; $n++) { ($this->game)(2026020700 + $n, '2026-12-'.$n); }
-    $id = ($this->admit)(); $p = $this->trends->calculate(DB::table(NhlPlayerPregameTrends::TABLE)->find($id));
+    for ($n = 21; $n <= 26; $n++) {
+        ($this->game)(2026020700 + $n, '2026-12-'.$n);
+    }
+    $id = ($this->admit)();
+    $p = $this->trends->calculate(DB::table(NhlPlayerPregameTrends::TABLE)->find($id));
     $metric = collect($p['comparisons'])->first(fn ($c): bool => $c['window'] === 'last_5' && $c['metric'] === 'EV_sog_per_60');
     expect($metric['sample']['games'])->toBe(0)->and($metric['recent'])->toBeNull();
 });
 
 it('does not require historical Pregame snapshots to calculate a new game extension', function (): void {
     ($this->appearance)(2026020799, '2026-12-31');
-    $id = ($this->admit)(); $p = $this->trends->calculate(DB::table(NhlPlayerPregameTrends::TABLE)->find($id));
+    $id = ($this->admit)();
+    $p = $this->trends->calculate(DB::table(NhlPlayerPregameTrends::TABLE)->find($id));
     expect($p['comparisons'])->not->toBeEmpty()->and(DB::table('nhl_player_game_pregame_contexts')->count())->toBe(0);
 });
 
 it('excludes older career seasons outside the three season historical reference', function (): void {
     ($this->appearance)(2022020100, '2022-12-20', '20222023');
     ($this->appearance)(2023020100, '2023-12-20', '20232024');
-    $id = ($this->admit)(); $p = $this->trends->calculate(DB::table(NhlPlayerPregameTrends::TABLE)->find($id));
+    $id = ($this->admit)();
+    $p = $this->trends->calculate(DB::table(NhlPlayerPregameTrends::TABLE)->find($id));
     expect($p['source_game_ids'])->toContain(2023020100)->not->toContain(2022020100);
 });
 
@@ -235,17 +263,23 @@ it('leaves missing relative percentages null when a historical baseline is zero'
     ($this->appearance)(2025020100, '2025-12-20', '20252026');
     ($this->appearance)(2026020799, '2026-12-31');
     DB::table('nhl_shot_attempts_facts')->where('nhl_game_id', 2025020100)->update(['shooter_player_id' => 999]);
-    $id = ($this->admit)(); $p = $this->trends->calculate(DB::table(NhlPlayerPregameTrends::TABLE)->find($id));
+    $id = ($this->admit)();
+    $p = $this->trends->calculate(DB::table(NhlPlayerPregameTrends::TABLE)->find($id));
     $metric = collect($p['comparisons'])->first(fn ($c): bool => $c['window'] === 'last_5' && $c['metric'] === 'EV_sat_per_60');
     expect($metric['baseline'])->toBe(0.0)->and($metric['signed_change'])->toBe(6.0)->and($metric['percentage_change'])->toBeNull();
 });
 
 it('reads progress metadata without loading stored trend payloads', function (): void {
-    ($this->admit)(); DB::enableQueryLog(); $this->trends->summary();
+    ($this->admit)();
+    DB::enableQueryLog();
+    $this->trends->summary();
     $queries = collect(DB::getQueryLog())->pluck('query')->filter(fn ($q): bool => str_contains($q, NhlPlayerPregameTrends::TABLE));
-    DB::disableQueryLog(); DB::flushQueryLog();
-    expect($queries)->toHaveCount(4);
-    foreach ($queries as $query) { expect($query)->not->toContain('payload'); }
+    DB::disableQueryLog();
+    DB::flushQueryLog();
+    expect($queries)->toHaveCount(6);
+    foreach ($queries as $query) {
+        expect($query)->not->toContain('payload');
+    }
 });
 
 it('publishes descriptive trend families through the existing research registry', function (): void {

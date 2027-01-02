@@ -4175,3 +4175,41 @@ server freshness stamp. `RefreshNhlDashboardTopPlayersJob` uses existing
 - Cache identity: `nhl:dashboard:saved-trends:v1:{EasternSlateDate}`; asynchronous
   owner `RefreshNhlDashboardTrendsJob` uses redis/leaderboard, independent of
   `RefreshNhlDashboardTopPlayersJob` and all pregame/prediction calculation jobs.
+
+
+## Optional Pregame milestones · PROP-004 / D3
+
+- Existing optional table version: `player_milestones_v1`; producer:
+  `player_milestones`; kind: `player_milestones`; stable player-bundle fact key:
+  `player:{nhl_player_id}:milestones`. Existing queue/generation/status vocabulary
+  applies; no mandatory readiness state is added.
+- Bundles retain canonical `position` and `position_group` (`F`, `D`, `G`).
+- Metrics: skaters `g`, `a`, `pts`, `h`, `b`, `ppp`; goalies `wins`, `so`, `gp`,
+  `sv`. Values and distances are counts; GP is positive-TOI appearances.
+- Target status: `approaching`, `reached`, `passed`. Scope: `season_total`,
+  `last_season`, `best_verified_seasons`; high actions `match`, `pass`, otherwise
+  null. `milestone_id` includes NHL player, game type, target season, metric,
+  scope, action, fixed last-season reference where applicable and target.
+  Verified-best coverage changes are provenance, not a new target identity. It is not a registry fact
+  ID or a global change cursor.
+- Player bundles expose `comparisons.{metric}.current`, `last_season` and
+  `best_verified`, with explicit `confirmed`, nullable total, actual GP and
+  reference coverage. Only confirmed current metrics create milestone entries.
+  Confirmed bundle state describes the saved assessment, not a promise that
+  every metric is available. Consumers must inspect metric confirmation.
+- Freshness: `prepared`, `replacement_pending`. Pending includes queued,
+  running and failed replacement work with retained prior payloads. Current
+  source cutoff remains explicit. `complete` is false during replacement.
+- Reasons: `season_schedule_unavailable`, `no_prior_appearances`,
+  `completed_schedule_unverified`, `participant_coverage_unverified`,
+  `prior_season_not_finished`, `participant_boxscore_missing`,
+  `participant_time_conflicting`,
+  `counting_stat_missing_or_conflicting`, `counting_evidence_incomplete`,
+  `public_evidence_limit`.
+- Limits: regular season only; `history_scope=verified_stored_seasons_not_career`,
+  `participant_coverage_scope=stored_season_schedule`,
+  `historical_knowledge=corrected_stored_history`,
+  `achievement_window=latest_completed_appearance`; explicit `history_truncated`.
+- Optional repair POST accepts `version` from the canonical supported optional
+  versions. Omission retains ordinary all-version admission; an explicit
+  milestone version retries only that version at its saved cutoff.

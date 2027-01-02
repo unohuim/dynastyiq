@@ -5299,3 +5299,10 @@ Homepage saved Trending presentation reuses the NHL Home Dashboard contract:
 `NhlDashboardTrendCards` and `RefreshNhlDashboardTrendsJob` project confirmed
 registry comparisons independently of raw-stat preparation. See
 `docs/architecture/ui/NhlDashboard.yaml`; no new prediction or Pregame owner.
+
+
+Optional Pregame milestones (PROP-004) are owned by
+`docs/architecture/stats/NhlPlayerPregameMilestones.yaml`. The independent
+calculator/version/producer reuses optional claims, storage and two calculation
+slots, with per-statistic counting proof, saved API facts and SAT HQ inspection.
+No new mandatory prediction input, model owner or migration is introduced.

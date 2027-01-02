@@ -99,9 +99,9 @@ it('includes resolved starter and backup goalies in optional story admission', f
     ($this->admit)();
     expect(DB::table(NhlPlayerPregameTrends::TABLE)->where('nhl_player_id', 102)->value('payload'))->toContain('"role":"G"');
 });
-it('queues both trend versions from the ordinary admission job', function (): void {
+it('queues trends stories and milestones from ordinary admission', function (): void {
     (new QueueNhlPlayerPregameTrendsJob(2026020800, '2027-01-01T11:00:00Z'))->handle($this->trends);
-    expect(DB::table(NhlPlayerPregameTrends::TABLE)->pluck('version')->unique()->all())->toEqual(['player_trends_v1', 'pregame_stories_v1']);
+    expect(DB::table(NhlPlayerPregameTrends::TABLE)->orderBy('id')->pluck('version')->unique()->values()->all())->toEqual(['player_trends_v1', 'pregame_stories_v1', 'player_milestones_v1']);
     Bus::assertDispatched(BuildNhlPlayerPregameTrendsJob::class, 2);
 });
 it('keeps the combined optional queue admission capped at two', function (): void {

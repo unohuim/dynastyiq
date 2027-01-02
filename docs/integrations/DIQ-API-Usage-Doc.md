@@ -495,6 +495,126 @@ A partial cohort may add/revise proven categories but cannot withdraw omitted
 categories. Consumers must retain assessment status and source/cutoff provenance.
 No producer assessment means **not assessed**, rather than no trends.
 
+### Saved season milestones · PROP-004 / D3
+
+Read `producer=player_milestones` through the existing current and changes
+endpoints. Authentication remains `nhl-stats:read`; the surrounding response,
+pagination and game-scoped registry contract remain `nhl-research-facts.v1`.
+Milestone rules use `player_milestones_v1`. GET never builds totals or dispatches
+Pregame/prediction work.
+
+```http
+GET /api/nhl-research-facts?nhl_game_id=2026020800&producer=player_milestones
+Authorization: Bearer YOUR_API_TOKEN
+```
+
+Illustrative item, not a live player/result (additional comparison metrics omitted):
+
+```json
+{
+  "fact_id": "opaque-game-scoped-fact-id",
+  "revision": 1,
+  "kind": "player_milestones",
+  "subject_type": "player",
+  "nhl_subject_id": 8470001,
+  "state": "confirmed",
+  "data_cutoff_at": "2027-01-02T11:00:00+00:00",
+  "rule_version": "player_milestones_v1",
+  "data": {
+    "player_name": "Example Player",
+    "team_id": 1,
+    "season_id": "20262027",
+    "position": "C", "position_group": "F",
+    "cutoff_at": "2027-01-02T11:00:00+00:00",
+    "freshness": "prepared",
+    "complete": true,
+    "comparisons": {
+      "g": {
+        "current": {"confirmed": true, "total": 28, "previous_total": 27, "games": 40, "latest_game_id": 2026020700, "reason": null},
+        "last_season": {"season_id": "20252026", "confirmed": true, "total": 30, "games": 80, "reason": null},
+        "best_verified": {"total": 40, "season_ids": ["20242025", "20252026"], "best_season_ids": ["20242025"], "unverified_season_ids": [], "scope": "verified_stored_seasons_not_career"}
+      }
+    },
+    "milestones": [{
+      "milestone_id": "nhl:8470001:2:20262027:g:season_total:round::30",
+      "metric": "g", "scope": "season_total", "reference_season_ids": [], "action": null,
+      "target": 30, "current_total": 28, "previous_total": 27,
+      "distance": 2, "status": "approaching", "trigger_game_id": null
+    }],
+    "source_game_count": 200,
+    "source_issue_count": 0,
+    "limits": {"game_type": 2, "model_independent": true, "prediction_dependency": false,
+      "history_scope": "verified_stored_seasons_not_career", "participant_coverage_scope": "stored_season_schedule",
+      "historical_knowledge": "corrected_stored_history", "history_truncated": false,
+      "achievement_window": "latest_completed_appearance"}
+  }
+}
+```
+
+Canonical `position` and `position_group` (F/D/G) accompany each bundle for
+consumer position filtering; unknown position remains null. Skater metrics are `g`, `a`, `pts`, `h`, `b`, `ppp`; season targets are positive
+multiples of ten within two. Goalie round targets are `wins` and `so` (shutouts),
+multiples of five within one. Prior-season comparisons also support goalie
+`gp` and `sv`; skater comparisons approach within three and goalie comparisons
+within one. These are actual counts, not per-game rates or probabilities.
+Regular-season overtime statistics and native overtime/shootout wins count;
+individual shootout attempts and team shootout-credit goals do not. Trades retain
+production from every actual team. Wins use saved native decisions; shutouts use
+saved individual credit, never simply zero goals against.
+
+`last_season` is the immediately preceding NHL season. `best_verified` is the
+highest total across the explicitly listed, finished, confirmed stored seasons,
+not a career personal best. Missing last-season coverage cannot be silently
+replaced with a different reference. A rookie/no verified prior appearance has
+no benchmark. Source depth is capped at 25 stored seasons and truncation is
+explicit. `games` means positive-TOI appearances, including a goalie's nondecision
+appearances. Complete participant coverage is checked over the represented
+stored-season schedule so omitted appearances cannot be mistaken for zeros.
+Only relevant per-player counting checks are required, not shifts or SAT buckets.
+
+A player fact is an **assessment bundle**. `state=confirmed` does not certify
+all its metrics: read `comparisons[metric].current.confirmed` before using a
+statistic. Missing/conflicting evidence has `confirmed=false`, `total=null`,
+`reason=counting_evidence_incomplete`; other metrics may still be confirmed.
+That metric creates no milestone entry. Extraordinary evidence exceeding the
+public item size budget has `milestones_available=false`,
+`reason=public_evidence_limit` and no public targets; this is not an evaluated
+no-target result. Full saved details remain in the administrator inspector. `data.complete=false` and a partial
+producer assessment distinguish incomplete evidence from an evaluated no-target
+result. A confirmed zero is numeric zero. `source_issue_count` exposes the issue
+count; detailed repair/worker evidence stays in the authorized admin inspector.
+
+`status` is `approaching`, `reached` or `passed`. Distance is positive while
+approaching and zero after reaching or passing the target. Achievements refer to the latest
+completed appearance, using `previous_total`, `current_total` and
+`trigger_game_id`. A multi-goal update from 29 to 31 passes 30; crossing several
+round targets preserves each. Last-season/high comparisons distinguish `match`
+from `pass` (high plus one). This is not live achievement delivery.
+
+**Identity and recovery:** keep the returned game-scoped `fact_id`/revision and
+apply current/changes pagination normally. Each nested `milestone_id` describes
+one logical target across upcoming games. Use it to recognize repeated targets;
+it is not a global changes cursor. Verified-best reference coverage changing
+without a different target does not manufacture another milestone identity.
+Each changed player bundle replaces the previous bundle for that game; reconcile
+its entries by logical milestone ID and metric confirmation, including removals
+and corrections. Complete-cohort player removals use normal fact withdrawals.
+No new target or achievement is implied by a higher parent fact revision alone.
+
+During queued/running/failed replacement, an existing payload is labelled
+`freshness=replacement_pending`, with its original `cutoff_at` and
+`complete=false`. Retain it as prior evidence; do not announce its entries as
+new achievements. `freshness=prepared` means prepared at the stated cutoff,
+not a guarantee that no newer game has since finished. Preserve cutoff and
+latest-result identity when deciding freshness. An absent producer assessment
+remains `unassessed`, not a successful empty result.
+
+Existing optional-trend and fact-registry storage is reused. No new migration,
+model ownership, mandatory prediction dependency or historical rebuild is
+introduced. Ordinary daily optional Pregame admission includes this independent
+version. SAT HQ offers milestone-only inspection/repair; no partner write or
+notification endpoint is added.
+
 **GET `/api/nhl-research-facts`** · current facts at a stable watermark.
 
 **GET `/api/nhl-research-facts/changes`** · ordered immutable changes.

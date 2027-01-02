@@ -23,7 +23,8 @@ class NhlPlayerPregameTrends
     public const PRODUCER = 'player_trends';
     public const FINDINGS_VERSION = 'player_trend_findings_v1';
     public const STORY_VERSION = 'pregame_stories_v1';
-    public const VERSIONS = [self::VERSION, self::STORY_VERSION];
+    public const MILESTONE_VERSION = NhlPlayerPregameMilestones::VERSION;
+    public const VERSIONS = [self::VERSION, self::STORY_VERSION, self::MILESTONE_VERSION];
 
     /** A rolling deployment can serve predictions before this extension is installed. */
     public function available(): bool
@@ -60,9 +61,13 @@ class NhlPlayerPregameTrends
             $at = $at->min(CarbonImmutable::parse($game->start_time_utc, 'UTC'));
         }
         $record = app(NhlCustomGamePredictionInputs::class)->anticipatedParticipants($game, in_array($game->game_state, ['OFF', 'FINAL'], true));
-        $players = $version === self::STORY_VERSION
+        $players = in_array($version, [self::STORY_VERSION, self::MILESTONE_VERSION], true)
             ? app(NhlPregameStoryFacts::class)->participants($game, $record, $at)
             : array_filter($record['players'], fn ($p): bool => in_array($p['role'], ['F', 'D'], true));
+        if ($version === self::MILESTONE_VERSION) {
+            $players = array_filter($players, fn ($p): bool => in_array($p['role'], ['F', 'D', 'G'], true)
+                && ! in_array($p['admission']['current']['lineup_role'] ?? '', ['scratch', 'not_selected'], true));
+        }
         if ($players === []) {
             $this->admissionFailed($gameId, 'No authoritative skater roster is available for optional trends.');
 
@@ -77,18 +82,20 @@ class NhlPlayerPregameTrends
                     'source_cutoff_at' => $at, 'version' => $version];
                 DB::table(self::TABLE)->insertOrIgnore([...$identity, 'team_id' => $player['team'], 'player_name' => $player['name'],
                     'cohort_hash' => $cohort, 'cohort_size' => count($players), 'admitted_at' => now('UTC'), 'queued_at' => now('UTC'),
-                    'payload' => $version === self::STORY_VERSION ? json_encode(['admission' => $player['admission']], JSON_THROW_ON_ERROR) : null,
+                    'payload' => in_array($version, [self::STORY_VERSION, self::MILESTONE_VERSION], true) ? json_encode(['admission' => $player['admission']], JSON_THROW_ON_ERROR) : null,
                     'created_at' => now('UTC'), 'updated_at' => now('UTC')]);
                 $row = DB::table(self::TABLE)->where($identity)->lockForUpdate()->first();
                 $saved = json_decode($row->payload ?? '{}', true, flags: JSON_THROW_ON_ERROR);
-                $sourcesChanged = in_array($row->status, ['complete', 'partial'], true) && isset($saved['source_identity'], $saved['source_game_ids'])
+                $sourcesChanged = $version !== self::MILESTONE_VERSION && in_array($row->status, ['complete', 'partial'], true) && isset($saved['source_identity'], $saved['source_game_ids'])
                     && $saved['source_identity'] !== $this->sourceIdentity($saved['source_game_ids']);
-                $admissionChanged = $version === self::STORY_VERSION && (($saved['admission']['signature'] ?? null) !== $player['admission']['signature']
+                $admissionChanged = in_array($version, [self::STORY_VERSION, self::MILESTONE_VERSION], true) && (($saved['admission']['signature'] ?? null) !== $player['admission']['signature']
                     || ($saved['admission']['team_owner'] ?? null) !== $player['admission']['team_owner']
                     || ($saved['admission']['displaced_player_ids'] ?? []) !== ($player['admission']['displaced_player_ids'] ?? []));
                 $supportChanged = $version === self::STORY_VERSION && isset($saved['support_identity'])
                     && $saved['support_identity'] !== app(NhlPregameStoryFacts::class)->supportIdentity($row);
-                $restart = $admissionChanged || $supportChanged || (int) $row->team_id !== (int) $player['team'] || $sourcesChanged
+                $milestonesChanged = $version === self::MILESTONE_VERSION && isset($saved['support_identity'])
+                    && $saved['support_identity'] !== app(NhlPlayerPregameMilestones::class)->supportIdentity($row);
+                $restart = $milestonesChanged || $admissionChanged || $supportChanged || (int) $row->team_id !== (int) $player['team'] || $sourcesChanged
                     || ($repair && in_array($row->status, ['partial', 'failed'], true));
                 $values = ['cohort_hash' => $cohort, 'cohort_size' => count($players), 'admitted_at' => now('UTC'), 'player_name' => $player['name']];
                 if ($admissionChanged) {
@@ -153,10 +160,14 @@ class NhlPlayerPregameTrends
                     DB::statement('SET TRANSACTION ISOLATION LEVEL REPEATABLE READ');
                 }
 
-                return $row->version === self::STORY_VERSION
-                    ? app(NhlPregameStoryFacts::class)->calculate($row) : $this->calculate($row);
+                return match ($row->version) {
+                    self::STORY_VERSION => app(NhlPregameStoryFacts::class)->calculate($row),
+                    self::MILESTONE_VERSION => app(NhlPlayerPregameMilestones::class)->calculate($row),
+                    default => $this->calculate($row),
+                };
             });
-            if ($this->sourceIdentity($payload['source_game_ids']) !== $payload['source_identity']
+            if (($row->version !== self::MILESTONE_VERSION && $this->sourceIdentity($payload['source_game_ids']) !== $payload['source_identity'])
+                || ($row->version === self::MILESTONE_VERSION && $payload['support_identity'] !== app(NhlPlayerPregameMilestones::class)->supportIdentity($row))
                 || ($row->version === self::STORY_VERSION && ($payload['support_identity'] ?? null) !== app(NhlPregameStoryFacts::class)->supportIdentity($row))) {
                 throw new \DomainException('Trend sources changed before optional publication.');
             }
@@ -538,6 +549,11 @@ class NhlPlayerPregameTrends
         if ($subject === null) {
             return;
         }
+        if ($subject->version === self::MILESTONE_VERSION) {
+            app(NhlPlayerPregameMilestones::class)->publish((int) $subject->nhl_game_id);
+
+            return;
+        }
         if ($subject->version === self::STORY_VERSION) {
             app(NhlPregameStoryFacts::class)->publish((int) $subject->nhl_game_id);
 
@@ -753,6 +769,7 @@ class NhlPlayerPregameTrends
                     && CarbonImmutable::parse($r->lease_expires_at)->isFuture() ? ['host' => $r->worker_host, 'pid' => $r->worker_pid, 'started_at' => $r->started_at] : null])->all()];
         if ($version === self::VERSION) {
             $result['stories'] = $this->inspect($gameId, self::STORY_VERSION);
+            $result['milestones'] = $this->inspect($gameId, self::MILESTONE_VERSION);
         }
 
         return $result;
@@ -794,8 +811,10 @@ class NhlPlayerPregameTrends
             'research_available' => app(NhlResearchFacts::class)->available()];
         if ($version === self::VERSION) {
             $stories = collect($this->summary(self::STORY_VERSION)['games'])->keyBy('game_id');
+            $milestones = collect($this->summary(self::MILESTONE_VERSION)['games'])->keyBy('game_id');
             foreach ($result['games'] as &$game) {
                 $game['stories'] = $stories->get($game['game_id']);
+                $game['milestones'] = $milestones->get($game['game_id']);
             }
         }
 

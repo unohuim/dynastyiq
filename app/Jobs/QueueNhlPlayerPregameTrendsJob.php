@@ -15,15 +15,20 @@ use Illuminate\Queue\SerializesModels;
 /** Admit optional per-player work independently of mandatory preparation. */
 class QueueNhlPlayerPregameTrendsJob implements ShouldBeUniqueUntilProcessing, ShouldQueue
 {
-    use Dispatchable, InteractsWithQueue, Queueable, SerializesModels;
+    use Dispatchable;
+    use InteractsWithQueue;
+    use Queueable;
+    use SerializesModels;
 
     public int $tries = 3;
     public int $timeout = 60;
     public int $uniqueFor = 120;
+    public ?string $version = null;
 
     /** Freeze the requested fact boundary without accepting a SAT model. */
-    public function __construct(public int $gameId, public string $cutoff, public bool $repair = false)
+    public function __construct(public int $gameId, public string $cutoff, public bool $repair = false, ?string $version = null)
     {
+        $this->version = $version;
         $this->onQueue('projections');
         $this->afterCommit = true;
     }
@@ -31,14 +36,15 @@ class QueueNhlPlayerPregameTrendsJob implements ShouldBeUniqueUntilProcessing, S
     /** Coalesce duplicate notifications for the same game and cutoff. */
     public function uniqueId(): string
     {
-        return $this->gameId.':'.$this->cutoff.':'.(int) $this->repair.':'.NhlPlayerPregameTrends::VERSION;
+        return $this->gameId.':'.$this->cutoff.':'.(int) $this->repair.':'.($this->version === null ? NhlPlayerPregameTrends::VERSION : 'only:'.$this->version);
     }
 
     /** Resolve current participants and dispatch only missing or explicitly retried work. */
     public function handle(NhlPlayerPregameTrends $trends): void
     {
-        $trends->requestGame($this->gameId, $this->cutoff, $this->repair);
-        $trends->requestGame($this->gameId, $this->cutoff, $this->repair, NhlPlayerPregameTrends::STORY_VERSION);
+        foreach ($this->version === null ? NhlPlayerPregameTrends::VERSIONS : [$this->version] as $version) {
+            $trends->requestGame($this->gameId, $this->cutoff, $this->repair, $version);
+        }
     }
 
     /** Keep a failed participant/admission attempt visible even when no player rows could be created. */

@@ -2459,3 +2459,13 @@ it('disables a duplicate repair while story work is queued', async () => {
     const repair = [...card.querySelectorAll('button')].find(button => button.textContent.trim() === 'Repair trends');
     expect(repair.disabled).toBe(true);
 });
+
+it('routes the milestone inspector repair through the existing version-scoped admin action', async () => {
+    mount(); await click('Context inspector'); await fill('[aria-label="NHL game ID"]', '2026020800');
+    const metric = host.querySelector('[aria-label="Context metric"]'); metric.value = 'trends'; metric.dispatchEvent(new Event('change', { bubbles: true })); await nextTick();
+    mocks.get.mockResolvedValueOnce({ data: { contexts: [], metrics: [], player_trends: { available: true, players: [],
+        milestones: { game_id: 2026020800, cutoff: null, players: [] } } } });
+    await submit(); expect(host.querySelector('[data-player-milestones]')).not.toBeNull();
+    await click('Prepare milestones');
+    expect(mocks.post).toHaveBeenCalledWith(`${base}/pregame/trends/repair`, { game_id: 2026020800, version: 'player_milestones_v1' }, expect.any(Object));
+});

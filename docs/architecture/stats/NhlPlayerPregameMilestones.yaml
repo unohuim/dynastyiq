@@ -1,0 +1,36 @@
+name: NHL Player Pregame Milestones
+type: Optional Descriptive Pregame Extension
+location:
+  - app/Services/NhlPlayerPregameMilestones.php
+  - app/Services/NhlPlayerPregameTrends.php
+  - resources/js/components/PlayerMilestones.vue
+purpose: Prepare verified season counting targets and explicitly scoped prior-season comparisons independently of models and predictions.
+when_to_use:
+  - Preparing optional PROP-004 milestones during ordinary upcoming-game Pregame admission.
+  - Inspecting or retrying one game's milestone version through existing SAT HQ controls.
+when_not_to_use:
+  - Career or all-time ranking claims, live notification delivery, prediction calculations or mandatory readiness.
+  - Inferring zero from missing history or a personal best from incomplete career coverage.
+rules:
+  - Reuse the existing optional table, per-player generation/lease fences, routine projections jobs and combined two-calculation capacity. An independent version and producer preserve completed trends and stories. Restrict the admitted cohort to resolved active skaters and goalies; a successful complete replacement withdraws former subjects. Existing serialized admission jobs without a version remain valid.
+  - The milestone service owns target semantics; existing story quarter baselines do not define season counting milestones. Use regular-season appearances strictly before the saved cutoff, retaining actual historical teams. Overtime statistics and native overtime/shootout decisions count; individual shootout attempts and team shootout credit do not become player goals.
+  - Season round targets use steps of ten for skater goals, assists, points, hits, blocks and PP points, approaching within two. Goalie wins and shutouts use steps of five, approaching within one. Prior-season comparisons distinguish last season from the highest verified stored prior-season total, approaching within three for skaters and one for goalie wins, shutouts, appearances and saves. Matching and passing are distinct targets. Zero round targets are not milestones.
+  - Count independently per statistic from matching saved boxscore and game-summary identities. Require complete freshly checked participant coverage over the represented stored-season schedule, matching saved record counts and no unknown roster evidence. Check relevant counting fields and team goal reconciliation directly; unrelated quality failures do not impose shift, shot-fact, bucket, model or league-comparison dependencies. Unknown or conflicting required values remain null with actual source-game references. A live same-day game does not count as a missing completed result.
+  - Native goalie decisions own wins, including overtime/shootout wins and nondecisions. Recorded shutout credit owns shutouts; zero goals against alone does not award a shutout. Only positive-TOI appearances enter totals; verified nonappearances are not games. A verified empty appearance population may total zero without inventing a prior benchmark.
+  - Prior benchmarks require a finished represented season and confirmed metric history. List checked, best and unverified reference seasons explicitly. Bound depth to the newest twenty-five stored seasons and disclose truncation. These are verified stored-season comparisons, never a complete-career claim or a substitute for missing last-season evidence.
+  - Reuse calculated player totals when canonical player, role, season, cutoff and relevant source identity match. Changing an opponent or future target cannot force another total calculation. Shared cache is disposable; durable saved milestone payloads survive worker recovery. Recheck supporting schedule, participant and counting evidence outside the calculation snapshot before fenced publication; milestone confirmation does not consult unrelated prepared-prediction source tokens.
+  - Recognize each nearby target and every target crossed in the latest completed appearance, retaining previous/current totals and the responsible game. Semantic milestone identifiers bind player, regular-season scope, season, statistic, reference scope, action and target (plus the fixed last-season reference where applicable) across upcoming games. Expanding verified best-season coverage without changing the target does not change its logical identity. Registry fact IDs remain game/producer scoped; these identifiers do not create a cross-game change cursor or notification system.
+  - Publish one bounded player assessment bundle with metric-level confirmation, milestones and explicit missing evidence. An unknown statistic cannot appear as a confirmed zero or qualifying target. Pending/failed replacements retain prior values with replacement-pending freshness and their original cutoff; consumers must not announce them as new achievements. Partial cohorts cannot withdraw omitted player bundles. Complete cohort removal and later source corrections use existing registry revisions/withdrawals. Frozen public-game archives remain untouched.
+  - HTTP reads only saved registry or cohort data. The existing authenticated repair endpoint may explicitly select the milestone version and its saved cutoff; it cannot trigger a core rebuild. SAT HQ shows independent progress and matched observed workers, per-statistic comparisons and actionable source links. No schema, worker provisioning, historical backfill or prediction dependency is added.
+public_interface:
+  - NhlPlayerPregameMilestones::calculate
+  - NhlPlayerPregameMilestones::supportIdentity
+  - NhlPlayerPregameMilestones::publish
+  - GET /api/nhl-research-facts with producer=player_milestones
+  - GET /api/nhl-research-facts/changes with producer=player_milestones
+  - Existing SAT HQ Pregame inspector and version-scoped optional repair endpoint
+example_usage: |
+  A player has 29 goals before their latest completed game and scores twice.
+  Pregame saves passing 30 with that game's identity. The same logical target
+  can appear in several upcoming-game bundles without becoming a new milestone.
+  A corrected result revises the saved assessment; partner GETs never calculate.

@@ -319,3 +319,12 @@ it('does not cast a PostgreSQL textual false category confirmation into true', f
     $card = collect(($this->prepare)()['cards']['skaters'])->firstWhere('metric', 'production_g');
     expect($card['orders']['all'])->toBe([]);
 });
+
+it('does not let a newer milestone version suppress a saved production comparison', function (): void {
+    ($this->publish)([($this->comparison)(['metric' => 'g', 'unit' => 'per_appearance'])], ['producer' => 'pregame_stories', 'family' => 'production']);
+    $row = (array) DB::table(NhlPlayerPregameTrends::TABLE)->first();
+    unset($row['id']);
+    DB::table(NhlPlayerPregameTrends::TABLE)->insert([...$row, 'version' => 'player_milestones_v1', 'source_cutoff_at' => '2027-01-01T10:30:00Z', 'payload' => json_encode(['milestones' => []])]);
+    $card = collect(($this->prepare)()['cards']['skaters'])->firstWhere('metric', 'production_g');
+    expect($card['orders']['all'])->toBe([101]);
+});

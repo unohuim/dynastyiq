@@ -1721,3 +1721,18 @@ reduced-motion support. Corrections update details; withdrawals close them.
 Trending preparation and empty states are independent of Tonight. Unavailable
 comparisons retain a card without inventing a leader. Historical date-range
 cookies from the old raw-stat Trending view are discarded; Tonight tabs survive.
+
+
+SAT HQ's existing optional Pregame disclosure adds a separate Milestones line,
+with complete/queued/partial/failed counts and actual matched worker identity.
+Do not add milestone percentages to mandatory Pregame health. A milestone-only
+prepare/repair control uses existing mutation feedback and is disabled while
+that version has queued or executing work. The existing inspector contains
+compact default-collapsed player milestone accordions. Show current totals and
+actual appearances, last-season totals, named verified/unverified comparison
+seasons, targets, distances, achieved-game identity and the evidence cutoff.
+Unknown totals are Incomplete, confirmed zeros remain zero, and retained payloads
+are labelled previous while replacement is pending. Source issue controls identify
+the statistic and actual source game and navigate existing Tier 1/2 findings.
+Reuse existing grid/caret transitions, inert collapsed content, keyboard focus
+and reduced-motion support. No new page or homepage card layout is introduced.

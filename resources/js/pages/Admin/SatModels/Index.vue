@@ -7,6 +7,7 @@ import TierOneSourceAccordion from '../../../components/TierOneSourceAccordion.v
 import TierOneSourceIcon from '../../../components/TierOneSourceIcon.vue';
 import TierTwoFactFindings from '../../../components/TierTwoFactFindings.vue';
 import TierThreePregameHygiene from '../../../components/TierThreePregameHygiene.vue';
+import PlayerMilestones from '../../../components/PlayerMilestones.vue';
 import PreparedPredictionInputs from '../../../components/PreparedPredictionInputs.vue';
 import { tierOneMonitorBody } from '../../../admin/tier-one-monitor';
 import { findingSeason, resolvePrerequisiteFinding, recoveryProgress } from '../../../admin/pregame-findings';
@@ -1174,7 +1175,7 @@ const findingDescription = computed(() => {
                                 <template v-else-if="layer.key === 'hygiene'">
                                     <PreparedPredictionInputs :models="pregame.prepared_inputs ?? []" :fleet="fleet" @inspect="finding => openTierTwo(finding.dataset, finding.game_id)" />
                                     <TierThreePregameHygiene ref="hygieneView" :source-repairs="gameRepairs" :health="dataHealth.hygiene ?? {}" :assessment="pregame.health_snapshot ?? {}" :goals="pregame.workstream_goals ?? {}" :busy="busy || !pilot" :trends="pregame.player_trends ?? null" :trend-fleet="fleetCurrent ? fleet : {}"
-                                        @trend-inspect="inspectTrends" @trend-repair="gameId => mutate('post', `${base}/pregame/trends/repair`, { game_id: gameId })"
+                                        @milestone-repair="gameId => mutate('post', `${base}/pregame/trends/repair`, { game_id: gameId, version: 'player_milestones_v1' })" @trend-inspect="inspectTrends" @trend-repair="gameId => mutate('post', `${base}/pregame/trends/repair`, { game_id: gameId })"
                                         :activity-available="!activityUnavailable && lastActivity?.source_id === pilot?.id && managedGoals"
                                         :source-activity="pregame.layer_activity?.sources ?? { available: false, workers: [] }"
                                         :checked-at="pregame.health_snapshot?.checked_at" :pilot-id="pilot?.id" :confirmation="hygieneConfirmation"
@@ -1398,6 +1399,9 @@ const findingDescription = computed(() => {
                                 <section v-if="player.payload?.deployment" class="mt-2"><h4 class="text-sky-300">Played linemates and units · no strength rating</h4><div v-for="(period, window) in player.payload.deployment.recent" :key="window" class="mt-2"><p class="font-semibold">{{ window }}</p><p v-for="(partners, strength) in period.partners" :key="strength" class="mt-1 text-slate-300">{{ strength }} · {{ partners.map(p => `${p.name || p.player_id}: ${(p.shared_seconds / 60).toFixed(1)}m`).join(' · ') }}</p><p v-for="(groups, strength) in period.most_used_groups" :key="`group:${strength}`" class="mt-1 text-slate-400">Most used {{ strength }} group · {{ groups[0]?.other_members?.map(p => p.name || p.player_id).join(', ') }} · {{ ((groups[0]?.shared_seconds ?? 0) / 60).toFixed(1) }}m</p><p v-for="(change, strength) in period.partner_changes" :key="`change:${strength}`" class="mt-1 text-sky-200">{{ strength }} partner changes: {{ change.available ? `New leading partners: ${change.new_leading_partners.map(p => p.name || p.player_id).join(', ') || 'none'}; previous leading partners: ${change.previous_leading_partners.map(p => p.name || p.player_id).join(', ') || 'none'}` : 'Reference unavailable' }}</p></div><div v-for="(period, label) in { historical: player.payload.deployment.historical, first_season_segment: player.payload.deployment.season }" :key="label" class="mt-2 text-slate-400"><p class="font-semibold">Baseline · {{ label }}</p><p v-for="(partners, strength) in period?.partners ?? {}" :key="strength">{{ strength }} · {{ partners.map(p => `${p.name || p.player_id}: ${(p.shared_seconds / 60).toFixed(1)}m`).join(' · ') }}</p></div></section>
                             </article>
                             <p v-if="!inspectResult.player_trends.players?.length" class="text-xs text-slate-400">No saved player trends for this game yet.</p>
+                            <PlayerMilestones v-if="inspectResult.player_trends.milestones" :assessment="inspectResult.player_trends.milestones" :busy="busy" :fleet="fleetCurrent ? fleet : {}"
+                                @repair="gameId => mutate('post', `${base}/pregame/trends/repair`, { game_id: gameId, version: 'player_milestones_v1' })"
+                                @source="navigateFinding" />
                             <section v-if="inspectResult.player_trends.stories" data-pregame-stories class="space-y-2 border-t border-cyan-300/20 pt-2">
                                 <h3 class="text-sm font-semibold text-cyan-200">Production, goalie form &amp; stories</h3>
                                 <p class="text-[10px] text-slate-400">{{ inspectResult.player_trends.stories.cutoff ?? 'Not prepared' }} · Saved descriptive facts. Missing evidence remains unavailable.</p>
