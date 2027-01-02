@@ -1,6 +1,6 @@
 # DynastyIQ | Gner8 Props living blueprint
 
-**Updated 2026-12-29 · D0 findings in human review · Shared contract draft 0.1**
+**Updated 2027-01-02 · Bounded consumer acceptance under review · Shared blueprint draft 0.1**
 
 ## Document ownership and current scope
 
@@ -51,15 +51,15 @@ This brief is self-contained. It can be copied into the DynastyIQ repository. Gn
 | Feature | DIQ capability to inspect | Coverage | Route, field or evidence | Gap and next action |
 | --- | --- | --- | --- | --- |
 | PROP-001 | NHL identities, market definitions, time windows, eligibility | Partial | GET `/api/nhl-teams`, `/api/nhl-players`; existing game-market definitions | D0 · define exact player-market scope and eligibility |
-| PROP-002 | Game logs and exact-line history for skaters and goalies | Partial | GET `/api/nhl-prop-history`, contract `nhl-prop-history.v1`, first SOG vertical authored; existing season aggregates | D1 · human review/execution checks outstanding; other statistics and goalies remain |
-| PROP-003 | Form, special teams, role changes and calendar stories | Partial | Prediction `player_pregame` comparisons and insights; internal report and lineup services | D2 · comprehensive detection, evidence and fact lifecycle |
-| PROP-004 | Season, career and ranked milestones | Partial | Internal `stats`, `nhl_season_stats`, player birth dates and country codes | D3 · milestone detector missing; verify career depth and franchise lineage |
+| PROP-002 | Game logs and exact-line history for skaters and goalies | Partial | GET `/api/nhl-prop-history`, contract `nhl-prop-history.v1`, first SOG vertical authored; existing season aggregates | D1 · bounded SOG history verified locally; other statistics, goalies and downstream acceptance remain |
+| PROP-003 | Form, special teams, role changes and calendar stories | Partial | Saved `player_trends` / `pregame_stories` producers and existing prediction analysis | D2 · bounded consumer journey verified locally; production evidence remains partial; adjusted ratings/editorial gaps remain |
+| PROP-004 | Season, career and ranked milestones | Partial | Saved `player_milestones` producer: season, prior-stored-season and supported reconciled career targets | D3 · bounded local consumer journey verified; production source coverage and all-time/franchise/country rankings remain open |
 | PROP-005 | Supplemental live stats and revisions | Partial | GET `/api/nhl-game-live`: team and participating-goalie stats, sequence and timestamps | D5 · skater live coverage and post-final correction contract |
-| PROP-006 | Player projections, matchup features and line probabilities | Partial | Existing prediction API; research response now attaches saved `custom_ev_pp_pk_v6` SOG means, revision and frozen context with regulation scope | D4 attachment authored for review; new individual probabilities and broader matchup/projection scope remain open |
+| PROP-006 | Player projections, matchup features and line probabilities | Partial | Existing prediction API; research response now attaches saved `custom_ev_pp_pk_v6` SOG means, revision and frozen context with regulation scope | D4 attachment verified locally; new individual probabilities and broader matchup/projection scope remain open |
 | PROP-007 | Team and head-to-head results by window | Partial | Prediction matchup context and moneyline/puckline/total markets | D4 · general team-prop logs and exact period/interval support |
 | PROP-008 | Quote history and book comparison | Gner8 only | — | No pricing feed required |
-| PROP-009 | Data for albums and player detail | Partial | First SOG history read supports a bounded selection batch; existing reference, season, prediction and live routes | D0/D1 · review/execution checks; compact slate/discovery facts remain missing |
-| PROP-010 | Fact IDs, revisions, correction and withdrawal signals | Partial | Game/producer fact registry, current-facts and changes APIs authored; existing prediction webhooks unchanged | Migration and human review/execution checks outstanding; D2 producers and notifications not connected |
+| PROP-009 | Data for albums and player detail | Partial | First SOG history read supports a bounded selection batch; existing reference, season, prediction and live routes | D0/D1 · bounded history/fact reads verified locally; broader discovery coverage and consumer acceptance remain open |
+| PROP-010 | Fact IDs, revisions, correction and withdrawal signals | Partial | Game/producer fact registry, current-facts and changes APIs authored; existing prediction webhooks unchanged | Local registry/producer reconciliation verified; production storage observed read-only; downstream acceptance and notification delivery remain separate |
 
 Coverage is assessed against the complete shared requirement, not merely the
 presence of a table or similarly named output. Partial means reusable evidence
@@ -517,10 +517,10 @@ milestone is delivered.
 | Order | Shared milestone | Observable scope | Current evidence/state |
 | --- | --- | --- | --- |
 | 1 | D0 · PROP-001/009/010 | Adopt this blueprint, record coverage and fixtures, then agree exact supported terms and update policy | Documentation authored for human review; draft contract is not consumer-accepted |
-| 2 | D1 · PROP-002 | First SOG exact-line history with eligible logs, L5/L10/L20, full streaks and explicit missing data | Authored for review at GET `/api/nhl-prop-history`; tests not executed; broader D1 remains open |
-| 3 | D4, existing-output portion · PROP-006 | Attach correctly scoped saved projections and matchup context, tied to revision/lineup/cutoff | Saved SOG attachment authored for review, including frozen model/lineup/context; broader matchup data and new probabilities remain open |
-| 4 | D0/D5 lifecycle foundation, then D2 · PROP-003/010 | Stable fact identity, corrections/withdrawals, followed by descriptive trend and role facts | Registry/feed plus usage/shot/deployment and D2 story categories authored for review; see the stage validation record for executed checks and remaining operational/consumer acceptance |
-| 5 | D3 · PROP-004 | Verified season/prior-season milestones first, then career/rank scopes after depth checks | Proposed implementation; all-time and franchise coverage unresolved |
+| 2 | D1 · PROP-002 | First SOG exact-line history with eligible logs, L5/L10/L20, full streaks and explicit missing data | Implemented at GET `/api/nhl-prop-history`; bounded authenticated history/projection journey and regression suites executed locally. Broader D1 and downstream acceptance remain open |
+| 3 | D4, existing-output portion · PROP-006 | Attach correctly scoped saved projections and matchup context, tied to revision/lineup/cutoff | Saved regulation SOG means and frozen revision/lineup/context exercised locally; full-game scope mismatch and unmodeled probability remain explicit. Broader D4 remains open |
+| 4 | D0/D5 lifecycle foundation, then D2 · PROP-003/010 | Stable fact identity, corrections/withdrawals, followed by descriptive trend and role facts | Registry/feed, optional producers and bounded consumer reconciliation verified locally; production evidence coverage and downstream acceptance remain open |
+| 5 | D3 · PROP-004 | Verified season/prior-season milestones first, then career/rank scopes after depth checks | Season, prior-stored-season and supported career targets implemented and exercised through real producers and authenticated HTTP. Production evidence remains partial; ranking scopes remain deferred |
 | 6 | D5 · PROP-005/010 | Complementary live stats and agreed sequence/finality/recovery/correction behavior | Proposed implementation; extend shared ingestion only for demonstrated gaps |
 | 7 | D4, new-model/team coverage · PROP-006/007 | Validated individual exact-term probabilities and additional supported team markets | Separate research and implementation approvals; existing means do not satisfy this milestone |
 
@@ -722,3 +722,38 @@ career evidence still requires its existing optional Pregame producer; public
 refresh does not calculate missing statistics. No new ingestion, schema,
 historical rebuild or partner contract is introduced. Execution/consumer
 acceptance is recorded in `docs/testing/public-pregame-feedback-review.md`.
+
+
+### Bounded consumer acceptance · PROP-002/003/004/006/009/010 · 2027-01-02
+
+Human completion review remains open. The acceptance PR exercises one consumer
+journey through official SOG history, a saved regulation SOG estimate, original
+trends, story publication, season milestones and supported career targets.
+Actual calculators and registry run against a four-game deterministic fixture;
+only authoritative participant selection and the unrelated mandatory scalar
+orchestration boundary are controlled. The daily schedule entry point is
+exercised through admission, workers, database results and authenticated HTTP,
+without a page visit or forecast run. This is not a full season simulation or
+an ingestion checker audit.
+
+The new suite verifies identity and distinct evidence clocks, partial/null and
+empty-assessment behavior, correction revisions, late-worker fences, repeated
+admission, independent added subjects, role revisions, snapshot/change pagination
+and read-only endpoints. Existing frozen-public-view tests are included in the
+scoped verification. Local measurements pin fixture query/response regression
+limits; they are not a production latency guarantee.
+
+Read-only deployment observations found the app at `36fab6fd` at 2027-01-02
+20:58 UTC. Latest cohorts for games 2026020655/656/657 have 40 partial milestone
+records each; saved diagnostics cite Tier 1 boxscore participant coverage and
+Tier 2 counting-stat conflicts. Career payload presence differs by cohort, so
+absence is not interpreted as a confirmed lack of milestones. The enabled daily
+Pregame schedule has no saved dispatch error. No source checks, jobs or stored
+sports facts were changed by this PR.
+
+Local consumer acceptance, production data completeness and Gner8 integration
+acceptance are separate results. Production partner HTTP and Gner8 behavior are
+not certified by a local test or a database SELECT. See
+[the acceptance report](../testing/props-consumer-acceptance-review.md) for the
+commands, exact outcomes, sanitized contract examples, fixture boundaries and
+specific next source-repair actions. The implementation remains DIQ-only.

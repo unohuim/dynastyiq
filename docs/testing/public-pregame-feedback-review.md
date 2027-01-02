@@ -73,9 +73,10 @@ COVERED below means regression cases are authored, not that execution has passed
    Failed observation preserves already loaded Factors content.
 7. SATISFIED in code: historical insight gaps remain revision-bound. No current
    context join, prediction rerun or mutation of a frozen archive was added.
-8. PENDING execution: automated suites, production build and deployed browser
-   acceptance. Repository policy requires separate explicit execution approval;
-   the approval question is pending. No passing-test claim is made.
+8. SATISFIED locally in the explicitly approved consumer-acceptance follow-up:
+   scoped PHP/Vue suites and production build passed. Deployed browser and
+   downstream consumer acceptance remain separate. See
+   `docs/testing/props-consumer-acceptance-review.md` for exact execution evidence.
 
 ## Endpoint × verb × authorization/scope
 
@@ -121,10 +122,12 @@ were written as whole files. Frontend tests use controlled local state.
 
 - Read-only production evidence queries described above.
 - Code/diff inspection, declaration counts and `git diff --check`.
-- Tests and production build: not run; explicit execution approval is pending.
+- At the original commit, tests/build were not run. The later explicitly
+  approved consumer-acceptance follow-up passed 683 scoped PHP tests, 74 Vue
+  tests and the production build; its report records fixture limits and commands.
 - Production deployment/runtime validation: not performed by this change.
 
-Suggested local commands after execution approval:
+Original focused commands (the acceptance report records the executed follow-up):
 
 ```sh
 php artisan test tests/Feature/NhlPublicGamePresentationTest.php tests/Feature/NhlPublicGamePlayerContextTest.php tests/Feature/NhlPublicGamePageTest.php
@@ -132,7 +135,7 @@ npx vitest run resources/js/pages/Games/GamePlayerContext.test.js resources/js/p
 npm run build -- --outDir /tmp/diq-public-pregame-feedback-build
 ```
 
-INCOMPLETE validation: execute the scoped suites/build after approval, then
-verify the deployed public view. Deployment-dependent acceptance must check
+Local validation is recorded in the consumer-acceptance follow-up. Remaining
+deployment-dependent browser/partner acceptance must check
 actual displayed content and specific missing-evidence explanations, not only
 whether a snapshot exists. Production writes remain separately authorized.

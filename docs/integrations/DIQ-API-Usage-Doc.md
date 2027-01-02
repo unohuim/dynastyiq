@@ -3645,3 +3645,86 @@ partner prediction/research responses. Public Retry only curates already-saved
 facts. It cannot repair a saved prediction's absent historical analysis or trigger
 an engine. Original revision/cutoff requirements and partner permissions remain
 unchanged. Canonical browser vocabulary is in `docs/ENUMS.md`.
+
+
+## Combining Props history, projections and research facts
+
+This is the bounded consumer journey exercised in
+[`NhlPropsConsumerAcceptanceTest.php`](../../tests/Feature/NhlPropsConsumerAcceptanceTest.php).
+It does not expand supported markets or introduce individual probabilities.
+
+1. Request `/api/nhl-prop-history` with exact SOG terms and a statistics-scoped
+   bearer token. Read `eligible_games`, `graded`, `hit_rate` and the actual game
+   entries separately. `games` is an array; a short L5 window can contain four
+   eligible appearances. Pushes and unavailable entries do not enter `graded`.
+2. Read the attached saved `projection` with its own revision, timestamp, scope
+   and lineup/context metadata. A regulation mean of 3.2 is neither a full-game
+   mean nor the chance of going over 3.5. Respect `matches_requested_scope=false`,
+   its reason and `probability=null` / `probability_reason=not_modeled`.
+3. Request `/api/nhl-research-facts` separately for `player_trends`,
+   `pregame_stories` and `player_milestones`. Match canonical NHL game and subject
+   identity; check team identity where supplied. Assess each producer and each
+   statistic independently. Partial assessment can retain valid earlier facts;
+   it does not certify every player, metric or current selection.
+4. Retain the distinct clocks: history has an effective cutoff/date exclusion;
+   a forecast belongs to its saved revision; research facts have their own
+   `data_cutoff_at` and publication revision. These timestamps need not match.
+   A newer role fact does not rewrite an older saved prediction. Use the
+   documented authoritative lineup API for current selection, rather than
+   treating retained historical research evidence as proof the player is playing.
+5. Finish every snapshot page before saving its `changes_cursor`. Consume
+   `/api/nhl-research-facts/changes` for that exact game/producer through all
+   pages. Reconcile by `fact_id` and increasing `revision`; withdrawn facts leave
+   the current display. Ordinary detector replacements, including recalculated
+   corrected counts, can use `change_type=updated`; `corrected` identifies an
+   explicitly flagged correction publication. Reconcile either by fact identity
+   and revision. Retain the highest seen revision even for withdrawn facts so
+   an older replay cannot resurrect them. Preserve the returned terminal cursor. Repeated delivery
+   of the same revision should be harmless. Snapshot pages keep their original
+   watermark even if publication changes while the consumer is paging.
+
+### Verified local fixture excerpt
+
+These are synthetic test identities and an abbreviated result, not a production
+slate or bookmaker probability. The same player has four official SOG results
+`2, 5, 4, 3` in chronological order, with requested **Over 3.5**:
+
+```json
+{
+  "window": 5,
+  "eligible_games": 4,
+  "window_shortfall": 1,
+  "hits": 2,
+  "misses": 2,
+  "graded": 4,
+  "hit_rate": 0.5
+}
+```
+
+The forecast attachment independently contains:
+
+```json
+{
+  "available": true,
+  "expected_count": 3.2,
+  "unit": "shots_on_goal",
+  "period_key": "regulation",
+  "includes_overtime": false,
+  "matches_requested_scope": false,
+  "scope_reason": "regulation_projection_for_full_game_request",
+  "probability": null,
+  "probability_reason": "not_modeled"
+}
+```
+
+For that fixture, facts prepared with a 10:00 UTC cutoff coexist with a forecast
+saved at 11:00 UTC. The milestone bundle independently confirms eight season
+goals (two away from ten) and 398 career goals (two away from 400), using 390
+reconciled prior-season goals plus eight verified current-season goals. A later
+count correction revises the same fact identity, while the saved forecast stays
+unchanged. Missing career evidence leaves confirmed season targets available.
+
+The endpoints read saved data and never dispatch optional calculations, imports
+or predictions. Missing evidence is maintained by the existing Pregame owners.
+See the [acceptance report](../testing/props-consumer-acceptance-review.md) for
+local verification and separate production/consumer limitations.

@@ -15,6 +15,8 @@ const mount = async () => {
   document.body.innerHTML = '<div id="preparation-test"></div>';
   app = createApp({ render: () => h(GameShow, state) }); app.mount('#preparation-test'); await settle();
   document.getElementById('preview-tab-factors').click(); await settle();
+  // Finish the existing tab transition before asserting against the entering panel.
+  await vi.advanceTimersByTimeAsync(200); await settle();
 };
 const factorCalls = () => fetch.mock.calls.filter(([url]) => url.searchParams.get('section') === 'factors');
 const tick = async () => { await vi.advanceTimersByTimeAsync(2000); await settle(); };
