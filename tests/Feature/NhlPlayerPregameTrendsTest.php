@@ -244,7 +244,7 @@ it('reads progress metadata without loading stored trend payloads', function ():
     ($this->admit)(); DB::enableQueryLog(); $this->trends->summary();
     $queries = collect(DB::getQueryLog())->pluck('query')->filter(fn ($q): bool => str_contains($q, NhlPlayerPregameTrends::TABLE));
     DB::disableQueryLog(); DB::flushQueryLog();
-    expect($queries)->toHaveCount(1);
+    expect($queries)->toHaveCount(4);
     foreach ($queries as $query) { expect($query)->not->toContain('payload'); }
 });
 

@@ -373,6 +373,128 @@ Neither migration authorizes historical rebuilding or changes prediction math.
 
 ### Research facts and corrections · PROP-010
 
+### Saved production, goalie and story observations · PROP-003 / D2
+
+Use the same authenticated current/changes routes with `producer=pregame_stories`.
+The `nhl-stats:read` scope, watermark pagination, corrections and withdrawal
+rules are unchanged. This producer is separate from `player_trends`; continue
+reading that producer for EV/PP usage, strength SAT/SOG rates and played partners.
+Neither GET runs a detector, imports source data or requests predictions.
+
+```http
+GET /api/nhl-research-facts?nhl_game_id=2026020800&producer=pregame_stories
+Authorization: Bearer YOUR_API_TOKEN
+```
+
+An illustrative **item within `items`** (values are examples, not a live result):
+
+```json
+{
+  "fact_id": "opaque-stable-fact-id",
+  "revision": 1,
+  "kind": "pregame_production",
+  "subject_type": "player",
+  "nhl_subject_id": 8470001,
+  "state": "confirmed",
+  "data_cutoff_at": "2027-01-01T11:00:00+00:00",
+  "rule_version": "pregame_stories_v1",
+  "data": {
+    "category": "production",
+    "game_date": "2027-01-01",
+    "team_id": 1,
+    "player_name": "Example Player",
+    "cutoff_at": "2027-01-01T11:00:00+00:00",
+    "confirmed": true,
+    "baseline_definition": {
+      "quarter": 2,
+      "historical_weight": 0.5,
+      "season_weight": 0.5,
+      "season_through_gp": 21,
+      "historical_season_ids": ["20232024", "20242025", "20252026"]
+    },
+    "comparisons": [{
+      "metric": "g",
+      "window": "last_5",
+      "unit": "per_appearance",
+      "recent": 0.6,
+      "baseline": 0.3,
+      "signed_change": 0.3,
+      "percentage_change": 100,
+      "percentage_point_change": null,
+      "sample": {"games": 5, "numerator": 3, "denominator": 5, "missing_games": 0, "value": 0.6},
+      "historical_sample": {"games": 200, "numerator": 60, "denominator": 200, "missing_games": 0, "value": 0.3},
+      "season_sample": {"games": 20, "numerator": 6, "denominator": 20, "missing_games": 0, "value": 0.3},
+      "reason": null
+    }],
+    "reason": null
+  }
+}
+```
+
+The publication scope supplies the game ID; every category supplies its date,
+team and canonical subject identifiers. Production contains independent
+G/A/PTS/PPP/hits/blocks comparisons over L5/L10/L20 team-game windows. Actual
+player appearances are the denominator. The baseline is the same approved
+21-team-game quarter reference used by `player_trends`, with both component
+samples retained. A zero baseline has no relative percentage change.
+
+`pregame_shot_volume` contains **canonical saved** `l3/l5/l10/l20` full-game SOG
+counts, actual appearance samples and SOG/GP. These are appearance windows,
+not the team-game periods above. Matching team/player/cutoff/version and
+read-only canonical dependency proof are required. Missing matching context
+is explicitly unavailable in SAT HQ; the registry does not publish an
+unproven numeric category.
+
+`pregame_streaks` evaluates three strictly-above-baseline appearances separately
+for SOG and each production count, freezing the selected reference before those
+three results. Equality or an unknown result stops qualification. Multi-point
+requires three games with at least two points. First/last scorer requires two
+consecutive appearances as the game's first/last official scorer (including OT,
+excluding shootout). Scoreless games stop the run; non-appearances are skipped.
+Each run includes evidence, sample requirement and `length_at_least`; this is
+an evaluated lower bound rather than a claim about the entire career streak.
+There is no statistical-significance or betting-value claim.
+
+`pregame_goalies` pools saves/shots for SV% and GA/seconds for GAA. Percentages
+are **0–100**, not fractions. Wins include regulation, OT and shootout decisions;
+nondecision appearances remain in the appearance denominator. `gsax` is
+separate, tied to its published score-model ID and canonical scoring/sample-mode
+rules. Missing models, incomplete scoring or unconfirmed shot sources yield
+empty scored comparisons and a reason, while basic goalie comparisons remain
+available. No goalie edge, game prediction or calibration is changed.
+
+`pregame_special_teams` uses the last three team games versus the disjoint
+earlier season (minimum ten earlier games). Hot PP: at least +5 percentage
+points, six opportunities and PP goals in two recent games. Cold PK: at least
+−5 points and six recent SH opportunities. Penalty pressure: at least four SH
+opportunities/game or at least one more than the earlier average.
+`special_teams_matchup` combines a hot PP against an opponent with both cold PK
+and penalty pressure. Counts, samples and failed/insufficient conditions remain
+explicit; a later `qualifies=false` revises the existing observation.
+
+`pregame_availability` records old/new lineup roles, exact-slot displacement,
+PP/PK assignments, source, observation time, projected/confirmed evidence,
+trade evidence where available and injury-return state. Projected selection is
+not confirmed NHL participation. A return requires a prior supported injury
+and no intervening appearance. A scratch/removal supersedes an expected return
+in the same stable fact (`return_status=withdrawn`); do not confuse this with
+a registry fact being withdrawn.
+
+`pregame_calendar` uses canonical NHL landing metadata known by the cutoff.
+Birthday/age, hometown, birth country and a supported debut anniversary may be
+available. Unknown evidence stays null with a field-specific reason. Birthplace
+is not national affiliation; missing venue evidence never becomes a hometown
+or home-country game claim. A first locally stored game is never a career debut.
+
+Background daily admission and explicit per-game optional repairs own this
+preparation. The existing optional table's second version stores these results;
+no new migration is introduced by this increment. Existing optional-trend,
+registry and dependency-manifest storage must already be installed. Missing
+optional facts never block predictions or trigger an all-history rebuild.
+A partial cohort may add/revise proven categories but cannot withdraw omitted
+categories. Consumers must retain assessment status and source/cutoff provenance.
+No producer assessment means **not assessed**, rather than no trends.
+
 **GET `/api/nhl-research-facts`** · current facts at a stable watermark.
 
 **GET `/api/nhl-research-facts/changes`** · ordered immutable changes.

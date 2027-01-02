@@ -2357,7 +2357,7 @@ async function openTrendFindings(extra = {}) {
             sample: { games: 4, toi_seconds: 2400 }, historical_sample: { games: 200, toi_seconds: 120000 }, season_sample: { games: 18, toi_seconds: 10800 } }],
         findings: { usage: [{ key: 'last_5:EV_share_pct', direction: 'increased',
             text: 'EV ice-time share increased from 30% to 40% (+10 percentage points).', evidence: { window: 'last_5', metric: 'EV_share_pct' } }], shots: [], deployment: [] }, ...extra };
-    mocks.get.mockResolvedValue({ data: { player_trends: { available: true, cutoff: '2026-11-26T11:00:00Z',
+    mocks.get.mockResolvedValue({ data: { contexts: [], metrics: [], truncated: false, source_models: [], player_trends: { available: true, cutoff: '2026-11-26T11:00:00Z',
         players: [{ id: 10, player_id: 101, name: 'Test Skater', team_id: 1, status: 'complete', payload }] } } });
     await click('Inspect trends');
     return host.querySelector('[data-player-trend-findings]');
@@ -2398,4 +2398,64 @@ it('links deployment finding explanations to the played evidence already display
         text: 'PP leading partners changed (1 new, 1 no longer leading).', evidence: { window: 'last_10', strength: 'PP', field: 'partner_changes' } }] } });
     expect(panel.textContent).toContain('Last 10 team games · PP leading partners changed');
     expect(panel.textContent).toContain('Played partners, shared time and baseline groups are listed below');
+});
+
+async function openStoryInspection(categories = {}, extra = {}) {
+    const fixture = optionalTrends(); fixture.games[0].stories = { players: 40, complete: 30, partial: 9, failed: 0, queued: 1, workers: [] };
+    await mountOptionalTrends(fixture);
+    mocks.get.mockResolvedValue({ data: { contexts: [], metrics: [], truncated: false, source_models: [], player_trends: { available: true, players: [], stories: {
+        available: true, cutoff: '2026-11-26T11:00:00Z', players: [{ id: 601, player_id: 101, name: 'Story Player',
+            status: 'partial', payload: { categories, source_issues: [], ...extra } }] } } } });
+    await click('Inspect trends');
+    return host.querySelector('[data-pregame-stories]');
+}
+it('shows separate story completion without changing the core hygiene percentage', async () => {
+    const fixture = optionalTrends(); fixture.games[0].stories = { players: 40, complete: 30, partial: 9, failed: 1, queued: 0, workers: [] };
+    const card = await mountOptionalTrends(fixture);
+    expect(card.querySelector('[data-story-progress]').textContent).toContain('30 / 40 complete');
+    expect(host.querySelector('[data-health-layer="hygiene"] [data-tier-complete]').textContent).toBe('80%');
+});
+it('keeps a story category collapsed with accessible reduced motion disclosure', async () => {
+    const panel = await openStoryInspection({ production: { confirmed: true, comparisons: [] } });
+    const button = panel.querySelector('button[aria-controls="story-601-production"]');
+    expect(button.getAttribute('aria-expanded')).toBe('false');
+    button.click(); await nextTick();
+    expect(button.getAttribute('aria-expanded')).toBe('true');
+    const region = panel.querySelector('#story-601-production');
+    expect(region.getAttribute('aria-hidden')).toBe('false');
+    expect(region.className).toContain('motion-reduce:transition-none');
+});
+it('shows zero production values and actual samples instead of dashes', async () => {
+    const panel = await openStoryInspection({ production: { confirmed: true, comparisons: [{ metric: 'g', window: 'last_5',
+        unit: 'per_appearance', recent: 0, baseline: 0.3, signed_change: -0.3, sample: { games: 4 } }] } });
+    expect(panel.querySelector('tbody').textContent).toContain('0');
+    expect(panel.querySelector('tbody').textContent).toContain('0.3');
+    expect(panel.querySelector('tbody').textContent).toContain('4');
+});
+it('keeps unknown calendar evidence explicit without implying a hometown matchup', async () => {
+    const panel = await openStoryInspection({ calendar: { confirmed: true, birthday: null, hometown: null, birth_country: null,
+        debut_anniversary: null, unavailable: { venue_connection: 'verified_venue_location_unavailable' } } });
+    expect(panel.textContent).toContain('Birthday: Unknown');
+    expect(panel.textContent).toContain('Hometown: Unknown');
+    expect(panel.textContent).toContain('Verified venue location unavailable');
+});
+it('labels lineup return withdrawal as saved evidence without requesting predictions', async () => {
+    const panel = await openStoryInspection({ availability: { confirmed: true, selection: 'scratch', evidence_state: 'projected',
+        return_status: 'withdrawn', old_role: { line_key: 'F1', power_play_unit: 1 }, new_role: { line_key: 'SCR' } } });
+    expect(panel.textContent).toContain('Injury return: Withdrawn');
+    expect(panel.textContent).toContain('F1 → SCR');
+    expect(mocks.post).not.toHaveBeenCalled();
+});
+it('shows unconfirmed goalie scoring and its model instead of inventing GSAx', async () => {
+    const panel = await openStoryInspection({ goalies: { confirmed: true, comparisons: [], gsax: { model_id: 8,
+        reason: 'incomplete_scored_history', comparisons: [] } } });
+    expect(panel.textContent).toContain('GSAx · Model 8');
+    expect(panel.textContent).toContain('Incomplete scored history');
+});
+it('disables a duplicate repair while story work is queued', async () => {
+    const fixture = optionalTrends(); fixture.games[0].queued = 0;
+    fixture.games[0].stories = { players: 40, complete: 0, partial: 0, failed: 0, queued: 40, workers: [] };
+    const card = await mountOptionalTrends(fixture);
+    const repair = [...card.querySelectorAll('button')].find(button => button.textContent.trim() === 'Repair trends');
+    expect(repair.disabled).toBe(true);
 });

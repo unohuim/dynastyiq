@@ -26,7 +26,7 @@ beforeEach(function (): void {
     DB::table('nhl_teams')->insert(['nhl_id' => 1, 'abbrev' => 'BOS', 'created_at' => now(), 'updated_at' => now()]);
     $this->token = 'research-facts-fixture';
     $this->client = ApiClient::query()->create(['name' => 'Research', 'slug' => 'research',
-        'token_hash' => ApiClient::hashToken($this->token), 'scopes' => ['nhl-stats:read']]);
+        'token_prefix' => substr($this->token, 0, 12), 'token_hash' => ApiClient::hashToken($this->token), 'scopes' => ['nhl-stats:read']]);
     $this->registry = app(NhlResearchFacts::class);
     $this->fact = ['fact_key' => 'player:8470001:last_5', 'kind' => 'shot_volume', 'subject_type' => 'player',
         'nhl_subject_id' => 8470001, 'state' => 'confirmed', 'data' => ['recent' => 3.2, 'baseline' => 2.5]];
@@ -78,7 +78,7 @@ it('allows scoped partners to read global facts without community ownership', fu
 })->with([false, true]);
 
 it('validates game producer limit and cursor shape on both reads', function (bool $changes): void {
-    ($this->readFacts)(['nhl_game_id' => 0, 'producer' => '../wrong', 'limit' => 201, 'cursor' => []], $changes)
+    ($this->readFacts)(['nhl_game_id' => 0, 'producer' => '../wrong', 'limit' => 201, 'cursor' => ['bad']], $changes)
         ->assertUnprocessable()->assertJsonValidationErrors(['nhl_game_id', 'producer', 'limit', 'cursor']);
 })->with([false, true]);
 

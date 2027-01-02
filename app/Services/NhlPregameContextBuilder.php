@@ -663,6 +663,7 @@ class NhlPregameContextBuilder
             ->orderByDesc('games.start_time_utc')->orderByDesc('games.nhl_game_id')
             ->select(['summaries.nhl_player_id', 'summaries.nhl_team_id', 'summaries.nhl_game_id',
                 'summaries.toi', 'summaries.sat', 'summaries.sog', 'summaries.g', 'summaries.a', 'summaries.pts',
+                'summaries.h', 'summaries.b', 'summaries.ppp', 'summaries.sv', 'summaries.sa', 'summaries.ga', 'summaries.goalie_decision',
                 'games.season_id', 'games.home_team_id', 'games.away_team_id', 'games.start_time_utc'])
             ->get()->groupBy('nhl_player_id');
         $historyGameIds = $histories->flatten(1)->pluck('nhl_game_id')->unique()->values();

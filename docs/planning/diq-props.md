@@ -253,8 +253,9 @@ use the approved 21-game baseline segments. SAT HQ has separate optional
 inspection and targeted repairs. Confirmed families publish through
 `player_trends` in the existing fact registry. Missing extension data never
 changes prediction readiness, input versions or engine calculations. Adjusted
-linemate/opponent ratings and the other D2 detectors below remain deferred.
-Population, runtime validation and production execution are not asserted.
+linemate/opponent ratings remain deferred. The approved story increment below
+adds the remaining D2 categories. Population and production execution are
+separate from code publication.
 A subsequent PROP-003 increment adds versioned, saved descriptions for measured
 usage/shot changes and played partner/unit changes, with evidence references and
 samples in the same API family. Existing numeric results can be annotated by
@@ -274,9 +275,42 @@ required for retention; no historical backfill or scoring change is included.
 Tests/build and live deployment validation remain unexecuted.
 
 
+**Approved D2 story increment · 2027-01-01, authored for human review.**
+
+`pregame_stories_v1` reuses the existing optional versioned table and bounded
+admission/build/recovery jobs. It admits goalies alongside resolved skaters,
+captures role changes and explicit removal, and publishes the independent
+`pregame_stories` producer. Existing three-family trend identities and all
+prediction scoring/readiness remain unchanged. No new migration or all-history
+Pregame rebuild is required.
+
+Implemented categories: independent G/A/PTS/PPP/hits/blocks comparisons; canonical
+saved L3/L5/L10/L20 SOG; three-appearance above-baseline and multi-point runs;
+verified first/last scorers; pooled goalie form with separately nullable,
+model-identified GSAx; team PP/PK and penalty-pressure matchup observations;
+authoritative role/selection/return and trade evidence; verified birthday,
+hometown/birth-country and supported anniversary metadata. Missing editorial
+or score-model evidence is explicit. Hometown/home-country game connections
+remain unavailable without verified venue location. Adjusted linemate/opponent
+quality, historical story population, full careers and D3 milestone/rank work
+are not asserted by this increment.
+
+Quarter/window membership and result extraction are shared with existing
+Pregame code. Saved SOG serving reuses exact canonical context/lineage and a
+read-only proof mode. Prevalidated upcoming lineups supply target participant
+evidence; the system does not demand a future final boxscore. Default historical
+Hygiene proof/repair behavior is unchanged. Supporting evidence changes wake
+only the affected optional player; unchanged completed usage records survive.
+SAT HQ displays separate story counts, observed workers, saved category details
+and existing per-game repair controls. GETs never calculate or enqueue work.
+
+See [architecture](../architecture/stats/NhlPregameStoryFacts.yaml),
+[partner contract](../integrations/DIQ-API-Usage-Doc.md#saved-production-goalie-and-story-observations--prop-003--d2)
+and [actual validation record](../testing/props-d2-stage-review.md).
+
 | Signal | Proposed rule and required evidence |
 | --- | --- |
-| Hot form | Three consecutive eligible appearances strictly above the same career per-game baseline. Freeze it before the streak with at least 20 prior regular-season appearances. Equality ends it. Return game values, baseline, sample and length. Agree cold thresholds separately. |
+| Above-baseline runs | Approved comparison: three consecutive appearances strictly above the selected 21-team-game-quarter reference, excluding these appearances from its components. Equality or an unknown result ends confirmation. Return values, component samples and a length lower bound. No career-baseline substitution, significance or predictive label. |
 | Shot volume and production | Show last 3/5/10 SOG rates. Evaluate goals, assists, points, PP points, hits and blocks independently. Report consecutive multi-point games at two or more points per game, suggested trigger three straight. |
 | Goalies | Where meaningful compare saves, wins and save percentage. Use total saves divided by total shots faced for the percentage baseline. Exclude zero-shot games from that measure. |
 | Special teams | Aggregate the last three games against the earlier season, proposed minimum 10 earlier games. Hot PP requires at least +5 percentage points, six opportunities and PP goals in two games. Cold PK requires at least −5 points and six shorthanded situations. |
@@ -285,8 +319,8 @@ Tests/build and live deployment validation remain unexecuted.
 | Role and availability | Capture line, pairing, PP/PK unit, linemates, TOI, scratches, trades, injury returns and corresponding displaced players. Include old/new role, evidence, affected stats, source and confidence of the report. A role change alone does not establish improved production. |
 | Calendar and returns | Identify available verified birthday, anniversary, injury return, hometown and home-country data. Distinguish scheduled, expected, confirmed, withdrawn and corrected. Flag editorial gaps such as legends and verified hometown connections. Gner8 schedules local day-before and day-of reminders. |
 
-- [ ] Provide filters or identifiers for game, team, subject, category and date. Include evidence and time for every fact. Missing results interrupt a confirmed run. A non-appearance is skipped.
-- [ ] D2 shot-volume serving consumes the canonical saved pregame SOG count, actual appearance sample and per-game rate for L3/L5/L10 (L20 also retained). Builder and Tier 3 Shots on goal support is authored for review; execution and historical population are not verified. Do not create a second rolling-history calculator or treat filtered evaluation SOG as official full-game results. Require matching cutoff, participant/source ownership and relevant dependency confirmation before publishing verified research facts. Detection thresholds, registry publication and partner serving remain subsequent D2 work.
+- [x] Code provides identifiers for game, team, subject, category and date; runtime population/consumer acceptance remain separate. Include evidence and time for every fact. Missing results interrupt a confirmed run. A non-appearance is skipped.
+- [ ] D2 shot-volume serving consumes the canonical saved pregame SOG count, actual appearance sample and per-game rate for L3/L5/L10 (L20 also retained). Builder and Tier 3 Shots on goal support is authored for review; execution and historical population are not verified. Do not create a second rolling-history calculator or treat filtered evaluation SOG as official full-game results. Require matching cutoff, participant/source ownership and relevant dependency confirmation before publishing verified research facts. The approved story increment now authors detector thresholds, saved registry publication and partner serving; runtime population remains separate.
 - [ ] Daily scheduled pregame maintenance owns full current-day preparation through that same builder, including non-final anticipated participants. SAT HQ Pregame maintenance owns historical gaps and rebuilding; a daily job does not scan or repair the entire database.
 - [ ] Verify a career SOG average of 2.8 qualifies with 4, 3, 5 and fails with 4, 2, 5. Verify withdrawal of an expected return after a scratch. Identify how authorized lineup corrections supersede projected information.
 
@@ -485,7 +519,7 @@ milestone is delivered.
 | 1 | D0 · PROP-001/009/010 | Adopt this blueprint, record coverage and fixtures, then agree exact supported terms and update policy | Documentation authored for human review; draft contract is not consumer-accepted |
 | 2 | D1 · PROP-002 | First SOG exact-line history with eligible logs, L5/L10/L20, full streaks and explicit missing data | Authored for review at GET `/api/nhl-prop-history`; tests not executed; broader D1 remains open |
 | 3 | D4, existing-output portion · PROP-006 | Attach correctly scoped saved projections and matchup context, tied to revision/lineup/cutoff | Saved SOG attachment authored for review, including frozen model/lineup/context; broader matchup data and new probabilities remain open |
-| 4 | D0/D5 lifecycle foundation, then D2 · PROP-003/010 | Stable fact identity, corrections/withdrawals, followed by descriptive trend and role facts | Registry/feed and optional opportunity/shot/deployment findings authored for review; runtime validation and broader D2 remain open |
+| 4 | D0/D5 lifecycle foundation, then D2 · PROP-003/010 | Stable fact identity, corrections/withdrawals, followed by descriptive trend and role facts | Registry/feed plus usage/shot/deployment and D2 story categories authored for review; see the stage validation record for executed checks and remaining operational/consumer acceptance |
 | 5 | D3 · PROP-004 | Verified season/prior-season milestones first, then career/rank scopes after depth checks | Proposed implementation; all-time and franchise coverage unresolved |
 | 6 | D5 · PROP-005/010 | Complementary live stats and agreed sequence/finality/recovery/correction behavior | Proposed implementation; extend shared ingestion only for demonstrated gaps |
 | 7 | D4, new-model/team coverage · PROP-006/007 | Validated individual exact-term probabilities and additional supported team markets | Separate research and implementation approvals; existing means do not satisfy this milestone |
@@ -585,3 +619,5 @@ this plan as architecture authority.
 | 2026-12-29 | D1 SOG implementation | Added a scoped history read with exact terms, recent windows, source-confirmed grades, full confirmed streak scanning and lower-bound flags. Added deterministic Pest coverage, canonical architecture, enums and consumer examples. | Tests/builds not run; no production mutation, deployment or Gner8 edits. Broader D1 and all new player probabilities remain open. |
 | 2026-12-29 | D4 saved SOG attachment | Human approved implementation/push. Added frozen saved SOG estimate, revision/time/model, lineup/context metadata, scope mismatch and unavailable probability. Selected revisions respect the effective cutoff; reads do not prepare work or mix revisions. | 72 total authored history/projection test declarations, not executed. No migration, Gner8 edits, engine changes or production operations. Broader D4 remains open. |
 | 2026-12-29 | PROP-010 lifecycle | Human approved implementation/push after read-only inspection. Three-table game/producer registry, internal bounded publisher, generation fencing, stable fact revisions/withdrawals and watermark-based read APIs authored. | Migration not run; no detectors activated, webhook changes or Gner8 edits. Tests/builds and production concurrency remain unverified. D2 is next after review. |
+
+| 2027-01-01 | PROP-003 / D2 story increment | Approved implementation and push. Added optional production, canonical saved-SOG, streak, goalie, special-team, role/availability and verified calendar categories, sharing existing background capacity/storage. API current/changes serving and SAT HQ inspection extended. | Local validation and bounded production read-only observations are recorded in `docs/testing/props-d2-stage-review.md`. No production writes, queue operations, historical backfill or Gner8 changes. Human completion review remains pending. |

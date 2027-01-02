@@ -54,7 +54,7 @@ beforeEach(function (): void {
     };
     $this->token = 'trend-findings-token';
     ApiClient::query()->create(['name' => 'Trend consumer', 'slug' => 'trend-consumer',
-        'token_hash' => ApiClient::hashToken($this->token), 'scopes' => ['nhl-stats:read']]);
+        'token_prefix' => substr($this->token, 0, 12), 'token_hash' => ApiClient::hashToken($this->token), 'scopes' => ['nhl-stats:read']]);
     $this->read = fn () => $this->withToken($this->token)->getJson('/api/nhl-research-facts?nhl_game_id=2026020800&producer=player_trends');
 });
 

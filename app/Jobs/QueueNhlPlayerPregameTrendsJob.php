@@ -38,6 +38,7 @@ class QueueNhlPlayerPregameTrendsJob implements ShouldBeUniqueUntilProcessing, S
     public function handle(NhlPlayerPregameTrends $trends): void
     {
         $trends->requestGame($this->gameId, $this->cutoff, $this->repair);
+        $trends->requestGame($this->gameId, $this->cutoff, $this->repair, NhlPlayerPregameTrends::STORY_VERSION);
     }
 
     /** Keep a failed participant/admission attempt visible even when no player rows could be created. */

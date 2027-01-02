@@ -156,8 +156,13 @@ class NhlPregameDependencies
         return $row;
     }
 
-    /** Check published upstream evidence only; unknown proof never becomes a pass. */
-    public function proof(?object $manifest, string $entity, string $window, string $strength, string $metric, object $target): array
+    /**
+     * Check published upstream evidence; unknown proof never becomes a pass.
+     *
+     * @param bool $requestRepairs False for optional background observations that must not enqueue source demands.
+     * @param bool $anticipatedParticipant Only trusted canonical admission may supply validated future schedule/participant evidence.
+     */
+    public function proof(?object $manifest, string $entity, string $window, string $strength, string $metric, object $target, bool $requestRepairs = true, bool $anticipatedParticipant = false): array
     {
         if ($manifest === null) {
             return ['state' => 'unknown', 'reason' => 'Dependency evidence is not recorded', 'sources' => []];
@@ -179,7 +184,7 @@ class NhlPregameDependencies
             }
         }
         $requirements = $this->requirements($entity, $strength, $metric, $window);
-        $memo = $manifest->id.'|'.$target->nhl_game_id.'|'.$window.'|'.$strength.'|'.json_encode($requirements);
+        $memo = (int) $requestRepairs.':'.(int) $anticipatedParticipant.'|'.$manifest->id.'|'.$target->nhl_game_id.'|'.$window.'|'.$strength.'|'.json_encode($requirements);
         if (isset($this->proofs[$memo])) {
             return $this->proofs[$memo];
         }
@@ -208,7 +213,8 @@ class NhlPregameDependencies
             foreach ($requirements as $tier => $datasets) {
                 foreach ($datasets as $dataset) {
                     // Target-game outcomes are never dependencies of its pregame values.
-                    if ($gameId === (int) $target->nhl_game_id && $dataset !== 'schedule' && $dataset !== 'boxscore') {
+                    if ($gameId === (int) $target->nhl_game_id && ($anticipatedParticipant
+                        || ($dataset !== 'schedule' && $dataset !== 'boxscore'))) {
                         continue;
                     }
                     $finding = $this->finding($gameId, $tier, $dataset);
@@ -220,7 +226,8 @@ class NhlPregameDependencies
                     if ($this->verified($finding, $changed)) {
                         continue;
                     }
-                    $request = $this->request($tier, $dataset, $gameId, $target, $window, $strength, (int) $manifest->id);
+                    $request = $requestRepairs ? $this->request($tier, $dataset, $gameId, $target, $window, $strength, (int) $manifest->id)
+                        : 'unconfirmed';
                     $blocked[] = ['tier' => $tier, 'dataset' => $dataset, 'game_id' => $gameId,
                         'state' => $request, 'quality' => $finding['quality'] ?? 'unchecked'];
                 }

@@ -24,7 +24,7 @@ beforeEach(function (): void {
     $this->health = $health;
     $this->token = 'prop-history-fixture';
     $this->client = ApiClient::query()->create(['name' => 'Props', 'slug' => 'props',
-        'token_hash' => ApiClient::hashToken($this->token), 'scopes' => ['nhl-stats:read']]);
+        'token_prefix' => substr($this->token, 0, 12), 'token_hash' => ApiClient::hashToken($this->token), 'scopes' => ['nhl-stats:read']]);
     $this->makePlayer = function (int $id, bool $goalie = false): void {
         DB::table('players')->insert(['nhl_id' => $id, 'first_name' => 'History', 'last_name' => (string) $id,
             'full_name' => 'History '.$id, 'is_goalie' => $goalie, 'nhl_team_id' => 99,

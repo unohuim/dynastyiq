@@ -1,0 +1,35 @@
+name: NHL Pregame Story Facts
+type: Optional Descriptive Pregame Extension
+location:
+  - app/Services/NhlPregameStoryFacts.php
+  - app/Services/NhlPlayerPregameTrends.php
+purpose: Describe player production, goalie form, streaks, roles, special teams and verified calendar evidence independently of prediction calculations.
+when_to_use:
+  - Preparing PROP-003 categories during ordinary upcoming-game Pregame preparation.
+  - Inspecting or explicitly retrying one game's saved optional stories in SAT HQ.
+when_not_to_use:
+  - Changing prediction scores, requiring historical Pregame rebuilds or creating bookmaker probabilities.
+  - Treating projected participation, unknown source data or editorial connections as confirmed outcomes.
+rules:
+  - Reuse the existing versioned optional trend table, claims, admission jobs and combined two-calculation capacity. Keep the original usage/shot/deployment version and producer unchanged. The story version admits resolved skaters, goalies, explicit scratches and previously selected subjects whose removal must supersede expected participation. A new owner for team observations replaces the previous owner; it cannot publish duplicate team identities.
+  - Reuse canonical result extraction and the approved quarter baseline/window selector. Production and basic goalie comparisons use recent team-game windows and actual appearance denominators. Retain both reference components, samples, signed changes and unavailable reasons. Never silently substitute career averages, missing zeros or a different player's team.
+  - Rolling full-game SOG comes from matching saved canonical context and normalized metric rows. Require player/team/cutoff/version ownership, matching dependency signature and per-window canonical proof in read-only mode. Anticipated subjects already validated by admission supply validated stored target schedule/participant evidence (distinct positive teams, date, start and exact context ownership), not future results/boxscores. Historical source requirements remain unchanged. Reads never request source repair; missing or conflicting context stays unavailable.
+  - Three-result above-baseline runs freeze the selected reference before those appearances. Equality, missing evidence or an unknown result interrupts qualification; non-appearances are skipped. Return a measured lower bound, not an invented full streak length. Multi-point and first/last official scorer runs are independent. Verify the entire goal population, include overtime, exclude shootout and stop on a scoreless game.
+  - Pool goalie saves and shots for save percentage and goals against and seconds for GAA. Nondecision appearances count toward wins per appearance. GSAx uses one explicitly identified published goal model, canonical current-score precedence and sample-mode rules. Require complete scoring and matching official shots/goals. Negative GSAx is valid; unconfirmed scored values are withheld independently of basic goalie statistics. Never modify goalie edge or prediction scoring.
+  - Team special-team stories compare the latest three games with the disjoint earlier current season. Apply documented sample/opportunity thresholds and retain actual counts. Combine matching opponent observations into one evaluated special-teams matchup fact. A false evaluated condition explicitly supersedes an older qualifying story; insufficient samples remain labelled.
+  - Capture authoritative role/source observations at admission without modifying lineups. Preserve before/after roles, exact-slot displacement and projected versus official evidence. An expected injury return requires a prior supported out observation and no intervening appearance; return estimates alone are not clearance. Removal or a scratch explicitly supersedes expected participation. Trade stories require persisted transaction evidence.
+  - Calendar facts use matched canonical NHL landing identities observed by the cutoff. Return verified birthdays, supported debut anniversaries, hometown and birth country only where recorded. Never infer a debut from database coverage, national affiliation from birthplace, or a hometown/home-country game without venue evidence. Missing editorial evidence is explicit, not a negative assertion.
+  - Calculations run in a coherent source snapshot and recheck source publication identities before saving. Supporting-context identity wakes only affected optional records when canonical values become available. Preserve prior payloads while replacements run. Generation, token and lease fences reject late writes; no new mandatory readiness, model ownership or timing dependency is introduced.
+  - Publish only proven categories from the latest saved cohort through the existing registry under its independent producer. Capture registry generation before reading results. A partial or malformed cohort cannot authorize omission withdrawals. Use stable subject/category keys; lineup removals and nonqualifying conditions revise the same observations. Bound public data; omit private provider payloads and operational worker details.
+  - Partner GETs read only saved registry facts. SAT HQ activity reads only cohort metadata, and inspection reads bounded saved payloads with actionable source references. Explicit repair retries missing, partial, failed or evidence-changed optional records for one game; it never rebuilds all historical Pregame or changes an unchanged completed usage record.
+public_interface:
+  - NhlPregameStoryFacts::calculate
+  - NhlPregameStoryFacts::publish
+  - GET /api/nhl-research-facts with producer=pregame_stories
+  - GET /api/nhl-research-facts/changes with producer=pregame_stories
+  - Existing SAT HQ Pregame optional-trend inspection and per-game repair
+example_usage: |
+  Daily Pregame admission queues the existing usage version and the independent
+  story version. A player's official production comparison can publish while a
+  missing canonical SOG window stays unconfirmed. A later targeted retry reuses
+  the saved cutoff. Partners read revised stable facts; predictions are unchanged.

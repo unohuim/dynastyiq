@@ -27,6 +27,7 @@ beforeEach(function (): void {
     $this->live->shouldReceive('publicDetail')->andReturnNull()->byDefault();
     $this->lineups = $this->mock(NhlAnticipatedLineupPayload::class);
     $this->lineups->shouldReceive('gamePage')->andReturn(['game' => ['away' => [], 'home' => []]])->byDefault();
+    $this->lineups->shouldReceive('build')->andReturn(['anticipated_lineups' => []])->byDefault();
     $this->mock(NhlStartingGoalieSelector::class)->shouldReceive('select')->andReturnNull();
     $this->makeGame = fn (int $id = 2026020001, array $extra = []): NhlGame => NhlGame::create([
         'nhl_game_id' => $id, 'season_id' => '20262027', 'game_type' => 2,
@@ -145,7 +146,7 @@ describe('saved pregame explanations and insights', function (): void {
         $this->analysis = fn () => app(NhlPublicGamePage::class)->panel(2026020001, 'factors')['data']['preview_analysis'];
         $this->playerToken = 'player-pregame-fixture';
         $this->playerClient = \App\Models\ApiClient::query()->create(['name' => 'Player context fixture', 'slug' => 'player-context',
-            'token_hash' => \App\Models\ApiClient::hashToken($this->playerToken), 'scopes' => ['nhl-stats:read']]);
+            'token_prefix' => substr($this->playerToken, 0, 12), 'token_hash' => \App\Models\ApiClient::hashToken($this->playerToken), 'scopes' => ['nhl-stats:read']]);
         $this->readPlayerApi = fn () => $this->withToken($this->playerToken)
             ->getJson('/api/nhl-game-predictions?nhl_game_id=2026020001');
         $this->changePlayerContext = function (int $id, array $metrics, array $extra = []): void {
@@ -499,8 +500,12 @@ describe('saved pregame explanations and insights', function (): void {
     });
 
     it('keeps player insight percentage changes signed while the page retains directional magnitude', function (): void {
+        DB::table('nhl_player_game_pregame_contexts')->update(['metrics' => json_encode(['all' => [
+            'train' => ['games' => 20, 'sog' => 40], 'last_5' => ['games' => 5, 'sog' => 10],
+        ]])]);
         ($this->changePlayerContext)(601, ['all' => ['train' => ['games' => 20, 'sog' => 80],
             'last_5' => ['games' => 5, 'sog' => 5]]]);
+        $this->travel(1)->seconds();
         ($this->publishInsights)();
         $facts = ($this->readPlayerApi)()->assertOk()->json('player_pregame.matchup_insights');
         expect(collect($facts)->firstWhere('nhl_player_id', 601)['delta_pct'])->toEqual(-75);
@@ -874,11 +879,12 @@ describe('saved pregame explanations and insights', function (): void {
 
     it('accepts exactly five games and exactly twenty five percent difference', function (): void {
         DB::table('nhl_player_game_pregame_contexts')->update(['metrics' => json_encode(['all' => [
-            'train' => ['games' => 20, 'sog' => 40], 'last_5' => ['games' => 5, 'sog' => 12.5],
+            'train' => ['games' => 20, 'sog' => 80], 'last_5' => ['games' => 5, 'sog' => 25],
         ]])]);
         ($this->publishInsights)();
         $facts = ($this->analysis)()['insights'];
-        expect($facts[0]['delta_pct'])->toEqual(25);
+        $sog = collect($facts)->firstWhere('metric_key', 'sog_per_game');
+        expect($sog['delta_pct'])->toEqual(25);
     });
 
     it('deduplicates repeated windows for the same player metric', function (): void {

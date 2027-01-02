@@ -743,3 +743,24 @@ it('keeps an omitted prerequisite explicit rather than borrowing another task pr
     expect(card().querySelector('[data-finding-next]').textContent).toContain('missing prerequisite details');
     expect(card().textContent).not.toContain('8 / 20 units');
 });
+
+it('displays story progress separately from existing optional usage coverage', async () => {
+    await mount({ trends: { available: true, games: [{ game_id: 10, matchup: 'TOR @ BOS', players: 36, complete: 30,
+        partial: 6, failed: 0, queued: 0, workers: [], stories: { players: 40, complete: 25, partial: 10, failed: 1, queued: 4, workers: [] } }] } });
+    expect(root.querySelector('[data-story-progress]').textContent).toContain('25 / 40 complete');
+    expect(root.querySelector('[data-hygiene-area="players"] [data-metric="confirmed"]').textContent).toBe('50%');
+});
+it('does not claim an unobserved story lease is an executing worker', async () => {
+    await mount({ trendFleet: { available: true, workers: [] }, trends: { available: true, games: [{ game_id: 10,
+        players: 1, complete: 0, partial: 0, failed: 0, queued: 0, workers: [], stories: { players: 1, complete: 0, queued: 0,
+            partial: 0, failed: 0, workers: [{ id: 5, generation: 1, host: 'worker', pid: 99 }] } }] } });
+    expect(root.querySelector('[data-story-progress]').textContent).toContain('0 workers observed');
+});
+it('identifies the observed story worker by record and delivery generation', async () => {
+    await mount({ trendFleet: { available: true, workers: [{ state: 'busy', job: 'BuildNhlPlayerPregameTrendsJob', server: 'worker',
+        pid: 99, player_trend_id: 5, player_trend_generation: 1 }] }, trends: { available: true, games: [{ game_id: 10,
+        players: 1, complete: 0, partial: 0, failed: 0, queued: 0, workers: [], stories: { players: 1, complete: 0, queued: 0,
+            partial: 0, failed: 0, workers: [{ id: 5, generation: 1, host: 'worker', pid: 99 }] } }] } });
+    expect(root.querySelector('[data-story-progress]').textContent).toContain('1 workers observed');
+    expect(root.textContent).toContain('worker / 99 · Pregame stories');
+});

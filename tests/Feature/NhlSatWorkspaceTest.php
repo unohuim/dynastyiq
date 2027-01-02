@@ -2069,3 +2069,21 @@ it('rejects optional repair before its storage is installed', function (): void 
     $this->actingAs($this->admin)->postJson('/admin/nhl-sat-models/pregame/trends/repair', ['game_id' => 2026020800])->assertStatus(409);
     Bus::assertNothingDispatched();
 });
+
+it('denies guests access to optional trend and story inspection', function (): void {
+    $this->getJson('/admin/nhl-sat-models/pregame/inspect?game_id=2026020800&entity=player&metric=trends')->assertUnauthorized();
+});
+it('denies ordinary members access to optional trend and story inspection', function (): void {
+    $this->actingAs(User::factory()->create())
+        ->getJson('/admin/nhl-sat-models/pregame/inspect?game_id=2026020800&entity=player&metric=trends')->assertForbidden();
+});
+it('returns saved story coverage in the administrator trend inspection without scheduling work', function (): void {
+    $this->mock(\App\Services\NhlPlayerPregameTrends::class)->shouldReceive('inspect')->once()->with(2026020800)
+        ->andReturn(['available' => true, 'game_id' => 2026020800, 'players' => [], 'stories' => [
+            'available' => true, 'version' => 'pregame_stories_v1', 'expected_players' => 40, 'players' => [],
+        ]]);
+    $this->actingAs($this->admin)->getJson('/admin/nhl-sat-models/pregame/inspect?game_id=2026020800&entity=player&metric=trends')
+        ->assertOk()->assertJsonPath('player_trends.stories.version', 'pregame_stories_v1')
+        ->assertJsonPath('player_trends.stories.expected_players', 40);
+    Bus::assertNothingDispatched();
+});

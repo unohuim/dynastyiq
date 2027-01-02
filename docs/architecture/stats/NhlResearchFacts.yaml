@@ -25,7 +25,7 @@ rules:
   - Change pages retain every transition in scope order through a captured watermark, including withdrawals. A completed page chain returns a checkpoint for later polls. Scope/mode/future-position validation rejects invalid cursors instead of silently resetting. Cursor encoding is opaque public pagination state, not authentication, integrity evidence or a cross-game global order.
   - Assessment metadata is the latest committed scope observation at each read, independently of the page's older fixed fact watermark. Preserve explicit status, last complete time and last usable source provenance. An unchanged poll and a failed refresh are distinguishable even when both return no changed facts.
   - Readers make no domain writes, calculations or provider calls. Existing API-client last-use telemetry remains unchanged. Missing registry storage returns unavailable instead of an empty success; applying the migration and any production detector activation require separate human operations.
-  - No pruning, notification fanout, scheduler, worker provisioning or automated producer is introduced. Retain immutable transitions and stable identities until an explicit retention/reset contract is approved. Database constraints prevent deleting referenced registry evidence accidentally.
+  - The registry does not own pruning, notification fanout, scheduling, worker provisioning or detector execution; separately approved producers own their preparation. Retain immutable transitions and stable identities until an explicit retention/reset contract is approved. Database constraints prevent deleting referenced registry evidence accidentally.
 public_interface:
   - NhlResearchFacts::publish
   - GET /api/nhl-research-facts

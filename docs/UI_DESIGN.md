@@ -45,6 +45,16 @@ findings and legacy descriptions not yet prepared have different messages.
 Never calculate findings in the browser or imply significance, improved player
 quality or betting likelihood from descriptive changes.
 
+The same optional disclosure also shows separate story coverage for production,
+goalies, streaks, availability, special teams and calendar evidence. Keep the
+original usage coverage separate and match observed workers by record/generation.
+The existing inspector adds compact per-player story categories with accessible
+caret disclosures and reduced motion. Show samples, units, old/new roles and
+explicit unknown calendar/scoring fields; source issues link to their actual
+Tier 1 or Tier 2 game. A retained payload during replacement is labelled as
+previous. Category **Assessed** does not imply every optional editorial field is
+known. Do not add these percentages to mandatory Pregame completeness.
+
 Pregame build timing stays inside the existing Pregame data card at SAT HQ,
 with compact Build duration, Games complete and Time/game figures. A small
 build selector offers recent shared-source runs; a default-collapsed Game

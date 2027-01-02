@@ -361,7 +361,9 @@ it('does not invalidate identical passing proof merely because a routine check h
     ($this->store)();
     DB::table('nhl_games')->insert(['nhl_game_id' => 2025020001, 'season_id' => '20252026', 'game_type' => 2,
         'game_date' => '2025-10-10', 'game_dow' => 'Fri', 'game_month' => 'Oct', 'game_state' => 'FINAL']);
-    DB::partialMock()->shouldReceive('afterCommit')->andReturnUsing(fn ($callback) => $callback());
+    $database = Mockery::mock(DB::getFacadeRoot())->makePartial();
+    $database->shouldReceive('afterCommit')->andReturnUsing(fn ($callback) => $callback());
+    DB::swap($database);
     $workspace = $this->mock(\App\Services\NhlSatPregameWorkspace::class);
     $workspace->shouldReceive('observedModelIds')->once()->andReturn([7]);
     $workspace->shouldReceive('invalidateHealthGames')->once()->with([2025020001, 2025020100]);
@@ -371,4 +373,23 @@ it('does not invalidate identical passing proof merely because a routine check h
     $this->dependencies->published(2025020001);
     ($this->publish)(at: '2026-12-03T12:01:00Z');
     $this->dependencies->published(2025020001);
+});
+
+
+it('can inspect canonical proof without admitting repair demands', function (): void {
+    $manifest = ($this->store)();
+    $result = $this->dependencies->proof($manifest, 'player', 'l5', 'EV', 'sat_per_60', $this->target, false);
+    expect($result['state'])->toBe('blocked')->and($result['sources'][0]['state'])->toBe('unconfirmed');
+    Bus::assertNothingDispatched();
+});
+
+it('accepts prevalidated anticipated participants without demanding their future boxscore', function (): void {
+    $manifest = ($this->store)();
+    $one = app(NhlTierOneHealth::class);
+    $saved = $one->cache()->get($one->key('20252026', 2));
+    unset($saved['rows'][2025020100]['sources']['boxscore']);
+    $one->cache()->forever($one->key('20252026', 2), $saved);
+    $result = $this->dependencies->proof($manifest, 'player', 'l5', 'ALL', 'sog_per_game', $this->target, false, true);
+    expect(collect($result['sources'])->contains(fn ($s): bool => $s['game_id'] === 2025020100 && $s['dataset'] === 'boxscore'))->toBeFalse();
+    Bus::assertNothingDispatched();
 });

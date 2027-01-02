@@ -63,6 +63,48 @@ These references select the original numeric samples or played groups; list
 positions are not identities. Registry rule version combines the numeric and
 findings versions with a colon. No new statuses or hot/cold thresholds are added.
 
+## Optional Pregame stories · PROP-003
+
+The existing optional table additionally accepts `version=pregame_stories_v1`.
+It reuses the existing status, generation, cutoff and lease vocabulary; it has
+no model owner or new prediction-readiness state. Its registry producer is
+`pregame_stories`. Stable keys are `player:{nhl_id}:{category}` and
+`team:{nhl_id}:special_teams` / `team:{nhl_id}:special_teams_matchup`.
+Player categories are `production`, `shot_volume`, `streaks`, `goalies`,
+`availability`, `calendar`; kinds prefix these with `pregame_`.
+Team kinds are `pregame_special_teams` and `special_teams_matchup`.
+
+Production metrics are `g`, `a`, `pts`, `ppp`, `h`, `b` in `per_appearance`.
+Goalie metrics are `sv`, `sa`, `ga` (per appearance), `save_pct`, `win_pct`
+(`percent_0_100`), `gaa` (`goals_per_60_minutes`), and separately nullable
+`gsax` (`goals_saved_above_expected_per_appearance`) with its score model ID.
+Comparison windows retain `last_5`, `last_10`, `last_20` team games. Canonical
+SOG windows are `l3`, `l5`, `l10`, `l20` appearances, with games/count/rate.
+Streak keys are `above_baseline_{sog|g|a|pts|ppp|h|b}`, `multi_point`,
+`first_scorer`, `last_scorer`; `length_at_least` is a confirmed lower bound.
+
+Category `confirmed` means the stored category assessment has supporting proof;
+individual no-opportunity, insufficient-sample or unsupported editorial fields
+can remain null with a reason. SAT HQ calls this category state **Assessed**.
+An unknown value never becomes zero. Registry states remain unchanged;
+availability observations use `evidence_state=projected|confirmed`, independently
+of an injury return's `return_status=unknown|not_returning|expected|confirmed|withdrawn|unavailable`.
+`withdrawn` here supersedes an expected return in the same availability fact;
+it does not delete the availability observation or bypass registry withdrawal fences.
+Selection uses the existing lineup roles plus `not_selected` and `unknown`.
+Admission retains existing `F|D|G` roles and uses the internal `absent` marker
+for a previously selected subject who must receive a superseding observation.
+
+Additional unavailability reasons are `zero_exposure`, `insufficient_sample`,
+`goal_population_incomplete`, `matching_saved_context_unavailable`,
+`conflicting_saved_context`, `no_prior_appearance`, `scored_goal_model_unavailable`,
+`incomplete_scored_history`, `lineup_evidence_unavailable`,
+`verified_birthdate_unavailable`, `verified_hometown_unavailable`,
+`verified_country_unavailable`, `verified_anniversary_unavailable`,
+`verified_venue_location_unavailable`. Existing source-check and baseline reasons
+remain shared. Read-only canonical dependency inspection reports `unconfirmed`
+for an unmet prerequisite without admitting a new demand.
+
 ## Pregame build timing
 
 `nhl_pregame_context_runs.pregame_timing_scope` is `context` for historical

@@ -15,6 +15,8 @@ variant of the existing job. Prediction storage and scoring are unchanged.
 
 ## Optional player Pregame trends
 
+`stats/NhlPregameStoryFacts.yaml` owns the optional PROP-003 production, goalie, streak, role, special-team and verified calendar categories, prepared in background and published through `pregame_stories` without prediction dependencies.
+
 `stats/NhlPlayerPregameTrends.yaml` owns the model-independent optional extension
 for EV/PP opportunity, individual strength SAT/SOG rates and actual played
 partners/units. It uses team-GP quarter baselines and the existing summarized

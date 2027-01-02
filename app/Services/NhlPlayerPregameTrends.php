@@ -22,6 +22,8 @@ class NhlPlayerPregameTrends
     public const VERSION = 'player_trends_v1';
     public const PRODUCER = 'player_trends';
     public const FINDINGS_VERSION = 'player_trend_findings_v1';
+    public const STORY_VERSION = 'pregame_stories_v1';
+    public const VERSIONS = [self::VERSION, self::STORY_VERSION];
 
     /** A rolling deployment can serve predictions before this extension is installed. */
     public function available(): bool
@@ -43,10 +45,10 @@ class NhlPlayerPregameTrends
         });
     }
 
-    /** Resolve this game's authoritative skaters, preserving unchanged completed extension rows. */
-    public function requestGame(int $gameId, string $cutoff, bool $repair = false): array
+    /** Resolve the requested version's authoritative subjects, preserving unchanged completed extension rows. */
+    public function requestGame(int $gameId, string $cutoff, bool $repair = false, string $version = self::VERSION): array
     {
-        if (! $this->available()) {
+        if (! $this->available() || ! in_array($version, self::VERSIONS, true)) {
             return [];
         }
         $game = DB::table('nhl_games')->where('nhl_game_id', $gameId)->where('game_type', 2)->first();
@@ -58,7 +60,9 @@ class NhlPlayerPregameTrends
             $at = $at->min(CarbonImmutable::parse($game->start_time_utc, 'UTC'));
         }
         $record = app(NhlCustomGamePredictionInputs::class)->anticipatedParticipants($game, in_array($game->game_state, ['OFF', 'FINAL'], true));
-        $players = array_filter($record['players'], fn ($p): bool => in_array($p['role'], ['F', 'D'], true));
+        $players = $version === self::STORY_VERSION
+            ? app(NhlPregameStoryFacts::class)->participants($game, $record, $at)
+            : array_filter($record['players'], fn ($p): bool => in_array($p['role'], ['F', 'D'], true));
         if ($players === []) {
             $this->admissionFailed($gameId, 'No authoritative skater roster is available for optional trends.');
 
@@ -68,19 +72,30 @@ class NhlPlayerPregameTrends
         $cohort = hash('sha256', json_encode(array_map(fn ($p): array => [(int) $p['team'], $p['role']], $players), JSON_THROW_ON_ERROR));
         $ids = [];
         foreach ($players as $playerId => $player) {
-            $ids[] = DB::transaction(function () use ($gameId, $at, $cohort, $players, $playerId, $player, $repair): int {
+            $ids[] = DB::transaction(function () use ($gameId, $at, $cohort, $players, $playerId, $player, $repair, $version): int {
                 $identity = ['nhl_game_id' => $gameId, 'nhl_player_id' => (int) $playerId,
-                    'source_cutoff_at' => $at, 'version' => self::VERSION];
+                    'source_cutoff_at' => $at, 'version' => $version];
                 DB::table(self::TABLE)->insertOrIgnore([...$identity, 'team_id' => $player['team'], 'player_name' => $player['name'],
                     'cohort_hash' => $cohort, 'cohort_size' => count($players), 'admitted_at' => now('UTC'), 'queued_at' => now('UTC'),
+                    'payload' => $version === self::STORY_VERSION ? json_encode(['admission' => $player['admission']], JSON_THROW_ON_ERROR) : null,
                     'created_at' => now('UTC'), 'updated_at' => now('UTC')]);
                 $row = DB::table(self::TABLE)->where($identity)->lockForUpdate()->first();
                 $saved = json_decode($row->payload ?? '{}', true, flags: JSON_THROW_ON_ERROR);
                 $sourcesChanged = in_array($row->status, ['complete', 'partial'], true) && isset($saved['source_identity'], $saved['source_game_ids'])
                     && $saved['source_identity'] !== $this->sourceIdentity($saved['source_game_ids']);
-                $restart = (int) $row->team_id !== (int) $player['team'] || $sourcesChanged
+                $admissionChanged = $version === self::STORY_VERSION && (($saved['admission']['signature'] ?? null) !== $player['admission']['signature']
+                    || ($saved['admission']['team_owner'] ?? null) !== $player['admission']['team_owner']
+                    || ($saved['admission']['displaced_player_ids'] ?? []) !== ($player['admission']['displaced_player_ids'] ?? []));
+                $supportChanged = $version === self::STORY_VERSION && isset($saved['support_identity'])
+                    && $saved['support_identity'] !== app(NhlPregameStoryFacts::class)->supportIdentity($row);
+                $restart = $admissionChanged || $supportChanged || (int) $row->team_id !== (int) $player['team'] || $sourcesChanged
                     || ($repair && in_array($row->status, ['partial', 'failed'], true));
                 $values = ['cohort_hash' => $cohort, 'cohort_size' => count($players), 'admitted_at' => now('UTC'), 'player_name' => $player['name']];
+                if ($admissionChanged) {
+                    $previous = ($saved['admission']['signature'] ?? null) === $player['admission']['signature']
+                        ? ($saved['admission']['previous'] ?? null) : ($saved['admission']['current'] ?? null);
+                    $values['payload'] = json_encode([...$saved, 'admission' => [...$player['admission'], 'previous' => $previous]], JSON_THROW_ON_ERROR);
+                }
                 if ($restart) {
                     $values += ['team_id' => $player['team'], 'status' => 'queued', 'generation' => (int) $row->generation + 1,
                         'recoveries' => 0, 'queued_at' => now('UTC'), 'lease_token' => null, 'lease_expires_at' => null,
@@ -120,7 +135,7 @@ class NhlPlayerPregameTrends
         $token = (string) Str::uuid();
         $row = DB::transaction(function () use ($id, $generation, $token): ?object {
             $row = DB::table(self::TABLE)->where('id', $id)->lockForUpdate()->first();
-            if ($row === null || $row->version !== self::VERSION || (int) $row->generation !== $generation || $row->status !== 'queued') {
+            if ($row === null || ! in_array($row->version, self::VERSIONS, true) || (int) $row->generation !== $generation || $row->status !== 'queued') {
                 return null;
             }
             DB::table(self::TABLE)->where('id', $id)->update(['status' => 'running', 'lease_token' => $token,
@@ -138,13 +153,17 @@ class NhlPlayerPregameTrends
                     DB::statement('SET TRANSACTION ISOLATION LEVEL REPEATABLE READ');
                 }
 
-                return $this->calculate($row);
+                return $row->version === self::STORY_VERSION
+                    ? app(NhlPregameStoryFacts::class)->calculate($row) : $this->calculate($row);
             });
-            if ($this->sourceIdentity($payload['source_game_ids']) !== $payload['source_identity']) {
+            if ($this->sourceIdentity($payload['source_game_ids']) !== $payload['source_identity']
+                || ($row->version === self::STORY_VERSION && ($payload['support_identity'] ?? null) !== app(NhlPregameStoryFacts::class)->supportIdentity($row))) {
                 throw new \DomainException('Trend sources changed before optional publication.');
             }
-            $payload['findings'] = $this->findings($payload);
-            $payload['findings_version'] = self::FINDINGS_VERSION;
+            if ($row->version === self::VERSION) {
+                $payload['findings'] = $this->findings($payload);
+                $payload['findings_version'] = self::FINDINGS_VERSION;
+            }
             $hash = hash('sha256', json_encode($payload, JSON_THROW_ON_ERROR));
             DB::table(self::TABLE)->where('id', $id)->where('generation', $generation)->where('lease_token', $token)
                 ->where('lease_expires_at', '>', now('UTC'))->update(['status' => $payload['complete'] ? 'complete' : 'partial',
@@ -174,9 +193,9 @@ class NhlPlayerPregameTrends
             return;
         }
         Cache::lock('nhl:optional-player-trend-admission', 10)->get(function (): void {
-            $active = DB::table(self::TABLE)->where('version', self::VERSION)
+            $active = DB::table(self::TABLE)->whereIn('version', self::VERSIONS)
                 ->whereIn('status', ['queued', 'running'])->whereNotNull('dispatched_at')->count();
-            $rows = DB::table(self::TABLE)->where('version', self::VERSION)->where('status', 'queued')
+            $rows = DB::table(self::TABLE)->whereIn('version', self::VERSIONS)->where('status', 'queued')
                 ->whereNull('dispatched_at')->orderBy('id')->limit(max(0, 2 - $active))->get(['id', 'generation']);
             foreach ($rows as $row) {
                 if (DB::table(self::TABLE)->where('id', $row->id)->where('generation', $row->generation)
@@ -207,40 +226,7 @@ class NhlPlayerPregameTrends
     /** Build only this player's bounded strictly-prior facts; historical Pregame rows are not inputs. */
     public function calculate(object $row): array
     {
-        $game = DB::table('nhl_games')->where('nhl_game_id', $row->nhl_game_id)->first();
-        $cutoff = CarbonImmutable::parse($row->source_cutoff_at, 'UTC');
-        $targetTeam = (int) $row->team_id;
-        $prior = DB::table('nhl_games')->where('season_id', $game->season_id)->where('game_type', 2)
-            ->whereIn('game_state', ['OFF', 'FINAL'])->where('start_time_utc', '<', $cutoff)
-            ->where(fn ($q) => $q->where('home_team_id', $targetTeam)->orWhere('away_team_id', $targetTeam))
-            ->orderBy('start_time_utc')->orderBy('nhl_game_id')->get();
-        $definition = $this->baseline($prior->count() + 1);
-        $year = (int) substr($game->season_id, 0, 4);
-        $seasons = array_map(fn ($y): string => (string) $y.($y + 1), range($year - 3, $year - 1));
-        [$history, $exposure, $attempts] = app(NhlPregameContextBuilder::class)->playerTrendInputs((int) $row->nhl_player_id,
-            $cutoff, $definition['historical_weight'] > 0 ? $seasons[0] : (string) $game->season_id);
-        $history = $history->reject(fn ($r): bool => (int) $r->nhl_game_id === (int) $row->nhl_game_id);
-        $teams = $history->pluck('nhl_team_id')->push($targetTeam)->unique()->all();
-        $calendar = DB::table('nhl_games')->where('game_type', 2)->whereIn('game_state', ['OFF', 'FINAL'])
-            ->where('start_time_utc', '<', $cutoff)->where('season_id', '>=', $definition['historical_weight'] > 0 ? $seasons[0] : $game->season_id)
-            ->where(fn ($q) => $q->whereIn('home_team_id', $teams)->orWhereIn('away_team_id', $teams))
-            ->orderBy('start_time_utc')->orderBy('nhl_game_id')->get(['nhl_game_id', 'season_id', 'home_team_id', 'away_team_id']);
-        $numbers = $counts = [];
-        foreach ($calendar as $played) {
-            foreach ([$played->home_team_id, $played->away_team_id] as $team) {
-                $key = $played->season_id.':'.$team;
-                $counts[$key] = ($counts[$key] ?? 0) + 1;
-                $numbers[$played->nhl_game_id.':'.$team] = $counts[$key];
-            }
-        }
-        $historical = $history->filter(fn ($r): bool => in_array((string) $r->season_id, $seasons, true));
-        $season = $history->filter(fn ($r): bool => (string) $r->season_id === (string) $game->season_id
-            && ($numbers[$r->nhl_game_id.':'.$r->nhl_team_id] ?? PHP_INT_MAX) <= $definition['season_through_gp']);
-        $windows = [];
-        foreach ([5, 10, 20] as $n) {
-            $ids = $prior->take(-$n)->pluck('nhl_game_id')->all();
-            $windows['last_'.$n] = $history->filter(fn ($r): bool => (int) $r->nhl_team_id === $targetTeam && in_array($r->nhl_game_id, $ids));
-        }
+        extract($this->selection($row), EXTR_SKIP);
         $selected = $historical->merge($season)->merge(collect($windows)->flatten(1))->unique('nhl_game_id')->values();
         $sourceBefore = $this->sourceIdentity($selected->pluck('nhl_game_id')->all());
         $clocks = $this->teamClocks($selected->pluck('nhl_game_id')->all());
@@ -297,6 +283,46 @@ class NhlPlayerPregameTrends
             'complete' => ! $bad && ! in_array(false, $proof, true),
             'limits' => ['recent_periods' => 'team_games', 'appearances' => 'positive_toi',
                 'deployment' => 'played_forward_lines_defense_pairs_and_special_teams_units', 'player_strength_ratings' => false]];
+    }
+
+    /** Shared quarter/window membership; no model owner or duplicate rolling selector. */
+    public function selection(object $row): array
+    {
+        $game = DB::table('nhl_games')->where('nhl_game_id', $row->nhl_game_id)->first();
+        $cutoff = CarbonImmutable::parse($row->source_cutoff_at, 'UTC');
+        $targetTeam = (int) $row->team_id;
+        $prior = DB::table('nhl_games')->where('season_id', $game->season_id)->where('game_type', 2)
+            ->whereIn('game_state', ['OFF', 'FINAL'])->where('start_time_utc', '<', $cutoff)
+            ->where(fn ($q) => $q->where('home_team_id', $targetTeam)->orWhere('away_team_id', $targetTeam))
+            ->orderBy('start_time_utc')->orderBy('nhl_game_id')->get();
+        $definition = $this->baseline($prior->count() + 1);
+        $year = (int) substr($game->season_id, 0, 4);
+        $seasons = array_map(fn ($y): string => (string) $y.($y + 1), range($year - 3, $year - 1));
+        [$history, $exposure, $attempts] = app(NhlPregameContextBuilder::class)->playerTrendInputs((int) $row->nhl_player_id,
+            $cutoff, $definition['historical_weight'] > 0 ? $seasons[0] : (string) $game->season_id);
+        $history = $history->reject(fn ($r): bool => (int) $r->nhl_game_id === (int) $row->nhl_game_id);
+        $teams = $history->pluck('nhl_team_id')->push($targetTeam)->unique()->all();
+        $calendar = DB::table('nhl_games')->where('game_type', 2)->whereIn('game_state', ['OFF', 'FINAL'])
+            ->where('start_time_utc', '<', $cutoff)->where('season_id', '>=', $definition['historical_weight'] > 0 ? $seasons[0] : $game->season_id)
+            ->where(fn ($q) => $q->whereIn('home_team_id', $teams)->orWhereIn('away_team_id', $teams))
+            ->orderBy('start_time_utc')->orderBy('nhl_game_id')->get(['nhl_game_id', 'season_id', 'home_team_id', 'away_team_id']);
+        $numbers = $counts = [];
+        foreach ($calendar as $played) {
+            foreach ([$played->home_team_id, $played->away_team_id] as $team) {
+                $key = $played->season_id.':'.$team;
+                $counts[$key] = ($counts[$key] ?? 0) + 1;
+                $numbers[$played->nhl_game_id.':'.$team] = $counts[$key];
+            }
+        }
+        $historical = $history->filter(fn ($r): bool => in_array((string) $r->season_id, $seasons, true));
+        $season = $history->filter(fn ($r): bool => (string) $r->season_id === (string) $game->season_id
+            && ($numbers[$r->nhl_game_id.':'.$r->nhl_team_id] ?? PHP_INT_MAX) <= $definition['season_through_gp']);
+        $windows = [];
+        foreach ([5, 10, 20] as $n) {
+            $ids = $prior->take(-$n)->pluck('nhl_game_id')->all();
+            $windows['last_'.$n] = $history->filter(fn ($r): bool => (int) $r->nhl_team_id === $targetTeam && in_array($r->nhl_game_id, $ids));
+        }
+        return compact('game', 'cutoff', 'targetTeam', 'prior', 'definition', 'seasons', 'history', 'exposure', 'attempts', 'historical', 'season', 'windows');
     }
 
     /** Pool individual numerators with the exact matching-strength exposure and appearance denominator. */
@@ -490,7 +516,7 @@ class NhlPlayerPregameTrends
     }
 
     /** Observe canonical source publication identities, including outstanding verification tokens. */
-    private function sourceIdentity(array $ids): array
+    public function sourceIdentity(array $ids): array
     {
         if ($ids === [] || ! Schema::hasTable('nhl_prepared_prediction_sources')) {
             return [];
@@ -507,6 +533,11 @@ class NhlPlayerPregameTrends
         }
         $subject = DB::table(self::TABLE)->find($id);
         if ($subject === null) {
+            return;
+        }
+        if ($subject->version === self::STORY_VERSION) {
+            app(NhlPregameStoryFacts::class)->publish((int) $subject->nhl_game_id);
+
             return;
         }
         $latest = DB::table(self::TABLE)->where('nhl_game_id', $subject->nhl_game_id)->where('version', self::VERSION)
@@ -698,39 +729,44 @@ class NhlPlayerPregameTrends
     }
 
     /** Read current target cohorts without raw-source scans, writes or admission. */
-    public function inspect(int $gameId): array
+    public function inspect(int $gameId, string $version = self::VERSION): array
     {
         if (! $this->available()) {
             return ['available' => false, 'game_id' => $gameId, 'players' => [], 'reason' => 'Trend storage is not installed.'];
         }
-        $latest = DB::table(self::TABLE)->where('nhl_game_id', $gameId)->where('version', self::VERSION)
+        $latest = DB::table(self::TABLE)->where('nhl_game_id', $gameId)->where('version', $version)
             ->orderByDesc('source_cutoff_at')->orderByDesc('admitted_at')->orderByDesc('id')->first();
-        $rows = $latest === null ? collect() : DB::table(self::TABLE)->where('nhl_game_id', $gameId)->where('version', self::VERSION)
+        $rows = $latest === null ? collect() : DB::table(self::TABLE)->where('nhl_game_id', $gameId)->where('version', $version)
             ->where('source_cutoff_at', $latest->source_cutoff_at)->where('cohort_hash', $latest->cohort_hash)->orderBy('nhl_player_id')->limit(100)->get();
-        return ['available' => true, 'game_id' => $gameId, 'version' => self::VERSION, 'cutoff' => $latest?->source_cutoff_at,
+        $result = ['available' => true, 'game_id' => $gameId, 'version' => $version, 'cutoff' => $latest?->source_cutoff_at,
             'expected_players' => (int) ($latest?->cohort_size ?? 0),
             'players' => $rows->map(fn ($r): array => ['id' => (int) $r->id, 'player_id' => (int) $r->nhl_player_id,
                 'name' => $r->player_name, 'team_id' => (int) $r->team_id, 'status' => $r->status,
                 'generation' => (int) $r->generation, 'payload' => json_decode($r->payload ?? '{}', true),
                 'error' => $r->last_error, 'worker' => $r->status === 'running' && $r->lease_expires_at !== null
                     && CarbonImmutable::parse($r->lease_expires_at)->isFuture() ? ['host' => $r->worker_host, 'pid' => $r->worker_pid, 'started_at' => $r->started_at] : null])->all()];
+        if ($version === self::VERSION) {
+            $result['stories'] = $this->inspect($gameId, self::STORY_VERSION);
+        }
+
+        return $result;
     }
 
     /** Upcoming coverage is separate from mandatory Tier 3 percentages and engine timing. */
-    public function summary(): array
+    public function summary(string $version = self::VERSION): array
     {
         if (! $this->available()) {
             return ['available' => false, 'games' => [], 'reason' => 'Install the optional player-trend migration.'];
         }
         $games = DB::table('nhl_games')->where('game_type', 2)->whereBetween('game_date', [now('America/Toronto')->toDateString(), now('America/Toronto')->addDays(7)->toDateString()])
             ->orderBy('game_date')->orderBy('nhl_game_id')->limit(100)->get(['nhl_game_id', 'game_date', 'away_team_abbrev', 'home_team_abbrev']);
-        $latest = DB::table(self::TABLE)->where('version', self::VERSION)->whereIn('nhl_game_id', $games->pluck('nhl_game_id'))
+        $latest = DB::table(self::TABLE)->where('version', $version)->whereIn('nhl_game_id', $games->pluck('nhl_game_id'))
             ->select(['nhl_game_id', 'source_cutoff_at', 'cohort_hash', 'cohort_size'])
             ->selectRaw('ROW_NUMBER() OVER (PARTITION BY nhl_game_id ORDER BY source_cutoff_at DESC, admitted_at DESC, id DESC) as preference');
         $heads = DB::query()->fromSub($latest, 'latest')->where('preference', 1);
         $metadata = DB::table(self::TABLE.' as t')->joinSub($heads, 'h', fn ($join) => $join
             ->on('t.nhl_game_id', '=', 'h.nhl_game_id')->on('t.source_cutoff_at', '=', 'h.source_cutoff_at')->on('t.cohort_hash', '=', 'h.cohort_hash'))
-            ->where('t.version', self::VERSION)->get(['t.id', 't.generation', 't.nhl_game_id', 't.source_cutoff_at', 't.status', 'h.cohort_size', 't.worker_host', 't.worker_pid', 't.started_at', 't.lease_expires_at'])
+            ->where('t.version', $version)->get(['t.id', 't.generation', 't.nhl_game_id', 't.source_cutoff_at', 't.status', 'h.cohort_size', 't.worker_host', 't.worker_pid', 't.started_at', 't.lease_expires_at'])
             ->groupBy('nhl_game_id');
         $rows = [];
         $errors = Cache::many($games->map(fn ($g): string => 'nhl:optional-player-trend-admission:'.$g->nhl_game_id)->all());
@@ -748,8 +784,16 @@ class NhlPlayerPregameTrends
                 'workers' => $workers, 'cutoff' => $players->first()?->source_cutoff_at];
             $rows[array_key_last($rows)]['error'] = $errors['nhl:optional-player-trend-admission:'.$game->nhl_game_id] ?? null;
         }
-        return ['available' => true, 'version' => self::VERSION, 'games' => $rows,
+        $result = ['available' => true, 'version' => $version, 'games' => $rows,
             'research_available' => app(NhlResearchFacts::class)->available()];
+        if ($version === self::VERSION) {
+            $stories = collect($this->summary(self::STORY_VERSION)['games'])->keyBy('game_id');
+            foreach ($result['games'] as &$game) {
+                $game['stories'] = $stories->get($game['game_id']);
+            }
+        }
+
+        return $result;
     }
 
     /** Recover a bounded number of abandoned optional deliveries without touching mandatory work. */
@@ -758,7 +802,7 @@ class NhlPlayerPregameTrends
         if (! $this->available()) {
             return;
         }
-        $rows = DB::table(self::TABLE)->where('version', self::VERSION)->where(fn ($q) => $q
+        $rows = DB::table(self::TABLE)->whereIn('version', self::VERSIONS)->where(fn ($q) => $q
             ->where(fn ($p) => $p->where('status', 'queued')->whereNotNull('dispatched_at')->where('queued_at', '<', now('UTC')->subMinutes(3)))
             ->orWhere(fn ($p) => $p->where('status', 'running')->where('lease_expires_at', '<', now('UTC'))))
             ->orderBy('id')->limit(25)->get();
