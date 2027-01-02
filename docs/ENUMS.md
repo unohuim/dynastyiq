@@ -4072,3 +4072,14 @@ Additive numeric payload fields `offense_delta_pct`, `defense_delta_pct` and
 `special_teams_delta_pct` contain percentage changes (50 means +50%), or null
 when coverage or a positive prior rate is unavailable. Existing absolute delta
 fields retain their original units and meaning.
+
+
+## Homepage Top Players
+
+- Tabs: `last_night`, `tonight`, `trending`.
+- Position groups: `skaters`, `goalies`.
+- Skater card keys: `goals`, `assists`, `points`, `sog`, `hits`, `blocks`, `satf`, `sata`, `xgf`, `xga`.
+- Goalie card keys: `wins`, `gp`, `saves`, `sa`, `ga`, `toi`, `gaa`, `sv_pct`, `gsax`.
+- Card direction: `highest`, `lowest`. Missing evidence has null `value` and `player`.
+- GET filters: `top_games` is 5 (default), 10 or 20; optional paired `top_start`/`top_end` are inclusive Y-m-d dates within the last 120 days, ending no later than the Eastern current date.
+- Cards report totals over actual positive-TOI appearances, except GAA (GA per 60 minutes) and SV% (fraction, e.g. 0.925). TOI is seconds. xGF/xGA are on-ice expected goals; GSAx is expected GA minus actual GA. Actual sample GP accompanies each leader.

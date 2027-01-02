@@ -1,6 +1,6 @@
 <script setup>
 import { computed, nextTick, ref, watch } from 'vue';
-import { Head } from '@inertiajs/vue3';
+import { Head, router } from '@inertiajs/vue3';
 import DashboardSection from './Section.vue';
 
 const props = defineProps({ dashboard: { type: Object, required: true } });
@@ -20,6 +20,28 @@ function sortTeams(column) {
 const teamSortLabel = column => teamSort.value.column === column
     ? (teamSort.value.direction === 'asc' ? 'Sorted ascending; sort descending' : 'Sorted descending; sort ascending')
     : 'Sort by this column';
+const topTab = ref(props.dashboard.top_players?.default_tab ?? 'last_night');
+const topPosition = ref('skaters');
+const topGames = ref(props.dashboard.top_players?.filters?.games ?? 5);
+const topStart = ref(props.dashboard.top_players?.filters?.start ?? '');
+const topEnd = ref(props.dashboard.top_players?.filters?.end ?? '');
+const topBusy = ref(false);
+const topError = ref('');
+const topTabs = [{ key: 'last_night', label: 'Last Night' }, { key: 'tonight', label: 'Tonight' }, { key: 'trending', label: 'Trending' }];
+const topCards = computed(() => props.dashboard.top_players?.boards?.[topTab.value]?.[topPosition.value] ?? []);
+const topSample = computed(() => topTab.value === 'last_night' ? props.dashboard.top_players?.last_night_date ?? 'No completed night'
+    : topTab.value === 'tonight' ? `${props.dashboard.top_players?.date ?? ''} · L10 · tonight’s teams`
+        : `L${props.dashboard.top_players?.filters?.games ?? 5}${props.dashboard.top_players?.filters?.start ? ` · ${props.dashboard.top_players.filters.start} – ${props.dashboard.top_players.filters.end}` : ''}`);
+function refreshTopPlayers() {
+    topBusy.value = true; topError.value = '';
+    router.get(window.location.pathname, { ...(props.dashboard.query ? { q: props.dashboard.query } : {}), top_games: topGames.value,
+        ...(topStart.value && topEnd.value ? { top_start: topStart.value, top_end: topEnd.value } : {}) },
+    { only: ['dashboard'], preserveState: true, preserveScroll: true,
+        onError: () => { topError.value = 'Unable to update. Check the date range and try again.'; },
+        onFinish: () => { topBusy.value = false; } });
+}
+const topValue = card => !Number.isFinite(card.value) ? '—' : card.metric === 'sv_pct' ? goaliePercentage(card.value)
+    : card.metric === 'toi' ? toi(card.value) : ['xgf', 'xga', 'gaa', 'gsax'].includes(card.metric) ? decimal(card.value, 2) : String(card.value);
 const playerTab = ref('up');
 const lineTab = ref('gf');
 const moreHeadlines = ref(false);
@@ -206,7 +228,8 @@ watch(performerStrip, (strip, _previous, onCleanup) => {
     observer.observe(strip);
     onCleanup(() => observer.disconnect());
 }, { flush: 'post' });
-watch(() => props.dashboard.performers.length, async () => {
+watch([topTab, topPosition, topCards], async () => {
+    if (performerStrip.value) performerStrip.value.scrollLeft = 0;
     await nextTick();
     updatePerformerScroll();
 }, { flush: 'post' });
@@ -214,8 +237,8 @@ watch(() => props.dashboard.performers.length, async () => {
 function navigateTabs(event, group) {
     if (!['ArrowLeft', 'ArrowRight', 'Home', 'End'].includes(event.key)) return;
     event.preventDefault();
-    const tabs = group === 'team' ? teamTabs : group === 'line' ? lineTabs : playerTabs;
-    const active = group === 'team' ? teamTab : group === 'line' ? lineTab : playerTab;
+    const tabs = group === 'top' ? topTabs : group === 'team' ? teamTabs : group === 'line' ? lineTabs : playerTabs;
+    const active = group === 'top' ? topTab : group === 'team' ? teamTab : group === 'line' ? lineTab : playerTab;
     const index = tabs.findIndex(tab => tab.key === active.value);
     const next = event.key === 'Home' ? 0 : event.key === 'End' ? tabs.length - 1
         : (index + (event.key === 'ArrowRight' ? 1 : -1) + tabs.length) % tabs.length;
@@ -226,7 +249,7 @@ function navigateTabs(event, group) {
 
 <template>
     <Head title="Home · DynastyIQ" />
-    <main class="mx-auto grid w-full max-w-[1800px] gap-2 bg-slate-50 px-3 py-2 text-slate-900 sm:px-5 lg:px-7" :class="!dashboard.search && !moreHeadlines ? 'xl:h-[calc(100dvh-196px)] xl:min-h-[550px] xl:grid-rows-[minmax(112px,0.9fr)_232px_minmax(160px,1.3fr)]' : ''" aria-label="NHL dashboard">
+    <main class="mx-auto grid w-full max-w-[1800px] gap-2 bg-slate-50 px-3 py-2 text-slate-900 sm:px-5 lg:px-7" :class="!dashboard.search && !moreHeadlines ? 'xl:h-[calc(100dvh-196px)] xl:min-h-[550px] xl:grid-rows-[minmax(112px,0.9fr)_264px_minmax(160px,1.3fr)]' : ''" aria-label="NHL dashboard">
         <h1 class="sr-only">DynastyIQ hockey dashboard</h1>
 
         <DashboardSection v-if="dashboard.search" :title="`Search results for “${dashboard.query}”`">
@@ -272,29 +295,44 @@ function navigateTabs(event, group) {
         </div>
 
         <div class="contents min-h-0 gap-3 md:grid xl:grid-cols-12">
-            <DashboardSection title="Last Night's Top Performers" :href="dashboard.links.stats" class="order-1 md:order-none xl:col-span-5">
-                <div class="mb-1 flex shrink-0 items-center justify-between text-[10px] text-slate-500"><span>{{ performanceDate || 'Latest completed game day' }}</span><div class="flex items-center gap-2"><span>Standouts first</span><div v-if="dashboard.performers.length" class="flex items-center gap-1"><button type="button" aria-label="Previous performers" :disabled="performerPosition <= 1" class="flex h-4 w-5 items-center justify-center rounded text-slate-600 transition-colors duration-150 hover:bg-slate-100 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-blue-500 disabled:opacity-30 motion-reduce:transition-none" @click="movePerformers(-1)"><svg aria-hidden="true" class="h-3 w-3" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path stroke-linecap="round" stroke-linejoin="round" d="m15 18-6-6 6-6" /></svg></button><button type="button" aria-label="Next performers" :disabled="performerPosition >= performerMaximum - 1" class="flex h-4 w-5 items-center justify-center rounded text-slate-600 transition-colors duration-150 hover:bg-slate-100 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-blue-500 disabled:opacity-30 motion-reduce:transition-none" @click="movePerformers(1)"><svg aria-hidden="true" class="h-3 w-3" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path stroke-linecap="round" stroke-linejoin="round" d="m9 18 6-6-6-6" /></svg></button></div></div></div>
-                <div v-if="dashboard.performers.length" class="flex min-h-0 flex-1 flex-col">
-                <div id="top-performer-cards" ref="performerStrip" role="region" aria-label="Last night’s top performers, scroll horizontally" tabindex="0" class="grid min-h-0 grid-flow-col auto-cols-[calc((100%_-_0.5rem)/2)] gap-2 overflow-x-auto overflow-y-hidden overscroll-x-contain [scrollbar-width:none] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-blue-500 sm:auto-cols-[calc((100%_-_1.5rem)/4)] [&::-webkit-scrollbar]:hidden" @scroll.passive="updatePerformerScroll">
-                    <a v-for="player in dashboard.performers" :key="player.nhl_player_id" :href="player.url" v-bind="externalLinkAttributes(player.url)" class="flex min-w-0 flex-col rounded-md border border-slate-200/80 bg-gradient-to-b from-white to-slate-50 p-1 transition-colors duration-150 hover:border-blue-300 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-blue-500 motion-reduce:transition-none">
-                        <div class="relative flex h-[76px] shrink-0 items-end justify-center overflow-hidden">
-                            <img v-if="player.avatar" :src="player.avatar" alt="" class="h-full w-full object-contain object-bottom" loading="lazy" />
-                            <span v-else class="flex h-16 w-16 items-center justify-center rounded-full bg-slate-100 text-lg font-bold text-slate-500">{{ initials(player.name) }}</span>
-                            <img v-if="player.team_logo" :src="player.team_logo" alt="" class="absolute right-0 top-0 h-7 w-7 object-contain" loading="lazy" />
-                        </div>
-                        <h3 class="mt-0.5 truncate text-[11px] font-bold leading-tight" :title="player.name">{{ player.name }}</h3>
-                        <p class="text-[9px] leading-tight text-slate-500">{{ player.position }} · {{ player.team }}</p>
-                        <div v-if="player.goalie" class="mt-0.5 flex justify-between gap-1 text-[10px]"><span><b class="text-xs">{{ player.saves }}</b> SV</span><span><b>{{ player.goals_against }}</b> GA</span><b>{{ goaliePercentage(player.save_percentage) }}</b></div>
-                        <div v-else class="mt-0.5 flex justify-between gap-1 text-[10px]"><span><b class="text-xs">{{ player.goals }}</b> G</span><span><b class="text-xs">{{ player.assists }}</b> A</span><span><b class="text-xs">{{ player.points }}</b> PTS</span></div>
-                        <span class="mt-0.5 block max-w-full self-start truncate rounded bg-blue-50 px-1.5 py-0.5 text-[9px] font-medium leading-3 text-blue-700">{{ player.badge }}</span>
-                    </a>
+            <DashboardSection title="Top Players" :href="dashboard.links.stats" class="order-1 md:order-none xl:col-span-5">
+                <div class="mb-1 flex shrink-0 items-center gap-1">
+                    <div role="tablist" aria-label="Top player period" class="flex min-w-0 flex-1 gap-0.5">
+                        <button v-for="tab in topTabs" :id="`top-tab-${tab.key}`" :key="tab.key" type="button" role="tab" :aria-selected="topTab === tab.key" :tabindex="topTab === tab.key ? 0 : -1" aria-controls="top-performer-cards" class="rounded px-1.5 py-1 text-[10px] transition-colors duration-150 focus-visible:ring-2 focus-visible:ring-blue-500 motion-reduce:transition-none" :class="topTab === tab.key ? 'bg-blue-50 text-blue-700' : 'text-slate-500 hover:bg-slate-50'" @click="topTab = tab.key" @keydown="navigateTabs($event, 'top')">{{ tab.label }}</button>
+                    </div>
+                    <select v-model="topPosition" aria-label="Top player position" class="h-6 rounded border-slate-200 py-0 pl-1 pr-6 text-[10px]"><option value="skaters">Skaters</option><option value="goalies">Goalies</option></select>
+                </div>
+                <form v-if="topTab === 'trending'" class="mb-1 flex shrink-0 flex-wrap items-center gap-1" @submit.prevent="refreshTopPlayers">
+                    <select v-model.number="topGames" aria-label="Trending game window" class="h-6 rounded border-slate-200 py-0 pl-1 pr-6 text-[10px]"><option :value="5">L5</option><option :value="10">L10</option><option :value="20">L20</option></select>
+                    <input v-model="topStart" type="date" aria-label="Trending start date" :required="Boolean(topEnd)" class="h-6 min-w-0 flex-1 rounded border-slate-200 p-0.5 text-[9px]" />
+                    <input v-model="topEnd" type="date" aria-label="Trending end date" :required="Boolean(topStart)" class="h-6 min-w-0 flex-1 rounded border-slate-200 p-0.5 text-[9px]" />
+                    <button type="submit" :disabled="topBusy" class="rounded bg-blue-50 px-1.5 py-1 text-[10px] text-blue-700 disabled:opacity-50">{{ topBusy ? 'Updating…' : 'Apply' }}</button>
+                </form>
+                <p v-if="topError" role="alert" class="mb-1 text-[10px] text-rose-600">{{ topError }}</p>
+                <div class="mb-1 flex shrink-0 items-center justify-between gap-1 text-[9px] text-slate-500"><span>{{ topSample }} · actual stats</span><div v-if="topCards.length" class="flex items-center gap-1"><button type="button" aria-label="Previous performers" :disabled="performerPosition <= 1" class="flex h-4 w-5 items-center justify-center rounded text-slate-600 transition-colors duration-150 hover:bg-slate-100 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-blue-500 disabled:opacity-30 motion-reduce:transition-none" @click="movePerformers(-1)"><svg aria-hidden="true" class="h-3 w-3" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path stroke-linecap="round" stroke-linejoin="round" d="m15 18-6-6 6-6" /></svg></button><button type="button" aria-label="Next performers" :disabled="performerPosition >= performerMaximum - 1" class="flex h-4 w-5 items-center justify-center rounded text-slate-600 transition-colors duration-150 hover:bg-slate-100 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-blue-500 disabled:opacity-30 motion-reduce:transition-none" @click="movePerformers(1)"><svg aria-hidden="true" class="h-3 w-3" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path stroke-linecap="round" stroke-linejoin="round" d="m9 18 6-6-6-6" /></svg></button></div></div>
+                <div v-if="topCards.length" class="flex min-h-0 flex-1 flex-col">
+                <div id="top-performer-cards" ref="performerStrip" role="tabpanel" :aria-labelledby="`top-tab-${topTab}`" :aria-label="`${topTabs.find(tab => tab.key === topTab)?.label} top players, scroll horizontally`" :aria-busy="topBusy" tabindex="0" class="grid min-h-0 grid-flow-col auto-cols-[calc((100%_-_0.5rem)/2)] gap-2 overflow-x-auto overflow-y-hidden overscroll-x-contain [scrollbar-width:none] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-blue-500 sm:auto-cols-[calc((100%_-_1.5rem)/4)] [&::-webkit-scrollbar]:hidden" @scroll.passive="updatePerformerScroll">
+                    <article v-for="card in topCards" :key="card.metric" :data-top-stat="card.metric" class="flex min-w-0 flex-col rounded-md border border-slate-200/80 bg-gradient-to-b from-white to-slate-50 p-1">
+                        <p class="text-[10px] font-semibold text-slate-500">{{ card.label }} <span class="font-normal">· {{ card.direction === 'lowest' ? 'Lowest' : 'Leader' }}</span></p>
+                        <a v-if="card.player" :href="card.player.url" v-bind="externalLinkAttributes(card.player.url)" class="flex min-h-0 flex-1 flex-col rounded transition-colors duration-150 hover:text-blue-600 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-blue-500 motion-reduce:transition-none">
+                            <div class="relative flex h-[76px] shrink-0 items-end justify-center overflow-hidden">
+                                <img v-if="card.player.avatar" :src="card.player.avatar" alt="" class="h-full w-full object-contain object-bottom" loading="lazy" />
+                                <span v-else class="flex h-16 w-16 items-center justify-center rounded-full bg-slate-100 text-lg font-bold text-slate-500">{{ initials(card.player.name) }}</span>
+                                <img v-if="card.player.team_logo" :src="card.player.team_logo" alt="" class="absolute right-0 top-0 h-7 w-7 object-contain" loading="lazy" />
+                            </div>
+                            <h3 class="mt-0.5 truncate text-[11px] font-bold leading-tight" :title="card.player.name">{{ card.player.name }}</h3>
+                            <p class="text-[9px] leading-tight text-slate-500">{{ card.player.position }} · {{ card.player.team }} · {{ card.player.sample_games }} GP</p>
+                            <b class="text-base leading-tight tabular-nums">{{ topValue(card) }}</b>
+                        </a>
+                        <p v-else class="flex flex-1 items-center justify-center text-center text-[10px] text-slate-400">Unavailable</p>
+                    </article>
                 </div>
                     <svg v-if="performerMaximum > 1" role="scrollbar" aria-label="Browse top performers" aria-controls="top-performer-cards" aria-orientation="horizontal" :aria-valuemin="0" :aria-valuemax="Math.round(performerMaximum)" :aria-valuenow="Math.round(performerPosition)" :aria-disabled="performerMaximum <= 0" :tabindex="performerMaximum > 0 ? 0 : -1" viewBox="0 0 100 12" preserveAspectRatio="none" class="group h-3 w-full shrink-0 touch-none cursor-grab rounded focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-blue-500 active:cursor-grabbing" @pointerdown.prevent="dragPerformerScrollbar" @pointermove="dragPerformerScrollbar" @pointerup="stopPerformerDrag" @pointercancel="stopPerformerDrag" @lostpointercapture="stopPerformerDrag" @keydown="performerScrollbarKey">
                         <rect x="0" y="4" width="100" height="4" rx="0.6" class="fill-slate-200" />
                         <rect :x="performerThumbLeft" y="3" :width="performerThumbWidth" height="6" rx="0.8" class="fill-slate-400 transition-colors duration-150 group-hover:fill-slate-500 motion-reduce:transition-none" />
                     </svg>
                 </div>
-                <p v-else class="flex flex-1 items-center justify-center py-4 text-center text-xs text-slate-500">Player performances will appear when completed boxscores are available.</p>
+                <p v-else class="flex flex-1 items-center justify-center py-4 text-center text-xs text-slate-500">Player leaders will appear when completed game facts are available.</p>
             </DashboardSection>
 
             <DashboardSection title="Notable Signings & Moves" :href="dashboard.links.transactions" class="order-3 md:order-none xl:col-span-4">

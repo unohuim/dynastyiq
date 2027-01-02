@@ -1652,3 +1652,20 @@ the selected sort; expose direction and the next action to assistive technology.
 Keep headers aligned with their numeric columns on mobile and desktop, retain
 per-tab sorting and bounded list scrolling, and show unavailable percentages as
 an em dash. Defense retains green for decreasing goals against and red for increases.
+
+
+Homepage Top Players retains the existing portrait-card style, horizontal swipe,
+keyboard navigation, previous/next controls and proportional draggable scrollbar.
+Place Last Night, Tonight and Trending tabs beside a compact Skaters/Goalies
+selector above the strip. One card represents one stat, with its leader, value,
+team/position and actual sample GP. Repeated leaders are allowed. Show the ordered
+skater headings G, A, PTS, SOG, Hits, Blocks, SATF, SATA, xGF, xGA; goalie headings
+W, GP, Saves, SA, GA, TOI, GAA, SV%, GSAx. On-ice team metrics must not be labelled
+individual attempts/expected goals. Indicate Lowest on ascending against metrics;
+missing evidence has an Unavailable card rather than a fake zero or player.
+Tonight has a simple L10 label and no date/window controls. Trending defaults to
+L5 with L10/L20 and paired optional inclusive date controls plus an explicit Apply.
+Keep cards rendered while Apply is pending; show its button pending state and
+inline validation failure. Period/position changes reset carousel scroll only,
+retain user selection and have accessible focus/tab semantics. Allow the compact
+supporting row enough height for Trending controls without clipping portraits.

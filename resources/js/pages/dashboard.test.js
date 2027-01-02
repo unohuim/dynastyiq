@@ -3,7 +3,8 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { createApp, nextTick } from 'vue';
 import Dashboard from './Dashboard/Index.vue';
 
-vi.mock('@inertiajs/vue3', () => ({ Head: { render: () => null } }));
+const navigation = vi.hoisted(() => ({ get: vi.fn() }));
+vi.mock('@inertiajs/vue3', () => ({ Head: { render: () => null }, router: navigation }));
 
 describe('NHL dashboard', () => {
     let app;
@@ -11,8 +12,21 @@ describe('NHL dashboard', () => {
     const story = id => ({ id: String(id), title: `Story ${id}`, summary: `Summary ${id}`, category: 'NHL News',
         url: `https://www.nhl.com/news/story-${id}`, image_url: `/story-${id}.jpg`, published_at: '2026-10-21T12:00:00Z' });
     const section = title => [...document.querySelectorAll('section')].find(node => node.querySelector('h2')?.textContent === title);
-    const mount = () => { app = createApp(Dashboard, { dashboard: data }); app.mount('#dashboard'); };
+    const metrics = ['goals', 'assists', 'points', 'sog', 'hits', 'blocks', 'satf', 'sata', 'xgf', 'xga'];
+    const labels = ['G', 'A', 'PTS', 'SOG', 'Hits', 'Blocks', 'SATF', 'SATA', 'xGF', 'xGA'];
+    const mount = () => {
+        if (!data.top_players) {
+            const cards = metrics.map((metric, index) => ({ metric, label: labels[index], direction: ['sata', 'xga'].includes(metric) ? 'lowest' : 'highest', value: index + 1,
+                player: data.performers.length ? { ...data.performers[index % data.performers.length], sample_games: 1 } : null }));
+            const goalies = ['wins', 'gp', 'saves', 'sa', 'ga', 'toi', 'gaa', 'sv_pct', 'gsax'].map(metric => ({ metric,
+                label: metric, direction: ['ga', 'gaa'].includes(metric) ? 'lowest' : 'highest', value: metric === 'sv_pct' ? 38 / 39 : metric === 'toi' ? 3600 : 2,
+                player: { ...data.performers[0], name: 'Goalie Leader', position: 'G', sample_games: 5 } }));
+            data.top_players = { default_tab: 'last_night', date: '2026-10-22', last_night_date: '2026-10-21', filters: { games: 5, start: null, end: null },
+                boards: { last_night: { skaters: cards, goalies }, tonight: { skaters: cards, goalies }, trending: { skaters: cards, goalies } } };
+        }
+        app = createApp(Dashboard, { dashboard: data }); app.mount('#dashboard'); };
     beforeEach(() => {
+        navigation.get.mockReset();
         document.body.innerHTML = '<div id="dashboard"></div>';
         data = {
             featured: [story(1), story(2), story(3)], headlines: [story(4), story(5), story(6), story(7), story(8), story(9)],
@@ -80,31 +94,71 @@ describe('NHL dashboard', () => {
         mount(); expect(document.querySelector('[aria-label="Featured NHL stories"] img').getAttribute('src')).toBe('/story-1.jpg');
     });
     it('keeps the supporting panels from the reference design', () => {
-        mount(); for (const title of ["Last Night's Top Performers", 'Notable Signings & Moves', 'Injury Watch', 'Team Trends', 'Player Trends', 'Last Night’s Top Lines', 'Around the NHL']) expect(section(title)).toBeTruthy();
+        mount(); for (const title of ["Top Players", 'Notable Signings & Moves', 'Injury Watch', 'Team Trends', 'Player Trends', 'Last Night’s Top Lines', 'Around the NHL']) expect(section(title)).toBeTruthy();
     });
-    it('shows four top performer cards without introducing a fixed goalie slot', () => {
-        mount(); expect(section("Last Night's Top Performers").querySelectorAll('a[href^="/players/"]')).toHaveLength(4);
+    it('shows the three Top Players periods and the server selected default', () => {
+        mount();
+        expect([...document.querySelectorAll('[aria-label="Top player period"] button')].map(button => button.textContent)).toEqual(['Last Night', 'Tonight', 'Trending']);
+        expect(document.querySelector('#top-tab-last_night').getAttribute('aria-selected')).toBe('true');
     });
-    it('shows four goalie cards when that is the supplied best-performing group', () => {
-        data.performers.forEach(row => Object.assign(row, { goalie: true, position: 'G', saves: 38, goals_against: 1, save_percentage: 38 / 39, badge: '38 saves' }));
-        mount(); expect(section("Last Night's Top Performers").textContent.match(/38 SV/g)).toHaveLength(4);
+    it('uses the server Tonight default and preserves manual period selection', async () => {
+        data.top_players = { default_tab: 'tonight', date: '2026-10-22', filters: { games: 5 }, boards: {} };
+        mount(); expect(document.querySelector('#top-tab-tonight').getAttribute('aria-selected')).toBe('true');
+        document.querySelector('#top-tab-last_night').click(); await nextTick();
+        data.top_players.default_tab = 'tonight'; await nextTick();
+        expect(document.querySelector('#top-tab-last_night').getAttribute('aria-selected')).toBe('true');
     });
-    it('formats goalie save percentage as a ratio with three decimals', () => {
-        Object.assign(data.performers[0], { goalie: true, saves: 38, goals_against: 1, save_percentage: 38 / 39 }); mount();
-        expect(section("Last Night's Top Performers").textContent).toContain('.974');
+    it('renders one card per skater metric in the requested order', () => {
+        mount(); expect([...document.querySelectorAll('[data-top-stat]')].map(card => card.dataset.topStat)).toEqual(metrics);
+        expect(document.querySelectorAll('[data-top-stat]')).toHaveLength(10);
+        expect(section('Top Players').textContent).toContain('2026-10-21');
     });
-    it('shows skater goals assists and points distinctly', () => {
-        mount(); const panel = section("Last Night's Top Performers").textContent;
-        expect(panel).toContain('1 G'); expect(panel).toContain('2 A'); expect(panel).toContain('3 PTS');
+    it('switches to goalie cards and formats their rates and time', async () => {
+        mount(); const filter = document.querySelector('[aria-label="Top player position"]'); filter.value = 'goalies'; filter.dispatchEvent(new Event('change')); await nextTick();
+        expect([...document.querySelectorAll('[data-top-stat]')].map(card => card.dataset.topStat)).toEqual(['wins', 'gp', 'saves', 'sa', 'ga', 'toi', 'gaa', 'sv_pct', 'gsax']);
+        expect(document.querySelector('[data-top-stat="sv_pct"]').textContent).toContain('.974');
+        expect(document.querySelector('[data-top-stat="toi"]').textContent).toContain('60:00');
+        expect(document.querySelector('[data-top-stat="gaa"]').textContent).toContain('2.00');
+    });
+    it('offers window and date controls only in Trending', async () => {
+        mount(); expect(document.querySelector('[aria-label="Trending game window"]')).toBeNull();
+        document.querySelector('#top-tab-tonight').click(); await nextTick();
+        expect(document.querySelector('[aria-label="Trending game window"]')).toBeNull();
+        expect(section('Top Players').textContent).toContain('L10');
+        document.querySelector('#top-tab-trending').click(); await nextTick();
+        expect(document.querySelector('[aria-label="Trending game window"]').value).toBe('5');
+        expect(document.querySelector('[aria-label="Trending start date"]')).not.toBeNull();
+    });
+    it('requests an explicit Trending update and keeps the cards while loading', async () => {
+        mount(); document.querySelector('#top-tab-trending').click(); await nextTick();
+        const window = document.querySelector('[aria-label="Trending game window"]'); window.value = '20'; window.dispatchEvent(new Event('change'));
+        const form = section('Top Players').querySelector('form'); form.dispatchEvent(new Event('submit', { cancelable: true })); await nextTick();
+        expect(navigation.get).toHaveBeenCalledWith(expect.any(String), { top_games: 20 }, expect.objectContaining({ preserveScroll: true, preserveState: true }));
+        expect(document.querySelector('#top-performer-cards').getAttribute('aria-busy')).toBe('true');
+        expect(document.querySelectorAll('[data-top-stat]')).toHaveLength(10);
+        const options = navigation.get.mock.calls[0][2]; options.onError(); options.onFinish(); await nextTick();
+        expect(section('Top Players').querySelector('[role="alert"]').textContent).toContain('Unable to update');
+        expect(document.querySelector('#top-performer-cards').getAttribute('aria-busy')).toBe('false');
+    });
+    it('supports keyboard focus between all Top Players tabs', async () => {
+        mount(); const first = document.querySelector('#top-tab-last_night'); first.focus();
+        first.dispatchEvent(new KeyboardEvent('keydown', { key: 'End', bubbles: true })); await nextTick();
+        expect(document.activeElement).toBe(document.querySelector('#top-tab-trending'));
+        expect(document.querySelector('#top-tab-trending').getAttribute('aria-selected')).toBe('true');
+    });
+    it('keeps unavailable stat cards without inventing a player', async () => {
+        data.performers = []; mount();
+        expect(document.querySelectorAll('[data-top-stat]')).toHaveLength(10);
+        expect(document.querySelector('[data-top-stat]').textContent).toContain('Unavailable');
+        expect(document.querySelector('[data-top-stat] a')).toBeNull();
+    });
+    it('uses metric keys when one player leads several stats', () => {
+        data.performers = [data.performers[0]]; mount();
+        expect(document.querySelectorAll('[data-top-stat] a')).toHaveLength(10);
+        expect([...document.querySelectorAll('[data-top-stat] h3')].every(node => node.textContent === 'Player 1')).toBe(true);
     });
     it('uses initials when a performer has no headshot', () => {
-        data.performers[0].avatar = null; mount(); expect(section("Last Night's Top Performers").textContent).toContain('P1');
-    });
-    it('labels the completed performance date', () => {
-        mount(); expect(section("Last Night's Top Performers").textContent).toContain('Wed Oct 21');
-    });
-    it('shows an honest empty state if no imported player performances exist', () => {
-        data.performers = []; mount(); expect(section("Last Night's Top Performers").textContent).toContain('completed boxscores');
+        data.performers[0].avatar = null; mount(); expect(section("Top Players").textContent).toContain('P1');
     });
     it('shows actual transaction descriptions', () => {
         mount(); expect(section('Notable Signings & Moves').textContent).toContain('A real signing');
@@ -260,9 +314,6 @@ describe('NHL dashboard', () => {
         data.line_combinations = []; mount();
         expect(section('Last Night’s Top Lines').textContent).toContain('completed shift and play-by-play data');
     });
-    it('does not label the performer date as completed games', () => {
-        mount(); expect(section("Last Night's Top Performers").textContent).not.toContain('Completed games');
-    });
     it('renders unavailable news without blank fake story cards', () => {
         data.featured = []; data.headlines = []; mount();
         expect(document.querySelector('[aria-label="Featured NHL stories"]')).toBeNull();
@@ -321,16 +372,8 @@ describe('NHL dashboard', () => {
         expect(document.querySelector('#team-trend-results').textContent).toContain('10 GP vs 10 GP');
     });
 
-    it('renders every supplied performer in an accessible horizontal carousel', () => {
-        data.performers = Array.from({ length: 8 }, (_, index) => ({ ...data.performers[0], nhl_player_id: index + 1, name: `Player ${index + 1}`, url: `/players/${index + 1}` }));
-        mount(); const strip = section("Last Night's Top Performers").querySelector('[role="region"]');
-        expect(strip.getAttribute('aria-label')).toContain('scroll horizontally');
-        expect(strip.tabIndex).toBe(0);
-        expect(strip.querySelectorAll('a')).toHaveLength(8);
-        expect(strip.textContent).toContain('Player 8');
-    });
     it('moves forward and backward by the visible carousel width', async () => {
-        mount(); const strip = section("Last Night's Top Performers").querySelector('[role="region"]');
+        mount(); const strip = section("Top Players").querySelector('#top-performer-cards');
         Object.defineProperty(strip, 'clientWidth', { configurable: true, value: 400 });
         Object.defineProperty(strip, 'scrollWidth', { configurable: true, value: 1200 });
         strip.scrollBy = vi.fn(); strip.dispatchEvent(new Event('scroll')); await nextTick();
@@ -341,7 +384,7 @@ describe('NHL dashboard', () => {
         expect(strip.scrollBy).toHaveBeenCalledWith({ left: -400, behavior: 'smooth' });
     });
     it('disables carousel arrows at the corresponding edges', async () => {
-        mount(); const strip = section("Last Night's Top Performers").querySelector('[role="region"]');
+        mount(); const strip = section("Top Players").querySelector('#top-performer-cards');
         Object.defineProperty(strip, 'clientWidth', { configurable: true, value: 400 });
         Object.defineProperty(strip, 'scrollWidth', { configurable: true, value: 1200 });
         strip.dispatchEvent(new Event('scroll')); await nextTick();
@@ -366,7 +409,7 @@ describe('NHL dashboard', () => {
         expect(document.querySelector('[role="scrollbar"]')).toBeNull();
     });
     it('sizes and positions the visible scrollbar thumb from the actual content', async () => {
-        mount(); const strip = section("Last Night's Top Performers").querySelector('[role="region"]');
+        mount(); const strip = section("Top Players").querySelector('#top-performer-cards');
         Object.defineProperty(strip, 'clientWidth', { configurable: true, value: 400 });
         Object.defineProperty(strip, 'scrollWidth', { configurable: true, value: 1200 });
         strip.scrollLeft = 400; strip.dispatchEvent(new Event('scroll')); await nextTick();
@@ -377,7 +420,7 @@ describe('NHL dashboard', () => {
         expect(bar.getAttribute('aria-valuenow')).toBe('400');
     });
     it('lets users navigate the scrollbar with keyboard controls', async () => {
-        mount(); const strip = section("Last Night's Top Performers").querySelector('[role="region"]');
+        mount(); const strip = section("Top Players").querySelector('#top-performer-cards');
         Object.defineProperty(strip, 'clientWidth', { configurable: true, value: 400 });
         Object.defineProperty(strip, 'scrollWidth', { configurable: true, value: 1200 });
         strip.dispatchEvent(new Event('scroll')); await nextTick();
@@ -390,7 +433,7 @@ describe('NHL dashboard', () => {
         expect(strip.scrollLeft).toBe(100);
     });
     it('drags the scrollbar thumb to move the performer list proportionally', async () => {
-        mount(); const strip = section("Last Night's Top Performers").querySelector('[role="region"]');
+        mount(); const strip = section("Top Players").querySelector('#top-performer-cards');
         Object.defineProperty(strip, 'clientWidth', { configurable: true, value: 400 });
         Object.defineProperty(strip, 'scrollWidth', { configurable: true, value: 1200 });
         strip.dispatchEvent(new Event('scroll')); await nextTick();
