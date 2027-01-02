@@ -124,6 +124,12 @@ class NhlDashboardPayload
             Cache::put($key.':work', $work, 86400);
             return false;
         }
+        // Cursor counts completed games, not the original collection's numeric keys.
+        // Normalize legacy checkpoints without dropping their committed game pages or cursor.
+        if (! array_is_list($work['ids'])) {
+            $work['ids'] = array_values($work['ids']);
+            Cache::put($key.':work', $work, 86400);
+        }
         if ($work['cursor'] < count($work['ids'])) {
             $id = $work['ids'][$work['cursor']];
             $values = DB::transaction(function () use ($id, $work): array {
@@ -358,7 +364,7 @@ class NhlDashboardPayload
             $cohorts[$view] = $cohorts[$view]->groupBy('nhl_player_id')->flatMap(fn ($appearances) => $appearances->take($limit))->values();
         }
         $selected = collect($cohorts)->flatten(1)->unique(fn ($row): string => $row->nhl_game_id.':'.$row->nhl_player_id);
-        $ids = $selected->pluck('nhl_game_id')->unique()->all();
+        $ids = $selected->pluck('nhl_game_id')->unique()->values()->all();
         if ($selectionOnly) {
             return ['game_ids' => $ids];
         }

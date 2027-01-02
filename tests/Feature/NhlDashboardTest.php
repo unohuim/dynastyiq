@@ -746,13 +746,14 @@ it('retains stale cards during one background refresh instead of recalculating t
 });
 
 it('commits one source game per background step and publishes only after all steps finish', function (): void {
-    ($this->game)(); ($this->box)(1);
-    ($this->game)(2026020002, '2026-10-20'); ($this->box)(1, [], 2026020002);
+    ($this->game)(); ($this->box)(1); ($this->box)(2);
+    ($this->game)(2026020002, '2026-10-20'); ($this->box)(1, [], 2026020002); ($this->box)(2, [], 2026020002);
     $pages = app(NhlDashboardPayload::class);
     $filters = ['games' => 5, 'start' => null, 'end' => null];
     $key = $pages->topPlayersCacheKey('2026-10-22', $filters);
     expect($pages->advanceTopPlayersPreparation('2026-10-22', $filters))->toBeFalse();
-    expect(Cache::get($key.':work')['cursor'])->toBe(0);
+    expect(Cache::get($key.':work')['cursor'])->toBe(0)
+        ->and(Cache::get($key.':work')['ids'])->toBe([2026020001, 2026020002]);
     expect($pages->advanceTopPlayersPreparation('2026-10-22', $filters))->toBeFalse();
     expect(Cache::get($key.':work')['cursor'])->toBe(1)->and(Cache::get($key))->toBeNull();
     expect($pages->advanceTopPlayersPreparation('2026-10-22', $filters))->toBeFalse();
@@ -777,4 +778,41 @@ it('routes Top Players preparation asynchronously to leaderboard with stable uni
     expect($job->connection)->toBe('redis')->and($job->queue)->toBe('leaderboard')
         ->and($job->uniqueId())->toBe((new \App\Jobs\RefreshNhlDashboardTopPlayersJob('2026-10-22', $filters))->uniqueId())
         ->and($job->failOnTimeout)->toBeTrue()->and($job->maxExceptions)->toBe(3);
+});
+
+
+it('resumes sparse saved game lists from their completed-game count without repeating committed pages', function (): void {
+    ($this->game)(); ($this->box)(1);
+    ($this->game)(2026020002, '2026-10-20'); ($this->box)(1, [], 2026020002);
+    $pages = app(NhlDashboardPayload::class);
+    $filters = ['games' => 5, 'start' => null, 'end' => null];
+    $key = $pages->topPlayersCacheKey('2026-10-22', $filters);
+    Cache::put($key.':work', ['ids' => [0 => 2026020001, 40 => 2026020002], 'cursor' => 1, 'model' => null], 86400);
+    $committed = [[], []];
+    Cache::put($key.':game:2026020001', $committed, 86400);
+    DB::enableQueryLog();
+    expect($pages->advanceTopPlayersPreparation('2026-10-22', $filters))->toBeFalse();
+    $queries = DB::getQueryLog();
+    DB::disableQueryLog();
+    expect(collect($queries)->filter(fn ($query): bool => str_starts_with(strtolower(ltrim($query['query'])), 'select')))->toHaveCount(0)
+        ->and(Cache::get($key.':work')['ids'])->toBe([2026020001, 2026020002])
+        ->and(Cache::get($key.':work')['cursor'])->toBe(2)
+        ->and(Cache::get($key.':game:2026020001'))->toBe($committed)
+        ->and(Cache::get($key.':game:2026020002'))->toBe([[], []]);
+    expect($pages->advanceTopPlayersPreparation('2026-10-22', $filters))->toBeTrue();
+    $this->get(route('welcome'))->assertOk()->assertInertia(fn (Assert $page) => $page
+        ->where('dashboard.top_players.preparation_status', 'ready')
+        ->where('dashboard.top_players.boards.trending.skaters.0.player.sample_games', 2));
+});
+
+it('normalizes a sparse checkpoint already at publication without restarting its completed pages', function (): void {
+    ($this->game)(); ($this->box)(1);
+    $pages = app(NhlDashboardPayload::class);
+    $filters = ['games' => 5, 'start' => null, 'end' => null];
+    $key = $pages->topPlayersCacheKey('2026-10-22', $filters);
+    Cache::put($key.':work', ['ids' => [42 => 2026020001], 'cursor' => 1, 'model' => null], 86400);
+    Cache::put($key.':game:2026020001', [[], []], 86400);
+    expect($pages->advanceTopPlayersPreparation('2026-10-22', $filters))->toBeTrue()
+        ->and(Cache::get($key.':work'))->toBeNull()
+        ->and(Cache::get($key)['boards']['trending']['skaters'][0]['player']['sample_games'])->toBe(1);
 });
