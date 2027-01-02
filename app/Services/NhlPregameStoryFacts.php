@@ -656,5 +656,6 @@ class NhlPregameStoryFacts
         if (! $publication['replayed']) {
             DB::afterCommit(fn () => app(NhlDashboardTrendCards::class)->request());
         }
+        app(NhlPlayerPregameTrends::class)->notifyPublicPregame($gameId);
     }
 }

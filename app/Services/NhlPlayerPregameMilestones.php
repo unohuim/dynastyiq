@@ -338,5 +338,6 @@ class NhlPlayerPregameMilestones
         $registry->publish($gameId, self::PRODUCER, (int) ($scope?->generation ?? 0), ['status' => $complete ? 'complete' : 'partial',
             'source_version' => hash('sha256', json_encode($sources, JSON_THROW_ON_ERROR)), 'rule_version' => self::VERSION,
             'data_cutoff_at' => CarbonImmutable::parse($saved['cutoff'])->utc()->toIso8601String(), 'facts' => $facts]);
+        app(NhlPlayerPregameTrends::class)->notifyPublicPregame($gameId);
     }
 }

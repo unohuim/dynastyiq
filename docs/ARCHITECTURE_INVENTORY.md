@@ -5306,3 +5306,8 @@ Optional Pregame milestones (PROP-004) are owned by
 calculator/version/producer reuses optional claims, storage and two calculation
 slots, with per-statistic counting proof, saved API facts and SAT HQ inspection.
 No new mandatory prediction input, model owner or migration is introduced.
+
+Public game Factors also owns a background-only saved player-context projection
+(`NhlPublicGamePlayerContext`), compact production fields, Trending and approaching
+Milestones. It reuses registered facts, validated game lineups and the existing
+public pregame archive; canonical rules remain in `ui/NhlPublicGamePage.yaml`.

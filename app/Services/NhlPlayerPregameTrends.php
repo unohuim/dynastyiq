@@ -615,13 +615,13 @@ class NhlPlayerPregameTrends
     }
 
     /** Refresh only public saved presentation; this never rebuilds game expectations or predictions. */
-    private function notifyPublicPregame(int $gameId): void
+    public function notifyPublicPregame(int $gameId): void
     {
         try {
             $game = DB::table('nhl_games')->where('nhl_game_id', $gameId)->first(['game_state', 'start_time_utc']);
             if ($game !== null && in_array($game->game_state, ['FUT', 'PRE'], true) && $game->start_time_utc !== null
                 && CarbonImmutable::parse($game->start_time_utc, 'UTC')->isFuture()) {
-                \App\Jobs\RefreshNhlPublicGamePageJob::dispatch($gameId, pregameOnly: true)->afterCommit();
+                DB::afterCommit(fn () => app(NhlPublicGamePage::class)->requestPlayerContext($gameId, invalidate: true));
             }
         } catch (Throwable $error) {
             report($error);

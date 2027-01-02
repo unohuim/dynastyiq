@@ -3,7 +3,8 @@ import { Head, Link, router } from '@inertiajs/vue3';
 import { computed, defineAsyncComponent, nextTick, onBeforeUnmount, onMounted, reactive, ref, watch } from 'vue';
 import GameSectionState from './GameSectionState.vue';
 import GameLiveDetails from './GameLiveDetails.vue';
-import PlayerOpportunityTrends from './PlayerOpportunityTrends.vue';
+import PlayerFactorDetails from './PlayerFactorDetails.vue';
+import GamePlayerContext from './GamePlayerContext.vue';
 import { applyGamePanel } from './game-panels';
 const LineupTeam = defineAsyncComponent(() => import('./LineupTeam.vue'));
 const GameCard = defineAsyncComponent(() => import('./GameCard.vue'));
@@ -143,6 +144,7 @@ function loadPanels() {
   for (const [name] of sections.value) void loadPanel(name);
   if (showingPregame.value) void loadPanel(activeTab.value);
 }
+const toi = value => { const seconds = Math.round(Number(value)); return `${Math.floor(seconds / 60)}:${String(seconds % 60).padStart(2, '0')}`; };
 const number = (value, digits = 2) => value == null || !Number.isFinite(Number(value)) ? '—' : Number(value).toFixed(digits);
 const probability = (side) => game.value.prediction?.probabilities?.[side] == null ? '—' : `${number(game.value.prediction.probabilities[side] * 100, 1)}%`;
 const analysis = computed(() => pregameGame.value.preview_analysis ?? { teams: {}, insights: [] });
@@ -283,6 +285,7 @@ onBeforeUnmount(() => { disposed = true; cancelPanels(); request?.cancel(); });
               <p v-else class="mt-3 text-xs text-[#91A8BA]">{{ pregameGame.pregame_snapshot?.prediction ? 'Individual player details were not saved with this forecast.' : 'Saved prediction details are not available for this game.' }}</p>
               <div v-if="Object.keys(analysis.teams ?? {}).length" class="mt-4" data-player-factors>
                 <h3 class="text-xs font-semibold">Players · Last 10 Games</h3>
+                <p class="mt-1 text-[10px] text-[#91A8BA]">Personal appearances saved with this prediction. Historical rates describe production; they are not all model inputs.</p>
                 <p class="mt-1 text-[10px] text-[#91A8BA]">Changes compared with {{ (analysis.baseline_label ?? 'historical seasons').toLowerCase() }}.</p>
                 <div class="mt-3 flex flex-wrap items-center gap-2 text-[10px]"><span class="text-[#91A8BA]">Opportunity trends · team games</span><button v-for="[key, label] in [['last_5', 'L5'], ['last_10', 'L10'], ['last_20', 'L20']]" :key="key" type="button" :aria-pressed="trendWindow === key" class="rounded px-2 py-1 transition-colors duration-150 focus-visible:ring-2 focus-visible:ring-sky-400 motion-reduce:transition-none" :class="trendWindow === key ? 'bg-sky-400/15 text-sky-300' : 'text-[#91A8BA]'" @click="trendWindow = key">{{ label }}</button></div>
                 <div v-for="(team, side) in analysis.teams" :key="side" class="mt-3">
@@ -293,22 +296,20 @@ onBeforeUnmount(() => { disposed = true; cancelPanels(); request?.cancel(); });
                         <span class="font-semibold">{{ player.name }}<span v-if="player.points_per_game != null" class="ml-2 font-mono text-[10px] font-normal text-[#A6B9C9]">{{ number(player.points_per_game) }} PTS/GP</span></span>
                         <span class="font-mono text-[10px] text-[#A6B9C9]">{{ number(player.goals) }} projected G · EV {{ number(player.ev_goals) }} · PP {{ number(player.pp_goals) }}</span>
                       </div>
-                      <dl v-if="player.comparisons?.length" class="mt-1 flex flex-wrap gap-x-4 gap-y-1 text-[10px]">
-                        <div v-for="comparison in player.comparisons" :key="comparison.metric" class="flex items-baseline gap-1">
-                          <dt class="text-[#91A8BA]">{{ comparison.metric }}</dt>
-                          <dd class="font-mono">{{ insightValue(comparison.recent, comparison.is_percentage) }}
-                            <span v-if="comparison.delta_pct != null" :class="comparison.delta_pct > 0 ? 'text-emerald-400' : comparison.delta_pct < 0 ? 'text-red-400' : 'text-[#91A8BA]'" :aria-label="`${comparison.delta_pct > 0 ? 'Up' : comparison.delta_pct < 0 ? 'Down' : 'Unchanged'} ${number(Math.abs(comparison.delta_pct), 1)}% versus ${comparison.baseline_label}`">({{ comparison.delta_pct > 0 ? '↑' : comparison.delta_pct < 0 ? '↓' : '–' }}{{ number(Math.abs(comparison.delta_pct), 1) }}%)</span>
-                          </dd>
-                        </div>
+                      <dl class="mt-2 flex flex-wrap gap-x-4 gap-y-1 text-[10px]" data-player-production>
+                        <div v-for="[key, label] in [['g_per_game', 'G/GP'], ['a_per_game', 'A/GP'], ['pts_per_game', 'PTS/GP'], ['sog_per_game', 'SOG/GP']]" :key="key" class="flex gap-1"><dt class="text-[#91A8BA]">{{ label }}</dt><dd class="font-mono">{{ number(player.recent_stats?.[key] ?? (key === 'pts_per_game' ? player.points_per_game : null)) }}</dd></div>
+                        <div class="flex gap-1"><dt class="text-[#91A8BA]">PP time/GP</dt><dd class="font-mono">{{ player.recent_stats?.pp_seconds_per_game == null ? '—' : toi(player.recent_stats.pp_seconds_per_game) }}</dd></div>
                       </dl>
-                      <p v-else class="mt-1 text-[10px] text-[#91A8BA]">Historical comparisons unavailable for this saved prediction.</p>
-                      <PlayerOpportunityTrends :player-id="player.id" :trends="player.opportunity_trends ?? null" :window="trendWindow" />
+                      <p v-if="player.recent_stats?.games != null" class="mt-1 text-[10px] text-[#91A8BA]">{{ player.recent_stats.games }} personal GP · saved with this forecast</p>
+                      <PlayerFactorDetails :player="player" :window="trendWindow" :baseline-label="analysis.baseline_label" />
+
                     </li>
                   </ol>
                   <p v-else class="text-xs text-[#91A8BA]">Individual contributions unavailable for this saved prediction.</p>
                 </div>
               </div>
             </div>
+            <GamePlayerContext :context="pregameGame.player_context ?? null" :frozen="!!pregameGame.pregame_snapshot?.frozen" @refresh="loadPanel('factors')" />
             <div class="mb-5 border-b border-[#29404F] pb-5" data-matchup-insights>
               <div class="flex flex-wrap items-baseline justify-between gap-2"><h2 class="text-sm font-semibold">Matchup insights</h2><span v-if="analysis.context_at" class="text-[10px] text-[#91A8BA]">Context through {{ analysisTime(analysis.context_at) }}</span></div>
               <p class="mt-1 text-xs text-[#91A8BA]">Historical context; these facts do not necessarily influence the prediction.</p>

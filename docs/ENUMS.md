@@ -4213,3 +4213,14 @@ server freshness stamp. `RefreshNhlDashboardTopPlayersJob` uses existing
 - Optional repair POST accepts `version` from the canonical supported optional
   versions. Omission retains ordinary all-version admission; an explicit
   milestone version retries only that version at its saved cutoff.
+
+## Public game player context
+
+Browser Factors may include `player_context.version = public_player_context_v1`.
+Its `windows` keys are `last_5`, `last_10`, `last_20` (team games, with actual
+player appearances). Display group keys are `opportunity`, `shooting`,
+`production`, `goalies`. `milestone_status` is `not_prepared`, `incomplete`,
+or `assessed`; only assessed with an empty target list means no qualifying
+upcoming milestones. These are public presentation values, not prediction or
+Pregame task states. Milestone target vocabulary remains owned by the existing
+Player Pregame Milestones contract.

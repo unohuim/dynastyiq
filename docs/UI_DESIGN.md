@@ -1,3 +1,25 @@
+Factors keeps the saved expected score and contributor projections prominent. Add compact
+revision-saved personal Last 10 G/GP, A/GP, PTS/GP, SOG/GP and PP time, with actual
+GP. Preserve unknown values and place advanced comparisons in a default-collapsed
+caret disclosure. Label descriptive history separately from model inputs.
+
+Inside Factors, Trending and conditional Milestones are separate sections. Trending
+uses the full validated game lineup including goalies, not only featured scorers.
+Default to Last 10 team games, with Last 5/20 controls. Show a balanced compact
+summary and Show all by category. Rows identify player/team, metric, baseline →
+recent, signed change and actual GP. Evidence disclosures show the quarter baseline,
+component samples, exposure, context cutoff and saved fact revision. Distinguish
+numeric changes from improvement claims. Use percentage points for percentage
+metrics. Missing comparisons do not mean unchanged performance.
+
+Milestones lists nearby confirmed approaching targets with current total, target,
+distance and source cutoff. Clearly distinguish last-season matching/passing from
+best verified stored seasons. Hide assessed empty results; explicitly label absent
+or incomplete preparation. New context has its own timestamp and does not explain
+an older forecast. Preserve both sections in the saved pregame view after puck drop.
+Keep rows compact at 350px and 420px; reuse the graphite game panel and calm,
+reduced-motion caret disclosures without a new page layout or navigation tabs.
+
 # UI_DESIGN.md - Canonical UI Direction & Constraints
 
 Game-detail tabs accumulate by stage. Matchup, Lineups, Head-to-head and Factors

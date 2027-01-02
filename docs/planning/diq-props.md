@@ -663,3 +663,15 @@ source issue links. The API usage guide documents sample and incomplete/pending
 handling. Production execution is separate from code publication; the existing
 D2 read-only check and actual local validation results are recorded in
 `docs/testing/pregame-milestones-review.md`. Human completion review remains open.
+
+### First-party public game presentation · PROP-003 / PROP-004 · 2027-01-02
+
+Factors gains revision-saved compact production rates and expandable existing
+comparisons. A separate background player-context presentation uses confirmed
+registry comparisons for the authoritative full game lineup, including goalies,
+and approaching D3 milestone targets. Trending retains team-game windows,
+quarter baselines, actual samples and individual evidence times. The existing
+public snapshot preserves these sections through live/final stages. This does
+not extend the partner prediction contract, change forecast formulas or certify
+career/franchise depth. Human review remains open; see
+`docs/testing/public-game-player-context-review.md` for checks and limitations.

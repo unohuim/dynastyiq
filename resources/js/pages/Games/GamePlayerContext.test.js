@@ -1,0 +1,66 @@
+/* @vitest-environment jsdom */
+import { afterEach, beforeEach, expect, it, vi } from 'vitest';
+import { createApp, h, nextTick, reactive } from 'vue';
+import GamePlayerContext from './GamePlayerContext.vue';
+import PlayerFactorDetails from './PlayerFactorDetails.vue';
+import { applyGamePanel } from './game-panels';
+
+let app, props, row, context;
+const mount = (value = context, component = GamePlayerContext) => {
+  document.body.innerHTML = '<div id="player-context-test"></div>';
+  props = reactive(component === GamePlayerContext ? { context: value } : value);
+  app = createApp({ render: () => h(component, props) });
+  app.mount('#player-context-test');
+};
+const button = text => [...document.querySelectorAll('button')].find(b => b.textContent.includes(text));
+beforeEach(() => {
+  vi.useFakeTimers();
+  vi.setSystemTime(new Date('2027-01-02T11:00:00Z'));
+  row = { player_id: 101, name: 'Saved Player', team: 'TOR', side: 'home', metric: 'trend_PP_toi_per_game',
+    label: 'PP TOI/GP', value: 205, baseline_value: 160, delta: 45, unit: 'seconds_per_game', percentage_change: 28.125,
+    sample: { games: 8, toi_seconds: 7200 }, historical_sample: { games: 150 }, season_sample: { games: 0 },
+    baseline: { quarter: 1, historical_weight: 1, season_weight: 0, historical_season_ids: ['20232024', '20242025', '20252026'] },
+    cutoff_at: '2027-01-02T10:00:00Z', revision: 3 };
+  context = { prepared_at: '2027-01-02T10:30:00Z', windows: { last_10: { initial: [row], groups: { opportunity: [row], shooting: [], production: [], goalies: [] } } },
+    milestone_status: 'assessed', milestones: [] };
+});
+afterEach(() => { app?.unmount(); app = null; document.body.innerHTML = ''; vi.useRealTimers(); });
+
+it('shows descriptive Trending separately from a forecast explanation', () => { mount(); expect(document.querySelector('[data-game-trending]').textContent).toContain('separate from the saved prediction'); });
+it('defaults to Last 10 team games', () => { mount(); expect(button('Last 10').getAttribute('aria-pressed')).toBe('true'); expect(document.body.textContent).toContain('Last 10 team games'); });
+it('formats saved baseline and recent time as minutes and seconds', () => { mount(); expect(document.body.textContent).toContain('2:40 → 3:25'); });
+it('shows actual appearances rather than implying ten appearances', () => { mount(); expect(document.body.textContent).toContain('8 GP'); });
+it('shows a positive numeric direction without a predictive claim', () => { mount(); expect(document.body.textContent).toContain('↑ +28.1%'); expect(document.body.textContent).not.toContain('betting value'); });
+it('uses percentage points for percentage metrics', () => { Object.assign(row, { unit: 'percent', value: 65, baseline_value: 60, delta: 5 }); mount(); expect(document.body.textContent).toContain('+5.00 pp'); });
+it('keeps an unavailable relative change explicit for zero baselines', () => { Object.assign(row, { unit: 'per_appearance', value: 1, baseline_value: 0, percentage_change: null }); mount(); expect(document.body.textContent).toContain('0.00 → 1.00'); expect(document.body.textContent).toContain('Relative change unavailable'); });
+it('shows negative changes with a down direction', () => { Object.assign(row, { delta: -45, percentage_change: -28.125 }); mount(); expect(document.body.textContent).toContain('↓ -28.1%'); });
+it('changes windows without fetching or recalculating', async () => { mount(); button('Last 5').click(); await nextTick(); expect(button('Last 5').getAttribute('aria-pressed')).toBe('true'); expect(document.querySelector('[data-game-trend]')).toBeNull(); });
+it('distinguishes missing comparisons from an unchanged player', () => { context.windows.last_10.initial = []; mount(); expect(document.body.textContent).toContain('Missing comparisons are not treated as unchanged'); });
+it('opens and closes source evidence accessibly', async () => { mount(); const evidence = button('Evidence'); expect(evidence.getAttribute('aria-expanded')).toBe('false'); evidence.click(); await nextTick(); expect(evidence.getAttribute('aria-expanded')).toBe('true'); expect(document.getElementById(evidence.getAttribute('aria-controls')).getAttribute('aria-hidden')).toBe('false'); evidence.click(); await nextTick(); expect(evidence.getAttribute('aria-expanded')).toBe('false'); });
+it('shows baseline seasons and actual comparison samples inside evidence', async () => { mount(); button('Evidence').click(); await nextTick(); expect(document.body.textContent).toContain('20232024, 20242025, 20252026'); expect(document.body.textContent).toContain('historical 150 GP'); });
+it('labels mixed historical and current-season baselines', () => { Object.assign(row.baseline, { historical_weight: .5, season_weight: .5, season_through_gp: 21 }); mount(); expect(document.body.textContent).toContain('first 21 team games this season'); });
+it('exposes the saved context time and fact revision', () => { mount(); expect(document.body.textContent).toContain('Evidence revision 3'); expect(document.body.textContent).toContain('Context through'); });
+it('expands remaining observations by category', async () => { context.windows.last_10.groups.production = [{ ...row, metric: 'production_g', label: 'G/GP', player_id: 201, name: 'Another Player' }]; mount(); expect(document.body.textContent).not.toContain('Another Player'); button('Show all').click(); await nextTick(); expect(document.body.textContent).toContain('Another Player'); expect(document.body.textContent).toContain('Production'); });
+it('returns from the expanded categories to the balanced summary', async () => { mount(); button('Show all').click(); await nextTick(); button('Show summary').click(); await nextTick(); expect(button('Show all')).toBeDefined(); });
+it('clears disclosure state when the saved context changes', async () => { mount(); button('Evidence').click(); await nextTick(); props.context = { ...context, prepared_at: '2027-01-02T10:40:00Z' }; await nextTick(); expect(button('Evidence').getAttribute('aria-expanded')).toBe('false'); });
+it('shows not-prepared status without treating it as no milestones', () => { mount(null); expect(document.body.textContent).toContain('Milestones have not been prepared'); });
+it('hides the milestone section when fully assessed with no targets', () => { mount(); expect(document.querySelector('[data-game-milestones]')).toBeNull(); });
+it('shows an incomplete milestone message when required evidence is missing', () => { context.milestone_status = 'incomplete'; mount(); expect(document.body.textContent).toContain('Milestone evidence is incomplete'); });
+it('shows a nearby round milestone with current total and distance', () => { context.milestones = [{ ...row, milestone_id: 'g20', metric: 'g', scope: 'season_total', target: 20, current_total: 18, distance: 2 }]; mount(); expect(document.body.textContent).toContain('20 season goals'); expect(document.body.textContent).toContain('18 now · 2 away'); });
+it('distinguishes matching and passing a prior-season target', () => { context.milestones = [{ ...row, milestone_id: 'prior', metric: 'pts', scope: 'last_season', action: 'pass', target: 61, current_total: 59, distance: 2, reference_season_ids: ['20252026'] }]; mount(); expect(document.body.textContent).toContain('Pass last season (20252026)'); });
+it('labels stored-season highs without a career-best claim', () => { context.milestones = [{ ...row, milestone_id: 'prior', metric: 'pts', scope: 'best_verified_seasons', action: 'match', target: 60, current_total: 59, distance: 1 }]; mount(); expect(document.body.textContent).toContain('best verified stored season'); expect(document.body.textContent).not.toContain('career'); });
+it('shows confirmed targets alongside an incomplete cohort warning', () => { context.milestone_status = 'incomplete'; context.milestones = [{ ...row, milestone_id: 'g20', metric: 'g', scope: 'season_total', target: 20, current_total: 18, distance: 2 }]; mount(); expect(document.body.textContent).toContain('other lineup evidence is incomplete'); expect(document.querySelectorAll('[data-game-milestone]')).toHaveLength(1); });
+it('caps initial milestone display and allows all targets to be inspected', async () => { context.milestones = Array.from({ length: 8 }, (_, i) => ({ ...row, milestone_id: `g${i}`, metric: 'g', scope: 'season_total', target: 20, current_total: 18, distance: 2 })); mount(); expect(document.querySelectorAll('[data-game-milestone]')).toHaveLength(6); button('Show all targets').click(); await nextTick(); expect(document.querySelectorAll('[data-game-milestone]')).toHaveLength(8); });
+it('keeps advanced contributor comparisons collapsed initially', () => { mount({ player: { id: 101, comparisons: [] } }, PlayerFactorDetails); expect(button('Advanced comparisons').getAttribute('aria-expanded')).toBe('false'); });
+it('opens advanced contributor comparisons with a controlled caret', async () => { mount({ player: { id: 101, comparisons: [] } }, PlayerFactorDetails); button('Advanced comparisons').click(); await nextTick(); expect(document.querySelector('#factor-details-101').getAttribute('aria-hidden')).toBe('false'); });
+it('retains the saved forecast comparison and its sample inside advanced details', () => { mount({ player: { id: 101, comparisons: [{ metric: 'EV SAT/60', recent: 25, recent_games: 7, delta_pct: 25, baseline_label: 'Last 3 Seasons' }] } }, PlayerFactorDetails); expect(document.body.textContent).toContain('EV SAT/60'); expect(document.body.textContent).toContain('7 GP'); expect(document.body.textContent).toContain('(↑25.0%)'); });
+it('keeps unknown advanced values unavailable rather than zero', () => { mount({ player: { id: 101, comparisons: [{ metric: 'EV SH%', recent: null, delta_pct: null }] } }, PlayerFactorDetails); expect(document.body.textContent).toContain('—'); expect(document.body.textContent).not.toContain('NaN'); });
+it('allowlists context only into Factors without overwriting game odds or identity', () => { const base = { nhl_game_id: 1, prediction: { home: .6 }, away: {}, home: {} }; const data = { player_context: context, nhl_game_id: 999, prediction: { home: 1 } }; const merged = applyGamePanel(base, 'factors', data); expect(merged.player_context).toEqual(context); expect(merged.nhl_game_id).toBe(1); expect(merged.prediction.home).toBe(.6); expect(applyGamePanel(base, 'matchup', data).player_context).toBeUndefined(); });
+
+it('offers an explicit saved-view refresh for missing upcoming context', async () => {
+  mount(null); const refresh = vi.fn(); props.onRefresh = refresh; await nextTick();
+  button('Refresh saved view').click(); expect(refresh).toHaveBeenCalledOnce();
+});
+it('does not offer a refresh that could imply changing a frozen historical snapshot', async () => {
+  mount(null); props.frozen = true; await nextTick(); expect(button('Refresh saved view')).toBeUndefined();
+});

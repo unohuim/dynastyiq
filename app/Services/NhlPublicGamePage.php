@@ -96,7 +96,14 @@ final class NhlPublicGamePage
             }
         } elseif ($current === null && $section === 'factors') {
             $analysis = $this->previewAnalysis($game, $predictionRevisionId);
-            $current = ['mode' => 'preview', 'preview_analysis' => $this->withPlayerTrends($game, $analysis)];
+            $context = $captureOnly ? $this->preparePlayerContext($game)
+                : ($game->public_pregame_snapshot['sections']['factors']['player_context'] ?? null);
+            if (! $captureOnly && ($context['version'] ?? null) !== NhlPublicGamePlayerContext::VERSION) {
+                $this->requestPlayerContext($gameId);
+                $context = null;
+            }
+            $current = ['mode' => 'preview', 'preview_analysis' => $this->withPlayerTrends($game, $analysis),
+                'player_context' => $context];
         } elseif ($current === null && $section === 'meetings') {
             $current = ['mode' => 'preview', 'head_to_head' => $this->meetings($game)];
         } elseif ($current === null && $section === 'lineups'
@@ -138,7 +145,7 @@ final class NhlPublicGamePage
             }
         }
         $data = [...$data, ...Arr::only($current, match ($section) {
-            'matchup' => ['matchup_expected_pending', 'prediction_drivers'], 'factors' => ['preview_analysis'],
+            'matchup' => ['matchup_expected_pending', 'prediction_drivers'], 'factors' => ['preview_analysis', 'player_context'],
             'meetings' => ['head_to_head'], 'summary' => ['recap', 'comparison', 'period_scores'],
             'play_by_play' => ['plays', 'shots', 'map_events', 'plays_available'],
             'goals' => ['events', 'events_available'], default => [],
@@ -334,10 +341,14 @@ final class NhlPublicGamePage
         }
         $observedAt = now('UTC')->toISOString();
         $sourceVersion = Cache::get('nhl:public-game:version:'.$gameId, 'initial');
+        $playerContextVersion = Cache::get('nhl:public-game:player-context-version:'.$gameId, 'initial');
         $prediction = $this->prediction($game);
         $sections = [];
         foreach (['matchup', 'lineups', 'meetings', 'factors'] as $section) {
             $panel = $this->panel($gameId, $section, $prediction['revision_id'] ?? null, captureOnly: true);
+            if ($panel === null && $section === 'lineups') {
+                $panel = $this->savedLineupPanel($game);
+            }
             if ($panel === null || $panel['mode'] !== 'preview' || isset($panel['data']['pregame_snapshot'])) {
                 return;
             }
@@ -360,11 +371,12 @@ final class NhlPublicGamePage
             throw new \DomainException('Public pregame snapshot exceeds its bounded display size.');
         }
         // Claim only this game's row at commit; crossing puck drop cannot replace a saved pregame view.
-        DB::transaction(function () use ($gameId, $game, $encoded, $sourceVersion, $observedAt): void {
+        DB::transaction(function () use ($gameId, $game, $encoded, $sourceVersion, $playerContextVersion, $observedAt): void {
             $current = NhlGame::query()->whereKey($gameId)->lockForUpdate()->first();
             $live = app(NhlLiveGameFeed::class)->snapshot($gameId);
             if ($current === null || ! $this->pregameOpen($current)
                 || Cache::get('nhl:public-game:version:'.$gameId, 'initial') !== $sourceVersion
+                || Cache::get('nhl:public-game:player-context-version:'.$gameId, 'initial') !== $playerContextVersion
                 || ! $current->start_time_utc->equalTo($game->start_time_utc)
                 || ($live !== null && ($live['game']['mode'] ?? 'preview') !== 'preview')) {
                 return;
@@ -375,6 +387,25 @@ final class NhlPublicGamePage
             }
             DB::table('nhl_games')->where('nhl_game_id', $gameId)->update(['public_pregame_snapshot' => $encoded]);
         });
+    }
+
+    /** Cold presentation can use validated saved lineups without requiring a forecast or projected-roster build. */
+    private function savedLineupPanel(NhlGame $game): ?array
+    {
+        $lineups = collect($this->lineups->build($game->game_date, (int) $game->nhl_game_id, true)['anticipated_lineups']);
+        $data = [];
+        foreach (['away', 'home'] as $side) {
+            $lineup = $lineups->first(fn ($row): bool => (int) ($row['nhl_game_id'] ?? 0) === (int) $game->nhl_game_id
+                && (int) ($row['team_id'] ?? 0) === (int) $game->{$side.'_team_id'}
+                && ($row['team_abbrev'] ?? null) === $game->{$side.'_team_abbrev'});
+            if ($lineup === null) {
+                return null;
+            }
+            $data[$side] = ['lineup' => $lineup, 'display_lineup' => $lineup,
+                'is_projected' => ($lineup['evidence_status'] ?? '') === 'projected',
+                'predictions' => [], 'injuries' => [], 'injuries_available' => false];
+        }
+        return ['mode' => 'preview', 'data' => $data];
     }
 
     /** Prefer the page archive; compatibility reads use only independently saved pregame evidence. */
@@ -525,6 +556,33 @@ final class NhlPublicGamePage
         }
 
         return $analysis;
+    }
+
+    /** Optional presentation cannot prevent the existing forecast or archive from being served. */
+    private function preparePlayerContext(NhlGame $game): ?array
+    {
+        try {
+            return app(NhlPublicGamePlayerContext::class)->prepare($game);
+        } catch (\Throwable $error) {
+            report($error);
+            return null;
+        }
+    }
+
+    /** Coalesce presentation refreshes; never calculate Pregame inputs or prediction expectations. */
+    public function requestPlayerContext(int $gameId, bool $invalidate = false): void
+    {
+        try {
+            $game = NhlGame::query()->find($gameId);
+            if ($game !== null && $this->pregameOpen($game)) {
+                if ($invalidate) {
+                    Cache::forever('nhl:public-game:player-context-version:'.$gameId, (string) Str::uuid());
+                }
+                \App\Jobs\RefreshNhlPublicGamePageJob::dispatch($gameId, pregameOnly: true)->afterCommit();
+            }
+        } catch (\Throwable $error) {
+            report($error);
+        }
     }
 
     /** Read a prepared game, refreshing only recent unfinished provider evidence.
@@ -945,6 +1003,17 @@ final class NhlPublicGamePage
                 $p['comparisons'] = $this->contributorComparisons($history, $baselineLabel);
                 $games = $this->publicNumber($all['last_10']['games'] ?? null);
                 $points = $this->publicNumber($all['last_10']['points'] ?? null);
+                $recent = ['games' => $games];
+                foreach (['g' => 'goals', 'a' => 'assists', 'pts' => 'points', 'sog' => 'sog'] as $key => $field) {
+                    $n = $this->publicNumber($all['last_10'][$field] ?? null);
+                    $recent[$key.'_per_game'] = $games !== null && $games > 0 && $n !== null && $n >= 0 ? $n / $games : null;
+                }
+                $pp = $history['PP']['last_10'] ?? [];
+                $seconds = $this->publicNumber($pp['seconds'] ?? $pp['toi_seconds'] ?? null);
+                $ppGames = $this->publicNumber($pp['games'] ?? null);
+                $recent['pp_seconds_per_game'] = $seconds !== null && $seconds >= 0 && $ppGames !== null && $ppGames > 0 ? $seconds / $ppGames : null;
+                $recent['pp_games'] = $ppGames;
+                $p['recent_stats'] = $recent;
                 $p['last_10_games_played'] = $games;
                 $p['points_per_game'] = $games !== null && $games > 0 && $points !== null && $points >= 0 ? $points / $games : null;
 
@@ -963,7 +1032,7 @@ final class NhlPublicGamePage
                         'ev_goals' => $this->publicNumber(data_get($p, 'strengths.EV.goals')),
                         'pp_goals' => $this->publicNumber(data_get($p, 'strengths.PP.goals')),
                         'share_pct' => $total !== null && $total > 0 && $goals !== null ? 100 * $goals / $total : null,
-                        'comparisons' => $p['comparisons']];
+                        'comparisons' => $p['comparisons'], 'recent_stats' => $p['recent_stats']];
                 })->values()->all();
             $result['teams'][$side] = ['abbrev' => $abbrev, 'goals' => $total,
                 'ev_goals' => $this->publicNumber($summary['ev_xgf_per_game'] ?? null),

@@ -56,14 +56,19 @@ beforeEach(function (): void {
     };
     $this->readGame = fn (int $id = 2026020001, bool $refresh = false): array => app(NhlPublicGamePage::class)->payload($id, $refresh)['game'];
     $this->savePrediction = function (array $inputs = [], array $extra = []): array {
-        return app(NhlGamePredictionHistory::class)->record(2026020001, ['nhl_game_id' => 2026020001, ...$inputs],
-            str_repeat('a', 64), ['private_evidence' => 'secret'], [
+        return app(NhlGamePredictionHistory::class)->record(
+            2026020001,
+            ['nhl_game_id' => 2026020001, ...$inputs],
+            str_repeat('a', 64),
+            ['private_evidence' => 'secret'],
+            [
                 'prediction_available' => true,
                 'prediction' => ['predicted_score' => ['away' => 2.4, 'home' => 3.1]],
                 'market_probabilities' => [
                     ['market_key' => 'moneyline', 'period_key' => 'full_game', 'selection_key' => 'home', 'team_abbrev' => 'TOR', 'probability' => .57],
                 ], ...$extra,
-            ]);
+            ]
+        );
     };
 });
 
@@ -447,6 +452,26 @@ describe('saved pregame explanations and insights', function (): void {
         });
     });
 
+    it('freezes compact all-strength production rates into the contributor revision', function (): void {
+        ($this->changePlayerContext)(604, ['all' => ['last_10' => ['games' => 8, 'goals' => 4, 'assists' => 8, 'points' => 12, 'sog' => 24]]]);
+        ($this->publishInsights)();
+        $player = collect(($this->analysis)()['teams']['away']['contributors'])->firstWhere('id', 604);
+        expect($player['recent_stats'])->toMatchArray(['games' => 8.0, 'g_per_game' => .5, 'a_per_game' => 1.0, 'pts_per_game' => 1.5, 'sog_per_game' => 3.0]);
+        ($this->changePlayerContext)(604, ['all' => ['last_10' => ['games' => 8, 'goals' => 40, 'points' => 99]]]);
+        expect(collect(($this->analysis)()['teams']['away']['contributors'])->firstWhere('id', 604)['recent_stats']['g_per_game'])->toBe(.5);
+    });
+    it('retains measured production zeros without filling missing fields from strengths', function (): void {
+        ($this->changePlayerContext)(604, ['all' => ['last_10' => ['games' => 8, 'goals' => 0, 'points' => 8]]]);
+        ($this->publishInsights)();
+        $stats = collect(($this->analysis)()['teams']['away']['contributors'])->firstWhere('id', 604)['recent_stats'];
+        expect($stats['g_per_game'])->toEqual(0)->and($stats['a_per_game'])->toBeNull()->and($stats['sog_per_game'])->toBeNull();
+    });
+    it('retains the added production fields on a guest deferred Factors read', function (): void {
+        ($this->changePlayerContext)(604, ['all' => ['last_10' => ['games' => 10, 'goals' => 5, 'points' => 20, 'sog' => 35]]]);
+        ($this->publishInsights)();
+        $players = $this->getJson('/games/2026020001/details?section=factors')->assertOk()->json('data.preview_analysis.teams.away.contributors');
+        expect(collect($players)->firstWhere('id', 604)['recent_stats']['sog_per_game'])->toBe(3.5);
+    });
     it('serves the published player snapshot through the saved prediction API path', function (): void {
         ($this->changePlayerContext)(604, ['all' => ['last_10' => ['games' => 10, 'points' => 21]]]);
         $saved = ($this->publishInsights)();
@@ -1244,8 +1269,10 @@ describe('prediction Matchup completion', function (): void {
         }
         Bus::assertDispatchedTimes(RefreshNhlPublicGamePageJob::class, 1);
         $pending = new RefreshNhlPublicGamePageJob(2026020001, 'source-one');
-        Bus::assertDispatched(RefreshNhlPublicGamePageJob::class,
-            fn ($job): bool => $job->gameId === 2026020001 && $job->queue === 'projections');
+        Bus::assertDispatched(
+            RefreshNhlPublicGamePageJob::class,
+            fn ($job): bool => $job->gameId === 2026020001 && $job->queue === 'projections'
+        );
         expect($pending->queue)->toBe('projections')->and(unserialize(serialize($pending))->queue)->toBe('projections')
             ->and((new RefreshNhlPublicGamePageJob(2026020001))->queue)->toBe('default')
             ->and($pending->uniqueId())

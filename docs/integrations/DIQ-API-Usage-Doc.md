@@ -3517,3 +3517,20 @@ requests wait for explicit approval in DIQ; the bot never approves or executes
 them. Disabled, revoked or paused scope is rejected before process launch.
 Registration is server-only and restricted by default; Discord integration
 permission changes still require an authorized Discord server administrator.
+
+### Browser Factors: saved player presentation
+
+The public browser Factors section additionally returns `data.player_context`
+when its background presentation has been prepared. This is separate from the
+partner prediction endpoint's revision-pinned `player_pregame` contract, which
+retains its selection and fields. Browser Factors production rates are captured
+with new prediction revisions; older revisions keep missing fields unavailable.
+
+The browser context uses the full validated game lineup, confirmed registered
+comparisons and approaching milestones. It reports preparation time and per-item
+cutoffs/revisions; its descriptive facts may be newer than the forecast and do
+not assert model influence. Window keys `last_5`, `last_10`, `last_20` mean team
+games, with actual player GP. It does not use appearance-based rolling SOG as an
+equivalent window or create a competing SOG calculator. Missing baseline evidence
+remains unavailable. The existing pregame snapshot freezes these sections after
+puck drop; missing older archives are not reconstructed from current facts.

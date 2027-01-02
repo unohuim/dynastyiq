@@ -25,6 +25,9 @@ import {
     shiftDate,
 } from './games.js';
 
+// Head requires Inertia's application provider in recent releases; these are page component fixtures.
+vi.mock('@inertiajs/vue3', async importOriginal => ({ ...(await importOriginal()), Head: { render: () => null } }));
+
 const game = {
     nhl_game_id: 2026010001,
     game_date: '2026-09-20',
@@ -1828,9 +1831,31 @@ describe('public game preview and recap', () => {
         await selectPreview('Lineups');
         expect(fetch.mock.calls.find(([url]) => url.searchParams.get('section') === 'lineups')[0].searchParams.get('prediction_revision_id')).toBe('42');
     });
+    it('shows frozen production rates before advanced SAT comparisons', async () => {
+        mount({ mode: 'preview', preview_analysis: { teams: { away: { abbrev: 'BOS', contributors: [
+            { id: 1, name: 'Saved Forward', goals: .6, recent_stats: { g_per_game: .4, a_per_game: .7, pts_per_game: 1.1, sog_per_game: 3.2, pp_seconds_per_game: 205 } },
+        ] } } } });
+        await selectPreview('Factors');
+        const row = document.querySelector('[data-player-production]').textContent;
+        expect(row).toContain('G/GP0.40'); expect(row).toContain('A/GP0.70');
+        expect(row).toContain('SOG/GP3.20'); expect(row).toContain('3:25');
+        expect(document.querySelector('[aria-controls="factor-details-1"]').getAttribute('aria-expanded')).toBe('false');
+    });
+    it('shows prepared full-lineup trends independently of forecast contributors', async () => {
+        mount({ mode: 'preview', preview_analysis: { teams: {} }, player_context: {
+            prepared_at: '2026-10-26T11:00:00Z', milestone_status: 'assessed', milestones: [], windows: { last_10: {
+                initial: [{ player_id: 2, name: 'Lineup Goalie', side: 'away', team: 'BOS', metric: 'goalie_save_pct', label: 'SV%',
+                    unit: 'percent_0_100', value: 90, baseline_value: 92, delta: -2, sample: { games: 7 }, baseline: {}, cutoff_at: '2026-10-26T10:00:00Z' }], groups: {},
+            } },
+        } });
+        await selectPreview('Factors');
+        expect(document.querySelector('[data-game-trending]').textContent).toContain('Lineup Goalie');
+        expect(document.querySelector('[data-game-trending]').textContent).toContain('-2.00 pp');
+        expect(document.querySelector('[data-game-milestones]')).toBeNull();
+    });
     it('shows saved contributions and historical comparisons only in Factors', async () => {
         mount({ mode: 'preview', preview_analysis: { revision_id: 42, predicted_at: '2026-10-26 12:00:00',
-            context_at: '2026-10-26 10:00:00', teams: { away: { abbrev: 'BOS', goals: 3, ev_goals: 2, pp_goals: 1, sog: 30,
+            context_at: '2026-10-26 10:00:00', baseline_label: 'Last 3 Seasons', teams: { away: { abbrev: 'BOS', goals: 3, ev_goals: 2, pp_goals: 1, sog: 30,
                 contributors: [{ id: 1, name: 'Example Forward', goals: .6, ev_goals: .4, pp_goals: .2, share_pct: 20,
                     points_per_game: 1.6, comparisons: [{ metric: 'EV SAT/60', recent: 24.6, delta_pct: 11.3,
                         baseline_label: 'Last 3 Seasons', recent_label: 'Last 10 Games', is_percentage: false }] }] } }, insights: [
