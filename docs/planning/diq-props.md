@@ -694,3 +694,19 @@ Career hits/blocks and all-time/franchise/country ranks remain unsupported/defer
 No migration, provider fetch, historical Pregame rebuild, production write or
 Gner8 change. Validation and human review state are recorded in
 `docs/testing/career-milestones-review.md`.
+
+### Public presentation size repair · 2027-01-02
+
+Production read-only inspection found EDM–DET game 2026020655 had saved trend and
+milestone records but no public snapshot. The existing capture job failed its
+512-KiB archive limit because lineup prediction rows included full bucket trees.
+The selected revision's two roster/lineup sections measured 1,103,733 compact JSON
+bytes. Applying the approved public filter locally reduced that input to 35,007
+bytes while preserving both eighteen-player projection lists and visible values.
+
+The shared browser allowlist now covers cache, deferred, archive and compatibility
+paths and compacts unused opportunity evidence. The worker keeps the overall size
+limit and records source-bound safe errors without erasing a prior valid view.
+Historical Matchup insight absence remains outside this repair. No production
+job, cache write, prediction rebuild or Gner8 change was performed. Human review
+and execution evidence: `docs/testing/public-pregame-size-repair-review.md`.

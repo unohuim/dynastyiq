@@ -4244,3 +4244,11 @@ Player Pregame Milestones contract.
 - Public player context adds `career_status`, using the existing
   `not_prepared`, `incomplete`, `assessed` availability vocabulary. It is
   independent of season `milestone_status` and is absent from older archives.
+
+## Public pregame presentation failure
+
+Browser Factors may return `player_context_preparation` as null or an object
+with `status=failed`, `code=snapshot_too_large|preparation_failed`, a safe fixed
+`message` and UTC `failed_at`. This is public-page presentation state, separate
+from prediction and Pregame calculation states. The source-bound error record
+retains server-only per-section byte counts; these are not browser fields.

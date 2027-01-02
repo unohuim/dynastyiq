@@ -1,3 +1,11 @@
+Public Factors distinguishes a failed saved-view preparation from data that has
+not been prepared. Show a compact inline amber error, safe reason, failure time
+and Retry saved view using the existing refresh action. Keep previous valid
+trends/targets visible with their original prepared time when replacement fails.
+Do not show a contradictory never-prepared message alongside an error. Successful
+replacement clears the error. Frozen views have no operational retry controls.
+No global overlay, new navigation or statistics recalculation on a page read.
+
 Career milestones reuse the existing game-page target rows and explicitly say
 career goals, appearances, shots or other supported count. Keep career availability
 separate from completed season assessment; missing career evidence is not a

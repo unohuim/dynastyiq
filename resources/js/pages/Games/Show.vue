@@ -309,7 +309,7 @@ onBeforeUnmount(() => { disposed = true; cancelPanels(); request?.cancel(); });
                 </div>
               </div>
             </div>
-            <GamePlayerContext :context="pregameGame.player_context ?? null" :frozen="!!pregameGame.pregame_snapshot?.frozen" @refresh="loadPanel('factors')" />
+            <GamePlayerContext :context="pregameGame.player_context ?? null" :preparation="pregameGame.player_context_preparation ?? null" :frozen="!!pregameGame.pregame_snapshot?.frozen" @refresh="loadPanel('factors')" />
             <div class="mb-5 border-b border-[#29404F] pb-5" data-matchup-insights>
               <div class="flex flex-wrap items-baseline justify-between gap-2"><h2 class="text-sm font-semibold">Matchup insights</h2><span v-if="analysis.context_at" class="text-[10px] text-[#91A8BA]">Context through {{ analysisTime(analysis.context_at) }}</span></div>
               <p class="mt-1 text-xs text-[#91A8BA]">Historical context; these facts do not necessarily influence the prediction.</p>

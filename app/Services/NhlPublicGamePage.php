@@ -98,12 +98,15 @@ final class NhlPublicGamePage
             $analysis = $this->previewAnalysis($game, $predictionRevisionId);
             $context = $captureOnly ? $this->preparePlayerContext($game)
                 : ($game->public_pregame_snapshot['sections']['factors']['player_context'] ?? null);
-            if (! $captureOnly && ($context['version'] ?? null) !== NhlPublicGamePlayerContext::VERSION) {
+            $preparation = $captureOnly ? null : $this->pregamePreparation($gameId);
+            if (! $captureOnly && (($context['version'] ?? null) !== NhlPublicGamePlayerContext::VERSION || $preparation !== null)) {
                 $this->requestPlayerContext($gameId);
-                $context = null;
+                if (($context['version'] ?? null) !== NhlPublicGamePlayerContext::VERSION) {
+                    $context = null;
+                }
             }
             $current = ['mode' => 'preview', 'preview_analysis' => $this->withPlayerTrends($game, $analysis),
-                'player_context' => $context];
+                'player_context' => $context, 'player_context_preparation' => $preparation];
         } elseif ($current === null && $section === 'meetings') {
             $current = ['mode' => 'preview', 'head_to_head' => $this->meetings($game)];
         } elseif ($current === null && $section === 'lineups'
@@ -145,13 +148,13 @@ final class NhlPublicGamePage
             }
         }
         $data = [...$data, ...Arr::only($current, match ($section) {
-            'matchup' => ['matchup_expected_pending', 'prediction_drivers'], 'factors' => ['preview_analysis', 'player_context'],
+            'matchup' => ['matchup_expected_pending', 'prediction_drivers'], 'factors' => ['preview_analysis', 'player_context', 'player_context_preparation'],
             'meetings' => ['head_to_head'], 'summary' => ['recap', 'comparison', 'period_scores'],
             'play_by_play' => ['plays', 'shots', 'map_events', 'plays_available'],
             'goals' => ['events', 'events_available'], default => [],
         })];
 
-        return ['nhl_game_id' => $gameId, 'mode' => $current['mode'], 'section' => $section, 'data' => $data];
+        return ['nhl_game_id' => $gameId, 'mode' => $current['mode'], 'section' => $section, 'data' => app(NhlPublicGamePresentation::class)->game($data)];
     }
 
     /** Pin public lineup presentation to the same canonical revision displayed by the page. */
@@ -342,51 +345,65 @@ final class NhlPublicGamePage
         $observedAt = now('UTC')->toISOString();
         $sourceVersion = Cache::get('nhl:public-game:version:'.$gameId, 'initial');
         $playerContextVersion = Cache::get('nhl:public-game:player-context-version:'.$gameId, 'initial');
-        $prediction = $this->prediction($game);
-        $sections = [];
-        foreach (['matchup', 'lineups', 'meetings', 'factors'] as $section) {
-            $panel = $this->panel($gameId, $section, $prediction['revision_id'] ?? null, captureOnly: true);
-            if ($panel === null && $section === 'lineups') {
-                $panel = $this->savedLineupPanel($game);
-            }
-            if ($panel === null || $panel['mode'] !== 'preview' || isset($panel['data']['pregame_snapshot'])) {
-                return;
-            }
-            $sections[$section] = $panel['data'];
-            if ($section === 'matchup') {
-                $sections[$section]['matchup_expected_pending'] = false;
-            }
-            foreach (['away', 'home'] as $side) {
-                if (isset($sections[$section][$side])) {
-                    $sections[$section][$side] += ['team_abbrev' => $game->{$side.'_team_abbrev'},
-                        'team_name' => $game->{$side.'_team_common_name'}, 'team_logo' => $game->{$side.'_team_logo'}];
+        $failureKey = $this->pregameFailureKey($gameId);
+        try {
+            $prediction = $this->prediction($game);
+            $sections = [];
+            foreach (['matchup', 'lineups', 'meetings', 'factors'] as $section) {
+                $panel = $this->panel($gameId, $section, $prediction['revision_id'] ?? null, captureOnly: true);
+                if ($panel === null && $section === 'lineups') {
+                    $panel = $this->savedLineupPanel($game);
+                }
+                if ($panel === null || $panel['mode'] !== 'preview' || isset($panel['data']['pregame_snapshot'])) {
+                    return;
+                }
+                $sections[$section] = app(NhlPublicGamePresentation::class)->game($panel['data']);
+                if ($section === 'matchup') {
+                    $sections[$section]['matchup_expected_pending'] = false;
+                }
+                foreach (['away', 'home'] as $side) {
+                    if (isset($sections[$section][$side])) {
+                        $sections[$section][$side] += ['team_abbrev' => $game->{$side.'_team_abbrev'},
+                            'team_name' => $game->{$side.'_team_common_name'}, 'team_logo' => $game->{$side.'_team_logo'}];
+                    }
                 }
             }
-        }
-        $snapshot = ['version' => 'public_pregame_v1', 'captured_at' => $observedAt,
-            'revision_id' => $prediction['revision_id'] ?? null, 'prediction' => $prediction,
-            'start_time_utc' => $game->start_time_utc->toIso8601String(), 'sections' => $sections];
-        $encoded = json_encode($snapshot, JSON_THROW_ON_ERROR);
-        if (strlen($encoded) > 524288) {
-            throw new \DomainException('Public pregame snapshot exceeds its bounded display size.');
-        }
-        // Claim only this game's row at commit; crossing puck drop cannot replace a saved pregame view.
-        DB::transaction(function () use ($gameId, $game, $encoded, $sourceVersion, $playerContextVersion, $observedAt): void {
-            $current = NhlGame::query()->whereKey($gameId)->lockForUpdate()->first();
-            $live = app(NhlLiveGameFeed::class)->snapshot($gameId);
-            if ($current === null || ! $this->pregameOpen($current)
-                || Cache::get('nhl:public-game:version:'.$gameId, 'initial') !== $sourceVersion
-                || Cache::get('nhl:public-game:player-context-version:'.$gameId, 'initial') !== $playerContextVersion
-                || ! $current->start_time_utc->equalTo($game->start_time_utc)
-                || ($live !== null && ($live['game']['mode'] ?? 'preview') !== 'preview')) {
-                return;
+            $snapshot = ['version' => 'public_pregame_v1', 'captured_at' => $observedAt,
+                'revision_id' => $prediction['revision_id'] ?? null, 'prediction' => $prediction,
+                'start_time_utc' => $game->start_time_utc->toIso8601String(), 'sections' => $sections];
+            $sectionBytes = array_map(fn ($section): int => strlen(json_encode($section, JSON_THROW_ON_ERROR)), $sections);
+            $encoded = json_encode($snapshot, JSON_THROW_ON_ERROR);
+            if (strlen($encoded) > 524288) {
+                throw new \DomainException('Public pregame snapshot exceeds its bounded display size.');
             }
-            $previous = $current->public_pregame_snapshot;
-            if (isset($previous['captured_at']) && \Carbon\CarbonImmutable::parse($previous['captured_at'])->gt(\Carbon\CarbonImmutable::parse($observedAt))) {
-                return;
+            // Claim only this game's row at commit; crossing puck drop cannot replace a saved pregame view.
+            $stored = DB::transaction(function () use ($gameId, $game, $encoded, $sourceVersion, $playerContextVersion, $observedAt): bool {
+                $current = NhlGame::query()->whereKey($gameId)->lockForUpdate()->first();
+                $live = app(NhlLiveGameFeed::class)->snapshot($gameId);
+                if ($current === null || ! $this->pregameOpen($current)
+                    || Cache::get('nhl:public-game:version:'.$gameId, 'initial') !== $sourceVersion
+                    || Cache::get('nhl:public-game:player-context-version:'.$gameId, 'initial') !== $playerContextVersion
+                    || ! $current->start_time_utc->equalTo($game->start_time_utc)
+                    || ($live !== null && ($live['game']['mode'] ?? 'preview') !== 'preview')) {
+                    return false;
+                }
+                $previous = $current->public_pregame_snapshot;
+                if (isset($previous['captured_at']) && \Carbon\CarbonImmutable::parse($previous['captured_at'])->gt(\Carbon\CarbonImmutable::parse($observedAt))) {
+                    return false;
+                }
+                DB::table('nhl_games')->where('nhl_game_id', $gameId)->update(['public_pregame_snapshot' => $encoded]);
+                return true;
+            });
+            if ($stored && isset($sections['factors']['player_context'])) {
+                $failure = Cache::get('nhl:public-game:pregame-failure:'.$gameId);
+                if (($failure['source_key'] ?? null) === $failureKey) {
+                    Cache::forget('nhl:public-game:pregame-failure:'.$gameId);
+                }
             }
-            DB::table('nhl_games')->where('nhl_game_id', $gameId)->update(['public_pregame_snapshot' => $encoded]);
-        });
+        } catch (\Throwable $error) {
+            $this->recordPregameFailure($gameId, $failureKey, $error, $sectionBytes ?? []);
+            throw $error;
+        }
     }
 
     /** Cold presentation can use validated saved lineups without requiring a forecast or projected-roster build. */
@@ -405,7 +422,7 @@ final class NhlPublicGamePage
                 'is_projected' => ($lineup['evidence_status'] ?? '') === 'projected',
                 'predictions' => [], 'injuries' => [], 'injuries_available' => false];
         }
-        return ['mode' => 'preview', 'data' => $data];
+        return ['mode' => 'preview', 'data' => app(NhlPublicGamePresentation::class)->game($data)];
     }
 
     /** Prefer the page archive; compatibility reads use only independently saved pregame evidence. */
@@ -425,6 +442,9 @@ final class NhlPublicGamePage
             default => ['away' => $emptyTeam, 'home' => $emptyTeam, 'prediction_drivers' => null, 'matchup_expected_pending' => false],
         };
         $data = $available ? $saved['sections'][$section] : $empty;
+        if ($section === 'factors') {
+            $data['player_context_preparation'] = null;
+        }
         $data['pregame_snapshot'] = ['available' => $available, 'frozen' => true,
             'captured_at' => $available ? $saved['captured_at'] : null,
             'revision_id' => $available ? $saved['revision_id'] : null,
@@ -432,7 +452,7 @@ final class NhlPublicGamePage
             'source' => $available ? 'public_snapshot' : null,
             'message' => $available ? null : 'No matching pregame snapshot was saved before puck drop.'];
 
-        return ['nhl_game_id' => (int) $game->nhl_game_id, 'mode' => $mode, 'section' => $section, 'data' => $data];
+        return ['nhl_game_id' => (int) $game->nhl_game_id, 'mode' => $mode, 'section' => $section, 'data' => app(NhlPublicGamePresentation::class)->game($data)];
     }
 
     /** Read an existing successful pre-start revision without creating history or consulting current context. */
@@ -458,6 +478,7 @@ final class NhlPublicGamePage
         if ($section === 'factors') {
             $analysis = $this->savedPlayerAnalysis((int) $revision->id);
             $data['preview_analysis'] = $this->withPlayerTrends($game, $analysis, beforeStartOnly: true);
+            $data['player_context_preparation'] = null;
             $available = ! empty($analysis['teams']);
         } elseif ($section === 'matchup') {
             $matchup = json_decode($revision->matchup ?? '{}', true) ?? [];
@@ -504,7 +525,7 @@ final class NhlPublicGamePage
             'revision_id' => (int) $revision->id, 'prediction' => $this->prediction($game, (int) $revision->id, historical: true),
             'message' => $available ? null : 'The prediction was saved; these section details were not saved with it.'];
 
-        return ['nhl_game_id' => (int) $game->nhl_game_id, 'mode' => $mode, 'section' => $section, 'data' => $data];
+        return ['nhl_game_id' => (int) $game->nhl_game_id, 'mode' => $mode, 'section' => $section, 'data' => app(NhlPublicGamePresentation::class)->game($data)];
     }
 
     /** Attach only saved, source-confirmed, same-game/player/team trend evidence to displayed contributors. */
@@ -561,11 +582,45 @@ final class NhlPublicGamePage
     /** Optional presentation cannot prevent the existing forecast or archive from being served. */
     private function preparePlayerContext(NhlGame $game): ?array
     {
+        $failureKey = $this->pregameFailureKey((int) $game->nhl_game_id);
         try {
             return app(NhlPublicGamePlayerContext::class)->prepare($game);
         } catch (\Throwable $error) {
+            $this->recordPregameFailure((int) $game->nhl_game_id, $failureKey, $error);
             report($error);
             return null;
+        }
+    }
+
+    /** A source-bound error cannot label a newer roster/context revision as failed. */
+    private function pregameFailureKey(int $gameId): string
+    {
+        return 'nhl:public-game:pregame-error:v1:'.$gameId.':'.sha1(json_encode([
+            Cache::get('nhl:public-game:version:'.$gameId, 'initial'),
+            Cache::get('nhl:public-game:player-context-version:'.$gameId, 'initial'),
+        ], JSON_THROW_ON_ERROR));
+    }
+
+    /** Return only safe presentation error metadata; never private exception text or source payloads. */
+    public function pregamePreparation(int $gameId): ?array
+    {
+        $failure = Cache::get('nhl:public-game:pregame-failure:'.$gameId);
+        return is_array($failure) && ($failure['source_key'] ?? null) === $this->pregameFailureKey($gameId) ? Arr::only($failure, ['status', 'code', 'message', 'failed_at']) : null;
+    }
+
+    /** Keep per-section byte diagnostics server-side without losing the original worker exception. */
+    private function recordPregameFailure(int $gameId, string $key, \Throwable $error, array $sectionBytes = []): void
+    {
+        try {
+            $oversize = $error instanceof \DomainException && str_starts_with($error->getMessage(), 'Public pregame snapshot exceeds');
+            if ($this->pregameFailureKey($gameId) !== $key) {
+                return;
+            }
+            Cache::forever('nhl:public-game:pregame-failure:'.$gameId, ['source_key' => $key, 'status' => 'failed', 'code' => $oversize ? 'snapshot_too_large' : 'preparation_failed',
+                'message' => $oversize ? 'Saved game details exceeded the display size limit.' : 'Saved game details could not be prepared.',
+                'failed_at' => now('UTC')->toIso8601String(), 'section_bytes' => $sectionBytes]);
+        } catch (\Throwable $cacheError) {
+            report($cacheError);
         }
     }
 
@@ -615,7 +670,13 @@ final class NhlPublicGamePage
             Cache::forget($key);
         }
 
-        return Cache::remember($key, $final ? 21600 : 300, fn (): array => $this->build($game));
+        $saved = Cache::remember($key, $final ? 21600 : 300, function () use ($game): array {
+            $built = $this->build($game);
+            $built['game'] = app(NhlPublicGamePresentation::class)->game($built['game']);
+            return $built;
+        });
+        $saved['game'] = app(NhlPublicGamePresentation::class)->game($saved['game']);
+        return $saved;
     }
 
     /** Invalidate one prepared public snapshot after its source writes commit. */

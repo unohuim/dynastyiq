@@ -3609,3 +3609,29 @@ The outer `data.complete` retains season-assessment semantics. Inspect
 the explicitly supported metric set. Pending replacement freshness and existing
 correction/withdrawal rules still apply. Browser Factors additionally distinguishes
 `career_status` from season `milestone_status`; frozen older views are preserved.
+
+### Browser-only public preparation errors
+
+Browser Factors may additionally return `data.player_context_preparation`:
+
+```json
+{
+  "status": "failed",
+  "code": "snapshot_too_large",
+  "message": "Saved game details exceeded the display size limit.",
+  "failed_at": "2027-01-02T18:15:47+00:00"
+}
+```
+
+Null means no matching-source saved-view failure is currently recorded, not a
+statement that all underlying statistical data is complete. This metadata is
+separate from partner prediction job states. Reads retain previous saved context
+when replacement fails; the browser's existing refresh action can retry the
+coalesced presentation-only job. No new partner write endpoint or engine call.
+
+Public game response/cache/archive boundaries now allowlist displayed player
+projection fields and compact strength totals, preserving values and nulls while
+excluding bucket trees and unused histories. Stored prediction records and the
+partner prediction/research payload contracts remain unchanged. Existing frozen
+snapshots receive the same output filtering without rewriting their stored facts.
+Historical insight context is never synthesized to compensate for its absence.

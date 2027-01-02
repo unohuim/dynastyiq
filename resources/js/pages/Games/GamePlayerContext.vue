@@ -1,6 +1,6 @@
 <script setup>
 import { computed, ref, watch } from 'vue';
-const props = defineProps({ context: { type: Object, default: null }, frozen: { type: Boolean, default: false } });
+const props = defineProps({ context: { type: Object, default: null }, frozen: { type: Boolean, default: false }, preparation: { type: Object, default: null } });
 const emit = defineEmits(['refresh']);
 const windowKey = ref('last_10');
 const expanded = ref(false);
@@ -44,7 +44,8 @@ function target(item) {
   <section class="mb-5 border-b border-[#29404F] pb-5" data-game-trending>
     <div class="flex flex-wrap items-baseline justify-between gap-2"><h2 class="text-sm font-semibold">Trending</h2><span v-if="context?.prepared_at" class="text-[10px] text-[#91A8BA]">Prepared {{ stamp(context.prepared_at) }}</span></div>
     <p class="mt-1 text-[11px] text-[#91A8BA]">Lineup context · descriptive changes, separate from the saved prediction.</p>
-    <div v-if="!context" class="mt-3 text-xs text-[#91A8BA]"><p>Player trends have not been prepared for this saved view.</p><button v-if="!frozen" type="button" class="mt-2 rounded py-1 text-sky-300 focus-visible:ring-2 focus-visible:ring-sky-400" @click="emit('refresh')">Refresh saved view</button></div>
+    <div v-if="preparation?.status === 'failed'" role="alert" class="mt-3 rounded border border-amber-400/30 bg-amber-400/5 p-2 text-xs" data-pregame-preparation-error><p class="text-amber-200">{{ preparation.message }}</p><p class="mt-1 text-[10px] text-[#91A8BA]">Failed {{ stamp(preparation.failed_at) }}<template v-if="context"> · Showing the previous saved details.</template></p><button v-if="!frozen" type="button" class="mt-2 rounded py-1 text-sky-300 focus-visible:ring-2 focus-visible:ring-sky-400" @click="emit('refresh')">Retry saved view</button></div>
+    <div v-if="!context && preparation?.status !== 'failed'" class="mt-3 text-xs text-[#91A8BA]"><p>Player trends have not been prepared for this saved view.</p><button v-if="!frozen" type="button" class="mt-2 rounded py-1 text-sky-300 focus-visible:ring-2 focus-visible:ring-sky-400" @click="emit('refresh')">Refresh saved view</button></div>
     <template v-else>
       <div class="mt-3 flex flex-wrap gap-1 text-[10px]" aria-label="Trending window"><button v-for="n in [5, 10, 20]" :key="n" type="button" :aria-pressed="windowKey === `last_${n}`" class="rounded px-2 py-1 transition-colors duration-150 focus-visible:ring-2 focus-visible:ring-sky-400 motion-reduce:transition-none" :class="windowKey === `last_${n}` ? 'bg-sky-400/15 text-sky-300' : 'text-[#91A8BA]'" @click="windowKey = `last_${n}`">Last {{ n }}</button><span class="self-center text-[#91A8BA]">team games · actual player GP shown</span></div>
       <p v-if="!initial.length" class="mt-3 text-xs text-[#91A8BA]">No confirmed changes are available in this window. Missing comparisons are not treated as unchanged.</p>
@@ -65,7 +66,7 @@ function target(item) {
   </section>
   <section v-if="milestones.length || context?.milestone_status !== 'assessed' || careerMissing" class="mb-5 border-b border-[#29404F] pb-5" data-game-milestones>
     <h2 class="text-sm font-semibold">Milestones</h2>
-    <p v-if="!milestones.length" class="mt-2 text-xs text-[#91A8BA]">{{ context?.milestone_status === 'assessed' && careerMissing ? 'Career milestone evidence is incomplete or not yet prepared.' : context?.milestone_status === 'incomplete' ? 'Milestone evidence is incomplete for this lineup.' : 'Milestones have not been prepared for this saved view.' }}</p>
+    <p v-if="!milestones.length" class="mt-2 text-xs text-[#91A8BA]">{{ preparation?.status === 'failed' ? 'Milestone display is unavailable while saved-view preparation has failed.' : context?.milestone_status === 'assessed' && careerMissing ? 'Career milestone evidence is incomplete or not yet prepared.' : context?.milestone_status === 'incomplete' ? 'Milestone evidence is incomplete for this lineup.' : 'Milestones have not been prepared for this saved view.' }}</p>
     <p v-else-if="context?.milestone_status !== 'assessed' || careerMissing" class="mt-1 text-[10px] text-[#91A8BA]">Confirmed targets below; other lineup evidence is incomplete.</p>
     <ul class="divide-y divide-[#29404F]/70"><li v-for="item in milestoneExpanded ? milestones : milestones.slice(0, 6)" :key="item.milestone_id" class="py-2 text-xs" data-game-milestone><p class="font-semibold">{{ item.name }} <span class="text-[10px] font-normal text-sky-300">{{ item.team }}</span></p><p class="mt-1">{{ target(item) }}</p><p class="mt-1 text-[10px] text-[#91A8BA]">{{ item.current_total }} now · {{ item.distance }} away · Context through {{ stamp(item.cutoff_at) }}</p></li></ul>
     <button v-if="milestones.length > 6" type="button" :aria-pressed="milestoneExpanded" class="mt-2 text-[11px] text-sky-300" @click="milestoneExpanded = !milestoneExpanded">{{ milestoneExpanded ? 'Show fewer targets' : 'Show all targets' }}</button>

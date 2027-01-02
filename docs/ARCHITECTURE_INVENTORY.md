@@ -5317,3 +5317,9 @@ and season totals through `NhlPlayerCareerMilestones`, reconciles the career
 appearance population and combines only closed seasons with verified current
 counts. Scope and unavailable reasons remain canonical in
 `stats/NhlPlayerPregameMilestones.yaml`; no extra schema or ingestion exists.
+
+Public game snapshot preparation uses `NhlPublicGamePresentation` as a shared
+browser-only allowlist, excluding private prediction trees while preserving
+rendered projections and trend evidence. Its existing 512-KiB archive ceiling,
+source-bound failure display and retained previous view remain owned by
+`ui/NhlPublicGamePage.yaml`; stored prediction/partner evidence is unchanged.

@@ -82,3 +82,34 @@ it('retains confirmed season targets while separate career evidence is incomplet
   context.career_status = 'incomplete'; context.milestones = [{ ...row, milestone_id: 'g20', metric: 'g', scope: 'season_total', target: 20, current_total: 18, distance: 2 }]; mount();
   expect(document.body.textContent).toContain('20 season goals'); expect(document.body.textContent).toContain('other lineup evidence is incomplete');
 });
+
+it('shows a safe failed-preparation message instead of saying trends were never prepared', async () => {
+  mount(null); props.preparation = { status: 'failed', message: 'Saved game details exceeded the display size limit.', failed_at: '2027-01-02T10:00:00Z' }; await nextTick();
+  expect(document.querySelector('[role="alert"]').textContent).toContain('exceeded the display size limit');
+  expect(document.body.textContent).not.toContain('Player trends have not been prepared');
+});
+it('offers an explicit retry using the existing saved-view action after a failure', async () => {
+  mount(null); const refresh = vi.fn(); props.onRefresh = refresh;
+  props.preparation = { status: 'failed', message: 'Saved game details could not be prepared.', failed_at: '2027-01-02T10:00:00Z' }; await nextTick();
+  button('Retry saved view').click(); expect(refresh).toHaveBeenCalledOnce();
+});
+it('retains previous valid trends alongside a replacement error', async () => {
+  mount(); props.preparation = { status: 'failed', message: 'Saved game details could not be prepared.', failed_at: '2027-01-02T10:00:00Z' }; await nextTick();
+  expect(document.body.textContent).toContain('Showing the previous saved details');
+  expect(document.body.textContent).toContain('2:40 → 3:25');
+});
+it('clears the failure display when a successful response supplies no error', async () => {
+  mount(); props.preparation = { status: 'failed', message: 'Failed', failed_at: '2027-01-02T10:00:00Z' }; await nextTick();
+  props.preparation = null; await nextTick(); expect(document.querySelector('[data-pregame-preparation-error]')).toBeNull();
+});
+it('hides retry controls on a frozen historical view', async () => {
+  mount(); props.frozen = true; props.preparation = { status: 'failed', message: 'Failed', failed_at: '2027-01-02T10:00:00Z' }; await nextTick();
+  expect(button('Retry saved view')).toBeUndefined();
+});
+it('accepts safe preparation metadata only in the Factors browser allowlist', () => {
+  const base = { away: {}, home: {}, prediction: { score: 3 } };
+  const data = { player_context_preparation: { status: 'failed', code: 'snapshot_too_large' }, prediction: { score: 9 } };
+  expect(applyGamePanel(base, 'factors', data).player_context_preparation.code).toBe('snapshot_too_large');
+  expect(applyGamePanel(base, 'lineups', data).player_context_preparation).toBeUndefined();
+  expect(applyGamePanel(base, 'factors', data).prediction.score).toBe(3);
+});
