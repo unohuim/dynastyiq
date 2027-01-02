@@ -24,10 +24,12 @@ rules:
   - Snapshot pagination reads the latest immutable revision at or before a captured watermark and excludes withdrawn facts there. Concurrent corrections and withdrawals cannot change an in-progress snapshot. Only after the final snapshot page is consumed may the consumer advance to its supplied changes cursor.
   - Change pages retain every transition in scope order through a captured watermark, including withdrawals. A completed page chain returns a checkpoint for later polls. Scope/mode/future-position validation rejects invalid cursors instead of silently resetting. Cursor encoding is opaque public pagination state, not authentication, integrity evidence or a cross-game global order.
   - Assessment metadata is the latest committed scope observation at each read, independently of the page's older fixed fact watermark. Preserve explicit status, last complete time and last usable source provenance. An unchanged poll and a failed refresh are distinguishable even when both return no changed facts.
+  - First-party saved-comparison presentation reads bounded current revisions, including withdrawal tombstones and cutoff provenance, for an explicit game and producer list. It does not republish detector facts or change partner pagination.
   - Readers make no domain writes, calculations or provider calls. Existing API-client last-use telemetry remains unchanged. Missing registry storage returns unavailable instead of an empty success; applying the migration and any production detector activation require separate human operations.
   - The registry does not own pruning, notification fanout, scheduling, worker provisioning or detector execution; separately approved producers own their preparation. Retain immutable transitions and stable identities until an explicit retention/reset contract is approved. Database constraints prevent deleting referenced registry evidence accidentally.
 public_interface:
   - NhlResearchFacts::publish
+  - NhlResearchFacts::presentationRows (bounded first-party current revisions, including withdrawals)
   - GET /api/nhl-research-facts
   - GET /api/nhl-research-facts/changes
   - docs/integrations/DIQ-API-Usage-Doc.md

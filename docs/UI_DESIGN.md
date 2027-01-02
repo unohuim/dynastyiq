@@ -1669,26 +1669,27 @@ keyboard navigation, previous/next controls and proportional draggable scrollbar
 Place Last Night, Tonight and Trending tabs beside a compact Skaters/Goalies
 selector above the strip. Tonight and Trending use one card per stat, with its leader, value,
 team/position and actual sample GP. Last Night retains the original performer
-cards, mixed qualified population, ranking, scoring rows and badge. Repeated leaders are allowed. Show the ordered
+cards, mixed qualified population, ranking, scoring rows and badge. Repeated leaders are allowed. For Tonight, show the ordered
 skater headings G, A, PTS, SOG, Hits, Blocks, SATF, SATA, xGF, xGA; goalie headings
 W, GP, Saves, SA, GA, TOI, GAA, SV%, GSAx. On-ice team metrics must not be labelled
 individual attempts/expected goals. Retain a lowest-total accessible hint on ascending against metrics;
 missing evidence has an Unavailable card rather than a fake zero or player.
-Tonight has a simple L10 label and no date/window controls. Trending defaults to
-L5 with L10/L20 and paired optional inclusive date controls plus an explicit Apply.
+Tonight has a Last 10 label and no date/window controls. Trending defaults to
+Last 5 team games with Last 10/Last 20 and an explicit Apply; do not offer arbitrary
+date controls for saved comparisons. All/Up/Down direction switching is local.
 Keep cards rendered while Apply is pending; show its button pending state and
 inline validation failure. Period/position changes reset carousel scroll only,
 retain user selection and have accessible focus/tab semantics. Allow the compact
 supporting row enough height for Trending controls without clipping portraits.
 
 
-Top Players stat cards place `{stat} Leader` top-left and a small View Top 10
+Tonight stat cards place `{stat} Leader` top-left and a small View Top 10
 action top-right. Anchor the total at bottom-left and its per-game rate at
 bottom-right; show actual GP and avoid dividing GP/GAA/SV% again. Tonight uses a
 human-readable date and Last 10; remove the tonight's teams / actual stats caption.
 Opening View Top 10 creates a stat-named temporary tab immediately after Tonight,
 before Trending. Its ten-player card strip retains the originating position/window
-and date filters. Show fewer real players when evidence is sparse. Multiple stat
+and direction. Show fewer real players when evidence is sparse. Multiple stat
 contexts may coexist; a small sibling × button closes a tab with an accessible
 name and restores focus. Do not nest close buttons inside tab buttons. Keep header
 overflow horizontal, with roving keyboard focus including temporary tabs. Preserve
@@ -1705,3 +1706,18 @@ leaders message while the other homepage sections remain available. Background
 recovery polls only existing dashboard props every five seconds, with one request
 in flight, skips hidden documents, and stops at ready/failure or unmount. Existing
 filter actions, temporary tabs, session cookies and Last Night cards remain intact.
+
+
+Trending saved-comparison cards retain the existing compact portraits and carousel.
+Use an explicit strength/rate heading, e.g. EV SOG/60, and a View Top 10 action.
+The footer shows baseline → recent and a signed natural-unit change. Share/SV%
+changes use percentage points, with relative percent secondary and absent at a
+zero baseline. Show actual GP and Last N **team games**. Repeated players across
+metrics are intentional. Blue/violet direction styling does not imply improvement.
+An information button opens an accessible right drawer with baseline periods,
+samples, matching exposure, cutoff and fact revision. Related role/return badges
+retain Projected versus Confirmed. Animate overlay and drawer with explicit
+reduced-motion support. Corrections update details; withdrawals close them.
+Trending preparation and empty states are independent of Tonight. Unavailable
+comparisons retain a card without inventing a leader. Historical date-range
+cookies from the old raw-stat Trending view are discarded; Tonight tabs survive.

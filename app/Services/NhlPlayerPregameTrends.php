@@ -298,8 +298,11 @@ class NhlPlayerPregameTrends
         $definition = $this->baseline($prior->count() + 1);
         $year = (int) substr($game->season_id, 0, 4);
         $seasons = array_map(fn ($y): string => (string) $y.($y + 1), range($year - 3, $year - 1));
-        [$history, $exposure, $attempts] = app(NhlPregameContextBuilder::class)->playerTrendInputs((int) $row->nhl_player_id,
-            $cutoff, $definition['historical_weight'] > 0 ? $seasons[0] : (string) $game->season_id);
+        [$history, $exposure, $attempts] = app(NhlPregameContextBuilder::class)->playerTrendInputs(
+            (int) $row->nhl_player_id,
+            $cutoff,
+            $definition['historical_weight'] > 0 ? $seasons[0] : (string) $game->season_id
+        );
         $history = $history->reject(fn ($r): bool => (int) $r->nhl_game_id === (int) $row->nhl_game_id);
         $teams = $history->pluck('nhl_team_id')->push($targetTeam)->unique()->all();
         $calendar = DB::table('nhl_games')->where('game_type', 2)->whereIn('game_state', ['OFF', 'FINAL'])
@@ -586,10 +589,13 @@ class NhlPlayerPregameTrends
 
             return;
         }
-        app(NhlResearchFacts::class)->publish((int) $latest->nhl_game_id, self::PRODUCER, (int) ($scope->generation ?? 0), [
+        $publication = app(NhlResearchFacts::class)->publish((int) $latest->nhl_game_id, self::PRODUCER, (int) ($scope->generation ?? 0), [
             'status' => $complete ? 'complete' : 'partial', 'source_version' => hash('sha256', json_encode($sources, JSON_THROW_ON_ERROR)),
             'rule_version' => self::VERSION.':'.self::FINDINGS_VERSION, 'data_cutoff_at' => CarbonImmutable::parse($latest->source_cutoff_at)->toIso8601String(), 'facts' => $facts]);
         $this->notifyPublicPregame((int) $latest->nhl_game_id);
+        if (! $publication['replayed']) {
+            DB::afterCommit(fn () => app(NhlDashboardTrendCards::class)->request());
+        }
     }
 
     /** Refresh only public saved presentation; this never rebuilds game expectations or predictions. */

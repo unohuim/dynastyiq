@@ -53,6 +53,15 @@ beforeEach(function (): void {
             'goals' => 0, 'assists' => 1, 'points' => 1, 'sog' => 2, ...$extra,
         ]);
     };
+    $this->tonightRoster = function (): void {
+        if (! NhlGame::whereDate('game_date', '2026-10-22')->exists()) {
+            ($this->game)(2026020300, '2026-10-22', 'FUT');
+        }
+        foreach (DB::table('nhl_boxscores')->get()->unique('nhl_player_id') as $box) {
+            Player::updateOrCreate(['nhl_id' => $box->nhl_player_id], ['nhl_team_id' => 10, 'team_abbrev' => 'TOR',
+                'first_name' => 'Player', 'last_name' => (string) $box->nhl_player_id, 'full_name' => 'Player '.$box->nhl_player_id, 'position' => $box->position]);
+        }
+    };
     $this->goalie = function (int $id, int $shots = 20, int $ga = 1, float $xg = .2, bool $complete = true): void {
         ($this->box)($id, ['position' => 'G', 'shots_against' => $shots, 'saves' => $shots - $ga,
             'goals_against' => $ga, 'goals' => 0, 'assists' => 0, 'points' => 0]);
@@ -182,7 +191,9 @@ it('selects the most recent fully completed game day instead of a partial slate'
 
 it('always fills four cards from real skater performances on a quiet night', function (): void {
     ($this->game)();
-    foreach (range(1, 6) as $id) { ($this->box)($id); }
+    foreach (range(1, 6) as $id) {
+        ($this->box)($id);
+    }
     $data = app(NhlDashboardPayload::class)->build();
     expect($data['performers'])->toHaveCount(4)->and(array_column($data['performers'], 'qualified'))->toBe([false, false, false, false]);
     $this->assertDatabaseCount('nhl_boxscores', 6);
@@ -192,14 +203,18 @@ it('always fills four cards from real skater performances on a quiet night', fun
 
 it('prioritizes qualifying skaters over nonqualifying skaters', function (): void {
     ($this->game)();
-    foreach (range(1, 5) as $id) { ($this->box)($id); }
+    foreach (range(1, 5) as $id) {
+        ($this->box)($id);
+    }
     ($this->box)(6, ['goals' => 2, 'assists' => 0, 'points' => 2]);
     expect(app(NhlDashboardPayload::class)->build()['performers'][0]['nhl_player_id'])->toBe(6);
 });
 
 it('fills three qualifying goalie cards with the best available skater below threshold', function (): void {
     ($this->game)();
-    foreach (range(1, 3) as $id) { ($this->goalie)($id); }
+    foreach (range(1, 3) as $id) {
+        ($this->goalie)($id);
+    }
     ($this->box)(4, ['points' => 0, 'assists' => 0]);
     ($this->box)(5);
     $rows = app(NhlDashboardPayload::class)->build()['performers'];
@@ -209,7 +224,9 @@ it('fills three qualifying goalie cards with the best available skater below thr
 
 it('allows four outstanding goalies to occupy all four slots', function (): void {
     ($this->game)();
-    foreach (range(1, 4) as $id) { ($this->goalie)($id); }
+    foreach (range(1, 4) as $id) {
+        ($this->goalie)($id);
+    }
     ($this->box)(5);
     $rows = app(NhlDashboardPayload::class)->build()['performers'];
     expect($rows)->toHaveCount(4)->and(array_column($rows, 'goalie'))->toBe([true, true, true, true]);
@@ -218,14 +235,18 @@ it('allows four outstanding goalies to occupy all four slots', function (): void
 it('requires the goalie save percentage threshold as well as positive GSAx', function (): void {
     ($this->game)();
     ($this->goalie)(1, 20, 3, .4);
-    foreach (range(2, 5) as $id) { ($this->box)($id); }
+    foreach (range(2, 5) as $id) {
+        ($this->box)($id);
+    }
     expect(array_column(app(NhlDashboardPayload::class)->build()['performers'], 'goalie'))->toBe([false, false, false, false]);
 });
 
 it('does not qualify a goalie from incomplete expected-goal coverage', function (): void {
     ($this->game)();
     ($this->goalie)(1, 20, 1, .2, false);
-    foreach (range(2, 5) as $id) { ($this->box)($id); }
+    foreach (range(2, 5) as $id) {
+        ($this->box)($id);
+    }
     expect(array_column(app(NhlDashboardPayload::class)->build()['performers'], 'goalie'))->toBe([false, false, false, false]);
 });
 
@@ -237,7 +258,9 @@ it('does not invent cards when no imported performances exist', function (): voi
 it('does not treat dressed backups without ice time as performances', function (): void {
     ($this->game)();
     ($this->box)(1, ['position' => 'G', 'toi_seconds' => 0]);
-    foreach (range(2, 5) as $id) { ($this->box)($id); }
+    foreach (range(2, 5) as $id) {
+        ($this->box)($id);
+    }
     expect(array_column(app(NhlDashboardPayload::class)->build()['performers'], 'nhl_player_id'))->not->toContain(1);
 });
 
@@ -482,8 +505,10 @@ it('publishes true team percentage changes without replacing absolute deltas', f
     $this->assertDatabaseHas('nhl_boxscores', ['nhl_game_id' => 2026020200, 'power_play_goals' => $current]);
     $this->get(route('welcome'))->assertOk()->assertInertia(function (Assert $page) use ($current, $prior, $percentage): void {
         foreach (['offense', 'defense', 'special_teams'] as $metric) {
-            $page->where('dashboard.team_trends.0.'.$metric.'_delta_pct',
-                fn ($value): bool => $percentage === null ? $value === null : is_numeric($value) && (float) $value === $percentage)
+            $page->where(
+                'dashboard.team_trends.0.'.$metric.'_delta_pct',
+                fn ($value): bool => $percentage === null ? $value === null : is_numeric($value) && (float) $value === $percentage
+            )
                 ->where('dashboard.team_trends.0.'.$metric.'_delta', $current - $prior);
         }
     });
@@ -542,8 +567,8 @@ it('publishes one card per requested stat with independent leaders and honest mi
 it('selects Tonight by current membership and supported injuries while retaining historical leaders', function (): void {
     ($this->game)();
     ($this->game)(2026020002, '2026-10-22', 'FUT');
-    Player::create(['nhl_id' => 1, 'nhl_team_id' => 10, 'team_abbrev' => 'TOR', 'full_name' => 'Current Player']);
-    Player::create(['nhl_id' => 2, 'nhl_team_id' => 28, 'team_abbrev' => 'SJS', 'full_name' => 'Traded Player']);
+    Player::create(['first_name' => 'Test', 'last_name' => 'Player', 'nhl_id' => 1, 'nhl_team_id' => 10, 'team_abbrev' => 'TOR', 'full_name' => 'Current Player']);
+    Player::create(['first_name' => 'Test', 'last_name' => 'Player', 'nhl_id' => 2, 'nhl_team_id' => 28, 'team_abbrev' => 'SJS', 'full_name' => 'Traded Player']);
     ($this->box)(1, ['goals' => 1]);
     ($this->box)(2, ['goals' => 4]);
     ($this->prepareTop)();
@@ -559,8 +584,8 @@ it('selects Tonight by current membership and supported injuries while retaining
         ->where('dashboard.top_players.boards.last_night.skaters.0.player.nhl_player_id', 2));
 });
 
-it('filters Trending windows and dates without changing Tonights fixed ten appearances', function (): void {
-    Player::create(['nhl_id' => 1, 'nhl_team_id' => 10, 'team_abbrev' => 'TOR', 'full_name' => 'Player One']);
+it('keeps Tonight fixed at ten appearances while saved Trending windows remain independent', function (): void {
+    Player::create(['first_name' => 'Test', 'last_name' => 'Player', 'nhl_id' => 1, 'nhl_team_id' => 10, 'team_abbrev' => 'TOR', 'full_name' => 'Player One']);
     ($this->game)(2026020300, '2026-10-22', 'FUT');
     foreach (range(0, 11) as $index) {
         $id = 2026020200 + $index;
@@ -569,14 +594,14 @@ it('filters Trending windows and dates without changing Tonights fixed ten appea
     }
     ($this->prepareTop)(['top_games' => 5]);
     $this->get(route('welcome', ['top_games' => 5]))->assertOk()->assertInertia(fn (Assert $page) => $page
-        ->where('dashboard.top_players.boards.trending.skaters.0.value', 5)
+        ->where('dashboard.top_players.boards.trending.skaters', [])
         ->where('dashboard.top_players.boards.tonight.skaters.0.value', 15));
     ($this->prepareTop)(['top_games' => 20, 'top_start' => '2026-10-10', 'top_end' => '2026-10-12']);
     $this->get(route('welcome', ['top_games' => 20, 'top_start' => '2026-10-10', 'top_end' => '2026-10-12']))
         ->assertOk()->assertInertia(fn (Assert $page) => $page
             ->where('dashboard.top_players.default_tab', 'trending')
-            ->where('dashboard.top_players.boards.trending.skaters.0.value', 6)
-            ->where('dashboard.top_players.boards.trending.skaters.0.player.sample_games', 3)
+            ->where('dashboard.top_players.boards.trending.skaters', [])
+            ->where('dashboard.top_players.trends.status', 'preparing')
             ->where('dashboard.top_players.boards.tonight.skaters.0.value', 15));
 });
 
@@ -591,14 +616,15 @@ it('rejects invalid Top Players controls before provider work', function (array 
 ]);
 
 it('pools goalie save percentage and GAA by shots and seconds and uses recorded decisions', function (): void {
-    $player = Player::create(['nhl_id' => 1, 'full_name' => 'Goalie']);
+    $player = Player::create(['first_name' => 'Test', 'last_name' => 'Player', 'nhl_id' => 1, 'full_name' => 'Goalie']);
     foreach ([[2026020001, '2026-10-21', 600, 10, 0, 'W'], [2026020002, '2026-10-20', 3600, 30, 3, 'L']] as [$id, $date, $toi, $sa, $ga, $decision]) {
         ($this->game)($id, $date);
         ($this->box)(1, ['position' => 'G', 'toi_seconds' => $toi, 'shots_against' => $sa, 'saves' => $sa - $ga, 'goals_against' => $ga], $id);
         DB::table('nhl_game_summaries')->insert(['nhl_game_id' => $id, 'nhl_player_id' => $player->nhl_id, 'nhl_team_id' => 10, 'toi' => $toi, 'goalie_decision' => $decision]);
     }
+    ($this->tonightRoster)();
     ($this->prepareTop)();
-    $cards = collect(app(NhlDashboardPayload::class)->build()['top_players']['boards']['trending']['goalies'])->keyBy('metric');
+    $cards = collect(app(NhlDashboardPayload::class)->build()['top_players']['boards']['tonight']['goalies'])->keyBy('metric');
     expect((float) $cards['sv_pct']['value'])->toBe(37 / 40)
         ->and((float) $cards['gaa']['value'])->toBe(3 * 3600 / 4200)
         ->and($cards['wins']['value'])->toBe(1)->and($cards['gp']['value'])->toBe(2)
@@ -607,7 +633,7 @@ it('pools goalie save percentage and GAA by shots and seconds and uses recorded 
 
 it('uses on-ice attempt summaries independently of the players individual shots', function (): void {
     ($this->game)();
-    $player = Player::create(['nhl_id' => 1, 'full_name' => 'On Ice Player']);
+    $player = Player::create(['first_name' => 'Test', 'last_name' => 'Player', 'nhl_id' => 1, 'full_name' => 'On Ice Player']);
     ($this->box)(1, ['sog' => 2]);
     foreach ([['EV', 20, 12], ['PP', 8, 2]] as [$strength, $satf, $sata]) {
         DB::table('nhl_player_game_strength_summaries')->insert(['nhl_game_id' => 2026020001, 'player_id' => $player->id,
@@ -623,7 +649,7 @@ it('uses on-ice attempt summaries independently of the players individual shots'
 
 it('deduplicates on-ice xG links and reads current scores with canonical precedence and sample semantics', function (bool $scored, string $source, bool $legacy = false, bool $sogMiss = false, bool $mismatch = false): void {
     ($this->game)();
-    $player = Player::create(['nhl_id' => 1, 'full_name' => 'On Ice Player']);
+    $player = Player::create(['first_name' => 'Test', 'last_name' => 'Player', 'nhl_id' => 1, 'full_name' => 'On Ice Player']);
     ($this->box)(1);
     DB::table('nhl_player_game_strength_summaries')->insert(['nhl_game_id' => 2026020001, 'player_id' => $player->id,
         'nhl_player_id' => 1, 'strength' => 'EV', 'toi' => 1200, 'satf' => $mismatch ? 0 : 1, 'sata' => 0]);
@@ -651,7 +677,7 @@ it('deduplicates on-ice xG links and reads current scores with canonical precede
     ($this->prepareTop)();
     $this->get(route('welcome'))->assertOk()->assertInertia(fn (Assert $page) => $page
         ->where('dashboard.top_players.boards.tonight.skaters.8.value', null)
-        ->where('dashboard.top_players.boards.trending.skaters.8.value', fn ($value): bool => $scored && ! $mismatch ? (float) $value === ($sogMiss ? 0.0 : .25) : $value === null));
+        ->where('dashboard.top_players.boards.last_night.skaters.8.value', fn ($value): bool => $scored && ! $mismatch ? (float) $value === ($sogMiss ? 0.0 : .25) : $value === null));
 })->with([
     'legacy score retained' => [true, 'legacy'],
     'legacy unscored unavailable' => [false, 'legacy'],
@@ -680,15 +706,16 @@ it('returns ten independent ranked players with matching per-game denominators',
         ($this->box)($id, ['goals' => $id]);
     }
     $this->assertDatabaseCount('nhl_boxscores', 12);
+    ($this->tonightRoster)();
     ($this->prepareTop)();
     $this->get(route('welcome'))->assertOk()->assertInertia(fn (Assert $page) => $page
-        ->where('dashboard.top_players.boards.trending.skaters.0.leaders', function ($leaders): bool {
+        ->where('dashboard.top_players.boards.tonight.skaters.0.leaders', function ($leaders): bool {
             $leaders = collect($leaders);
             return $leaders->count() === 10 && $leaders->pluck('player.nhl_player_id')->all() === range(12, 3)
                 && (float) $leaders[0]['value'] === 12.0 && (float) $leaders[0]['per_game'] === 12.0;
         })
-        ->where('dashboard.top_players.boards.trending.skaters.0.value', 12)
-        ->where('dashboard.top_players.boards.trending.skaters.0.per_game', fn ($value): bool => (float) $value === 12.0));
+        ->where('dashboard.top_players.boards.tonight.skaters.0.value', 12)
+        ->where('dashboard.top_players.boards.tonight.skaters.0.per_game', fn ($value): bool => (float) $value === 12.0));
 });
 
 it('uses the actual sample for per-game totals without dividing goalie rates again', function (): void {
@@ -697,17 +724,18 @@ it('uses the actual sample for per-game totals without dividing goalie rates aga
         ($this->box)(1, ['goals' => $goals], $id);
         ($this->box)(2, ['position' => 'G', 'saves' => 19, 'shots_against' => 20, 'goals_against' => 1, 'toi_seconds' => 3600], $id);
     }
+    ($this->tonightRoster)();
     ($this->prepareTop)();
     $this->get(route('welcome'))->assertOk()->assertInertia(fn (Assert $page) => $page
-        ->where('dashboard.top_players.boards.trending.skaters.0.value', 4)
-        ->where('dashboard.top_players.boards.trending.skaters.0.per_game', fn ($value): bool => (float) $value === 2.0)
-        ->where('dashboard.top_players.boards.trending.goalies.6.per_game', null)
-        ->where('dashboard.top_players.boards.trending.goalies.7.per_game', null));
+        ->where('dashboard.top_players.boards.tonight.skaters.0.value', 4)
+        ->where('dashboard.top_players.boards.tonight.skaters.0.per_game', fn ($value): bool => (float) $value === 2.0)
+        ->where('dashboard.top_players.boards.tonight.goalies.6.per_game', null)
+        ->where('dashboard.top_players.boards.tonight.goalies.7.per_game', null));
 });
 
 
 it('keeps Tonight historical stats strictly before its slate even when a game has already finished', function (): void {
-    Player::create(['nhl_id' => 1, 'nhl_team_id' => 10, 'team_abbrev' => 'TOR', 'full_name' => 'Player One']);
+    Player::create(['first_name' => 'Test', 'last_name' => 'Player', 'nhl_id' => 1, 'nhl_team_id' => 10, 'team_abbrev' => 'TOR', 'full_name' => 'Player One']);
     ($this->game)(2026020300, '2026-10-22');
     ($this->box)(1, ['goals' => 99], 2026020300);
     foreach (range(0, 9) as $index) {
@@ -717,16 +745,17 @@ it('keeps Tonight historical stats strictly before its slate even when a game ha
     ($this->prepareTop)();
     $this->get(route('welcome'))->assertOk()->assertInertia(fn (Assert $page) => $page
         ->where('dashboard.top_players.boards.tonight.skaters.0.value', 10)
-        ->where('dashboard.top_players.boards.trending.skaters.0.value', 103));
+        ->where('dashboard.top_players.boards.trending.skaters', []));
 });
 
 
 it('returns a cold homepage without reading Top Players score tables and coalesces its background admission', function (): void {
-    ($this->game)(); ($this->box)(1);
+    ($this->game)();
+    ($this->box)(1);
     DB::enableQueryLog();
     $this->get(route('welcome'))->assertOk()->assertInertia(fn (Assert $page) => $page
         ->has('dashboard.performers')->where('dashboard.top_players.preparation_status', 'preparing')
-        ->where('dashboard.top_players.boards', []));
+        ->where('dashboard.top_players.boards.trending', ['skaters' => [], 'goalies' => []]));
     $this->get(route('welcome'))->assertOk();
     $queries = collect(DB::getQueryLog())->pluck('query');
     DB::disableQueryLog();
@@ -735,19 +764,26 @@ it('returns a cold homepage without reading Top Players score tables and coalesc
 });
 
 it('retains stale cards during one background refresh instead of recalculating them on a visit', function (): void {
-    ($this->game)(); ($this->box)(1, ['goals' => 2]); ($this->prepareTop)();
+    ($this->game)();
+    ($this->box)(1, ['goals' => 2]);
+    ($this->prepareTop)();
     $this->travel(6)->minutes();
     DB::table('nhl_boxscores')->where('nhl_player_id', 1)->update(['goals' => 5]);
     $this->get(route('welcome'))->assertOk()->assertInertia(fn (Assert $page) => $page
         ->where('dashboard.top_players.preparation_status', 'refreshing')
-        ->where('dashboard.top_players.boards.trending.skaters.0.value', 2));
+        ->where('dashboard.top_players.boards.last_night.skaters.0.value', 2));
     $this->get(route('welcome'))->assertOk();
     \Illuminate\Support\Facades\Bus::assertDispatchedTimes(\App\Jobs\RefreshNhlDashboardTopPlayersJob::class, 1);
 });
 
 it('commits one source game per background step and publishes only after all steps finish', function (): void {
-    ($this->game)(); ($this->box)(1); ($this->box)(2);
-    ($this->game)(2026020002, '2026-10-20'); ($this->box)(1, [], 2026020002); ($this->box)(2, [], 2026020002);
+    ($this->game)();
+    ($this->box)(1);
+    ($this->box)(2);
+    ($this->game)(2026020002, '2026-10-20');
+    ($this->box)(1, [], 2026020002);
+    ($this->box)(2, [], 2026020002);
+    ($this->tonightRoster)();
     $pages = app(NhlDashboardPayload::class);
     $filters = ['games' => 5, 'start' => null, 'end' => null];
     $key = $pages->topPlayersCacheKey('2026-10-22', $filters);
@@ -759,17 +795,19 @@ it('commits one source game per background step and publishes only after all ste
     expect($pages->advanceTopPlayersPreparation('2026-10-22', $filters))->toBeFalse();
     expect(Cache::get($key.':work')['cursor'])->toBe(2)->and(Cache::get($key))->toBeNull();
     expect($pages->advanceTopPlayersPreparation('2026-10-22', $filters))->toBeTrue();
-    expect(Cache::get($key)['boards']['trending']['skaters'][0]['player']['sample_games'])->toBe(2);
+    expect(Cache::get($key)['boards']['tonight']['skaters'][0]['player']['sample_games'])->toBe(2);
 });
 
 it('retains published cards on failed refresh and pauses automatic retry admission during cooldown', function (): void {
-    ($this->game)(); ($this->box)(1); ($this->prepareTop)();
+    ($this->game)();
+    ($this->box)(1);
+    ($this->prepareTop)();
     $pages = app(NhlDashboardPayload::class);
     $pages->failTopPlayersPreparation('2026-10-22', ['games' => 5, 'start' => null, 'end' => null]);
     $this->travel(6)->seconds();
     $this->get(route('welcome'))->assertOk()->assertInertia(fn (Assert $page) => $page
-        ->where('dashboard.top_players.preparation_status', 'failed')->has('dashboard.top_players.boards.trending.skaters', 10));
-    \Illuminate\Support\Facades\Bus::assertNothingDispatched();
+        ->where('dashboard.top_players.preparation_status', 'failed')->has('dashboard.top_players.boards.last_night.skaters', 10));
+    \Illuminate\Support\Facades\Bus::assertNotDispatched(\App\Jobs\RefreshNhlDashboardTopPlayersJob::class);
 });
 
 it('routes Top Players preparation asynchronously to leaderboard with stable unique scope', function (): void {
@@ -782,8 +820,10 @@ it('routes Top Players preparation asynchronously to leaderboard with stable uni
 
 
 it('resumes sparse saved game lists from their completed-game count without repeating committed pages', function (): void {
-    ($this->game)(); ($this->box)(1);
-    ($this->game)(2026020002, '2026-10-20'); ($this->box)(1, [], 2026020002);
+    ($this->game)();
+    ($this->box)(1);
+    ($this->game)(2026020002, '2026-10-20');
+    ($this->box)(1, [], 2026020002);
     $pages = app(NhlDashboardPayload::class);
     $filters = ['games' => 5, 'start' => null, 'end' => null];
     $key = $pages->topPlayersCacheKey('2026-10-22', $filters);
@@ -802,11 +842,12 @@ it('resumes sparse saved game lists from their completed-game count without repe
     expect($pages->advanceTopPlayersPreparation('2026-10-22', $filters))->toBeTrue();
     $this->get(route('welcome'))->assertOk()->assertInertia(fn (Assert $page) => $page
         ->where('dashboard.top_players.preparation_status', 'ready')
-        ->where('dashboard.top_players.boards.trending.skaters.0.player.sample_games', 2));
+        ->where('dashboard.top_players.boards.last_night.skaters.0.player.sample_games', 1));
 });
 
 it('normalizes a sparse checkpoint already at publication without restarting its completed pages', function (): void {
-    ($this->game)(); ($this->box)(1);
+    ($this->game)();
+    ($this->box)(1);
     $pages = app(NhlDashboardPayload::class);
     $filters = ['games' => 5, 'start' => null, 'end' => null];
     $key = $pages->topPlayersCacheKey('2026-10-22', $filters);
@@ -814,5 +855,5 @@ it('normalizes a sparse checkpoint already at publication without restarting its
     Cache::put($key.':game:2026020001', [[], []], 86400);
     expect($pages->advanceTopPlayersPreparation('2026-10-22', $filters))->toBeTrue()
         ->and(Cache::get($key.':work'))->toBeNull()
-        ->and(Cache::get($key)['boards']['trending']['skaters'][0]['player']['sample_games'])->toBe(1);
+        ->and(Cache::get($key)['boards']['last_night']['skaters'][0]['player']['sample_games'])->toBe(1);
 });

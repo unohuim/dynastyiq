@@ -204,6 +204,23 @@ class NhlResearchFacts
             'changes_cursor' => ! $changes && ! $more ? $this->encode($gameId, $producer, 'changes', null, $through) : null];
     }
 
+    /** Read one game's saved current pointers for bounded first-party presentation, including tombstones. */
+    public function presentationRows(int $gameId, array $producers): array
+    {
+        $scopes = DB::table('nhl_research_fact_scopes')->where('nhl_game_id', $gameId)
+            ->whereIn('producer', $producers)->orderBy('id')->get();
+        $facts = collect();
+        foreach ($scopes as $scope) {
+            foreach ($this->currentQuery((int) $scope->id)->limit(501)->addSelect('r.data_cutoff_at', 'r.rule_version')->get() as $fact) {
+                $fact->producer = $scope->producer;
+                $fact->scope_cutoff_at = $scope->data_cutoff_at;
+                $facts->push($fact);
+            }
+        }
+
+        return ['generations' => $scopes->mapWithKeys(fn ($s): array => [$s->producer => (int) $s->generation])->all(), 'facts' => $facts];
+    }
+
     /** Resolve latest committed rows without borrowing another detector's state. */
     private function currentQuery(int $scopeId): Builder
     {
@@ -220,8 +237,7 @@ class NhlResearchFacts
         array $input,
         int $sequence,
         CarbonImmutable $now
-    ): int
-    {
+    ): int {
         $content = $this->hash([$fact, $input['source_version'], $input['rule_version'], $input['data_cutoff_at']]);
         if ($old !== null && $old->content_hash === $content) {
             return $sequence;

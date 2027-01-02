@@ -4120,17 +4120,17 @@ fields retain their original units and meaning.
 
 - Tabs: `last_night`, `tonight`, `trending`.
 - Position groups: `skaters`, `goalies`.
-- Skater card keys: `goals`, `assists`, `points`, `sog`, `hits`, `blocks`, `satf`, `sata`, `xgf`, `xga`.
-- Goalie card keys: `wins`, `gp`, `saves`, `sa`, `ga`, `toi`, `gaa`, `sv_pct`, `gsax`.
-- Card direction: `highest`, `lowest`. Missing evidence has null `value` and `player`.
+- Tonight skater card keys: `goals`, `assists`, `points`, `sog`, `hits`, `blocks`, `satf`, `sata`, `xgf`, `xga`.
+- Tonight goalie card keys: `wins`, `gp`, `saves`, `sa`, `ga`, `toi`, `gaa`, `sv_pct`, `gsax`.
+- Tonight card direction: `highest`, `lowest`. Missing evidence has null `value` and `player`.
 - GET filters: `top_games` is 5 (default), 10 or 20; optional paired `top_start`/`top_end` are inclusive Y-m-d dates within the last 120 days, ending no later than the Eastern current date.
-- Cards report totals over actual positive-TOI appearances, except GAA (GA per 60 minutes) and SV% (fraction, e.g. 0.925). TOI is seconds. xGF/xGA are on-ice expected goals; GSAx is expected GA minus actual GA. Actual sample GP accompanies each leader.
+- Tonight cards report totals over actual positive-TOI appearances, except GAA (GA per 60 minutes) and SV% (fraction, e.g. 0.925). TOI is seconds. xGF/xGA are on-ice expected goals; GSAx is expected GA minus actual GA. Actual sample GP accompanies each leader.
 
 
 Top Players detailed tabs use a derived `detail-...` identity keyed by source
 (`tonight` or `trending`), position, metric and the originating games/start/end
 filters. Session cookie chunks are `diq_tp_tabs_0`, `diq_tp_tabs_1`, etc.;
-`diq_tp_active` stores selected tab and position. Definitions contain no player
+`diq_tp_active` stores selected tab, position and Trending direction. Definitions contain no player
 records. Per-stat payloads add `leaders` (up to ten ranked value/player/per_game
 entries) and `per_game` alongside the existing winning value/player. `per_game`
 is null for GP, GAA and SV%; time uses seconds/game and other additive totals
@@ -4143,3 +4143,35 @@ Homepage Top Players `preparation_status` is `preparing` (no snapshot yet),
 `prepared_at` is the completed publication timestamp; `prepared_epoch` is the
 server freshness stamp. `RefreshNhlDashboardTopPlayersJob` uses existing
 `redis` / `leaderboard` capacity; it never uses the synchronous connection.
+
+
+### Homepage saved Trending presentation
+
+- Presentation version `saved_trends_v1`; independent `trends.status` uses the
+  existing `preparing`, `refreshing`, `ready`, `failed` vocabulary.
+- Availability: `partial` (presentation pages still pending), `assessed`
+  (current bounded scope inspected, not a claim every player has every metric),
+  `storage_unavailable` (optional registry/extension unavailable).
+- Direction: `all`, `up`, `down`; order is absolute natural-unit delta, actual
+  appearances descending, then canonical NHL player ID ascending.
+- Skater keys: `production_g`, `production_a`, `production_pts`, `production_ppp`,
+  `production_h`, `production_b`; `trend_EV_sog_per_60`, `trend_EV_sat_per_60`,
+  `trend_EV_share_pct`, `trend_PP_share_pct`, `trend_EV_toi_per_game`,
+  `trend_PP_toi_per_game`.
+- Goalie keys: `goalie_sv`, `goalie_sa`, `goalie_ga`, `goalie_save_pct`,
+  `goalie_gaa`, `goalie_win_pct`, `goalie_gsax`.
+- Each comparison group has `kind=comparison`, `unit`, a bounded `candidates`
+  map by NHL player ID and `orders.all/up/down` references. Candidates retain
+  value/baseline_value/delta, sample components, fact_id/revision, game_id,
+  cutoff_at, saved quarter baseline and related observations.
+- Units retain the source contract: `per_appearance`, `shots_on_goal_per_60`,
+  `shot_attempts_per_60`, `percent`, `seconds_per_game`, `percent_0_100`,
+  `goals_per_60_minutes`, `goals_saved_above_expected_per_appearance`.
+  Percentage-point deltas are distinct from relative percentage change.
+- Trending window is 5/10/20 **team games**, with actual player appearances.
+  Arbitrary date controls and old raw-total Trending cookie definitions are
+  omitted; legacy paired date URL parameters remain accepted/validated but do
+  not constrain saved comparisons. Tonight's raw-stat payload is unchanged.
+- Cache identity: `nhl:dashboard:saved-trends:v1:{EasternSlateDate}`; asynchronous
+  owner `RefreshNhlDashboardTrendsJob` uses redis/leaderboard, independent of
+  `RefreshNhlDashboardTopPlayersJob` and all pregame/prediction calculation jobs.

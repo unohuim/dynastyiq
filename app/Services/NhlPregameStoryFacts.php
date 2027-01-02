@@ -650,8 +650,11 @@ class NhlPregameStoryFacts
                         'power_play' => $team, 'opponent_penalty_kill' => $opponent]];
             }
         }
-        $registry->publish($gameId, self::PRODUCER, (int) ($scope?->generation ?? 0), [
+        $publication = $registry->publish($gameId, self::PRODUCER, (int) ($scope?->generation ?? 0), [
             'status' => $complete ? 'complete' : 'partial', 'source_version' => hash('sha256', json_encode($sources, JSON_THROW_ON_ERROR)),
             'rule_version' => self::VERSION, 'data_cutoff_at' => CarbonImmutable::parse($rows['cutoff'])->toIso8601String(), 'facts' => $facts]);
+        if (! $publication['replayed']) {
+            DB::afterCommit(fn () => app(NhlDashboardTrendCards::class)->request());
+        }
     }
 }

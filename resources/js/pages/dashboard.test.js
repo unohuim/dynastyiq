@@ -1,6 +1,6 @@
 /* @vitest-environment jsdom */
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { createApp, nextTick } from 'vue';
+import { createApp, nextTick, reactive } from 'vue';
 import Dashboard from './Dashboard/Index.vue';
 
 const navigation = vi.hoisted(() => ({ get: vi.fn(), reload: vi.fn() }));
@@ -14,6 +14,18 @@ describe('NHL dashboard', () => {
     const section = title => [...document.querySelectorAll('section')].find(node => node.querySelector('h2')?.textContent === title);
     const metrics = ['goals', 'assists', 'points', 'sog', 'hits', 'blocks', 'satf', 'sata', 'xgf', 'xga'];
     const labels = ['G', 'A', 'PTS', 'SOG', 'Hits', 'Blocks', 'SATF', 'SATA', 'xGF', 'xGA'];
+    const trendCards = (goalies = false) => (goalies ? [['goalie_save_pct', 'SV%', 'percent_0_100'], ['goalie_gaa', 'GAA', 'goals_per_60_minutes']]
+        : [['production_g', 'G/GP', 'per_appearance'], ['trend_EV_sog_per_60', 'EV SOG/60', 'shots_on_goal_per_60']]).map(([metric, label, unit]) => {
+        const candidates = Object.fromEntries(Array.from({ length: 10 }, (_, index) => [100 + index, { value: 12 - index, baseline_value: 8,
+            delta: 4 - index, unit, percentage_change: (4 - index) / 8 * 100, sample: { games: 5, toi_seconds: 1200 },
+            historical_sample: { games: 150, toi_seconds: 30000 }, season_sample: { games: 0 },
+            baseline: { quarter: 1, historical_weight: 1, season_weight: 0 }, fact_id: `fact-${metric}-${index}`, revision: 1,
+            cutoff_at: '2026-10-22T10:00:00Z', game_id: 2026020001,
+            player: { ...data.performers[0], nhl_player_id: 100 + index, name: `Trend ${index + 1}`, sample_games: 5, position: goalies ? 'G' : 'C' },
+            stories: [{ text: 'F2 → F1', state: 'projected' }] }]));
+        return { metric, label, unit, kind: 'comparison', candidates,
+            orders: { all: [109, 108, 107, 100, 106, 101, 102, 105, 103, 104], up: [100, 101, 102, 103], down: [109, 108, 107, 106, 105] } };
+    });
     const mount = () => {
         if (!data.top_players) {
             const cards = metrics.map((metric, index) => {
@@ -26,9 +38,9 @@ describe('NHL dashboard', () => {
                 label: metric, direction: ['ga', 'gaa'].includes(metric) ? 'lowest' : 'highest', value: metric === 'sv_pct' ? 38 / 39 : metric === 'toi' ? 3600 : 2,
                 player: { ...data.performers[0], name: 'Goalie Leader', position: 'G', sample_games: 5 } }));
             data.top_players = { default_tab: 'tonight', date: '2026-10-22', last_night_date: '2026-10-21', filters: { games: 5, start: null, end: null },
-                boards: { last_night: { skaters: cards, goalies }, tonight: { skaters: cards, goalies }, trending: { skaters: cards, goalies } } };
+                boards: { last_night: { skaters: cards, goalies }, tonight: { skaters: cards, goalies }, trending: { skaters: trendCards(), goalies: trendCards(true) } }, trends: { status: 'ready' } };
         }
-        app = createApp(Dashboard, { dashboard: data }); app.mount('#dashboard'); };
+        data = reactive(data); app = createApp(Dashboard, { dashboard: data }); app.mount('#dashboard'); };
     beforeEach(() => {
         for (const part of document.cookie.split(';')) {
             const name = part.trim().split('=')[0];
@@ -129,14 +141,15 @@ describe('NHL dashboard', () => {
         expect(document.querySelector('[data-top-stat="toi"]').textContent).toContain('60:00');
         expect(document.querySelector('[data-top-stat="gaa"]').textContent).toContain('2.00');
     });
-    it('offers window and date controls only in Trending', async () => {
+    it('offers saved game windows and direction controls only in Trending', async () => {
         mount(); expect(document.querySelector('[aria-label="Trending game window"]')).toBeNull();
         document.querySelector('#top-tab-tonight').click(); await nextTick();
         expect(document.querySelector('[aria-label="Trending game window"]')).toBeNull();
         expect(section('Top Players').textContent).toContain('Last 10');
         document.querySelector('#top-tab-trending').click(); await nextTick();
         expect(document.querySelector('[aria-label="Trending game window"]').value).toBe('5');
-        expect(document.querySelector('[aria-label="Trending start date"]')).not.toBeNull();
+        expect(document.querySelector('[aria-label="Trending start date"]')).toBeNull();
+        expect(document.querySelector('[aria-label="Trend direction"]')).not.toBeNull();
     });
     it('requests an explicit Trending update and keeps the cards while loading', async () => {
         mount(); document.querySelector('#top-tab-trending').click(); await nextTick();
@@ -144,7 +157,7 @@ describe('NHL dashboard', () => {
         const form = section('Top Players').querySelector('form'); form.dispatchEvent(new Event('submit', { cancelable: true })); await nextTick();
         expect(navigation.get).toHaveBeenCalledWith(expect.any(String), { top_games: 20 }, expect.objectContaining({ preserveScroll: true, preserveState: true }));
         expect(document.querySelector('#top-performer-cards').getAttribute('aria-busy')).toBe('true');
-        expect(document.querySelectorAll('[data-top-stat]')).toHaveLength(10);
+        expect(document.querySelectorAll('[data-top-stat]')).toHaveLength(2);
         const options = navigation.get.mock.calls[0][2]; options.onError(); options.onFinish(); await nextTick();
         expect(section('Top Players').querySelector('[role="alert"]').textContent).toContain('Unable to update');
         expect(document.querySelector('#top-performer-cards').getAttribute('aria-busy')).toBe('false');
@@ -220,7 +233,7 @@ describe('NHL dashboard', () => {
     });
     it('restores a Trending stat tabs originating window instead of displaying the current wrong window', async () => {
         mount(); document.querySelector('#top-tab-trending').click(); await nextTick();
-        document.querySelector('[aria-label="View Top 10 SOG"]').click(); await nextTick();
+        document.querySelector('[aria-label="View Top 10 EV SOG/60"]').click(); await nextTick();
         app.unmount(); data.top_players = { ...data.top_players, filters: { games: 20, start: null, end: null } }; mount(); await nextTick();
         expect(navigation.get).toHaveBeenCalledWith(expect.any(String), { top_games: 5 }, expect.any(Object));
         expect(document.querySelectorAll('[data-top-stat]')).toHaveLength(0);
@@ -633,6 +646,86 @@ describe('NHL dashboard', () => {
         const before = JSON.stringify(data.line_combinations); mount();
         document.querySelector('#line-tab-corsi').click(); await nextTick();
         expect(JSON.stringify(data.line_combinations)).toBe(before);
+    });
+
+    it('shows saved baseline recent values and signed changes without presenting raw totals as trends', async () => {
+        mount(); document.querySelector('#top-tab-trending').click(); await nextTick();
+        expect(document.querySelector('[data-trend-values]').textContent).toContain('8.00');
+        expect(document.querySelector('[data-trend-change]').textContent).toContain('-5.00');
+        expect(section('Top Players').textContent).toContain('Last 5 team games');
+        expect(document.querySelector('[data-top-stat="satf"]')).toBeNull();
+    });
+    it('filters direction locally and keeps the exact comparison ranking in Top Ten', async () => {
+        mount(); document.querySelector('#top-tab-trending').click(); await nextTick();
+        [...document.querySelectorAll('[aria-label="Trend direction"] button')].find(b => b.textContent === 'Up').click(); await nextTick();
+        expect(document.querySelector('#top-performer-cards h3').textContent).toBe('Trend 1');
+        document.querySelector('[aria-label="View Top 10 EV SOG/60"]').click(); await nextTick();
+        expect([...document.querySelectorAll('#top-performer-cards h3')].map(n => n.textContent)).toEqual(['Trend 1', 'Trend 2', 'Trend 3', 'Trend 4']);
+        expect(section('Top Players').textContent).toContain('Up changes');
+        expect(navigation.get).not.toHaveBeenCalled();
+    });
+    it('restores the comparison direction and stat context from session cookies', async () => {
+        mount(); document.querySelector('#top-tab-trending').click(); await nextTick();
+        [...document.querySelectorAll('[aria-label="Trend direction"] button')].find(b => b.textContent === 'Down').click(); await nextTick();
+        document.querySelector('[aria-label="View Top 10 EV SOG/60"]').click(); await nextTick();
+        app.unmount(); mount(); await nextTick();
+        expect(document.querySelector('[role="tab"][aria-selected="true"]').textContent).toBe('EV SOG/60');
+        expect(document.querySelector('#top-performer-cards h3').textContent).toBe('Trend 10');
+        expect(section('Top Players').textContent).toContain('Down changes');
+    });
+    it('opens accessible evidence details with baseline appearances cutoff and projected roles', async () => {
+        mount(); document.querySelector('#top-tab-trending').click(); await nextTick();
+        document.querySelector('[aria-label="Why Trend 10 is trending in EV SOG/60"]').click(); await nextTick(); await nextTick();
+        const dialog = document.querySelector('[role="dialog"]');
+        expect(dialog.textContent).toContain('Previous three seasons');
+        expect(dialog.textContent).toContain('5 recent');
+        expect(dialog.textContent).toContain('Evidence cutoff');
+        expect(dialog.textContent).toContain('Projected');
+        expect(dialog.querySelector('[data-trend-explanation]').textContent).toContain('decreased');
+        expect(dialog.querySelector('[aria-label="Close trend details"]')).not.toBeNull();
+    });
+    it('closes evidence details when the saved fact is withdrawn during refresh', async () => {
+        vi.useFakeTimers(); mount(); document.querySelector('#top-tab-trending').click(); await nextTick();
+        document.querySelector('[aria-label="Why Trend 10 is trending in EV SOG/60"]').click(); await nextTick();
+        data.top_players.boards.trending.skaters[1].candidates = {}; await nextTick(); await vi.advanceTimersByTimeAsync(500);
+        expect(document.querySelector('[role="dialog"][data-state="open"]')).toBeNull();
+    });
+    it('does not present relative growth for a zero comparison baseline', async () => {
+        mount(); data.top_players.boards.trending.skaters[0].candidates[109].baseline_value = 0;
+        data.top_players.boards.trending.skaters[0].candidates[109].percentage_change = null;
+        document.querySelector('#top-tab-trending').click(); await nextTick();
+        expect(document.querySelector('[data-trend-change]').textContent).not.toContain('%');
+    });
+    it('polls saved Trending preparation independently from Tonight preparation', async () => {
+        vi.useFakeTimers(); mount(); data.top_players.trends.status = 'preparing';
+        expect(navigation.reload).not.toHaveBeenCalled();
+        document.querySelector('#top-tab-trending').click(); await nextTick(); vi.advanceTimersByTime(5000);
+        expect(navigation.reload).toHaveBeenCalledTimes(1);
+        navigation.reload.mock.calls[0][0].onFinish(); data.top_players.trends.status = 'ready'; await nextTick();
+        vi.advanceTimersByTime(10000); expect(navigation.reload).toHaveBeenCalledTimes(1);
+    });
+
+    it('restores the originating direction when closing a comparison detail tab', async () => {
+        mount(); document.querySelector('#top-tab-trending').click(); await nextTick();
+        const direction = label => [...document.querySelectorAll('[aria-label="Trend direction"] button')].find(b => b.textContent === label);
+        direction('Up').click(); await nextTick();
+        document.querySelector('[aria-label="View Top 10 EV SOG/60"]').click(); await nextTick();
+        const detailId = document.querySelector('[role="tab"][aria-selected="true"]').id;
+        document.querySelector('#top-tab-trending').click(); await nextTick(); direction('Down').click(); await nextTick();
+        document.getElementById(detailId).click(); await nextTick();
+        document.querySelector('[aria-label="Close EV SOG/60 tab"]').click(); await nextTick();
+        expect(direction('Up').getAttribute('aria-pressed')).toBe('true');
+        expect(document.querySelector('#top-performer-cards h3').textContent).toBe('Trend 1');
+    });
+
+    it('updates open evidence when a saved comparison is corrected', async () => {
+        mount(); document.querySelector('#top-tab-trending').click(); await nextTick();
+        document.querySelector('[aria-label="Why Trend 10 is trending in EV SOG/60"]').click(); await nextTick();
+        const saved = data.top_players.boards.trending.skaters[1].candidates[109];
+        Object.assign(saved, { value: 2, delta: -6, revision: 2 }); await nextTick(); await nextTick();
+        const dialog = document.querySelector('[role="dialog"]');
+        expect(dialog.querySelector('[data-trend-explanation]').textContent).toContain('2.00');
+        expect(dialog.textContent).toContain('Fact revision 2');
     });
 
 });

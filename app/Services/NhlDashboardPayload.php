@@ -51,7 +51,8 @@ class NhlDashboardPayload
         }
         $filters = ['games' => (int) ($topFilters['top_games'] ?? 5),
             'start' => $topFilters['top_start'] ?? null, 'end' => $topFilters['top_end'] ?? null];
-        $topKey = $this->topPlayersCacheKey($topDate->toDateString(), $filters);
+        $rawFilters = ['games' => 5, 'start' => null, 'end' => null];
+        $topKey = $this->topPlayersCacheKey($topDate->toDateString(), $rawFilters);
         $top = Cache::get($topKey);
         if (! is_array($top)) {
             // Retain any already-published cards from the previous reader without recalculation.
@@ -59,12 +60,17 @@ class NhlDashboardPayload
         }
         $fresh = is_array($top) && is_int($top['prepared_epoch'] ?? null) && $top['prepared_epoch'] > now()->timestamp - 300;
         if (! $fresh) {
-            $this->queueTopPlayersRefresh($topDate->toDateString(), $filters);
+            $this->queueTopPlayersRefresh($topDate->toDateString(), $rawFilters);
         }
         if (! is_array($top)) {
             $top = ['date' => $topDate->toDateString(), 'last_night_date' => $facts['performance_date'], 'filters' => $filters, 'boards' => []];
         }
+        $top['filters'] = $filters;
         $top['preparation_status'] = Cache::has($topKey.':error') ? 'failed' : ($fresh ? 'ready' : (empty($top['boards']) ? 'preparing' : 'refreshing'));
+        $trends = app(NhlDashboardTrendCards::class)->read($topDate->toDateString(), $filters['games']);
+        $top['boards']['trending'] = $trends['cards'];
+        unset($trends['cards']);
+        $top['trends'] = $trends;
         $hour = Carbon::now('America/Toronto')->hour;
         $top['default_tab'] = $filters['start'] !== null || isset($topFilters['top_games'])
             ? 'trending' : ($hour >= 3 && $hour < 11 ? 'last_night' : 'tonight');
@@ -151,7 +157,8 @@ class NhlDashboardPayload
                 Cache::put($key.':work', $work, 86400);
                 return false;
             }
-            $expected += $page[0]; $faced += $page[1];
+            $expected += $page[0];
+            $faced += $page[1];
         }
         $prepared = $this->topPlayers($date, $filters, expectations: [collect($expected), collect($faced)]);
         $prepared['prepared_at'] = now()->toIso8601String();
@@ -333,7 +340,7 @@ class NhlDashboardPayload
     }
 
     /**
-     * Read bounded completed-game facts for the three descriptive Top Players views.
+     * Read bounded completed-game facts for the retained Last Night and Tonight stat views.
      *
      * @param array{games:int,start:string|null,end:string|null} $filters
      * @return array<string,mixed>
@@ -356,11 +363,8 @@ class NhlDashboardPayload
         $cohorts = ['last_night' => $rows->filter(fn ($row): bool => $games->get($row->nhl_game_id)?->game_date?->toDateString() === $lastDate),
             'tonight' => $rows->filter(fn ($row): bool => $games->get($row->nhl_game_id)->game_date->toDateString() < $date)
                 ->whereIn('nhl_player_id', $members->keys())->reject(fn ($row): bool => in_array((int) $row->nhl_player_id, $out[$members->get($row->nhl_player_id)?->team_abbrev] ?? [], true)),
-            'trending' => $rows->filter(function ($row) use ($games, $filters): bool {
-                $at = $games->get($row->nhl_game_id)?->game_date?->toDateString();
-                return $filters['start'] === null || ($at >= $filters['start'] && $at <= $filters['end']);
-            })];
-        foreach (['tonight' => 10, 'trending' => $filters['games']] as $view => $limit) {
+        ];
+        foreach (['tonight' => 10] as $view => $limit) {
             $cohorts[$view] = $cohorts[$view]->groupBy('nhl_player_id')->flatMap(fn ($appearances) => $appearances->take($limit))->values();
         }
         $selected = collect($cohorts)->flatten(1)->unique(fn ($row): string => $row->nhl_game_id.':'.$row->nhl_player_id);

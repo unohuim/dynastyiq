@@ -5293,3 +5293,9 @@ Event-count attribution can also consume a unique same-team nonactor replacement
 - Routine admission reuses exact completed frozen population scopes. Fenced recovery retires only empty duplicate work and readmits final-input assembly from saved history, preserving shared Pregame facts and model-owned buckets. See `stats/NhlPreparedPredictionInputs.yaml`.
 - Completed fitted references and consumed population pages pin retained source/fact identities. Later historical changes are deferred without rewinding active progress or invalidating that snapshot's descendants. Approved legacy recovery reconstructs counts and reattaches byte-identical retained boundary components under the existing execution fence. See `stats/NhlPreparedPredictionInputs.yaml`.
 - Prepared-input publication hashes source snapshots before short legacy-consumer write locks. Frozen corrections use separate skip-locked per-build notices; build row locks permit parent FK reads. Deadlock/serialization retries preserve checkpoints, and explicit failure recovery coalesces existing replacements. See `stats/NhlPreparedPredictionInputs.yaml`.
+
+
+Homepage saved Trending presentation reuses the NHL Home Dashboard contract:
+`NhlDashboardTrendCards` and `RefreshNhlDashboardTrendsJob` project confirmed
+registry comparisons independently of raw-stat preparation. See
+`docs/architecture/ui/NhlDashboard.yaml`; no new prediction or Pregame owner.

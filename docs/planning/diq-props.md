@@ -621,3 +621,20 @@ this plan as architecture authority.
 | 2026-12-29 | PROP-010 lifecycle | Human approved implementation/push after read-only inspection. Three-table game/producer registry, internal bounded publisher, generation fencing, stable fact revisions/withdrawals and watermark-based read APIs authored. | Migration not run; no detectors activated, webhook changes or Gner8 edits. Tests/builds and production concurrency remain unverified. D2 is next after review. |
 
 | 2027-01-01 | PROP-003 / D2 story increment | Approved implementation and push. Added optional production, canonical saved-SOG, streak, goalie, special-team, role/availability and verified calendar categories, sharing existing background capacity/storage. API current/changes serving and SAT HQ inspection extended. | Local validation and bounded production read-only observations are recorded in `docs/testing/props-d2-stage-review.md`. No production writes, queue operations, historical backfill or Gner8 changes. Human completion review remains pending. |
+
+
+### PROP-003 / D2 · Homepage Trending presentation · 2027-01-02
+
+Human approved implementation and push of the saved-comparison homepage view.
+Trending uses saved production, individual EV shots/attempt rates, EV/PP usage
+and goalie form, with exact quarter baselines and actual team-window samples.
+All/Up/Down and Top 10 share deterministic comparison orders. Evidence drawers
+retain cutoff, sample, revisions and projected/confirmed related observations.
+A separate resumable presentation job reads current registry facts; it does not
+calculate pregame or change engines. Daily optional Pregame ownership is unchanged.
+Last Night and Tonight retain their existing selections. No arbitrary Trending
+date range is offered until comparable saved facts exist for that range.
+
+No new migration, production write, historical backfill or Gner8 change is part
+of this increment. Runtime population and human acceptance are separate. Local
+checks and baseline limitations: `docs/testing/homepage-saved-trending-review.md`.
