@@ -1,3 +1,19 @@
+Public Factors keeps preparation state separate from statistical evidence.
+Queued/running preparation appears as one compact inline status; retain existing
+content. Explicit Retry begins observation of the saved result without repeated
+job admission. Observe only while Factors is selected, stop after the bounded
+observation window, and explain that background work was not cancelled. Deferred
+work states its saved-section/source-change reason. Frozen views have no retry.
+
+Within existing Trending and Milestones, compact evidence counts and collapsed
+caret disclosures identify affected player/team, statistic and human-readable
+missing-evidence reason. Season and career evidence remain separate. Valid rows
+stay visible alongside missing evidence. Comparison coverage counts unchanged
+confirmed values without calling them trends or certifying other metrics.
+No new layout, tabs or global overlay. A missing historical prediction context
+explicitly belongs to that saved revision and cannot be filled by refreshing its
+public view.
+
 Public Factors distinguishes a failed saved-view preparation from data that has
 not been prepared. Show a compact inline amber error, safe reason, failure time
 and Retry saved view using the existing refresh action. Keep previous valid

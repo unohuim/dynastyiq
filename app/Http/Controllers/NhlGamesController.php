@@ -94,9 +94,12 @@ class NhlGamesController extends Controller
                 'matchup', 'lineups', 'meetings', 'factors', 'summary', 'goals', 'boxscore', 'play_by_play',
             ])],
             'prediction_revision_id' => ['nullable', 'integer', 'min:1'],
+            'observe' => ['sometimes', 'boolean'],
+            'refresh_saved' => ['sometimes', 'boolean'],
         ]);
         $panel = $payload->panel($nhlGameId, $input['section'],
-            isset($input['prediction_revision_id']) ? (int) $input['prediction_revision_id'] : null);
+            isset($input['prediction_revision_id']) ? (int) $input['prediction_revision_id'] : null,
+            observeOnly: (bool) ($input['observe'] ?? false), refreshSaved: (bool) ($input['refresh_saved'] ?? false));
 
         return response()->json($panel ?? ['status' => 'preparing'], $panel === null ? 202 : 200)
             ->header('Cache-Control', 'no-store');

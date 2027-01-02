@@ -152,7 +152,7 @@ it('serves filtered lineups to ordinary authenticated visitors', function (): vo
 it('reports a size failure truthfully through Factors rather than not-prepared-only metadata', function (): void {
     ($this->tooLarge)();
     expect(fn () => ($this->capture)())->toThrow(\DomainException::class);
-    $this->getJson('/games/2026020655/details?section=factors')->assertOk()
+    $this->getJson('/games/2026020655/details?section=factors&observe=1')->assertOk()
         ->assertJsonPath('data.player_context_preparation.status', 'failed')
         ->assertJsonPath('data.player_context_preparation.code', 'snapshot_too_large');
 });
@@ -163,7 +163,7 @@ it('retains the last valid saved presentation if a larger replacement fails', fu
     ($this->tooLarge)();
     expect(fn () => ($this->capture)())->toThrow(\DomainException::class);
     expect($this->target->fresh()->public_pregame_snapshot)->toBe($before);
-    $this->getJson('/games/2026020655/details?section=factors')->assertOk()
+    $this->getJson('/games/2026020655/details?section=factors&observe=1')->assertOk()
         ->assertJsonPath('data.player_context.version', NhlPublicGamePlayerContext::VERSION)
         ->assertJsonPath('data.player_context_preparation.status', 'failed');
 });
@@ -187,7 +187,7 @@ it('does not expose raw exception messages or byte diagnostics to public visitor
     });
     ($this->record)();
     ($this->capture)();
-    $this->getJson('/games/2026020655/details?section=factors')->assertOk()
+    $this->getJson('/games/2026020655/details?section=factors&observe=1')->assertOk()
         ->assertJsonPath('data.player_context_preparation.code', 'preparation_failed')
         ->assertDontSee('SECRET_PRIVATE_DATABASE_ERROR')->assertJsonMissingPath('data.player_context_preparation.section_bytes');
 });
@@ -209,7 +209,7 @@ it('isolates errors from a newer optional source generation', function (): void 
     } catch (\DomainException) {
     }
     $this->pages->requestPlayerContext(2026020655, true);
-    expect($this->pages->pregamePreparation(2026020655))->toBeNull();
+    expect($this->pages->pregamePreparation(2026020655)['status'])->toBe('queued');
 });
 it('does not attach current preparation errors to an archived live Factors response', function (): void {
     ($this->record)();
@@ -278,4 +278,135 @@ it('explicitly clears transient failure metadata when reading an older frozen Fa
     ]]);
     $this->getJson('/games/2026020655/details?section=factors')->assertOk()
         ->assertJsonPath('data.player_context_preparation', null)->assertJsonPath('data.pregame_snapshot.frozen', true);
+});
+
+
+it('records queued presentation then worker action persists a view served over observation HTTP', function (): void {
+    $this->getJson('/games/2026020655/details?section=factors')->assertOk()
+        ->assertJsonPath('data.player_context_preparation.status', 'queued');
+    $job = Bus::dispatched(RefreshNhlPublicGamePageJob::class)->first();
+    expect($job->preparationId)->not->toBeNull();
+    $this->travel(1)->seconds();
+    $job->handle($this->pages);
+    expect($this->target->fresh()->public_pregame_snapshot['sections']['factors']['player_context']['version'])->toBe(NhlPublicGamePlayerContext::VERSION);
+    $this->getJson('/games/2026020655/details?section=factors&observe=1')->assertOk()
+        ->assertJsonPath('data.player_context_preparation.status', 'saved')
+        ->assertJsonPath('data.player_context.version', NhlPublicGamePlayerContext::VERSION);
+});
+it('observes missing context without dispatching presentation or calculation jobs', function (): void {
+    $this->getJson('/games/2026020655/details?section=factors&observe=1')->assertOk();
+    Bus::assertNothingDispatched();
+});
+it('coalesces repeated requests before a presentation worker claims the game', function (): void {
+    $this->pages->requestPlayerContext(2026020655);
+    $this->pages->requestPlayerContext(2026020655);
+    Bus::assertDispatchedTimes(RefreshNhlPublicGamePageJob::class, 1);
+});
+it('reports running only after a matching worker request is claimed', function (): void {
+    $this->pages->requestPlayerContext(2026020655);
+    $job = Bus::dispatched(RefreshNhlPublicGamePageJob::class)->first();
+    expect($this->pages->startPlayerContextPreparation(2026020655, $job->preparationId))->toBeTrue();
+    $this->getJson('/games/2026020655/details?section=factors&observe=1')->assertOk()
+        ->assertJsonPath('data.player_context_preparation.status', 'running');
+});
+it('ignores an obsolete presentation worker request after source replacement', function (): void {
+    $this->pages->requestPlayerContext(2026020655);
+    $old = Bus::dispatched(RefreshNhlPublicGamePageJob::class)->first();
+    $this->pages->requestPlayerContext(2026020655, true);
+    expect($this->pages->startPlayerContextPreparation(2026020655, $old->preparationId))->toBeFalse();
+    $this->pages->finishPlayerContextPreparation(2026020655, $old->preparationId, new \RuntimeException('Old failure'));
+    expect($this->pages->pregamePreparation(2026020655)['status'])->toBe('queued');
+});
+it('does not label expired observations as executing or cancel their worker', function (): void {
+    $this->pages->requestPlayerContext(2026020655);
+    $this->travel(121)->seconds();
+    expect($this->pages->pregamePreparation(2026020655)['status'])->toBe('deferred');
+    Bus::assertDispatchedTimes(RefreshNhlPublicGamePageJob::class, 1);
+});
+it('retains a valid earlier view while explicit replacement is queued', function (): void {
+    ($this->capture)();
+    $this->travel(1)->seconds();
+    $this->getJson('/games/2026020655/details?section=factors&refresh_saved=1')->assertOk()
+        ->assertJsonPath('data.player_context.version', NhlPublicGamePlayerContext::VERSION)
+        ->assertJsonPath('data.player_context_preparation.status', 'queued');
+});
+it('prevents an observation request with refresh flag from dispatching work', function (): void {
+    $this->getJson('/games/2026020655/details?section=factors&observe=1&refresh_saved=1')->assertOk();
+    Bus::assertNothingDispatched();
+});
+it('validates observation and refresh flags before public preparation admission', function (): void {
+    $this->getJson('/games/2026020655/details?section=factors&observe=wrong')->assertUnprocessable();
+    $this->getJson('/games/2026020655/details?section=factors&refresh_saved=wrong')->assertUnprocessable();
+    Bus::assertNothingDispatched();
+});
+it('allows ordinary members to observe public presentation state', function (): void {
+    $this->pages->requestPlayerContext(2026020655);
+    $this->actingAs(User::factory()->create())->getJson('/games/2026020655/details?section=factors&observe=1')->assertOk()
+        ->assertJsonPath('data.player_context_preparation.status', 'queued');
+});
+it('retains legacy context during its metadata upgrade instead of blanking the page', function (): void {
+    ($this->capture)();
+    $snapshot = $this->target->fresh()->public_pregame_snapshot;
+    $snapshot['sections']['factors']['player_context']['version'] = 'public_player_context_v1';
+    $this->target->update(['public_pregame_snapshot' => $snapshot]);
+    $this->travel(1)->seconds();
+    $this->getJson('/games/2026020655/details?section=factors')->assertOk()
+        ->assertJsonPath('data.player_context.version', 'public_player_context_v1')
+        ->assertJsonPath('data.player_context_preparation.status', 'queued');
+});
+it('reports a matching worker failure without exposing its private exception', function (): void {
+    $this->pages->requestPlayerContext(2026020655);
+    $job = Bus::dispatched(RefreshNhlPublicGamePageJob::class)->first();
+    $this->pages->startPlayerContextPreparation(2026020655, $job->preparationId);
+    $job->failed(new \RuntimeException('PRIVATE_WORKER_FAILURE'));
+    $this->getJson('/games/2026020655/details?section=factors&observe=1')->assertOk()
+        ->assertJsonPath('data.player_context_preparation.status', 'failed')->assertDontSee('PRIVATE_WORKER_FAILURE');
+});
+it('never replaces frozen context or starts a refresh after puck drop', function (): void {
+    ($this->capture)();
+    $saved = $this->target->fresh()->public_pregame_snapshot;
+    $this->travel(10)->hours();
+    $this->target->update(['game_state' => 'OFF']);
+    $this->getJson('/games/2026020655/details?section=factors&refresh_saved=1')->assertOk()
+        ->assertJsonPath('data.player_context_preparation', null);
+    expect($this->target->fresh()->public_pregame_snapshot)->toBe($saved);
+    Bus::assertNotDispatched(RefreshNhlPublicGamePageJob::class);
+});
+
+
+it('does not erase a previous player view when optional replacement preparation throws', function (): void {
+    ($this->capture)();
+    $before = $this->target->fresh()->public_pregame_snapshot;
+    $this->travel(1)->seconds();
+    app()->instance(NhlPublicGamePlayerContext::class, new class () {
+        public function prepare(): array
+        {
+            throw new \RuntimeException('PRIVATE_OPTIONAL_FAILURE');
+        }
+    });
+    ($this->capture)();
+    expect($this->target->fresh()->public_pregame_snapshot)->toBe($before);
+    $this->getJson('/games/2026020655/details?section=factors&observe=1')->assertOk()
+        ->assertJsonPath('data.player_context.version', NhlPublicGamePlayerContext::VERSION)
+        ->assertJsonPath('data.player_context_preparation.status', 'failed')->assertDontSee('PRIVATE_OPTIONAL_FAILURE');
+});
+it('keeps independently admitted replacement jobs distinct after a source invalidation', function (): void {
+    $this->pages->requestPlayerContext(2026020655);
+    $first = Bus::dispatched(RefreshNhlPublicGamePageJob::class)->first();
+    $this->pages->requestPlayerContext(2026020655, true);
+    $second = Bus::dispatched(RefreshNhlPublicGamePageJob::class)->last();
+    expect($first->uniqueId())->not->toBe($second->uniqueId());
+});
+
+
+it('does not hide a newer failure behind an older successful presentation request', function (): void {
+    $this->pages->requestPlayerContext(2026020655);
+    $job = Bus::dispatched(RefreshNhlPublicGamePageJob::class)->first();
+    $this->travel(1)->seconds();
+    $job->handle($this->pages);
+    expect($this->pages->pregamePreparation(2026020655)['status'])->toBe('saved');
+    $this->travel(1)->seconds();
+    ($this->tooLarge)();
+    expect(fn () => ($this->capture)())->toThrow(\DomainException::class);
+    expect($this->pages->pregamePreparation(2026020655)['status'])->toBe('failed');
 });

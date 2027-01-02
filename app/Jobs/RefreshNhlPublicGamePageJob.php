@@ -29,18 +29,21 @@ final class RefreshNhlPublicGamePageJob implements ShouldQueue, ShouldBeUniqueUn
 
     public bool $pregameOnly = false;
 
+    public ?string $preparationId = null;
+
     /** Route prediction dependencies separately from ordinary public-page refreshes. */
-    public function __construct(public int $gameId, ?string $predictionFingerprint = null, bool $pregameOnly = false)
+    public function __construct(public int $gameId, ?string $predictionFingerprint = null, bool $pregameOnly = false, ?string $preparationId = null)
     {
         $this->predictionFingerprint = $predictionFingerprint;
         $this->pregameOnly = $pregameOnly;
+        $this->preparationId = $preparationId;
         $this->onQueue($predictionFingerprint === null ? 'default' : 'projections');
     }
 
     /** Coalesce pending refreshes while allowing updates during an active build. */
     public function uniqueId(): string
     {
-        return (string) $this->gameId.($this->predictionFingerprint === null ? ($this->pregameOnly ? ':pregame' : '') : ':prediction:'.$this->predictionFingerprint);
+        return (string) $this->gameId.($this->predictionFingerprint === null ? ($this->pregameOnly ? ':pregame'.($this->preparationId === null ? '' : ':request:'.$this->preparationId) : '') : ':prediction:'.$this->predictionFingerprint);
     }
 
     /** Refresh the current snapshot; deleted schedule rows require no work. */
@@ -50,7 +53,20 @@ final class RefreshNhlPublicGamePageJob implements ShouldQueue, ShouldBeUniqueUn
             if ($this->predictionFingerprint !== null) {
                 $pages->preparePredictionMatchup($this->gameId, $this->predictionFingerprint);
             } elseif ($this->pregameOnly) {
-                $pages->capturePregame($this->gameId);
+                if ($this->preparationId !== null && ! $pages->startPlayerContextPreparation($this->gameId, $this->preparationId)) {
+                    return;
+                }
+                try {
+                    $pages->capturePregame($this->gameId);
+                } catch (\Throwable $error) {
+                    if ($this->preparationId !== null) {
+                        $pages->finishPlayerContextPreparation($this->gameId, $this->preparationId, $error);
+                    }
+                    throw $error;
+                }
+                if ($this->preparationId !== null) {
+                    $pages->finishPlayerContextPreparation($this->gameId, $this->preparationId);
+                }
             } else {
                 $pages->prepare($this->gameId, true);
             }
@@ -60,6 +76,9 @@ final class RefreshNhlPublicGamePageJob implements ShouldQueue, ShouldBeUniqueUn
     /** Preserve actionable dependency errors after worker retries or timeouts are exhausted. */
     public function failed(?\Throwable $error): void
     {
+        if ($this->preparationId !== null) {
+            app(NhlPublicGamePage::class)->finishPlayerContextPreparation($this->gameId, $this->preparationId, $error ?? new \RuntimeException('Worker stopped.'));
+        }
         if ($this->predictionFingerprint !== null) {
             app(NhlPublicGamePage::class)->predictionMatchupFailed($this->gameId, $this->predictionFingerprint,
                 'Matchup expected-goal preparation failed: '.($error?->getMessage() ?? 'Worker failure.'));

@@ -710,3 +710,15 @@ limit and records source-bound safe errors without erasing a prior valid view.
 Historical Matchup insight absence remains outside this repair. No production
 job, cache write, prediction rebuild or Gner8 change was performed. Human review
 and execution evidence: `docs/testing/public-pregame-size-repair-review.md`.
+
+
+#### Public saved-view feedback follow-up · PROP-004 / PROP-009
+
+Human review pending. Existing public Factors now separates presentation work
+from saved trend/season/career evidence, names missing player/statistic evidence,
+and observes explicit retry completion without repeated dispatch. Valid partial
+results remain visible; archived predictions/context remain immutable. Legacy
+career evidence still requires its existing optional Pregame producer; public
+refresh does not calculate missing statistics. No new ingestion, schema,
+historical rebuild or partner contract is introduced. Execution/consumer
+acceptance is recorded in `docs/testing/public-pregame-feedback-review.md`.

@@ -3635,3 +3635,13 @@ excluding bucket trees and unused histories. Stored prediction records and the
 partner prediction/research payload contracts remain unchanged. Existing frozen
 snapshots receive the same output filtering without rewriting their stored facts.
 Historical insight context is never synthesized to compensate for its absence.
+
+
+### Public game saved-view feedback
+
+The public website's Factors details can expose separate presentation preparation
+and per-player evidence coverage. These are browser fields, not changes to the
+partner prediction/research responses. Public Retry only curates already-saved
+facts. It cannot repair a saved prediction's absent historical analysis or trigger
+an engine. Original revision/cutoff requirements and partner permissions remain
+unchanged. Canonical browser vocabulary is in `docs/ENUMS.md`.

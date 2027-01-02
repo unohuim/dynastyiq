@@ -113,3 +113,54 @@ it('accepts safe preparation metadata only in the Factors browser allowlist', ()
   expect(applyGamePanel(base, 'lineups', data).player_context_preparation).toBeUndefined();
   expect(applyGamePanel(base, 'factors', data).prediction.score).toBe(3);
 });
+
+
+it('shows recorded queued preparation without claiming a worker is executing', async () => {
+  mount(null); props.preparation = { status: 'queued', message: 'Saved-view preparation is queued.' }; await nextTick();
+  expect(document.querySelector('[data-pregame-preparation-status]').textContent).toContain('queued');
+  expect(document.body.textContent).not.toContain('Player trends have not been prepared');
+});
+it('keeps existing trends visible during replacement preparation', async () => {
+  mount(); props.preparation = { status: 'running', message: 'Preparing the saved public view.' }; await nextTick();
+  expect(document.body.textContent).toContain('2:40 → 3:25'); expect(document.body.textContent).toContain('Showing the previous saved details');
+});
+it('explains why browser observation stopped without claiming the worker was cancelled', async () => {
+  mount(); props.preparation = { status: 'running', message: 'Preparing the saved public view.' };
+  props.observationMessage = 'Automatic checking has stopped. Background preparation has not been cancelled.'; await nextTick();
+  expect(document.body.textContent).toContain('has not been cancelled'); expect(button('Check saved view')).toBeDefined();
+});
+it('does not expose another retry button while actively observing queued preparation', async () => {
+  mount(null); props.preparation = { status: 'queued', message: 'Queued' }; await nextTick();
+  expect(button('Retry saved view')).toBeUndefined(); expect(button('Refresh saved view')).toBeUndefined(); expect(button('Check saved view')).toBeUndefined();
+});
+it('shows the named player and statistic behind missing milestone evidence', async () => {
+  context.milestone_status = 'incomplete'; context.availability = {
+    season_milestones: { assessed_players: 0, expected_players: 40, issues: [{ player_id: 101, name: 'Saved Player', team: 'TOR', metrics: [{ metric: 'g', reason: 'counting_evidence_incomplete' }] }] },
+    career_milestones: { assessed_players: 0, expected_players: 40, issues: [] },
+  }; mount(); button('Missing milestone evidence').click(); await nextTick();
+  expect(document.getElementById('milestone-availability').getAttribute('aria-hidden')).toBe('false');
+  expect(document.getElementById('milestone-availability').textContent).toContain('Saved Player · TOR · Season');
+  expect(document.body.textContent).toContain('Historical game counts are not fully confirmed: goals');
+});
+it('explains legacy missing career assessment independently of season counts', () => {
+  context.career_status = 'not_prepared'; context.availability = {
+    season_milestones: { assessed_players: 40, expected_players: 40, issues: [] },
+    career_milestones: { assessed_players: 0, expected_players: 40, issues: [{ player_id: 101, name: 'Saved Player', team: 'TOR', metrics: [{ metric: 'gp', reason: 'saved_career_assessment_missing' }] }] },
+  }; mount(); expect(document.body.textContent).toContain('predates career milestone preparation'); expect(document.body.textContent).toContain('Season evidence 40 / 40');
+});
+it('keeps partial trend coverage distinct from no qualifying changes', async () => {
+  context.windows.last_10.initial = []; context.availability = { trending: { last_10: { confirmed_players: 1, expected_players: 40, comparison_count: 4, issues: [{ player_id: 102, name: 'Missing Player', team: 'TOR', metrics: [{ metric: null, reason: 'no_confirmed_comparisons' }] }] } } };
+  mount(); button('Missing trend evidence').click(); await nextTick();
+  expect(document.body.textContent).toContain('1 / 40 lineup players have confirmed comparisons');
+  expect(document.body.textContent).toContain('Missing Player'); expect(document.body.textContent).toContain('No confirmed comparisons were saved for this window');
+});
+it('does not reveal retry controls on frozen deferred snapshots', async () => {
+  mount(); props.frozen = true; props.preparation = { status: 'deferred', message: 'Capture is closed' }; await nextTick();
+  expect(button('Check saved view')).toBeUndefined();
+});
+
+
+it('keeps evidence disclosures open while an observation returns the same prepared view', async () => {
+  mount(); button('Evidence').click(); await nextTick(); props.context = JSON.parse(JSON.stringify(context)); await nextTick();
+  expect(button('Evidence').getAttribute('aria-expanded')).toBe('true');
+});

@@ -5323,3 +5323,9 @@ browser-only allowlist, excluding private prediction trees while preserving
 rendered projections and trend evidence. Its existing 512-KiB archive ceiling,
 source-bound failure display and retained previous view remain owned by
 `ui/NhlPublicGamePage.yaml`; stored prediction/partner evidence is unchanged.
+
+Public saved-view preparation now records source/request-fenced execution state
+and supports observation-only Factors reads. Named per-player evidence coverage
+is separate from work status; bounded tab observation updates the existing view
+without repeated dispatch. Canonical ownership remains ui/NhlPublicGamePage.yaml.
+Existing snapshots, prediction analysis and Pregame calculation owners are preserved.

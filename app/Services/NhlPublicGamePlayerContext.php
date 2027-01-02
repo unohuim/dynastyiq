@@ -12,7 +12,7 @@ use Illuminate\Support\Facades\DB;
 /** Curate saved game facts in the public-page worker, independently of forecast contributors. */
 final class NhlPublicGamePlayerContext
 {
-    public const VERSION = 'public_player_context_v1';
+    public const VERSION = 'public_player_context_v2';
 
     /** Read prepared sources only; lineup selection is the existing authoritative, validated reader. */
     public function prepare(NhlGame $game): array
@@ -57,8 +57,7 @@ final class NhlPublicGamePlayerContext
             ->on('t.version', '=', 'h.version')->on('t.source_cutoff_at', '=', 'h.source_cutoff_at')->on('t.cohort_hash', '=', 'h.cohort_hash'))
             ->where('t.nhl_game_id', $game->nhl_game_id)->whereIn('t.nhl_player_id', array_keys($players))
             ->limit(133)->get(['t.nhl_player_id', 't.team_id', 't.version', 't.status', 't.source_cutoff_at', 't.updated_at', 't.completed_at']);
-        $values = [];
-        $milestonePlayers = $careerPlayers = [];
+        $values = $trendEvidence = $milestoneEvidence = [];
         foreach ($facts as $fact) {
             $player = $players[(int) $fact->nhl_subject_id] ?? null;
             if ($player === null || $fact->state !== 'confirmed') {
@@ -82,13 +81,9 @@ final class NhlPublicGamePlayerContext
                 'cutoff_at' => CarbonImmutable::parse($fact->data_cutoff_at, 'UTC')->toIso8601String(),
                 'fact_id' => $fact->fact_id, 'revision' => (int) $fact->revision];
             if ($fact->producer === 'player_milestones') {
+                $milestoneEvidence[$player['id']] = $data;
                 if (($data['freshness'] ?? '') !== 'prepared' || ($data['milestones_available'] ?? true) !== true) {
                     continue;
-                }
-                $milestonePlayers[$player['id']] = ($data['complete'] ?? false) === true;
-                if (is_array($data['career'] ?? null)) {
-                    $required = $player['goalie'] ? NhlPlayerCareerMilestones::GOALIES : array_diff(NhlPlayerCareerMilestones::SKATERS, ['h', 'b']);
-                    $careerPlayers[$player['id']] = collect($required)->every(fn ($m): bool => ($data['career']['metrics'][$m]['confirmed'] ?? false) === true);
                 }
                 foreach ($data['milestones'] ?? [] as $item) {
                     if ((($item['scope'] ?? '') === 'career_total' ? ($data['career']['metrics'][$item['metric']]['confirmed'] ?? false) : ($data['comparisons'][$item['metric']]['current']['confirmed'] ?? false)) === true
@@ -113,6 +108,9 @@ final class NhlPublicGamePlayerContext
                         continue;
                     }
                     $value = app(NhlDashboardTrendCards::class)->comparison($comparison, $definition, $baseline);
+                    $trendEvidence[$comparison['window']][$player['id']][$key] = [
+                        'metric' => $key, 'label' => $definition['label'], 'reason' => $value === null ? ($comparison['unavailable_reason'] ?? 'comparison_evidence_incomplete') : null,
+                    ];
                     if ($value === null) {
                         continue;
                     }
@@ -134,12 +132,73 @@ final class NhlPublicGamePlayerContext
             }
             $out['windows'][$window] = ['groups' => $groups, 'initial' => $this->initial($groups)];
         }
-        $out['milestone_status'] = count($players) > 0 && count($out['lineups']) === 2 && count($milestonePlayers) === count($players)
-            && ! in_array(false, $milestonePlayers, true) ? 'assessed' : ($milestonePlayers === [] ? 'not_prepared' : 'incomplete');
-        $out['career_status'] = count($players) > 0 && count($out['lineups']) === 2 && count($careerPlayers) === count($players)
-            && ! in_array(false, $careerPlayers, true) ? 'assessed' : ($careerPlayers === [] ? 'not_prepared' : 'incomplete');
+        $out['availability'] = ['season_milestones' => $this->milestoneAvailability($players, $milestoneEvidence, false),
+            'career_milestones' => $this->milestoneAvailability($players, $milestoneEvidence, true), 'trending' => []];
+        foreach (['milestone_status' => 'season_milestones', 'career_status' => 'career_milestones'] as $status => $section) {
+            $coverage = $out['availability'][$section];
+            $prepared = array_filter($milestoneEvidence, fn ($data): bool => ($data['freshness'] ?? '') === 'prepared'
+                && ($data['milestones_available'] ?? true) === true
+                && ($section !== 'career_milestones' || is_array($data['career'] ?? null)));
+            $out[$status] = count($out['lineups']) === 2 && count($players) > 0 && $coverage['assessed_players'] === count($players)
+                ? 'assessed' : ($prepared === [] ? 'not_prepared' : 'incomplete');
+        }
+        foreach (['last_5', 'last_10', 'last_20'] as $window) {
+            $issues = [];
+            $confirmed = $comparisons = 0;
+            foreach ($players as $id => $player) {
+                $evidence = $trendEvidence[$window][$id] ?? [];
+                $passing = array_filter($evidence, fn ($m): bool => $m['reason'] === null);
+                $confirmed += $passing !== [] ? 1 : 0;
+                $comparisons += count($passing);
+                $missing = array_values(array_filter($evidence, fn ($m): bool => $m['reason'] !== null));
+                if ($passing === [] || $missing !== []) {
+                    $issues[] = $this->playerIssue($player, $missing ?: [['metric' => null, 'reason' => 'no_confirmed_comparisons']]);
+                }
+            }
+            $out['availability']['trending'][$window] = ['expected_players' => count($players), 'confirmed_players' => $confirmed,
+                'comparison_count' => $comparisons, 'issues' => $issues];
+        }
         usort($out['milestones'], fn ($a, $b): int => [$a['distance'], $a['player_id'], $a['milestone_id']] <=> [$b['distance'], $b['player_id'], $b['milestone_id']]);
         return $out;
+    }
+
+    /** Describe saved evidence per player/statistic without calculating missing counts or rejecting valid targets. */
+    private function milestoneAvailability(array $players, array $evidence, bool $career): array
+    {
+        $issues = [];
+        $assessed = 0;
+        foreach ($players as $id => $player) {
+            $data = $evidence[$id] ?? null;
+            $metrics = $career ? ($player['goalie'] ? NhlPlayerCareerMilestones::GOALIES : array_diff(NhlPlayerCareerMilestones::SKATERS, ['h', 'b']))
+                : ($player['goalie'] ? NhlPlayerPregameMilestones::GOALIES : NhlPlayerPregameMilestones::SKATERS);
+            $missing = [];
+            foreach ($metrics as $metric) {
+                $value = $career ? ($data['career']['metrics'][$metric] ?? null) : ($data['comparisons'][$metric]['current'] ?? null);
+                $reason = $data === null ? 'saved_player_assessment_missing'
+                    : (($data['freshness'] ?? '') !== 'prepared' ? 'replacement_pending'
+                        : (($data['milestones_available'] ?? true) !== true ? 'public_evidence_limit'
+                            : ($value === null ? ($career ? 'saved_career_assessment_missing' : 'metric_assessment_missing')
+                                : (($value['confirmed'] ?? false) === true ? null : ($value['reason'] ?? 'counting_evidence_incomplete')))));
+                if ($reason !== null) {
+                    $missing[] = ['metric' => $metric, 'reason' => $reason];
+                }
+            }
+            if (! $career && $missing === [] && ($data['complete'] ?? false) !== true) {
+                $missing[] = ['metric' => null, 'reason' => 'historical_evidence_incomplete'];
+            }
+            if ($missing === []) {
+                $assessed++;
+            } else {
+                $issues[] = [...$this->playerIssue($player, $missing), 'source_issue_count' => (int) ($data['source_issue_count'] ?? 0)];
+            }
+        }
+        return ['expected_players' => count($players), 'assessed_players' => $assessed, 'issues' => $issues];
+    }
+
+    /** Only named public player identity and bounded metric reason codes reach the saved presentation. */
+    private function playerIssue(array $player, array $metrics): array
+    {
+        return ['player_id' => $player['id'], 'name' => $player['name'], 'team' => $player['team'], 'metrics' => $metrics];
     }
 
     /** Share the existing validated metric vocabulary; no new rates or trend detector. */

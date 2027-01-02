@@ -69,7 +69,7 @@ final class NhlPublicGamePage
      * Capture-only background reads decline missing preparation instead of dispatching it.
      * @return array<string,mixed>|null Null means another builder already owns preparation.
      */
-    public function panel(int $gameId, string $section, ?int $predictionRevisionId = null, bool $captureOnly = false): ?array
+    public function panel(int $gameId, string $section, ?int $predictionRevisionId = null, bool $captureOnly = false, bool $observeOnly = false, bool $refreshSaved = false): ?array
     {
         $game = NhlGame::query()->findOrFail($gameId);
         $feed = app(NhlLiveGameFeed::class);
@@ -99,9 +99,12 @@ final class NhlPublicGamePage
             $context = $captureOnly ? $this->preparePlayerContext($game)
                 : ($game->public_pregame_snapshot['sections']['factors']['player_context'] ?? null);
             $preparation = $captureOnly ? null : $this->pregamePreparation($gameId);
-            if (! $captureOnly && (($context['version'] ?? null) !== NhlPublicGamePlayerContext::VERSION || $preparation !== null)) {
-                $this->requestPlayerContext($gameId);
-                if (($context['version'] ?? null) !== NhlPublicGamePlayerContext::VERSION) {
+            if (! $captureOnly && ($refreshSaved || ($context['version'] ?? null) !== NhlPublicGamePlayerContext::VERSION || ($preparation['status'] ?? null) === 'failed')) {
+                if (! $observeOnly) {
+                    $this->requestPlayerContext($gameId);
+                    $preparation = $this->pregamePreparation($gameId);
+                }
+                if (! is_array($context)) {
                     $context = null;
                 }
             }
@@ -336,10 +339,12 @@ final class NhlPublicGamePage
     public function capturePregame(int $gameId): void
     {
         if (! Schema::hasColumn('nhl_games', 'public_pregame_snapshot')) {
+            $this->deferPlayerContext($gameId, $this->pregameFailureKey($gameId), 'Public saved-view storage is unavailable. An administrator must check the deployed schema.');
             return;
         }
         $game = NhlGame::query()->findOrFail($gameId);
         if (! $this->pregameOpen($game)) {
+            $this->deferPlayerContext($gameId, $this->pregameFailureKey($gameId), 'Pregame capture is closed for this game; historical saved details are preserved.');
             return;
         }
         $observedAt = now('UTC')->toISOString();
@@ -355,6 +360,12 @@ final class NhlPublicGamePage
                     $panel = $this->savedLineupPanel($game);
                 }
                 if ($panel === null || $panel['mode'] !== 'preview' || isset($panel['data']['pregame_snapshot'])) {
+                    $this->deferPlayerContext($gameId, $failureKey, 'Waiting for the saved '.$section.' section before the public view can be captured.');
+                    return;
+                }
+                if ($section === 'factors' && ($panel['data']['player_context'] ?? null) === null
+                    && isset($game->public_pregame_snapshot['sections']['factors']['player_context'])) {
+                    // An optional display failure cannot erase the previously saved player evidence.
                     return;
                 }
                 $sections[$section] = app(NhlPublicGamePresentation::class)->game($panel['data']);
@@ -605,6 +616,24 @@ final class NhlPublicGamePage
     public function pregamePreparation(int $gameId): ?array
     {
         $failure = Cache::get('nhl:public-game:pregame-failure:'.$gameId);
+        $work = Cache::get('nhl:public-game:pregame-work:'.$gameId);
+        if (is_array($work) && ($work['source_key'] ?? null) === $this->pregameFailureKey($gameId)) {
+            if (($failure['source_key'] ?? null) === $work['source_key']
+                && \Carbon\CarbonImmutable::parse($failure['failed_at'])->gt(\Carbon\CarbonImmutable::parse($work['updated_at']))) {
+                return Arr::only($failure, ['status', 'code', 'message', 'failed_at']);
+            }
+            $snapshot = NhlGame::query()->find($gameId)?->public_pregame_snapshot;
+            if (in_array($work['status'], ['queued', 'running'], true) && isset($snapshot['sections']['factors']['player_context'], $snapshot['captured_at'])
+                && ($snapshot['sections']['factors']['player_context']['version'] ?? null) === NhlPublicGamePlayerContext::VERSION
+                && \Carbon\CarbonImmutable::parse($snapshot['captured_at'])->gt(\Carbon\CarbonImmutable::parse($work['requested_at']))) {
+                return ['status' => 'saved', 'message' => 'The saved public view has been updated.'];
+            }
+            if (in_array($work['status'], ['queued', 'running'], true)
+                && \Carbon\CarbonImmutable::parse($work['updated_at'])->lt(now('UTC')->subSeconds(120))) {
+                return ['status' => 'deferred', 'message' => 'No recent preparation activity was recorded. Refresh the saved view to check again.'];
+            }
+            return Arr::only($work, ['status', 'message', 'requested_at', 'updated_at', 'code', 'failed_at']);
+        }
         return is_array($failure) && ($failure['source_key'] ?? null) === $this->pregameFailureKey($gameId) ? Arr::only($failure, ['status', 'code', 'message', 'failed_at']) : null;
     }
 
@@ -630,14 +659,93 @@ final class NhlPublicGamePage
         try {
             $game = NhlGame::query()->find($gameId);
             if ($game !== null && $this->pregameOpen($game)) {
-                if ($invalidate) {
-                    Cache::forever('nhl:public-game:player-context-version:'.$gameId, (string) Str::uuid());
-                }
-                \App\Jobs\RefreshNhlPublicGamePageJob::dispatch($gameId, pregameOnly: true)->afterCommit();
+                Cache::lock('nhl:public-game:pregame-admission:'.$gameId, 5)->block(2, function () use ($gameId, $invalidate): void {
+                    if ($invalidate) {
+                        Cache::forever('nhl:public-game:player-context-version:'.$gameId, (string) Str::uuid());
+                    }
+                    $state = $this->pregamePreparation($gameId);
+                    if (in_array($state['status'] ?? null, ['queued', 'running'], true)) {
+                        return;
+                    }
+                    $id = (string) Str::uuid();
+                    $work = [
+                        'source_key' => $this->pregameFailureKey($gameId), 'request_id' => $id,
+                        'status' => 'queued', 'message' => 'Saved-view preparation is queued.',
+                        'requested_at' => now('UTC')->toIso8601String(), 'updated_at' => now('UTC')->toIso8601String(),
+                    ];
+                    Cache::forever('nhl:public-game:pregame-work:'.$gameId, $work);
+                    try {
+                        \App\Jobs\RefreshNhlPublicGamePageJob::dispatch($gameId, pregameOnly: true, preparationId: $id)->afterCommit();
+                    } catch (\Throwable $error) {
+                        Cache::forever('nhl:public-game:pregame-work:'.$gameId, [...$work, 'status' => 'failed',
+                            'message' => 'Saved-view preparation could not be queued.', 'updated_at' => now('UTC')->toIso8601String()]);
+                        throw $error;
+                    }
+                });
             }
         } catch (\Throwable $error) {
             report($error);
         }
+    }
+
+    /** A recorded queue claim is the only authority for an executing presentation request. */
+    public function startPlayerContextPreparation(int $gameId, string $requestId): bool
+    {
+        return $this->updatePlayerContextRequest($gameId, $requestId, function (array $state): array {
+            $state['status'] = 'running';
+            unset($state['code'], $state['failed_at']);
+            $state['message'] = 'Preparing the saved public view.';
+            $state['updated_at'] = now('UTC')->toIso8601String();
+            return $state;
+        });
+    }
+
+    /** Serialize request admission and status writes; obsolete deliveries cannot replace newer requests. */
+    private function updatePlayerContextRequest(int $gameId, string $requestId, \Closure $update): bool
+    {
+        return (bool) Cache::lock('nhl:public-game:pregame-admission:'.$gameId, 5)->block(2, function () use ($gameId, $requestId, $update): bool {
+            $state = Cache::get('nhl:public-game:pregame-work:'.$gameId);
+            if (($state['request_id'] ?? null) !== $requestId || ($state['source_key'] ?? null) !== $this->pregameFailureKey($gameId)) {
+                return false;
+            }
+            Cache::forever('nhl:public-game:pregame-work:'.$gameId, $update($state));
+            return true;
+        });
+    }
+
+    /** An unavailable section is a deferral, not an invented worker failure or successful assessment. */
+    private function deferPlayerContext(int $gameId, string $sourceKey, string $message): void
+    {
+        $state = Cache::get('nhl:public-game:pregame-work:'.$gameId);
+        if (($state['source_key'] ?? null) === $sourceKey && isset($state['request_id'])) {
+            $this->updatePlayerContextRequest($gameId, $state['request_id'], function (array $current) use ($message): array {
+                $current['message'] = $message;
+                return $current;
+            });
+        }
+    }
+
+    /** Preserve request/source fences and distinguish a stored view from a deferred or failed attempt. */
+    public function finishPlayerContextPreparation(int $gameId, string $requestId, ?\Throwable $error = null): void
+    {
+        $this->updatePlayerContextRequest($gameId, $requestId, function (array $state) use ($gameId, $error): array {
+            $snapshot = NhlGame::query()->find($gameId)?->public_pregame_snapshot;
+            $saved = isset($snapshot['sections']['factors']['player_context'], $snapshot['captured_at'])
+                && ($snapshot['sections']['factors']['player_context']['version'] ?? null) === NhlPublicGamePlayerContext::VERSION
+                && \Carbon\CarbonImmutable::parse($snapshot['captured_at'])->gt(\Carbon\CarbonImmutable::parse($state['requested_at']));
+            $failure = Cache::get('nhl:public-game:pregame-failure:'.$gameId);
+            $failed = $error !== null || (($failure['source_key'] ?? null) === $state['source_key']
+                && \Carbon\CarbonImmutable::parse($failure['failed_at'])->gte(\Carbon\CarbonImmutable::parse($state['requested_at'])));
+            $state['status'] = $failed ? 'failed' : ($saved ? 'saved' : 'deferred');
+            $state['message'] = $failed ? 'Saved game details could not be prepared.'
+                : ($saved ? 'The saved public view has been updated.' : ($state['message'] === 'Preparing the saved public view.'
+                    ? 'The public view was not saved. The game or its source records changed during preparation.' : $state['message']));
+            if ($failed && ($failure['source_key'] ?? null) === $state['source_key']) {
+                $state = [...$state, ...Arr::only($failure, ['code', 'message', 'failed_at'])];
+            }
+            $state['updated_at'] = now('UTC')->toIso8601String();
+            return $state;
+        });
     }
 
     /** Read a prepared game, refreshing only recent unfinished provider evidence.

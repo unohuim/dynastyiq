@@ -4216,7 +4216,8 @@ server freshness stamp. `RefreshNhlDashboardTopPlayersJob` uses existing
 
 ## Public game player context
 
-Browser Factors may include `player_context.version = public_player_context_v1`.
+New browser Factors views use `player_context.version = public_player_context_v2`.
+Existing frozen v1 archives remain readable and unchanged.
 Its `windows` keys are `last_5`, `last_10`, `last_20` (team games, with actual
 player appearances). Display group keys are `opportunity`, `shooting`,
 `production`, `goalies`. `milestone_status` is `not_prepared`, `incomplete`,
@@ -4252,3 +4253,35 @@ with `status=failed`, `code=snapshot_too_large|preparation_failed`, a safe fixed
 `message` and UTC `failed_at`. This is public-page presentation state, separate
 from prediction and Pregame calculation states. The source-bound error record
 retains server-only per-section byte counts; these are not browser fields.
+
+
+## Public saved-view preparation and evidence coverage
+
+`GET /games/{nhlGameId}/details?section=factors` accepts optional boolean
+`observe` and `refresh_saved`. `observe=1` always prevents presentation admission,
+even with `refresh_saved=1`. Explicit refresh requests presentation only; neither
+flag starts statistics, imports or predictions. Other section contracts stay unchanged.
+
+`player_context_preparation.status` additionally uses `queued`, `running`, `saved`
+and `deferred`. Only a recorded matching request/claim establishes queued/running.
+The latest per-game cache record is source- and request-fenced and replaced in
+place, not an execution history. Its public fields are `status`, safe `message`,
+UTC `requested_at`/`updated_at` and optional existing safe failure fields.
+The opaque request identity remains internal. No source fingerprint, worker credentials or private errors are exposed.
+Activity older than 120 seconds is reported as deferred/unobserved; it does not
+cancel the queued job. Observations never renew that activity timestamp.
+
+Public context `availability` separates `season_milestones`, `career_milestones`
+and `trending`. Milestone coverage has `expected_players`, `assessed_players`
+and bounded named-player `issues`. Trending is keyed by the existing recent
+windows and reports `expected_players`, `confirmed_players`, `comparison_count`
+and `issues`; one confirmed comparison does not certify every metric. Issues
+identify canonical player/name/team and metric/reason, with optional display
+label and saved `source_issue_count`. No raw sources or history arrays are included.
+
+Presentation-only unavailable reasons include `saved_player_assessment_missing`,
+`saved_career_assessment_missing`, `metric_assessment_missing`,
+`no_confirmed_comparisons`, `comparison_evidence_incomplete`, and
+`historical_evidence_incomplete`. Existing producer reasons, freshness and
+publication-limit reasons retain their existing meanings. Confirmed unchanged
+comparisons contribute to evidence coverage but are not trending rows.

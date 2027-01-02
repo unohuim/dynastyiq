@@ -5,7 +5,7 @@ import GameSectionState from './GameSectionState.vue';
 import GameLiveDetails from './GameLiveDetails.vue';
 import PlayerFactorDetails from './PlayerFactorDetails.vue';
 import GamePlayerContext from './GamePlayerContext.vue';
-import { applyGamePanel } from './game-panels';
+import { applyGamePanel, preparationObservation } from './game-panels';
 const LineupTeam = defineAsyncComponent(() => import('./LineupTeam.vue'));
 const GameCard = defineAsyncComponent(() => import('./GameCard.vue'));
 import { useLiveGameFeed } from '../../layouts/live-game-feed';
@@ -36,6 +36,7 @@ const activeTab = ref(mode.value === 'preview' ? 'matchup' : 'summary');
 const previewTab = activeTab;
 const showingPregame = computed(() => pregameSections.some(([id]) => id === activeTab.value));
 const trendWindow = ref('last_10');
+const savedViewObservation = ref(null);
 const pregameGame = computed(() => ({ ...game.value, ...game.value.pregame,
   away: { ...game.value.away, ...game.value.pregame?.away }, home: { ...game.value.home, ...game.value.pregame?.home } }));
 const tabId = name => `${pregameSections.some(([id]) => id === name) ? 'preview-tab' : 'tab'}-${name}`;
@@ -78,6 +79,7 @@ let panelGeneration = 0;
 const panelState = (name) => panels[name] ?? { status: props.detailsUrl ? 'loading' : 'ready' };
 const panelReady = (name) => panelState(name).status === 'ready';
 function cancelPanels() {
+  savedViewObservation.value = null;
   panelGeneration++;
   panelRequests.forEach(controller => controller.abort());
   panelRequests.clear();
@@ -86,11 +88,12 @@ function cancelPanels() {
   requestTimeouts.forEach(window.clearTimeout);
   requestTimeouts.clear();
 }
-async function loadPanel(name, attempt = 0) {
+async function loadPanel(name, attempt = 0, observeOnly = false, refreshSaved = false) {
   if (!props.detailsUrl || disposed) return;
   const generation = panelGeneration;
   const requestMode = mode.value;
   const requestId = game.value.nhl_game_id;
+  const retainFactors = name === 'factors' && panelReady(name);
   panelRequests.get(name)?.abort();
   window.clearTimeout(panelTimers.get(name));
   panels[name] = { status: panelReady(name) ? 'ready' : 'loading' };
@@ -101,13 +104,18 @@ async function loadPanel(name, attempt = 0) {
   try {
     const url = new URL(props.detailsUrl, window.location.origin);
     url.searchParams.set('section', name);
+    if (name === 'factors') {
+      if (observeOnly) url.searchParams.set('observe', '1');
+      if (refreshSaved && !observeOnly) url.searchParams.set('refresh_saved', '1');
+      if (attempt === 0) savedViewObservation.value = null;
+    }
     if (['matchup', 'factors', 'lineups'].includes(name) && game.value.prediction?.revision_id)
       url.searchParams.set('prediction_revision_id', game.value.prediction.revision_id);
     const response = await fetch(url, { headers: { Accept: 'application/json' }, cache: 'no-store', signal: controller.signal });
     if (disposed || generation !== panelGeneration || panelRequests.get(name) !== controller) return;
     if (response.status === 202) {
       if (attempt >= 59) throw new Error('This section is taking longer than expected.');
-      panelTimers.set(name, window.setTimeout(() => { panelTimers.delete(name); void loadPanel(name, attempt + 1); }, 2000));
+      panelTimers.set(name, window.setTimeout(() => { panelTimers.delete(name); void loadPanel(name, attempt + 1, name === 'factors'); }, 2000));
       return;
     }
     if (!response.ok) throw new Error('Unable to load this section.');
@@ -122,11 +130,21 @@ async function loadPanel(name, attempt = 0) {
       game.value = applyGamePanel(game.value, name, payload.data);
     }
     panels[name] = { status: 'ready' };
+    if (name === 'factors') {
+      const observation = preparationObservation(payload.data.player_context_preparation, attempt, !!payload.data.pregame_snapshot?.frozen);
+      savedViewObservation.value = observation.message;
+      if (observation.pending && previewTab.value === 'factors')
+        panelTimers.set(name, window.setTimeout(() => { panelTimers.delete(name); void loadPanel(name, attempt + 1, true); }, 2000));
+    }
     if (name === 'matchup' && payload.data.matchup_expected_pending && attempt < 30 && previewTab.value === 'matchup')
       panelTimers.set(name, window.setTimeout(() => { panelTimers.delete(name); void loadPanel(name, attempt + 1); }, 2000));
   } catch (error) {
     if (!disposed && generation === panelGeneration && panelRequests.get(name) === controller) {
-      panels[name] = { status: 'error', message: error?.name === 'AbortError' ? 'This section timed out.' : error.message };
+      const message = error?.name === 'AbortError' ? 'This section timed out.' : error.message;
+      if (retainFactors) {
+        panels[name] = { status: 'ready' };
+        savedViewObservation.value = `${message} Previously loaded details are retained. Check the saved view again for its latest status.`;
+      } else panels[name] = { status: 'error', message };
     }
   } finally {
     window.clearTimeout(timeout);
@@ -309,7 +327,7 @@ onBeforeUnmount(() => { disposed = true; cancelPanels(); request?.cancel(); });
                 </div>
               </div>
             </div>
-            <GamePlayerContext :context="pregameGame.player_context ?? null" :preparation="pregameGame.player_context_preparation ?? null" :frozen="!!pregameGame.pregame_snapshot?.frozen" @refresh="loadPanel('factors')" />
+            <GamePlayerContext :context="pregameGame.player_context ?? null" :preparation="pregameGame.player_context_preparation ?? null" :observation-message="savedViewObservation" :frozen="!!pregameGame.pregame_snapshot?.frozen" @refresh="loadPanel('factors', 0, false, true)" />
             <div class="mb-5 border-b border-[#29404F] pb-5" data-matchup-insights>
               <div class="flex flex-wrap items-baseline justify-between gap-2"><h2 class="text-sm font-semibold">Matchup insights</h2><span v-if="analysis.context_at" class="text-[10px] text-[#91A8BA]">Context through {{ analysisTime(analysis.context_at) }}</span></div>
               <p class="mt-1 text-xs text-[#91A8BA]">Historical context; these facts do not necessarily influence the prediction.</p>
@@ -320,7 +338,7 @@ onBeforeUnmount(() => { disposed = true; cancelPanels(); request?.cancel(); });
                   <p class="mt-1 text-[11px] text-[#A6B9C9]">{{ number(fact.delta_pct, 1) }}% {{ fact.direction }} · {{ fact.games }} GP vs {{ fact.baseline_games }} GP</p>
                 </li>
               </ul>
-              <p v-else class="mt-3 text-xs text-[#91A8BA]">{{ analysis.context_at ? 'No qualifying differences in the available context. Insights require at least 5 GP and a 25% difference from historical averages.' : 'Historical matchup insights are unavailable in the saved pregame records.' }}</p>
+              <p v-else class="mt-3 text-xs text-[#91A8BA]">{{ analysis.context_at ? 'No qualifying differences in the available context. Insights require at least 5 GP and a 25% difference from historical averages.' : 'No historical comparison context was saved with this prediction revision. Refreshing the public view cannot add it to that saved prediction.' }}</p>
             </div>
           </section>
           </template>

@@ -288,7 +288,8 @@ it('breaks same-metric ties by actual sample and canonical player identity', fun
 it('hides assessed empty milestone results only after the entire eligible lineup was assessed', function (): void {
     foreach ([101, 102, 201, 202] as $id) {
         ($this->publish)(['id' => $id, 'producer' => 'player_milestones', 'family' => 'milestones',
-            'data' => ['freshness' => 'prepared', 'complete' => true, 'milestones' => [], 'comparisons' => []]]);
+            'data' => ['freshness' => 'prepared', 'complete' => true, 'milestones' => [],
+                'comparisons' => array_fill_keys(in_array($id, [102, 202], true) ? ['wins', 'so', 'gp', 'sv'] : ['g', 'a', 'pts', 'h', 'b', 'ppp'], ['current' => ['confirmed' => true]])]]);
     }
     $context = ($this->context)();
     expect($context['milestones'])->toBe([])->and($context['milestone_status'])->toBe('assessed');
@@ -343,8 +344,59 @@ it('does not authorize a career target from season-only confirmation', function 
 it('keeps career coverage separate from completed season milestone coverage', function (): void {
     foreach ([101, 102, 201, 202] as $id) {
         ($this->publish)(['id' => $id, 'producer' => 'player_milestones', 'family' => 'milestones', 'data' => [
-            'freshness' => 'prepared', 'complete' => true, 'milestones' => [], 'comparisons' => []]]);
+            'freshness' => 'prepared', 'complete' => true, 'milestones' => [],
+                'comparisons' => array_fill_keys(in_array($id, [102, 202], true) ? ['wins', 'so', 'gp', 'sv'] : ['g', 'a', 'pts', 'h', 'b', 'ppp'], ['current' => ['confirmed' => true]])]]);
     }
     $context = ($this->context)();
     expect($context['milestone_status'])->toBe('assessed')->and($context['career_status'])->toBe('not_prepared');
+});
+
+
+it('names lineup players lacking a matching saved milestone assessment', function (): void {
+    $issues = ($this->context)()['availability']['season_milestones']['issues'];
+    expect($issues[0])->toMatchArray(['player_id' => 101, 'name' => 'TOR Forward', 'team' => 'TOR']);
+    expect($issues[0]['metrics'][0])->toBe(['metric' => 'g', 'reason' => 'saved_player_assessment_missing']);
+});
+it('preserves a confirmed target when other metrics for the same player lack evidence', function (): void {
+    ($this->publishMilestone)(['complete' => false]);
+    $context = ($this->context)();
+    expect($context['milestones'][0]['target'])->toBe(20)
+        ->and($context['availability']['season_milestones']['issues'][0]['metrics'][0])->toBe(['metric' => 'a', 'reason' => 'metric_assessment_missing']);
+});
+it('distinguishes legacy career preparation from a completed season assessment', function (): void {
+    ($this->publishMilestone)();
+    $issues = ($this->context)()['availability']['career_milestones']['issues'];
+    expect($issues[0]['metrics'][0]['reason'])->toBe('saved_career_assessment_missing');
+});
+it('retains the saved metric reason and source issue count for incomplete milestones', function (): void {
+    ($this->publishMilestone)(['complete' => false, 'source_issue_count' => 13,
+        'comparisons' => ['g' => ['current' => ['confirmed' => false, 'reason' => 'counting_evidence_incomplete']]]]);
+    $issue = ($this->context)()['availability']['season_milestones']['issues'][0];
+    expect($issue['metrics'][0])->toBe(['metric' => 'g', 'reason' => 'counting_evidence_incomplete'])
+        ->and($issue['source_issue_count'])->toBe(13);
+});
+it('counts confirmed unchanged comparisons without manufacturing a trending row', function (): void {
+    ($this->publish)(['comparisons' => [($this->comparison)(['recent' => 8, 'baseline' => 8, 'signed_change' => 0])]]);
+    $context = ($this->context)();
+    expect($context['availability']['trending']['last_10']['confirmed_players'])->toBe(1)
+        ->and($context['availability']['trending']['last_10']['comparison_count'])->toBe(1)
+        ->and($context['windows']['last_10']['initial'])->toBe([]);
+});
+it('does not count cross-team evidence as a confirmed comparison', function (): void {
+    ($this->publish)(['team' => 2]);
+    expect(($this->context)()['availability']['trending']['last_10']['confirmed_players'])->toBe(0);
+});
+it('records coverage independently for each recent window', function (): void {
+    ($this->publish)();
+    $availability = ($this->context)()['availability']['trending'];
+    expect($availability['last_10']['comparison_count'])->toBe(1)
+        ->and($availability['last_5']['comparison_count'])->toBe(0);
+});
+it('publishes and stores evidence diagnostics before serving them over public HTTP', function (): void {
+    ($this->publishMilestone)(['complete' => false]);
+    ($this->capture)();
+    expect($this->target->fresh()->public_pregame_snapshot['sections']['factors']['player_context']['availability']['season_milestones']['expected_players'])->toBe(4);
+    $this->getJson('/games/2026020800/details?section=factors&observe=1')->assertOk()
+        ->assertJsonPath('data.player_context.availability.season_milestones.issues.0.name', 'TOR Forward')
+        ->assertJsonPath('data.player_context.availability.career_milestones.issues.0.metrics.0.reason', 'saved_career_assessment_missing');
 });
