@@ -4062,3 +4062,13 @@ Bench-minor clock identity may use the provider `details.servedByPlayerId` (stri
 `play_by_plays.metadata.html_roster_replacement` uses `version=shift_supported_replacement_v1`, `game_id`, internal `event_id`, `event_fingerprint`, full raw/boxscore `input_signature`, canonical TV/TH `reports_signature`, original PL `roster_signature`, `removed_player_id` and `added_player_id`. The last two are strict integer NHL identities for one uniquely verified same-team nonactor replacement. It reuses `html-toi.details.roster_exclusion_reports`; the original `html_on_ice` payload is retained. This is counted-participant proof, not a source roster edit, a statistical table or an API field. Rules belong to `NhlEventRosterAttribution.yaml`.
 
 The existing boxscore source details may contain `goalie_shot_totals.version = accepted_solo_goalie_sa_v1`: bounded original/normalized goalie counters plus accepted processing version and fingerprint. This is importer evidence, not a source status, validation exemption or runtime override.
+
+
+## Homepage Team Trends sorting
+
+Page-local sort columns are `rate` and `change`; directions are `asc` and `desc`.
+Each existing team tab (`offense`, `defense`, `special_teams`) retains its own sort.
+Additive numeric payload fields `offense_delta_pct`, `defense_delta_pct` and
+`special_teams_delta_pct` contain percentage changes (50 means +50%), or null
+when coverage or a positive prior rate is unavailable. Existing absolute delta
+fields retain their original units and meaning.

@@ -456,3 +456,45 @@ it('retains downward player trends beyond the first hundred upward comparisons',
         ->has('dashboard.player_trends', 130)
         ->where('dashboard.player_trends.129.delta', -2));
 });
+
+
+it('publishes true team percentage changes without replacing absolute deltas', function (int $current, int $prior, ?float $percentage): void {
+    foreach (range(0, 9) as $index) {
+        $gameId = 2026020200 + $index;
+        $goals = $index < 5 ? $current : $prior;
+        ($this->game)($gameId, Carbon::parse('2026-10-21')->subDays($index)->toDateString())
+            ->update(['home_team_score' => $goals, 'away_team_score' => $goals]);
+        ($this->box)(8000000 + $index, ['power_play_goals' => $goals], $gameId);
+    }
+    $this->assertDatabaseCount('nhl_games', 10);
+    $this->assertDatabaseHas('nhl_boxscores', ['nhl_game_id' => 2026020200, 'power_play_goals' => $current]);
+    $this->get(route('welcome'))->assertOk()->assertInertia(function (Assert $page) use ($current, $prior, $percentage): void {
+        foreach (['offense', 'defense', 'special_teams'] as $metric) {
+            $page->where('dashboard.team_trends.0.'.$metric.'_delta_pct',
+                fn ($value): bool => $percentage === null ? $value === null : is_numeric($value) && (float) $value === $percentage)
+                ->where('dashboard.team_trends.0.'.$metric.'_delta', $current - $prior);
+        }
+    });
+})->with([
+    'increase' => [3, 2, 50.0],
+    'decrease' => [1, 2, -50.0],
+    'unchanged' => [2, 2, 0.0],
+    'dropped to zero' => [0, 2, -100.0],
+    'zero prior' => [2, 0, null],
+    'both zero' => [0, 0, null],
+]);
+
+it('keeps team percentage changes unavailable without comparison or PP coverage', function (): void {
+    ($this->game)();
+    $this->get(route('welcome'))->assertOk()->assertInertia(fn (Assert $page) => $page
+        ->where('dashboard.team_trends.0.offense_delta_pct', null)
+        ->where('dashboard.team_trends.0.defense_delta_pct', null)
+        ->where('dashboard.team_trends.0.special_teams_delta_pct', null));
+    Cache::flush();
+    foreach (range(1, 9) as $index) {
+        ($this->game)(2026020001 + $index, Carbon::parse('2026-10-21')->subDays($index)->toDateString());
+    }
+    $this->get(route('welcome'))->assertOk()->assertInertia(fn (Assert $page) => $page
+        ->where('dashboard.team_trends.0.offense_delta_pct', 0)
+        ->where('dashboard.team_trends.0.special_teams_delta_pct', null));
+});

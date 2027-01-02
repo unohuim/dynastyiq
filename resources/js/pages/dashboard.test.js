@@ -24,8 +24,8 @@ describe('NHL dashboard', () => {
             transactions: [{ id: 1, name: 'Player Move', description: 'A real signing', type: 'Signing', team: 'TOR', date: '2026-10-21', url: '/transactions' }],
             injuries: [{ id: 1, name: 'Injured Player', availability: 'out', position: 'C', team: 'TOR', body_part: 'Upper body', url: '/injuries' }],
             team_trends: [
-                { team: 'TOR', offense: 4, defense: 3, special_teams: .8, offense_delta: .5, defense_delta: .1, special_teams_delta: .2, url: '/games' },
-                { team: 'BOS', offense: 3, defense: 2, special_teams: .9, offense_delta: -.1, defense_delta: -.3, special_teams_delta: .1, url: '/games' },
+                { team: 'TOR', offense: 4, defense: 3, special_teams: .8, offense_delta: .5, defense_delta: .1, special_teams_delta: .2, offense_delta_pct: 100 / 7, defense_delta_pct: 100 / 29, special_teams_delta_pct: 100 / 3, url: '/games' },
+                { team: 'BOS', offense: 3, defense: 2, special_teams: .9, offense_delta: -.1, defense_delta: -.3, special_teams_delta: .1, offense_delta_pct: -100 / 31, defense_delta_pct: -300 / 23, special_teams_delta_pct: 12.5, url: '/games' },
             ],
             player_trends: [
                 { nhl_player_id: 1, name: 'Rising Player', position: 'C', team: 'TOR', current: 1.4, previous: 1, delta: .4, delta_pct: 40, breakout: false, url: '/players/1' },
@@ -157,6 +157,46 @@ describe('NHL dashboard', () => {
         expect(document.querySelector('#team-trend-results a').textContent).toContain('BOS');
         expect(document.querySelector('#team-tab-defense').getAttribute('aria-selected')).toBe('true');
     });
+    it.each(['offense', 'defense', 'special_teams'])('sorts %s rates and percentage changes in both directions', async tab => {
+        data.team_trends = [
+            { team: 'AAA', [tab]: 2, [`${tab}_delta_pct`]: 50, url: '/games' },
+            { team: 'BBB', [tab]: 4, [`${tab}_delta_pct`]: -25, url: '/games' },
+            { team: 'CCC', [tab]: null, [`${tab}_delta_pct`]: null, url: '/games' },
+        ];
+        mount(); document.querySelector(`#team-tab-${tab}`).click(); await nextTick();
+        const order = () => [...document.querySelectorAll('#team-trend-results a')].map(row => row.textContent.match(/AAA|BBB|CCC/)[0]);
+        const rate = document.querySelector('[data-team-sort="rate"]');
+        expect(order()).toEqual(tab === 'defense' ? ['AAA', 'BBB', 'CCC'] : ['BBB', 'AAA', 'CCC']);
+        rate.click(); await nextTick();
+        expect(order()).toEqual(tab === 'defense' ? ['BBB', 'AAA', 'CCC'] : ['AAA', 'BBB', 'CCC']);
+        expect(rate.textContent).toContain(tab === 'defense' ? '↓' : '↑');
+        const change = document.querySelector('[data-team-sort="change"]');
+        change.click(); await nextTick();
+        expect(order()).toEqual(['AAA', 'BBB', 'CCC']);
+        expect(change.textContent).toContain('↓');
+        expect(document.querySelector('#team-trend-results a').textContent).toContain('+50.0%');
+        change.click(); await nextTick();
+        expect(order()).toEqual(['BBB', 'AAA', 'CCC']);
+        expect(change.getAttribute('aria-label')).toContain('Sorted ascending');
+        expect(rate.textContent).not.toMatch(/[↑↓]/);
+    });
+    it('preserves each tabs sort independently without mutating server facts', async () => {
+        const before = JSON.stringify(data.team_trends); mount();
+        document.querySelector('[data-team-sort="change"]').click(); await nextTick();
+        document.querySelector('[data-team-sort="change"]').click(); await nextTick();
+        document.querySelector('#team-tab-defense').click(); await nextTick();
+        expect(document.querySelector('[data-team-sort="rate"]').textContent).toContain('↑');
+        document.querySelector('#team-tab-offense').click(); await nextTick();
+        expect(document.querySelector('[data-team-sort="change"]').textContent).toContain('↑');
+        expect(JSON.stringify(data.team_trends)).toBe(before);
+    });
+    it('shows unavailable percentages honestly and sorts ties consistently', async () => {
+        data.team_trends = ['CCC', 'BBB', 'AAA'].map(team => ({ team, offense: 2, offense_delta_pct: null, url: '/games' }));
+        mount(); document.querySelector('[data-team-sort="change"]').click(); await nextTick();
+        const rows = [...document.querySelectorAll('#team-trend-results a')];
+        expect(rows.map(row => row.textContent.match(/AAA|BBB|CCC/)[0])).toEqual(['AAA', 'BBB', 'CCC']);
+        for (const row of rows) { expect(row.textContent).toContain('—'); expect(row.textContent).not.toContain('%'); }
+    });
     it('supports arrow-key navigation and focus between metric tabs', async () => {
         mount(); const first = document.querySelector('#team-tab-offense'); first.focus();
         first.dispatchEvent(new KeyboardEvent('keydown', { key: 'ArrowRight', bubbles: true })); await nextTick();
@@ -166,10 +206,11 @@ describe('NHL dashboard', () => {
         expect(next.getAttribute('tabindex')).toBe('0');
         expect(first.getAttribute('tabindex')).toBe('-1');
     });
-    it('labels special teams as PP goals per game and excludes unknown values', async () => {
+    it('labels special teams as PP goals per game and retains unknown values last', async () => {
         data.team_trends[0].special_teams = null; mount(); document.querySelector('#team-tab-special_teams').click(); await nextTick();
         expect(section('Team Trends').textContent).toContain('PP goals / game');
-        expect(document.querySelectorAll('#team-trend-results a')).toHaveLength(1);
+        expect(document.querySelectorAll('#team-trend-results a')).toHaveLength(2);
+        expect([...document.querySelectorAll('#team-trend-results a')].at(-1).textContent).toContain('TOR');
     });
     it('shows falling players only when Trending Down is selected', async () => {
         mount(); document.querySelector('#player-tab-down').click(); await nextTick();

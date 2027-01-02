@@ -35,7 +35,7 @@ class NhlDashboardPayload
             $slate->subDay();
         }
         $date = $slate->toDateString();
-        $facts = Cache::remember('nhl:dashboard:facts:v10:'.$date, 300, fn (): array => $this->facts($date));
+        $facts = Cache::remember('nhl:dashboard:facts:v11:'.$date, 300, fn (): array => $this->facts($date));
         $stories = $this->news->feed();
         $articles = collect($stories['items']);
 
@@ -394,6 +394,15 @@ class NhlDashboardPayload
             $current = collect(array_slice($rows, 0, $window));
             $previous = collect(array_slice($rows, $window, $window));
 
+            $percentageChanges = [];
+            foreach (['offense' => 'gf', 'defense' => 'ga', 'special_teams' => 'ppg'] as $metric => $field) {
+                $prior = $previous->avg($field);
+                $covered = $metric !== 'special_teams'
+                    || $current->concat($previous)->every(fn ($row): bool => $row['ppg'] !== null);
+                $percentageChanges[$metric.'_delta_pct'] = $covered && $prior > 0
+                    ? ($current->avg($field) - $prior) / $prior * 100 : null;
+            }
+
             return ['team' => $rows[0]['team'], 'name' => $rows[0]['name'], 'logo' => $rows[0]['logo'], 'games' => $current->count(),
                 'comparison_games' => $window, 'previous_games' => $previous->count(),
                 'offense' => $current->avg('gf'), 'defense' => $current->avg('ga'),
@@ -403,7 +412,7 @@ class NhlDashboardPayload
                 'special_teams_delta' => $previous->isNotEmpty()
                     && $current->concat($previous)->every(fn ($row): bool => $row['ppg'] !== null)
                     ? $current->avg('ppg') - $previous->avg('ppg') : null,
-                'url' => route('games.index')];
+                ...$percentageChanges, 'url' => route('games.index')];
         })->values()->all();
     }
 

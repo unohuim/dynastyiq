@@ -1644,3 +1644,11 @@ saved observations quietly every five seconds, retain filters and content, abort
 requests on navigation and keep initial/action errors local with Retry. Existing
 DIQ sections continue to load independently. Canonical behavior is owned by
 `architecture/application/AutomationControlCentre.yaml`.
+
+
+Homepage Team Trends uses compact clickable G/GP, GA/GP or PPG/GP and
+% Change column headings in all three tabs. Show a plain up/down arrow only on
+the selected sort; expose direction and the next action to assistive technology.
+Keep headers aligned with their numeric columns on mobile and desktop, retain
+per-tab sorting and bounded list scrolling, and show unavailable percentages as
+an em dash. Defense retains green for decreasing goals against and red for increases.

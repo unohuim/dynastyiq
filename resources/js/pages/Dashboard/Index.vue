@@ -5,6 +5,21 @@ import DashboardSection from './Section.vue';
 
 const props = defineProps({ dashboard: { type: Object, required: true } });
 const teamTab = ref('offense');
+const teamSorts = ref({
+    offense: { column: 'rate', direction: 'desc' },
+    defense: { column: 'rate', direction: 'asc' },
+    special_teams: { column: 'rate', direction: 'desc' },
+});
+const teamSort = computed(() => teamSorts.value[teamTab.value]);
+function sortTeams(column) {
+    const sort = teamSort.value;
+    sort.direction = sort.column === column ? (sort.direction === 'asc' ? 'desc' : 'asc')
+        : column === 'rate' && teamTab.value === 'defense' ? 'asc' : 'desc';
+    sort.column = column;
+}
+const teamSortLabel = column => teamSort.value.column === column
+    ? (teamSort.value.direction === 'asc' ? 'Sorted ascending; sort descending' : 'Sorted descending; sort ascending')
+    : 'Sort by this column';
 const playerTab = ref('up');
 const lineTab = ref('gf');
 const moreHeadlines = ref(false);
@@ -53,9 +68,16 @@ const lineValue = (line, key) => !Number.isFinite(line[key]) ? '—'
     : key === 'toi_seconds' ? toi(line.toi_seconds)
         : key === 'cf_pct' ? `${decimal(line.cf_pct)}%`
             : key === 'corsi' && line.corsi > 0 ? `+${line.corsi}` : String(line[key]);
-const teams = computed(() => [...props.dashboard.team_trends]
-    .sort((a, b) => Number.isFinite(b[teamTab.value]) - Number.isFinite(a[teamTab.value])
-        || (teamTab.value === 'defense' ? (a.defense ?? 0) - (b.defense ?? 0) : (b[teamTab.value] ?? 0) - (a[teamTab.value] ?? 0))));
+const teams = computed(() => {
+    const key = teamSort.value.column === 'rate' ? teamTab.value : `${teamTab.value}_delta_pct`;
+    const direction = teamSort.value.direction === 'asc' ? 1 : -1;
+    return [...props.dashboard.team_trends].sort((a, b) => {
+        const presentA = Number.isFinite(a[key]);
+        const presentB = Number.isFinite(b[key]);
+        if (presentA !== presentB) return presentA ? -1 : 1;
+        return (presentA ? direction * (a[key] - b[key]) : 0) || a.team.localeCompare(b.team);
+    });
+});
 const players = computed(() => [...props.dashboard.player_trends]
     .filter(player => playerTab.value === 'down' ? player.delta < 0 : playerTab.value === 'breakout' ? player.breakout : player.delta > 0)
     .sort((a, b) => playerTab.value === 'down' ? a.delta - b.delta : b.delta - a.delta).slice(0, 25));
@@ -306,10 +328,19 @@ function navigateTabs(event, group) {
                     <button v-for="tab in teamTabs" :id="`team-tab-${tab.key}`" :key="tab.key" type="button" role="tab" :tabindex="teamTab === tab.key ? 0 : -1" :aria-selected="teamTab === tab.key" aria-controls="team-trend-results" class="min-h-8 rounded border px-1 text-[10px] font-medium transition-colors duration-150 motion-reduce:transition-none" :class="teamTab === tab.key ? 'border-blue-200 bg-white text-blue-700' : 'border-transparent text-slate-500 hover:text-slate-900'" @click="teamTab = tab.key" @keydown="navigateTabs($event, 'team')">{{ tab.label }}</button>
                 </div>
                 <p class="mb-2 text-[10px] text-slate-400">{{ teamUnit }} · 10 GP vs 10 GP at 20+ games; otherwise 5 GP vs 5 GP</p>
+                <div class="mb-1 flex shrink-0 items-center gap-2 text-[10px] text-slate-500">
+                    <span class="min-w-0 flex-1">Team</span>
+                    <button type="button" data-team-sort="rate" :title="teamUnit" :aria-label="`${teamUnit}: ${teamSortLabel('rate')}`" class="flex w-14 shrink-0 items-center justify-end gap-0.5 rounded focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-blue-500" @click="sortTeams('rate')">
+                        {{ teamTab === 'defense' ? 'GA/GP' : teamTab === 'special_teams' ? 'PPG/GP' : 'G/GP' }}<span v-if="teamSort.column === 'rate'" aria-hidden="true">{{ teamSort.direction === 'asc' ? '↑' : '↓' }}</span>
+                    </button>
+                    <button type="button" data-team-sort="change" :aria-label="`Percentage change: ${teamSortLabel('change')}`" class="flex w-20 shrink-0 items-center justify-end gap-0.5 rounded focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-blue-500" @click="sortTeams('change')">
+                        % Change<span v-if="teamSort.column === 'change'" aria-hidden="true">{{ teamSort.direction === 'asc' ? '↑' : '↓' }}</span>
+                    </button>
+                </div>
                 <div id="team-trend-results" role="tabpanel" :aria-labelledby="`team-tab-${teamTab}`" tabindex="0" class="min-h-0 flex-1 divide-y divide-slate-100 overflow-y-auto overscroll-y-contain focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-blue-500">
                     <a v-for="(team, index) in teams" :key="team.team" :href="team.url" v-bind="externalLinkAttributes(team.url)" class="flex min-h-8 items-center gap-2 py-1 text-xs hover:text-blue-600">
                         <span class="w-3 text-[10px] text-slate-500">{{ index + 1 }}</span><img v-if="team.logo" :src="team.logo" alt="" class="h-5 w-5 object-contain" loading="lazy" />
-                        <span class="min-w-0 flex-1"><span class="block truncate font-semibold">{{ team.name || team.team }}</span><span class="block text-[9px] text-slate-400">{{ team.games }} GP vs {{ team.previous_games }} GP</span></span><b class="tabular-nums">{{ decimal(team[teamTab]) }}</b><span class="w-10 text-right text-[10px] tabular-nums" :class="deltaClass(team[`${teamTab}_delta`], teamTab === 'defense')">{{ signed(team[`${teamTab}_delta`]) }}</span>
+                        <span class="min-w-0 flex-1"><span class="block truncate font-semibold">{{ team.name || team.team }}</span><span class="block text-[9px] text-slate-400">{{ team.games }} GP vs {{ team.previous_games }} GP</span></span><b class="w-14 shrink-0 text-right tabular-nums">{{ decimal(team[teamTab]) }}</b><span class="w-20 shrink-0 text-right text-[10px] tabular-nums" :class="deltaClass(team[`${teamTab}_delta_pct`], teamTab === 'defense')">{{ Number.isFinite(team[`${teamTab}_delta_pct`]) ? `${signed(team[`${teamTab}_delta_pct`])}%` : '—' }}</span>
                     </a>
                     <p v-if="!teams.length" class="py-8 text-center text-sm text-slate-500">Recent team results are not yet available.</p>
                 </div>
