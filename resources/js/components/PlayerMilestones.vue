@@ -3,7 +3,7 @@ import { ref } from 'vue';
 const props = defineProps({ assessment: { type: Object, required: true }, busy: Boolean, fleet: { type: Object, default: () => ({}) } });
 const emit = defineEmits(['repair', 'source']);
 const expanded = ref({});
-const names = { g: 'Goals', a: 'Assists', pts: 'Points', h: 'Hits', b: 'Blocks', ppp: 'PP points', wins: 'Wins', so: 'Shutouts', gp: 'Appearances', sv: 'Saves' };
+const names = { g: 'Goals', a: 'Assists', pts: 'Points', h: 'Hits', b: 'Blocks', ppp: 'PP points', wins: 'Wins', so: 'Shutouts', gp: 'Appearances', sv: 'Saves', sog: 'Shots on goal' };
 const label = value => String(value ?? 'Unavailable').replaceAll('_', ' ');
 const season = id => `${String(id).slice(0, 4)}–${String(id).slice(-2)}`;
 const observed = player => props.fleet.available && player.worker && (props.fleet.workers ?? []).some(worker =>
@@ -41,6 +41,11 @@ function inspectSource(player, issue) {
                     <p class="text-slate-400">Last season {{ season(comparison.last_season.season_id) }}: {{ comparison.last_season.confirmed && comparison.last_season.games > 0 ? comparison.last_season.total : 'No verified benchmark' }}</p>
                     <p class="text-slate-400">Highest verified total: {{ comparison.best_verified.total ?? 'Unavailable' }}<span v-if="comparison.best_verified.season_ids?.length"> · Compared {{ comparison.best_verified.season_ids.map(season).join(', ') }}</span></p>
                     <p v-if="comparison.best_verified.unverified_season_ids?.length" class="text-amber-200">Unverified seasons: {{ comparison.best_verified.unverified_season_ids.map(season).join(', ') }}</p>
+                </div>
+                <div v-if="player.payload?.career" class="mt-2 border-t border-slate-700 pt-2" data-career-evidence>
+                    <h4 class="font-semibold text-cyan-200">Career counts · regular season</h4>
+                    <p class="text-slate-400">NHL source observed {{ player.payload.career.source_observed_at ?? 'Unavailable' }} · prior seasons plus verified current-season games before cutoff</p>
+                    <p v-for="(metric, key) in player.payload.career.metrics" :key="key" class="py-0.5"><strong>{{ names[key] ?? key }}</strong>: <span v-if="metric.confirmed">{{ metric.total }} · prior seasons {{ metric.prior_seasons_total }} + this season {{ metric.season_total }}</span><span v-else class="text-amber-200">Unavailable · {{ label(metric.reason) }}</span></p>
                 </div>
                 <ul v-if="player.payload?.milestones?.length" class="mt-1 space-y-1"><li v-for="item in player.payload.milestones" :key="item.milestone_id" data-milestone-item class="text-slate-200">{{ names[item.metric] ?? item.metric }} · {{ item.current_total }} / {{ item.target }} · {{ label(item.status) }}<span v-if="item.distance"> · {{ item.distance }} away</span><span class="block text-slate-400">{{ label(item.scope) }}<template v-if="item.action"> · {{ item.action }}</template><template v-if="item.trigger_game_id"> · Game {{ item.trigger_game_id }}</template></span></li></ul>
                 <p v-else-if="player.payload?.version" class="text-slate-400">No qualifying milestone targets in the confirmed values.</p>

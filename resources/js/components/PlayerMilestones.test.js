@@ -48,4 +48,14 @@ describe('saved player milestone inspection', () => {
 
     it('labels a failed replacement as previous evidence while allowing retry', () => { props.assessment.players[0].status = 'failed'; mount(); expect(document.body.textContent).toContain('Previous saved values · replacement pending'); expect(document.querySelector('[data-player-milestones] > button').disabled).toBe(false); });
 
+    it('shows independent career totals and their historical/current split', async () => {
+        props.assessment.players[0].payload.career = { source_observed_at: '2027-01-02T09:00:00Z', metrics: { g: { confirmed: true, total: 397, prior_seasons_total: 390, season_total: 7 } } };
+        mount(); await expand(); expect(document.querySelector('[data-career-evidence]').textContent).toContain('397 · prior seasons 390 + this season 7');
+    });
+    it('keeps unsupported career statistics unavailable without hiding season evidence', async () => {
+        props.assessment.players[0].payload.career = { metrics: { h: { confirmed: false, reason: 'career_statistic_not_in_source' } } };
+        mount(); await expand(); expect(document.querySelector('[data-career-evidence]').textContent).toContain('Unavailable · career statistic not in source');
+        expect(document.querySelector('[data-milestone-metric]').textContent).toContain('28 in 40 GP');
+    });
+
 });

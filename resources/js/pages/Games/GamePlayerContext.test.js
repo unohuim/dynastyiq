@@ -64,3 +64,21 @@ it('offers an explicit saved-view refresh for missing upcoming context', async (
 it('does not offer a refresh that could imply changing a frozen historical snapshot', async () => {
   mount(null); props.frozen = true; await nextTick(); expect(button('Refresh saved view')).toBeUndefined();
 });
+
+it('labels a career target distinctly from season and stored-season highs', () => {
+  context.milestones = [{ ...row, milestone_id: 'career400', metric: 'g', scope: 'career_total', target: 400, current_total: 397, distance: 3 }]; mount();
+  expect(document.body.textContent).toContain('400 career goals'); expect(document.body.textContent).not.toContain('400 season goals');
+});
+it('labels career shot targets as shots on goal', () => {
+  context.milestones = [{ ...row, milestone_id: 'career3000', metric: 'sog', scope: 'career_total', target: 3000, current_total: 2998, distance: 2 }]; mount();
+  expect(document.body.textContent).toContain('3000 career shots on goal');
+});
+
+it('does not hide missing career evidence behind a fully assessed empty season result', () => {
+  context.career_status = 'not_prepared'; mount();
+  expect(document.querySelector('[data-game-milestones]').textContent).toContain('Career milestone evidence is incomplete or not yet prepared');
+});
+it('retains confirmed season targets while separate career evidence is incomplete', () => {
+  context.career_status = 'incomplete'; context.milestones = [{ ...row, milestone_id: 'g20', metric: 'g', scope: 'season_total', target: 20, current_total: 18, distance: 2 }]; mount();
+  expect(document.body.textContent).toContain('20 season goals'); expect(document.body.textContent).toContain('other lineup evidence is incomplete');
+});

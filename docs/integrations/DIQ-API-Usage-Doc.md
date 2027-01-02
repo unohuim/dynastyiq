@@ -3534,3 +3534,78 @@ games, with actual player GP. It does not use appearance-based rolling SOG as an
 equivalent window or create a competing SOG calculator. Missing baseline evidence
 remains unavailable. The existing pregame snapshot freezes these sections after
 puck drop; missing older archives are not reconstructed from current facts.
+
+### Supported career milestones · PROP-004 / D3
+
+The existing `player_milestones` producer adds optional `data.career` and targets
+with `scope=career_total`. Continue using the same current/changes endpoints and
+`nhl-stats:read`; GET does not fetch NHL, build counts or queue prediction work.
+Older saved bundles may have `career=null` or no career field.
+
+Supported skater career counts are GP, goals, assists, points, shots on goal and
+PP points. Goalie counts are GP, wins, shutouts and saves. Career hits/blocks are
+unavailable from this source, not zero or a sum of only recent tracked years.
+NHL/franchise/country ranks remain unsupported. Season comparison behavior stays
+unchanged; its existing `limits.history_scope` describes that comparison scope,
+not the independently declared career scope.
+
+Illustrative excerpt from a player assessment (other metrics omitted):
+
+```json
+{
+  "career": {
+    "version": "career_milestones_v1",
+    "history_scope": "official_regular_season_career",
+    "counting_method": "closed_seasons_plus_verified_target_season",
+    "target_season_id": "20262027",
+    "cutoff_at": "2027-01-02T11:00:00+00:00",
+    "source": "nhl_player_landing",
+    "source_observed_at": "2027-01-01T09:00:00+00:00",
+    "complete": false,
+    "supported_metrics": ["gp", "g", "a", "pts", "sog", "ppp"],
+    "metrics": {
+      "g": {
+        "confirmed": true,
+        "prior_seasons_total": 390,
+        "source_career_total": 392,
+        "source_current_season_total": 2,
+        "season_total": 7,
+        "total": 397,
+        "previous_total": 396,
+        "latest_game_id": 2026020701,
+        "reason": null
+      },
+      "h": {"confirmed": false, "total": null, "reason": "career_statistic_not_in_source"}
+    }
+  },
+  "milestones": [{
+    "milestone_id": "nhl:8470001:2:career:g:career_total:round::400",
+    "metric": "g", "scope": "career_total", "action": null,
+    "reference_season_ids": ["20092010", "20102011", "20252026"],
+    "target": 400, "current_total": 397, "previous_total": 396,
+    "distance": 3, "status": "approaching", "trigger_game_id": null
+  }]
+}
+```
+
+`source_*` totals describe the imported official snapshot. They are reconciliation
+proof, not another amount to add. The authoritative returned count is completed
+prior-season totals plus independently verified target-season appearances strictly
+before cutoff. Snapshot appearance counts exceeding that population, or conflicting
+counts for identical appearances, remain unavailable. Team stint rows must
+reconcile with official whole-career GP and each requested metric; aggregate-plus-
+split conflicts are withheld rather than guessed. Goalie saves use explicit
+shots against minus goals against; wins/shutouts retain official recorded credit.
+
+Targets: skaters every 100, within one for GP and three for other supported stats;
+goalies every 50 GP, 10 wins, 5 shutouts (within one), and 1,000 saves (within 50).
+Reached/passed targets require verified consecutive counts and identify the latest
+completed appearance. Lifetime milestone IDs do not change with the target season.
+Cross-game registry IDs remain game-scoped; no global notification cursor is added.
+
+The outer `data.complete` retains season-assessment semantics. Inspect
+`career.complete` for supported career coverage and each metric's `confirmed` and
+`reason` before using it. Unsupported hits/blocks do not prevent completeness of
+the explicitly supported metric set. Pending replacement freshness and existing
+correction/withdrawal rules still apply. Browser Factors additionally distinguishes
+`career_status` from season `milestone_status`; frozen older views are preserved.

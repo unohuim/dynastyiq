@@ -1,3 +1,11 @@
+Career milestones reuse the existing game-page target rows and explicitly say
+career goals, appearances, shots or other supported count. Keep career availability
+separate from completed season assessment; missing career evidence is not a
+confirmed absence of targets. The existing admin milestone inspector shows the
+saved official source time and prior-seasons + verified-current-season split,
+with per-statistic unavailable reasons. Career hits/blocks are unavailable rather
+than partial-history totals presented as complete careers. No new page or controls.
+
 Factors keeps the saved expected score and contributor projections prominent. Add compact
 revision-saved personal Last 10 G/GP, A/GP, PTS/GP, SOG/GP and PP time, with actual
 GP. Preserve unknown values and place advanced comparisons in a default-collapsed

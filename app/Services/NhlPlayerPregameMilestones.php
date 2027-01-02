@@ -67,19 +67,22 @@ class NhlPlayerPregameMilestones
                 $items = [...$items, ...$this->highs((int) $row->nhl_player_id, $input['season'], $metric, (int) max($best), 'best_verified_seasons', array_keys($best), $value, $distance)];
             }
         }
+        $career = app(NhlPlayerCareerMilestones::class)->combine($input['career'], $current, (int) $row->nhl_player_id, $input['season'], $input['goalie'], $input['cutoff']);
+        $items = [...$items, ...$career['milestones']];
+        unset($career['milestones']);
         $issues = [];
         foreach ($totals as $sample) {
             $issues = [...$issues, ...$sample['issues']];
         }
         $issues = array_values(array_unique($issues, SORT_REGULAR));
         return ['version' => self::VERSION, 'admission' => json_decode($row->payload ?? '{}', true, flags: JSON_THROW_ON_ERROR)['admission'] ?? [], 'player_id' => (int) $row->nhl_player_id, 'team_id' => (int) $row->team_id,
-            'position' => $input['position'], 'position_group' => $input['position_group'], 'season_id' => $input['season'], 'cutoff_at' => $input['cutoff'], 'comparisons' => $comparisons, 'milestones' => $items,
+            'position' => $input['position'], 'position_group' => $input['position_group'], 'season_id' => $input['season'], 'cutoff_at' => $input['cutoff'], 'comparisons' => $comparisons, 'career' => $career, 'milestones' => $items,
             'source_issues' => array_slice($issues, 0, 50), 'source_issue_count' => count($issues),
             'source_game_ids' => $input['source_game_ids'], 'source_identity' => [], 'support_identity' => $input['identity'],
-            'complete' => collect($current['metrics'])->every(fn ($m): bool => $m['confirmed']) && $issues === [],
+            'complete' => collect($current['metrics'])->only($metrics)->every(fn ($m): bool => $m['confirmed']) && $issues === [],
             'limits' => ['game_type' => 2, 'model_independent' => true, 'prediction_dependency' => false,
                 'history_scope' => 'verified_stored_seasons_not_career', 'participant_coverage_scope' => 'stored_season_schedule', 'historical_knowledge' => 'corrected_stored_history',
-                'history_truncated' => $input['truncated'], 'achievement_window' => 'latest_completed_appearance']];
+                'history_truncated' => $input['truncated'], 'achievement_window' => 'latest_completed_appearance', 'career_rule_version' => NhlPlayerCareerMilestones::VERSION, 'career_coverage_independent' => true]];
     }
 
     /** Positive round targets nearby or crossed in the latest completed appearance. */
@@ -152,14 +155,15 @@ class NhlPlayerPregameMilestones
         $ids = collect($receipts)->flatMap(fn ($r): array => array_keys($r['games']))->values()->all();
         $boxes = DB::table('nhl_boxscores')->where('nhl_player_id', $row->nhl_player_id)->whereIn('nhl_game_id', $ids)
             ->orderBy('nhl_game_id')->get(['nhl_game_id', 'nhl_team_id', 'position', 'toi_seconds', 'goals', 'assists', 'points', 'hits', 'blocks',
-                'power_play_goals', 'power_play_assists', 'saves', 'goals_against', 'shots_against', 'updated_at'])->keyBy('nhl_game_id');
+                'power_play_goals', 'power_play_assists', 'sog', 'saves', 'goals_against', 'shots_against', 'updated_at'])->keyBy('nhl_game_id');
         $summaries = DB::table('nhl_game_summaries')->where('nhl_player_id', $row->nhl_player_id)->whereIn('nhl_game_id', $ids)
-            ->orderBy('nhl_game_id')->get(['nhl_game_id', 'nhl_team_id', 'toi', 'g', 'a', 'pts', 'h', 'b', 'ppp', 'sv', 'so', 'goalie_decision', 'updated_at'])->keyBy('nhl_game_id');
+            ->orderBy('nhl_game_id')->get(['nhl_game_id', 'nhl_team_id', 'toi', 'g', 'a', 'pts', 'h', 'b', 'ppp', 'sog', 'sv', 'so', 'goalie_decision', 'updated_at'])->keyBy('nhl_game_id');
         $player = DB::table('players')->where('nhl_id', $row->nhl_player_id)->first(['position', 'pos_type', 'is_goalie']);
         $goalie = ($player?->position === 'G') || (bool) $player?->is_goalie;
-        $identity = hash('sha256', json_encode([self::VERSION, (int) $row->nhl_player_id, (string) $game->season_id, $cutoff, $goalie, $player?->position, $player?->pos_type,
+        $career = app(NhlPlayerCareerMilestones::class)->evidence((int) $row->nhl_player_id, (string) $game->season_id, $goalie);
+        $identity = hash('sha256', json_encode([self::VERSION, NhlPlayerCareerMilestones::VERSION, $career['identity'], (int) $row->nhl_player_id, (string) $game->season_id, $cutoff, $goalie, $player?->position, $player?->pos_type,
             array_map(fn ($r): string => $r['identity'], $receipts), $boxes->all(), $summaries->all()], JSON_THROW_ON_ERROR));
-        return ['identity' => $identity, 'season' => (string) $game->season_id, 'cutoff' => $cutoff, 'seasons' => $seasons,
+        return ['identity' => $identity, 'career' => $career, 'season' => (string) $game->season_id, 'cutoff' => $cutoff, 'seasons' => $seasons,
             'receipts' => $receipts, 'boxes' => $boxes, 'summaries' => $summaries, 'goalie' => $goalie, 'position' => $player?->position,
             'position_group' => $goalie ? 'G' : (in_array($player?->pos_type, ['F', 'D'], true) ? $player->pos_type : ($player?->position === 'D' ? 'D' : 'F')),
             'source_game_ids' => $boxes->keys()->merge($summaries->keys())->unique()->map('intval')->values()->all(), 'truncated' => $truncated];
@@ -204,12 +208,13 @@ class NhlPlayerPregameMilestones
         $metrics = $input['goalie'] ? self::GOALIES : self::SKATERS;
         $out = [];
         foreach ($input['receipts'] as $season => $receipt) {
-            $sample = $this->emptySeason($metrics, 'no_prior_appearances');
+            $seasonMetrics = ! $input['goalie'] && (string) $season === $input['season'] ? [...$metrics, 'gp', 'sog'] : $metrics;
+            $sample = $this->emptySeason($seasonMetrics, 'no_prior_appearances');
             $ids = array_keys($receipt['games']);
             $boxes = $input['boxes']->only($ids);
             $summaries = $input['summaries']->only($ids);
             $appearances = $boxes->filter(fn ($b): bool => $b->toi_seconds > 0)->sortBy(fn ($b): string => $receipt['games'][$b->nhl_game_id]->start_time_utc.':'.$b->nhl_game_id);
-            foreach ($metrics as $metric) {
+            foreach ($seasonMetrics as $metric) {
                 $missing = $receipt['issues'];
                 $values = [];
                 if (! $receipt['closed']) {
@@ -241,7 +246,9 @@ class NhlPlayerPregameMilestones
                 $sample['metrics'][$metric] = ['confirmed' => $missing === [], 'total' => $missing === [] ? $total : null,
                     'previous_total' => $missing === [] ? $total - ($last === null ? 0 : $values[$last]) : null,
                     'games' => $appearances->count(), 'latest_game_id' => $last, 'reason' => $missing === [] ? null : 'counting_evidence_incomplete'];
-                $sample['issues'] = [...$sample['issues'], ...$missing];
+                if (in_array($metric, $metrics, true)) {
+                    $sample['issues'] = [...$sample['issues'], ...$missing];
+                }
             }
             $sample['issues'] = array_values(array_unique($sample['issues'], SORT_REGULAR));
             $out[(string) $season] = $sample;
@@ -256,7 +263,7 @@ class NhlPlayerPregameMilestones
             || ! in_array((int) $box->nhl_team_id, [(int) $game->home_team_id, (int) $game->away_team_id], true)) {
             return null;
         }
-        $field = ['g' => 'goals', 'a' => 'assists', 'pts' => 'points', 'h' => 'hits', 'b' => 'blocks', 'sv' => 'saves'][$metric] ?? null;
+        $field = ['g' => 'goals', 'a' => 'assists', 'pts' => 'points', 'h' => 'hits', 'b' => 'blocks', 'sog' => 'sog', 'sv' => 'saves'][$metric] ?? null;
         if ($field !== null) {
             if (! isset($box->$field, $s->$metric) || ! is_numeric($s->$metric) || ! is_numeric($box->$field) || $box->$field < 0 || (int) $s->$metric !== (int) $box->$field) {
                 return null;
@@ -321,7 +328,7 @@ class NhlPlayerPregameMilestones
                 'data' => ['player_name' => $player['name'], 'team_id' => $player['team_id'], 'season_id' => $p['season_id'],
                     'position' => $p['position'] ?? null, 'position_group' => $p['position_group'] ?? null,
                     'cutoff_at' => $p['cutoff_at'], 'freshness' => $pending ? 'replacement_pending' : 'prepared',
-                    'complete' => ! $pending && $p['complete'], 'comparisons' => $p['comparisons'], 'milestones' => $p['milestones'],
+                    'complete' => ! $pending && $p['complete'], 'comparisons' => $p['comparisons'], 'career' => $p['career'] ?? null, 'milestones' => $p['milestones'],
                     'source_game_count' => count($p['source_game_ids']), 'source_issue_count' => $p['source_issue_count'],
                     'limits' => $p['limits']]];
         }

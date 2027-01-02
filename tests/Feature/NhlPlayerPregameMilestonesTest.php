@@ -420,3 +420,41 @@ it('preserves canonical shootout outcome fallback when the period-type alias dif
     DB::table('nhl_games')->where('nhl_game_id', 2026020700)->update(['period_type' => 'REG', 'home_team_score' => 9, 'game_outcome' => json_encode(['lastPeriodType' => 'SO'])]);
     expect(($this->calculate)()['comparisons']['g']['current']['total'])->toBe(8);
 });
+
+it('publishes a reconciled career target through the existing milestone API without historical game rebuilding', function (): void {
+    ($this->appearance)(2026020700, '2027-01-01', 7);
+    $player = DB::table('players')->where('nhl_id', 101)->value('id');
+    $past = ['season' => 20252026, 'leagueAbbrev' => 'NHL', 'gameTypeId' => 2, 'sequence' => 1,
+        'teamName' => ['default' => 'Toronto Maple Leafs'], 'gamesPlayed' => 800, 'goals' => 390, 'assists' => 0, 'points' => 390, 'shots' => 3000, 'powerPlayPoints' => 100];
+    $current = [...$past, 'season' => 20262027, 'gamesPlayed' => 1, 'goals' => 7, 'points' => 7, 'shots' => 0, 'powerPlayPoints' => 0];
+    DB::table('player_external_identities')->insert(['player_id' => $player, 'provider' => 'nhl', 'provider_player_id' => '101',
+        'last_seen_at' => '2027-01-02 09:00:00', 'raw_payload' => json_encode(['playerId' => 101,
+            'careerTotals' => ['regularSeason' => ['gamesPlayed' => 801, 'goals' => 397, 'assists' => 0, 'points' => 397, 'shots' => 3000, 'powerPlayPoints' => 100]],
+            'seasonTotals' => [$past, $current]])]);
+    $id = ($this->build)();
+    $this->assertDatabaseHas(NhlPlayerPregameTrends::TABLE, ['id' => $id, 'status' => 'complete']);
+    $data = ($this->read)()->assertOk()->json('items.0.data');
+    expect($data['career']['metrics']['g']['total'])->toBe(397)
+        ->and(collect($data['milestones'])->firstWhere('scope', 'career_total')['target'])->toBe(400)
+        ->and(DB::table('nhl_games')->count())->toBe(2);
+    Http::assertNothingSent();
+});
+it('keeps missing career evidence independent from confirmed season milestones', function (): void {
+    ($this->appearance)(2026020700, '2027-01-01', 8);
+    ($this->build)();
+    ($this->read)()->assertOk()->assertJsonPath('items.0.data.career.metrics.g.confirmed', false)
+        ->assertJsonPath('items.0.data.career.metrics.g.total', null)
+        ->assertJsonPath('items.0.data.milestones.0.scope', 'season_total');
+});
+it('invalidates only the optional milestone record when imported career support changes', function (): void {
+    ($this->appearance)(2026020700, '2027-01-01', 8);
+    $id = ($this->build)();
+    $generation = DB::table(NhlPlayerPregameTrends::TABLE)->find($id)->generation;
+    DB::table('player_external_identities')->insert(['player_id' => DB::table('players')->where('nhl_id', 101)->value('id'),
+        'provider' => 'nhl', 'provider_player_id' => '101', 'last_seen_at' => '2027-01-02 09:00:00',
+        'raw_payload' => json_encode(['playerId' => 101, 'careerTotals' => ['regularSeason' => ['gamesPlayed' => 1]],
+            'seasonTotals' => [['season' => 20262027, 'gameTypeId' => 2, 'leagueAbbrev' => 'NHL', 'gamesPlayed' => 1]]])]);
+    ($this->admit)();
+    expect(DB::table(NhlPlayerPregameTrends::TABLE)->find($id)->generation)->toBe($generation + 1)
+        ->and(DB::table('nhl_pregame_context_runs')->count())->toBe(0);
+});

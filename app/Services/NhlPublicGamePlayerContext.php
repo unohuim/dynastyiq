@@ -18,7 +18,7 @@ final class NhlPublicGamePlayerContext
     public function prepare(NhlGame $game): array
     {
         $out = ['version' => self::VERSION, 'prepared_at' => now('UTC')->toIso8601String(),
-            'lineups' => [], 'windows' => [], 'milestones' => [], 'milestone_status' => 'not_prepared'];
+            'lineups' => [], 'windows' => [], 'milestones' => [], 'milestone_status' => 'not_prepared', 'career_status' => 'not_prepared'];
         if (! app(NhlResearchFacts::class)->available() || ! app(NhlPlayerPregameTrends::class)->available()) {
             return $out;
         }
@@ -58,7 +58,7 @@ final class NhlPublicGamePlayerContext
             ->where('t.nhl_game_id', $game->nhl_game_id)->whereIn('t.nhl_player_id', array_keys($players))
             ->limit(133)->get(['t.nhl_player_id', 't.team_id', 't.version', 't.status', 't.source_cutoff_at', 't.updated_at', 't.completed_at']);
         $values = [];
-        $milestonePlayers = [];
+        $milestonePlayers = $careerPlayers = [];
         foreach ($facts as $fact) {
             $player = $players[(int) $fact->nhl_subject_id] ?? null;
             if ($player === null || $fact->state !== 'confirmed') {
@@ -86,8 +86,12 @@ final class NhlPublicGamePlayerContext
                     continue;
                 }
                 $milestonePlayers[$player['id']] = ($data['complete'] ?? false) === true;
+                if (is_array($data['career'] ?? null)) {
+                    $required = $player['goalie'] ? NhlPlayerCareerMilestones::GOALIES : array_diff(NhlPlayerCareerMilestones::SKATERS, ['h', 'b']);
+                    $careerPlayers[$player['id']] = collect($required)->every(fn ($m): bool => ($data['career']['metrics'][$m]['confirmed'] ?? false) === true);
+                }
                 foreach ($data['milestones'] ?? [] as $item) {
-                    if (($data['comparisons'][$item['metric']]['current']['confirmed'] ?? false) === true
+                    if ((($item['scope'] ?? '') === 'career_total' ? ($data['career']['metrics'][$item['metric']]['confirmed'] ?? false) : ($data['comparisons'][$item['metric']]['current']['confirmed'] ?? false)) === true
                         && ($item['status'] ?? '') === 'approaching' && ($item['distance'] ?? 0) > 0) {
                         $out['milestones'][] = [...$context, ...Arr::only($item, ['milestone_id', 'metric', 'scope', 'action', 'target', 'current_total', 'distance', 'reference_season_ids'])];
                     }
@@ -132,6 +136,8 @@ final class NhlPublicGamePlayerContext
         }
         $out['milestone_status'] = count($players) > 0 && count($out['lineups']) === 2 && count($milestonePlayers) === count($players)
             && ! in_array(false, $milestonePlayers, true) ? 'assessed' : ($milestonePlayers === [] ? 'not_prepared' : 'incomplete');
+        $out['career_status'] = count($players) > 0 && count($out['lineups']) === 2 && count($careerPlayers) === count($players)
+            && ! in_array(false, $careerPlayers, true) ? 'assessed' : ($careerPlayers === [] ? 'not_prepared' : 'incomplete');
         usort($out['milestones'], fn ($a, $b): int => [$a['distance'], $a['player_id'], $a['milestone_id']] <=> [$b['distance'], $b['player_id'], $b['milestone_id']]);
         return $out;
     }

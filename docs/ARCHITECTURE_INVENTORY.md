@@ -5311,3 +5311,9 @@ Public game Factors also owns a background-only saved player-context projection
 (`NhlPublicGamePlayerContext`), compact production fields, Trending and approaching
 Milestones. It reuses registered facts, validated game lineups and the existing
 public pregame archive; canonical rules remain in `ui/NhlPublicGamePage.yaml`.
+
+The existing optional milestone producer also reuses saved official NHL career
+and season totals through `NhlPlayerCareerMilestones`, reconciles the career
+appearance population and combines only closed seasons with verified current
+counts. Scope and unavailable reasons remain canonical in
+`stats/NhlPlayerPregameMilestones.yaml`; no extra schema or ingestion exists.

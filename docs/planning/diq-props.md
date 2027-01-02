@@ -675,3 +675,22 @@ public snapshot preserves these sections through live/final stages. This does
 not extend the partner prediction contract, change forecast formulas or certify
 career/franchise depth. Human review remains open; see
 `docs/testing/public-game-player-context-review.md` for checks and limitations.
+
+### PROP-004 / D3 · Supported career increment · 2027-01-02
+
+Approved audit and supported implementation/push. A read-only production audit of
+646 upcoming-lineup candidate players found saved NHL career/season evidence
+reconciling six skater statistics for 579 of 580 skaters, goalie GP/shutouts/saves
+for 65 of 66 goalies and wins for 61. These counts certify source reconciliation,
+not current-game publication readiness. See `docs/analysis/career-milestone-readiness.md`.
+
+The existing optional milestone producer now combines reconciled closed-season
+counts with verified pre-cutoff target-season facts, excluding the imported
+current-season aggregate from addition. Supported career milestones use lifetime
+IDs, per-statistic confirmation, correction/generation fences and existing
+current/changes APIs. Game Factors and the SAT HQ inspector expose the counts;
+missing career evidence cannot hide valid season targets or block predictions.
+Career hits/blocks and all-time/franchise/country ranks remain unsupported/deferred.
+No migration, provider fetch, historical Pregame rebuild, production write or
+Gner8 change. Validation and human review state are recorded in
+`docs/testing/career-milestones-review.md`.

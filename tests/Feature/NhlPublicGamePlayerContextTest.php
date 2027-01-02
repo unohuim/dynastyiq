@@ -329,3 +329,22 @@ it('captures full-lineup trends without a forecast or previously prepared player
         ->and($snapshot['sections']['lineups']['home']['lineup']['players'][0]['nhl_player_id'])->toBe(101);
     Bus::assertNothingDispatched();
 });
+
+it('uses independent career confirmation to show a career target in public Factors', function (): void {
+    ($this->publishMilestone)(['comparisons' => [], 'career' => ['metrics' => ['g' => ['confirmed' => true]]],
+        'milestones' => [[...$this->milestone, 'scope' => 'career_total', 'target' => 400, 'current_total' => 397, 'distance' => 3]]]);
+    expect(($this->context)()['milestones'][0]['scope'])->toBe('career_total');
+});
+it('does not authorize a career target from season-only confirmation', function (): void {
+    ($this->publishMilestone)(['milestones' => [[...$this->milestone, 'scope' => 'career_total']]]);
+    expect(($this->context)()['milestones'])->toBe([]);
+});
+
+it('keeps career coverage separate from completed season milestone coverage', function (): void {
+    foreach ([101, 102, 201, 202] as $id) {
+        ($this->publish)(['id' => $id, 'producer' => 'player_milestones', 'family' => 'milestones', 'data' => [
+            'freshness' => 'prepared', 'complete' => true, 'milestones' => [], 'comparisons' => []]]);
+    }
+    $context = ($this->context)();
+    expect($context['milestone_status'])->toBe('assessed')->and($context['career_status'])->toBe('not_prepared');
+});

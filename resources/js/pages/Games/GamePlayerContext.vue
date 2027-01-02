@@ -29,9 +29,11 @@ function baseline(row) {
   return parts.join(' + ') || 'Saved seasonal baseline';
 }
 const stamp = value => value ? new Intl.DateTimeFormat('en-US', { timeZone: 'America/Toronto', month: 'short', day: 'numeric', hour: 'numeric', minute: '2-digit' }).format(new Date(value)) : 'Unavailable';
+const careerMissing = computed(() => props.context?.career_status != null && props.context.career_status !== 'assessed');
 const milestones = computed(() => props.context?.milestones ?? []);
-const metrics = { g: 'goals', a: 'assists', pts: 'points', h: 'hits', b: 'blocks', ppp: 'power-play points', wins: 'wins', so: 'shutouts', gp: 'appearances', sv: 'saves' };
+const metrics = { g: 'goals', a: 'assists', pts: 'points', h: 'hits', b: 'blocks', ppp: 'power-play points', wins: 'wins', so: 'shutouts', gp: 'appearances', sv: 'saves', sog: 'shots on goal' };
 function target(item) {
+  if (item.scope === 'career_total') return `${item.target} career ${metrics[item.metric] ?? item.metric}`;
   if (item.scope === 'season_total') return `${item.target} season ${metrics[item.metric] ?? item.metric}`;
   const scope = item.scope === 'last_season' ? `last season (${item.reference_season_ids?.join(', ')})` : 'best verified stored season';
   return `${item.action === 'match' ? 'Match' : 'Pass'} ${scope} · ${item.target} ${metrics[item.metric] ?? item.metric}`;
@@ -61,10 +63,10 @@ function target(item) {
       <button v-if="initial.length" type="button" :aria-pressed="expanded" aria-controls="game-trend-list" class="mt-2 flex items-center gap-1 rounded py-1 text-[11px] text-sky-300 focus-visible:ring-2 focus-visible:ring-sky-400" @click="expanded = !expanded"><span id="game-trend-expanded-label">{{ expanded ? 'Show summary' : 'Show all by category' }}</span><svg viewBox="0 0 20 20" class="h-3 w-3 transition-transform duration-300 ease-out motion-reduce:transition-none" :class="expanded ? 'rotate-180' : ''" fill="none" stroke="currentColor" aria-hidden="true"><path d="m5 7 5 5 5-5" /></svg></button>
     </template>
   </section>
-  <section v-if="milestones.length || context?.milestone_status !== 'assessed'" class="mb-5 border-b border-[#29404F] pb-5" data-game-milestones>
+  <section v-if="milestones.length || context?.milestone_status !== 'assessed' || careerMissing" class="mb-5 border-b border-[#29404F] pb-5" data-game-milestones>
     <h2 class="text-sm font-semibold">Milestones</h2>
-    <p v-if="!milestones.length" class="mt-2 text-xs text-[#91A8BA]">{{ context?.milestone_status === 'incomplete' ? 'Milestone evidence is incomplete for this lineup.' : 'Milestones have not been prepared for this saved view.' }}</p>
-    <p v-else-if="context?.milestone_status !== 'assessed'" class="mt-1 text-[10px] text-[#91A8BA]">Confirmed targets below; other lineup evidence is incomplete.</p>
+    <p v-if="!milestones.length" class="mt-2 text-xs text-[#91A8BA]">{{ context?.milestone_status === 'assessed' && careerMissing ? 'Career milestone evidence is incomplete or not yet prepared.' : context?.milestone_status === 'incomplete' ? 'Milestone evidence is incomplete for this lineup.' : 'Milestones have not been prepared for this saved view.' }}</p>
+    <p v-else-if="context?.milestone_status !== 'assessed' || careerMissing" class="mt-1 text-[10px] text-[#91A8BA]">Confirmed targets below; other lineup evidence is incomplete.</p>
     <ul class="divide-y divide-[#29404F]/70"><li v-for="item in milestoneExpanded ? milestones : milestones.slice(0, 6)" :key="item.milestone_id" class="py-2 text-xs" data-game-milestone><p class="font-semibold">{{ item.name }} <span class="text-[10px] font-normal text-sky-300">{{ item.team }}</span></p><p class="mt-1">{{ target(item) }}</p><p class="mt-1 text-[10px] text-[#91A8BA]">{{ item.current_total }} now · {{ item.distance }} away · Context through {{ stamp(item.cutoff_at) }}</p></li></ul>
     <button v-if="milestones.length > 6" type="button" :aria-pressed="milestoneExpanded" class="mt-2 text-[11px] text-sky-300" @click="milestoneExpanded = !milestoneExpanded">{{ milestoneExpanded ? 'Show fewer targets' : 'Show all targets' }}</button>
   </section>

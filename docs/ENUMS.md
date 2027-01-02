@@ -4224,3 +4224,23 @@ or `assessed`; only assessed with an empty target list means no qualifying
 upcoming milestones. These are public presentation values, not prediction or
 Pregame task states. Milestone target vocabulary remains owned by the existing
 Player Pregame Milestones contract.
+
+## Career milestone extension
+
+- Additive assessment rule `career_milestones_v1` reuses producer and storage
+  version `player_milestones` / `player_milestones_v1`.
+- Nested `career.history_scope` is `official_regular_season_career` and
+  `career.counting_method` is `closed_seasons_plus_verified_target_season`.
+- Target scope `career_total` uses lifetime milestone IDs
+  `nhl:{player}:2:career:{metric}:career_total:round::{target}`.
+- Supported skater metric keys: `gp`, `g`, `a`, `pts`, `sog`, `ppp`.
+  Goalie keys: `gp`, `wins`, `so`, `sv`. `h` and `b` remain unavailable here.
+- Career availability reasons: `career_identity_unverified`,
+  `career_payload_unreadable`, `career_population_unverified`,
+  `career_split_identity_conflict`, `career_games_do_not_reconcile`,
+  `career_statistic_not_in_source`, `career_statistic_missing`,
+  `career_statistic_does_not_reconcile`, `career_scoring_identity_conflict`,
+  `career_current_season_unverified`, `career_current_season_conflict`.
+- Public player context adds `career_status`, using the existing
+  `not_prepared`, `incomplete`, `assessed` availability vocabulary. It is
+  independent of season `milestone_status` and is absent from older archives.
