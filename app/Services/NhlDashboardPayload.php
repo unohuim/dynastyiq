@@ -50,7 +50,7 @@ class NhlDashboardPayload
         }
         $filters = ['games' => (int) ($topFilters['top_games'] ?? 5),
             'start' => $topFilters['top_start'] ?? null, 'end' => $topFilters['top_end'] ?? null];
-        $topKey = 'nhl:dashboard:top-players:v1:'.$topDate->toDateString().':'.hash('sha256', json_encode($filters));
+        $topKey = 'nhl:dashboard:top-players:v2:'.$topDate->toDateString().':'.hash('sha256', json_encode($filters));
         $top = Cache::remember($topKey, 300, fn (): array => $this->topPlayers($topDate->toDateString(), $filters));
         $hour = Carbon::now('America/Toronto')->hour;
         $top['default_tab'] = $filters['start'] !== null || isset($topFilters['top_games'])
@@ -252,7 +252,8 @@ class NhlDashboardPayload
             ->get(['nhl_id', 'nhl_team_id', 'team_abbrev'])->keyBy('nhl_id');
         $out = app(NhlLineupAvailability::class)->currentOutByTeam();
         $cohorts = ['last_night' => $rows->filter(fn ($row): bool => $games->get($row->nhl_game_id)?->game_date?->toDateString() === $lastDate),
-            'tonight' => $rows->whereIn('nhl_player_id', $members->keys())->reject(fn ($row): bool => in_array((int) $row->nhl_player_id, $out[$members->get($row->nhl_player_id)?->team_abbrev] ?? [], true)),
+            'tonight' => $rows->filter(fn ($row): bool => $games->get($row->nhl_game_id)->game_date->toDateString() < $date)
+                ->whereIn('nhl_player_id', $members->keys())->reject(fn ($row): bool => in_array((int) $row->nhl_player_id, $out[$members->get($row->nhl_player_id)?->team_abbrev] ?? [], true)),
             'trending' => $rows->filter(function ($row) use ($games, $filters): bool {
                 $at = $games->get($row->nhl_game_id)?->game_date?->toDateString();
                 return $filters['start'] === null || ($at >= $filters['start'] && $at <= $filters['end']);
@@ -295,9 +296,9 @@ class NhlDashboardPayload
                     }
                     foreach (['xgf' => 'satf', 'xga' => 'sata'] as $metric => $count) {
                         $direction = $metric === 'xgf' ? 'for' : 'against';
-                        $valid = $ice !== null && ((int) $ice->{$count} === 0 || ($xg !== null
-                            && (int) $xg->{$direction.'_attempts'} === (int) $ice->{$count}
-                            && (int) $xg->{$direction.'_scored'} === (int) $ice->{$count}));
+                        $valid = $ice !== null && (int) ($xg->{$direction.'_attempts'} ?? 0) === (int) $ice->{$count}
+                            && ((int) $ice->{$count} === 0 || ($xg !== null
+                                && (int) $xg->{$direction.'_scored'} === (int) $ice->{$count}));
                         $stats[$metric] = $stats[$metric] !== null && $valid ? $stats[$metric] + (float) ($xg->{$metric} ?? 0) : null;
                     }
                     $summary = $decisions->get($key);
@@ -327,13 +328,21 @@ class NhlDashboardPayload
                         'gaa' => 'GAA', 'sv_pct' => 'SV%', 'gsax' => 'GSAx'];
                 foreach ($metrics as $metric => $label) {
                     $ascending = in_array($metric, ['sata', 'xga', 'ga', 'gaa'], true);
-                    $winner = $players->where('goalie', $position === 'goalies')->filter(fn ($player): bool => is_numeric($player['stats'][$metric]))
+                    $ranked = $players->where('goalie', $position === 'goalies')->filter(fn ($player): bool => is_numeric($player['stats'][$metric]))
                         ->sort(function ($a, $b) use ($ascending, $metric): int {
                             return (($ascending ? 1 : -1) * ($a['stats'][$metric] <=> $b['stats'][$metric]))
                                 ?: ($b['sample_games'] <=> $a['sample_games']) ?: ($a['nhl_player_id'] <=> $b['nhl_player_id']);
-                        })->first();
+                        })->take(10)->values();
+                    $leaders = $ranked->map(function ($player) use ($metric): array {
+                        $value = $player['stats'][$metric];
+                        return ['value' => $value,
+                            'per_game' => in_array($metric, ['gp', 'gaa', 'sv_pct'], true) ? null : $value / $player['sample_games'],
+                            'player' => collect($player)->except('stats')->all()];
+                    })->all();
+                    $winner = $leaders[0] ?? null;
                     $boards[$view][$position][] = ['metric' => $metric, 'label' => $label, 'direction' => $ascending ? 'lowest' : 'highest',
-                        'value' => $winner['stats'][$metric] ?? null, 'player' => $winner === null ? null : collect($winner)->except('stats')->all()];
+                        'value' => $winner['value'] ?? null, 'per_game' => $winner['per_game'] ?? null,
+                        'player' => $winner['player'] ?? null, 'leaders' => $leaders];
                 }
             }
         }
@@ -351,25 +360,26 @@ class NhlDashboardPayload
         if ($gameIds === []) {
             return [collect(), collect()];
         }
+        $reader = app(NhlStatsDashboardPayload::class);
         $model = DB::table('nhl_expected_goals_models')->where('prediction_target', 'goal')
-            ->whereExists(fn ($query) => $query->selectRaw('1')->from('nhl_shot_attempt_predictions as p')
-                ->whereColumn('p.expected_goals_model_id', 'nhl_expected_goals_models.id')->whereIn('p.nhl_game_id', $gameIds)
-                ->where('p.prediction_target', 'goal')->where('p.is_scored', true))
+            ->whereExists(fn ($query) => $query->selectRaw('1')->fromSub($reader->scoredGoalPredictions(null, $gameIds), 'p')
+                ->whereColumn('p.expected_goals_model_id', 'nhl_expected_goals_models.id')->whereNotNull('p.xg'))
             ->orderByDesc('trained_at')->orderByDesc('id')->value('id');
         if ($model === null) {
             return [collect(), collect()];
         }
         $facts = DB::table('nhl_shot_attempts_facts as f')->join('play_by_plays as e', 'e.id', '=', 'f.play_by_play_id')
-            ->leftJoin('nhl_shot_attempt_predictions as p', function ($join) use ($model): void {
-                $join->on('p.shot_attempt_fact_id', '=', 'f.id')->where('p.expected_goals_model_id', $model)
-                    ->where('p.prediction_target', 'goal')->where('p.is_scored', true);
+            ->join('nhl_expected_goals_models as m', fn ($join) => $join->where('m.id', $model))
+            ->leftJoinSub($reader->scoredGoalPredictions((int) $model, $gameIds), 'p', function ($join): void {
+                $join->on('p.shot_attempt_fact_id', '=', 'f.id');
             })->whereIn('f.nhl_game_id', $gameIds)->whereNull('e.withdrawn_at')
             ->whereColumn('e.nhl_game_id', 'f.nhl_game_id')->whereRaw(app(NhlPbpEventNormalizer::class)->shotAttemptSqlPredicate('e'))
             ->where(fn ($query) => $query->where('f.period_type', '!=', 'SO')->orWhereNull('f.period_type'));
+        $expectation = $reader->historicalGoalExpectation();
         $faced = (clone $facts)->where('f.is_shot_on_goal', true)
             ->where(fn ($query) => $query->where('f.is_empty_net', false)->orWhereNull('f.is_empty_net'))
             ->groupBy('f.nhl_game_id', 'f.goalie_player_id')
-            ->selectRaw('f.nhl_game_id, f.goalie_player_id AS nhl_player_id, COUNT(*) AS attempts, COUNT(p.xg) AS scored, SUM(p.xg) AS xga, SUM(CASE WHEN f.is_goal THEN 1 ELSE 0 END) AS goals')
+            ->selectRaw("f.nhl_game_id, f.goalie_player_id AS nhl_player_id, COUNT(*) AS attempts, COUNT(p.xg) AS scored, SUM({$expectation}) AS xga, SUM(CASE WHEN f.is_goal THEN 1 ELSE 0 END) AS goals")
             ->get()->keyBy(fn ($row): string => $row->nhl_game_id.':'.$row->nhl_player_id);
         $links = (clone $facts)->join('event_unit_shifts as l', 'l.event_id', '=', 'f.play_by_play_id')
             ->join('nhl_unit_shifts as u', 'u.id', '=', 'l.unit_shift_id')
@@ -377,7 +387,8 @@ class NhlDashboardPayload
             ->join('players as player', 'player.id', '=', 'members.player_id')
             ->whereColumn('u.nhl_game_id', 'f.nhl_game_id')->whereColumn('u.period', 'e.period')
             ->whereNotNull('player.nhl_id')->where(fn ($query) => $query->whereColumn('u.team_id', 'f.team_id')->orWhereColumn('u.team_id', 'f.opponent_team_id'))
-            ->distinct()->select(['f.id', 'f.nhl_game_id', 'player.nhl_id as nhl_player_id', 'u.team_id', 'f.team_id as shooting_team_id', 'p.xg']);
+            ->distinct()->select(['f.id', 'f.nhl_game_id', 'player.nhl_id as nhl_player_id', 'u.team_id', 'f.team_id as shooting_team_id'])
+            ->selectRaw($expectation.' AS xg');
         $expected = DB::query()->fromSub($links, 'links')->groupBy('nhl_game_id', 'nhl_player_id')
             ->selectRaw('nhl_game_id, nhl_player_id,
                 COUNT(*) FILTER (WHERE team_id = shooting_team_id) AS for_attempts,

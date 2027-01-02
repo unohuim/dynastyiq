@@ -1,5 +1,5 @@
 <script setup>
-import { computed, nextTick, ref, watch } from 'vue';
+import { computed, nextTick, onMounted, ref, watch } from 'vue';
 import { Head, router } from '@inertiajs/vue3';
 import DashboardSection from './Section.vue';
 
@@ -20,28 +20,125 @@ function sortTeams(column) {
 const teamSortLabel = column => teamSort.value.column === column
     ? (teamSort.value.direction === 'asc' ? 'Sorted ascending; sort descending' : 'Sorted descending; sort ascending')
     : 'Sort by this column';
-const topTab = ref(props.dashboard.top_players?.default_tab ?? 'last_night');
-const topPosition = ref('skaters');
+const statLabels = { goals: 'G', assists: 'A', points: 'PTS', sog: 'SOG', hits: 'Hits', blocks: 'Blocks', satf: 'SATF', sata: 'SATA', xgf: 'xGF', xga: 'xGA', wins: 'W', gp: 'GP', saves: 'Saves', sa: 'SA', ga: 'GA', toi: 'TOI', gaa: 'GAA', sv_pct: 'SV%', gsax: 'GSAx' };
+const storedMetrics = Object.keys(statLabels);
+const tabTuple = tab => [tab.source === 'tonight' ? 0 : 1, tab.position === 'skaters' ? 0 : 1,
+    storedMetrics.indexOf(tab.metric), tab.games, tab.start?.replaceAll('-', '') ?? null, tab.end?.replaceAll('-', '') ?? null];
+const tabKey = tab => `detail-${tabTuple(tab).map(value => value ?? '').join('_')}`;
+function restorePlayerTabs() {
+    try {
+        const cookies = Object.fromEntries(document.cookie.split(';').map(part => part.trim().split(/=(.*)/s)).map(([key, value]) => [key, value]));
+        const encoded = Object.keys(cookies).filter(key => /^diq_tp_tabs_\d+$/.test(key))
+            .sort((a, b) => Number(a.split('_').at(-1)) - Number(b.split('_').at(-1))).map(key => cookies[key]).join('');
+        const tabs = [];
+        for (const tuple of encoded ? JSON.parse(atob(encoded)) : []) {
+            if (!Array.isArray(tuple) || tuple.length !== 6) continue;
+            const [sourceCode, positionCode, metricCode, games, from, through] = tuple;
+            if (![0, 1].includes(sourceCode) || ![0, 1].includes(positionCode) || !Number.isInteger(metricCode)
+                || metricCode < 0 || metricCode >= storedMetrics.length || ![5, 10, 20].includes(games)
+                || ![from, through].every(date => date === null || /^\d{8}$/.test(date)) || Boolean(from) !== Boolean(through)) continue;
+            const source = ['tonight', 'trending'][sourceCode], position = ['skaters', 'goalies'][positionCode], metric = storedMetrics[metricCode];
+            const restoreDate = date => date === null ? null : `${date.slice(0, 4)}-${date.slice(4, 6)}-${date.slice(6, 8)}`;
+            const start = restoreDate(from), end = restoreDate(through);
+            const tab = { source, position, metric, games, start, end };
+            tab.key = tabKey(tab); tab.label = statLabels[metric];
+            if (!tabs.some(existing => existing.key === tab.key)) tabs.push(tab);
+        }
+        const active = JSON.parse(decodeURIComponent(cookies.diq_tp_active ?? 'null'));
+        return { tabs, active: Array.isArray(active) && active.length === 2 ? active : null };
+    } catch { return { tabs: [], active: null }; }
+}
+const savedPlayerTabs = restorePlayerTabs();
+const temporaryTabs = ref(savedPlayerTabs.tabs);
+const validActive = ['last_night', 'tonight', 'trending', ...savedPlayerTabs.tabs.map(tab => tab.key)].includes(savedPlayerTabs.active?.[0]);
+const topTab = ref(validActive ? savedPlayerTabs.active[0] : props.dashboard.top_players?.default_tab ?? 'last_night');
+const topPosition = ref(validActive && ['skaters', 'goalies'].includes(savedPlayerTabs.active[1]) ? savedPlayerTabs.active[1] : 'skaters');
 const topGames = ref(props.dashboard.top_players?.filters?.games ?? 5);
 const topStart = ref(props.dashboard.top_players?.filters?.start ?? '');
 const topEnd = ref(props.dashboard.top_players?.filters?.end ?? '');
 const topBusy = ref(false);
 const topError = ref('');
-const topTabs = [{ key: 'last_night', label: 'Last Night' }, { key: 'tonight', label: 'Tonight' }, { key: 'trending', label: 'Trending' }];
-const topCards = computed(() => props.dashboard.top_players?.boards?.[topTab.value]?.[topPosition.value] ?? []);
-const topSample = computed(() => topTab.value === 'last_night' ? props.dashboard.top_players?.last_night_date ?? 'No completed night'
-    : topTab.value === 'tonight' ? `${props.dashboard.top_players?.date ?? ''} · L10 · tonight’s teams`
-        : `L${props.dashboard.top_players?.filters?.games ?? 5}${props.dashboard.top_players?.filters?.start ? ` · ${props.dashboard.top_players.filters.start} – ${props.dashboard.top_players.filters.end}` : ''}`);
-function refreshTopPlayers() {
+const activeDetail = computed(() => temporaryTabs.value.find(tab => tab.key === topTab.value));
+const topTabs = computed(() => [{ key: 'last_night', label: 'Last Night' }, { key: 'tonight', label: 'Tonight' }, ...temporaryTabs.value,
+    { key: 'trending', label: 'Trending' }]);
+const filtersMatch = tab => tab.source === 'tonight' || (props.dashboard.top_players?.filters?.games === tab.games
+    && (props.dashboard.top_players?.filters?.start ?? null) === tab.start && (props.dashboard.top_players?.filters?.end ?? null) === tab.end);
+const topCards = computed(() => {
+    if (topTab.value === 'last_night') return [];
+    const detail = activeDetail.value;
+    if (!detail) return props.dashboard.top_players?.boards?.[topTab.value]?.[topPosition.value] ?? [];
+    if (!filtersMatch(detail)) return [];
+    const stat = props.dashboard.top_players?.boards?.[detail.source]?.[detail.position]?.find(card => card.metric === detail.metric);
+    return (stat?.leaders ?? []).map((leader, index) => ({ ...leader, metric: stat.metric, label: stat.label, direction: stat.direction,
+        card_key: `${stat.metric}-${leader.player.nhl_player_id}`, rank: index + 1 }));
+});
+const performerCount = computed(() => topTab.value === 'last_night' ? props.dashboard.performers.length : topCards.value.length);
+const readableDate = date => date ? new Intl.DateTimeFormat('en-US', { month: 'short', day: 'numeric', year: 'numeric', timeZone: 'America/Toronto' })
+    .format(new Date(`${date}T12:00:00Z`)) : '';
+const topSample = computed(() => {
+    if (topTab.value === 'last_night') return performanceDate.value || 'Latest completed game day';
+    const detail = activeDetail.value;
+    const source = detail?.source ?? topTab.value;
+    if (source === 'tonight') return `${readableDate(props.dashboard.top_players?.date)} · Last 10`;
+    const filters = detail ?? props.dashboard.top_players?.filters ?? { games: 5 };
+    return `Last ${filters.games}${filters.start ? ` · ${readableDate(filters.start)} – ${readableDate(filters.end)}` : ''}`;
+});
+function requestPlayerWindow(filters) {
     topBusy.value = true; topError.value = '';
-    router.get(window.location.pathname, { ...(props.dashboard.query ? { q: props.dashboard.query } : {}), top_games: topGames.value,
-        ...(topStart.value && topEnd.value ? { top_start: topStart.value, top_end: topEnd.value } : {}) },
+    router.get(window.location.pathname, { ...(props.dashboard.query ? { q: props.dashboard.query } : {}), top_games: filters.games,
+        ...(filters.start && filters.end ? { top_start: filters.start, top_end: filters.end } : {}) },
     { only: ['dashboard'], preserveState: true, preserveScroll: true,
         onError: () => { topError.value = 'Unable to update. Check the date range and try again.'; },
         onFinish: () => { topBusy.value = false; } });
 }
+function refreshTopPlayers() { requestPlayerWindow({ games: topGames.value, start: topStart.value, end: topEnd.value }); }
+function ensureDetailWindow() { if (activeDetail.value && !filtersMatch(activeDetail.value)) requestPlayerWindow(activeDetail.value); }
+function selectTopTab(key) {
+    topTab.value = key;
+    if (key === 'trending') {
+        const filters = props.dashboard.top_players?.filters;
+        topGames.value = filters?.games ?? 5; topStart.value = filters?.start ?? ''; topEnd.value = filters?.end ?? '';
+    }
+    ensureDetailWindow();
+}
+function openTopTen(card) {
+    const filters = topTab.value === 'tonight' ? { games: 10, start: null, end: null } : props.dashboard.top_players?.filters ?? { games: 5, start: null, end: null };
+    const tab = { source: topTab.value, position: topPosition.value, metric: card.metric, ...filters };
+    tab.key = tabKey(tab); tab.label = card.label;
+    if (!temporaryTabs.value.some(existing => existing.key === tab.key)) temporaryTabs.value.push(tab);
+    selectTopTab(tab.key);
+}
+async function closeTopTab(tab) {
+    temporaryTabs.value = temporaryTabs.value.filter(existing => existing.key !== tab.key);
+    if (topTab.value === tab.key) { topPosition.value = tab.position; selectTopTab(tab.source); }
+    await nextTick(); document.getElementById(`top-tab-${topTab.value}`)?.focus();
+}
+function persistPlayerTabs() {
+    try {
+        const encoded = btoa(JSON.stringify(temporaryTabs.value.map(tabTuple)));
+        const chunks = encoded.match(/.{1,3000}/g) ?? [''];
+        const suffix = `; Path=/; SameSite=Lax${window.location.protocol === 'https:' ? '; Secure' : ''}`;
+        for (let index = 0; index < chunks.length; index++) document.cookie = `diq_tp_tabs_${index}=${chunks[index]}${suffix}`;
+        for (const part of document.cookie.split(';')) {
+            const name = part.trim().split('=')[0];
+            if (/^diq_tp_tabs_\d+$/.test(name) && Number(name.split('_').at(-1)) >= chunks.length) document.cookie = `${name}=; Max-Age=0${suffix}`;
+        }
+        document.cookie = `diq_tp_active=${encodeURIComponent(JSON.stringify([topTab.value, topPosition.value]))}${suffix}`;
+    } catch { topError.value = 'These tabs could not be saved for this browser session.'; }
+}
+watch([topTab, topPosition], async () => {
+    persistPlayerTabs();
+    await nextTick();
+    const button = document.getElementById(`top-tab-${topTab.value}`);
+    const strip = button?.closest('[role="tablist"]');
+    if (strip && button.offsetLeft < strip.scrollLeft) strip.scrollLeft = button.offsetLeft;
+    else if (strip && button.offsetLeft + button.offsetWidth > strip.scrollLeft + strip.clientWidth) strip.scrollLeft = button.offsetLeft + button.offsetWidth - strip.clientWidth;
+});
+watch(temporaryTabs, persistPlayerTabs, { deep: true });
+onMounted(ensureDetailWindow);
 const topValue = card => !Number.isFinite(card.value) ? '—' : card.metric === 'sv_pct' ? goaliePercentage(card.value)
     : card.metric === 'toi' ? toi(card.value) : ['xgf', 'xga', 'gaa', 'gsax'].includes(card.metric) ? decimal(card.value, 2) : String(card.value);
+const topPerGame = card => !Number.isFinite(card.per_game) ? '' : card.metric === 'toi' ? `${toi(Math.round(card.per_game))}/GP` : `${decimal(card.per_game, 2)}/GP`;
 const playerTab = ref('up');
 const lineTab = ref('gf');
 const moreHeadlines = ref(false);
@@ -228,7 +325,7 @@ watch(performerStrip, (strip, _previous, onCleanup) => {
     observer.observe(strip);
     onCleanup(() => observer.disconnect());
 }, { flush: 'post' });
-watch([topTab, topPosition, topCards], async () => {
+watch([topTab, topPosition, topCards, performerCount], async () => {
     if (performerStrip.value) performerStrip.value.scrollLeft = 0;
     await nextTick();
     updatePerformerScroll();
@@ -237,13 +334,14 @@ watch([topTab, topPosition, topCards], async () => {
 function navigateTabs(event, group) {
     if (!['ArrowLeft', 'ArrowRight', 'Home', 'End'].includes(event.key)) return;
     event.preventDefault();
-    const tabs = group === 'top' ? topTabs : group === 'team' ? teamTabs : group === 'line' ? lineTabs : playerTabs;
+    const tabs = group === 'top' ? topTabs.value : group === 'team' ? teamTabs : group === 'line' ? lineTabs : playerTabs;
     const active = group === 'top' ? topTab : group === 'team' ? teamTab : group === 'line' ? lineTab : playerTab;
     const index = tabs.findIndex(tab => tab.key === active.value);
     const next = event.key === 'Home' ? 0 : event.key === 'End' ? tabs.length - 1
         : (index + (event.key === 'ArrowRight' ? 1 : -1) + tabs.length) % tabs.length;
-    active.value = tabs[next].key;
-    event.currentTarget.parentElement.querySelectorAll('[role="tab"]')[next]?.focus();
+    if (group === 'top') selectTopTab(tabs[next].key);
+    else active.value = tabs[next].key;
+    event.currentTarget.closest('[role="tablist"]').querySelectorAll('[role="tab"]')[next]?.focus();
 }
 </script>
 
@@ -297,10 +395,13 @@ function navigateTabs(event, group) {
         <div class="contents min-h-0 gap-3 md:grid xl:grid-cols-12">
             <DashboardSection title="Top Players" :href="dashboard.links.stats" class="order-1 md:order-none xl:col-span-5">
                 <div class="mb-1 flex shrink-0 items-center gap-1">
-                    <div role="tablist" aria-label="Top player period" class="flex min-w-0 flex-1 gap-0.5">
-                        <button v-for="tab in topTabs" :id="`top-tab-${tab.key}`" :key="tab.key" type="button" role="tab" :aria-selected="topTab === tab.key" :tabindex="topTab === tab.key ? 0 : -1" aria-controls="top-performer-cards" class="rounded px-1.5 py-1 text-[10px] transition-colors duration-150 focus-visible:ring-2 focus-visible:ring-blue-500 motion-reduce:transition-none" :class="topTab === tab.key ? 'bg-blue-50 text-blue-700' : 'text-slate-500 hover:bg-slate-50'" @click="topTab = tab.key" @keydown="navigateTabs($event, 'top')">{{ tab.label }}</button>
+                    <div role="tablist" aria-label="Top player period" class="flex min-w-0 flex-1 items-center gap-0.5 overflow-x-auto whitespace-nowrap">
+                        <span v-for="tab in topTabs" :key="tab.key" class="inline-flex shrink-0 items-center rounded" :class="topTab === tab.key ? 'bg-blue-50 text-blue-700' : 'text-slate-500'">
+                            <button :id="`top-tab-${tab.key}`" type="button" role="tab" :aria-selected="topTab === tab.key" :tabindex="topTab === tab.key ? 0 : -1" aria-controls="top-performer-cards" :title="tab.source ? `${tab.source === 'tonight' ? 'Tonight' : 'Trending'} · Last ${tab.games}` : tab.label" class="rounded px-1.5 py-1 text-[10px] transition-colors duration-150 hover:bg-slate-50 focus-visible:ring-2 focus-visible:ring-blue-500 motion-reduce:transition-none" @click="selectTopTab(tab.key)" @keydown="navigateTabs($event, 'top')">{{ tab.label }}</button>
+                            <button v-if="tab.source" type="button" :aria-label="`Close ${tab.label} tab`" class="mr-0.5 inline-flex h-6 w-5 items-center justify-center rounded text-xs leading-none hover:text-rose-600 focus-visible:ring-2 focus-visible:ring-blue-500" @click="closeTopTab(tab)">×</button>
+                        </span>
                     </div>
-                    <select v-model="topPosition" aria-label="Top player position" class="h-6 rounded border-slate-200 py-0 pl-1 pr-6 text-[10px]"><option value="skaters">Skaters</option><option value="goalies">Goalies</option></select>
+                    <select v-if="topTab !== 'last_night' && !activeDetail" v-model="topPosition" aria-label="Top player position" class="h-6 rounded border-slate-200 py-0 pl-1 pr-6 text-[10px]"><option value="skaters">Skaters</option><option value="goalies">Goalies</option></select>
                 </div>
                 <form v-if="topTab === 'trending'" class="mb-1 flex shrink-0 flex-wrap items-center gap-1" @submit.prevent="refreshTopPlayers">
                     <select v-model.number="topGames" aria-label="Trending game window" class="h-6 rounded border-slate-200 py-0 pl-1 pr-6 text-[10px]"><option :value="5">L5</option><option :value="10">L10</option><option :value="20">L20</option></select>
@@ -309,11 +410,24 @@ function navigateTabs(event, group) {
                     <button type="submit" :disabled="topBusy" class="rounded bg-blue-50 px-1.5 py-1 text-[10px] text-blue-700 disabled:opacity-50">{{ topBusy ? 'Updating…' : 'Apply' }}</button>
                 </form>
                 <p v-if="topError" role="alert" class="mb-1 text-[10px] text-rose-600">{{ topError }}</p>
-                <div class="mb-1 flex shrink-0 items-center justify-between gap-1 text-[9px] text-slate-500"><span>{{ topSample }} · actual stats</span><div v-if="topCards.length" class="flex items-center gap-1"><button type="button" aria-label="Previous performers" :disabled="performerPosition <= 1" class="flex h-4 w-5 items-center justify-center rounded text-slate-600 transition-colors duration-150 hover:bg-slate-100 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-blue-500 disabled:opacity-30 motion-reduce:transition-none" @click="movePerformers(-1)"><svg aria-hidden="true" class="h-3 w-3" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path stroke-linecap="round" stroke-linejoin="round" d="m15 18-6-6 6-6" /></svg></button><button type="button" aria-label="Next performers" :disabled="performerPosition >= performerMaximum - 1" class="flex h-4 w-5 items-center justify-center rounded text-slate-600 transition-colors duration-150 hover:bg-slate-100 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-blue-500 disabled:opacity-30 motion-reduce:transition-none" @click="movePerformers(1)"><svg aria-hidden="true" class="h-3 w-3" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path stroke-linecap="round" stroke-linejoin="round" d="m9 18 6-6-6-6" /></svg></button></div></div>
-                <div v-if="topCards.length" class="flex min-h-0 flex-1 flex-col">
+                <div class="mb-1 flex shrink-0 items-center justify-between gap-1 text-[9px] text-slate-500"><span>{{ topSample }}</span><div v-if="performerCount" class="flex items-center gap-1"><span v-if="topTab === 'last_night'">Standouts first</span><button type="button" aria-label="Previous performers" :disabled="performerPosition <= 1" class="flex h-4 w-5 items-center justify-center rounded text-slate-600 transition-colors duration-150 hover:bg-slate-100 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-blue-500 disabled:opacity-30 motion-reduce:transition-none" @click="movePerformers(-1)"><svg aria-hidden="true" class="h-3 w-3" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path stroke-linecap="round" stroke-linejoin="round" d="m15 18-6-6 6-6" /></svg></button><button type="button" aria-label="Next performers" :disabled="performerPosition >= performerMaximum - 1" class="flex h-4 w-5 items-center justify-center rounded text-slate-600 transition-colors duration-150 hover:bg-slate-100 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-blue-500 disabled:opacity-30 motion-reduce:transition-none" @click="movePerformers(1)"><svg aria-hidden="true" class="h-3 w-3" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path stroke-linecap="round" stroke-linejoin="round" d="m9 18 6-6-6-6" /></svg></button></div></div>
+                <div v-if="performerCount || topBusy" class="flex min-h-0 flex-1 flex-col">
                 <div id="top-performer-cards" ref="performerStrip" role="tabpanel" :aria-labelledby="`top-tab-${topTab}`" :aria-label="`${topTabs.find(tab => tab.key === topTab)?.label} top players, scroll horizontally`" :aria-busy="topBusy" tabindex="0" class="grid min-h-0 grid-flow-col auto-cols-[calc((100%_-_0.5rem)/2)] gap-2 overflow-x-auto overflow-y-hidden overscroll-x-contain [scrollbar-width:none] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-blue-500 sm:auto-cols-[calc((100%_-_1.5rem)/4)] [&::-webkit-scrollbar]:hidden" @scroll.passive="updatePerformerScroll">
-                    <article v-for="card in topCards" :key="card.metric" :data-top-stat="card.metric" class="flex min-w-0 flex-col rounded-md border border-slate-200/80 bg-gradient-to-b from-white to-slate-50 p-1">
-                        <p class="text-[10px] font-semibold text-slate-500">{{ card.label }} <span class="font-normal">· {{ card.direction === 'lowest' ? 'Lowest' : 'Leader' }}</span></p>
+                    <a v-for="player in (topTab === 'last_night' ? dashboard.performers : [])" :key="player.nhl_player_id" :href="player.url" v-bind="externalLinkAttributes(player.url)" class="flex min-w-0 flex-col rounded-md border border-slate-200/80 bg-gradient-to-b from-white to-slate-50 p-1 transition-colors duration-150 hover:border-blue-300 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-blue-500 motion-reduce:transition-none">
+                        <div class="relative flex h-[76px] shrink-0 items-end justify-center overflow-hidden">
+                            <img v-if="player.avatar" :src="player.avatar" alt="" class="h-full w-full object-contain object-bottom" loading="lazy" />
+                            <span v-else class="flex h-16 w-16 items-center justify-center rounded-full bg-slate-100 text-lg font-bold text-slate-500">{{ initials(player.name) }}</span>
+                            <img v-if="player.team_logo" :src="player.team_logo" alt="" class="absolute right-0 top-0 h-7 w-7 object-contain" loading="lazy" />
+                        </div>
+                        <h3 class="mt-0.5 truncate text-[11px] font-bold leading-tight" :title="player.name">{{ player.name }}</h3>
+                        <p class="text-[9px] leading-tight text-slate-500">{{ player.position }} · {{ player.team }}</p>
+                        <div v-if="player.goalie" class="mt-0.5 flex justify-between gap-1 text-[10px]"><span><b class="text-xs">{{ player.saves }}</b> SV</span><span><b>{{ player.goals_against }}</b> GA</span><b>{{ goaliePercentage(player.save_percentage) }}</b></div>
+                        <div v-else class="mt-0.5 flex justify-between gap-1 text-[10px]"><span><b class="text-xs">{{ player.goals }}</b> G</span><span><b class="text-xs">{{ player.assists }}</b> A</span><span><b class="text-xs">{{ player.points }}</b> PTS</span></div>
+                        <span class="mt-0.5 block max-w-full self-start truncate rounded bg-blue-50 px-1.5 py-0.5 text-[9px] font-medium leading-3 text-blue-700">{{ player.badge }}</span>
+                    </a>
+                    <p v-if="topBusy && activeDetail && !topCards.length" role="status" class="flex items-center justify-center text-xs text-slate-500">Loading players…</p>
+                    <article v-for="card in topCards" :key="card.card_key ?? card.metric" :data-top-stat="card.metric" class="flex min-w-0 flex-col rounded-md border border-slate-200/80 bg-gradient-to-b from-white to-slate-50 p-1">
+                        <div class="flex shrink-0 items-center justify-between gap-1 text-[9px] text-slate-500"><p class="min-w-0 truncate font-semibold" :aria-label="card.direction === 'lowest' ? `${card.label} Leader, lowest total` : undefined">{{ card.label }} {{ activeDetail ? `#${card.rank}` : 'Leader' }}</p><button v-if="!activeDetail" type="button" :aria-label="`View Top 10 ${card.label}`" class="min-h-6 shrink-0 rounded text-[8px] text-blue-600 hover:underline focus-visible:ring-2 focus-visible:ring-blue-500" @click="openTopTen(card)">View Top 10</button></div>
                         <a v-if="card.player" :href="card.player.url" v-bind="externalLinkAttributes(card.player.url)" class="flex min-h-0 flex-1 flex-col rounded transition-colors duration-150 hover:text-blue-600 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-blue-500 motion-reduce:transition-none">
                             <div class="relative flex h-[76px] shrink-0 items-end justify-center overflow-hidden">
                                 <img v-if="card.player.avatar" :src="card.player.avatar" alt="" class="h-full w-full object-contain object-bottom" loading="lazy" />
@@ -322,7 +436,7 @@ function navigateTabs(event, group) {
                             </div>
                             <h3 class="mt-0.5 truncate text-[11px] font-bold leading-tight" :title="card.player.name">{{ card.player.name }}</h3>
                             <p class="text-[9px] leading-tight text-slate-500">{{ card.player.position }} · {{ card.player.team }} · {{ card.player.sample_games }} GP</p>
-                            <b class="text-base leading-tight tabular-nums">{{ topValue(card) }}</b>
+                            <div class="mt-auto flex items-end justify-between gap-1 pt-0.5 tabular-nums"><b class="text-base leading-tight">{{ topValue(card) }}</b><span class="text-[9px] text-slate-500">{{ topPerGame(card) }}</span></div>
                         </a>
                         <p v-else class="flex flex-1 items-center justify-center text-center text-[10px] text-slate-400">Unavailable</p>
                     </article>
@@ -332,7 +446,7 @@ function navigateTabs(event, group) {
                         <rect :x="performerThumbLeft" y="3" :width="performerThumbWidth" height="6" rx="0.8" class="fill-slate-400 transition-colors duration-150 group-hover:fill-slate-500 motion-reduce:transition-none" />
                     </svg>
                 </div>
-                <p v-else class="flex flex-1 items-center justify-center py-4 text-center text-xs text-slate-500">Player leaders will appear when completed game facts are available.</p>
+                <p v-else class="flex flex-1 items-center justify-center py-4 text-center text-xs text-slate-500">{{ activeDetail ? 'No matching players have complete saved data for this stat.' : topTab === 'last_night' ? 'Player performances will appear when completed boxscores are available.' : 'Player leaders will appear when completed game facts are available.' }}</p>
             </DashboardSection>
 
             <DashboardSection title="Notable Signings & Moves" :href="dashboard.links.transactions" class="order-3 md:order-none xl:col-span-4">

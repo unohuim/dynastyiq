@@ -4083,3 +4083,13 @@ fields retain their original units and meaning.
 - Card direction: `highest`, `lowest`. Missing evidence has null `value` and `player`.
 - GET filters: `top_games` is 5 (default), 10 or 20; optional paired `top_start`/`top_end` are inclusive Y-m-d dates within the last 120 days, ending no later than the Eastern current date.
 - Cards report totals over actual positive-TOI appearances, except GAA (GA per 60 minutes) and SV% (fraction, e.g. 0.925). TOI is seconds. xGF/xGA are on-ice expected goals; GSAx is expected GA minus actual GA. Actual sample GP accompanies each leader.
+
+
+Top Players detailed tabs use a derived `detail-...` identity keyed by source
+(`tonight` or `trending`), position, metric and the originating games/start/end
+filters. Session cookie chunks are `diq_tp_tabs_0`, `diq_tp_tabs_1`, etc.;
+`diq_tp_active` stores selected tab and position. Definitions contain no player
+records. Per-stat payloads add `leaders` (up to ten ranked value/player/per_game
+entries) and `per_game` alongside the existing winning value/player. `per_game`
+is null for GP, GAA and SV%; time uses seconds/game and other additive totals
+use their original units/game. Last Night uses the existing `performers` payload.

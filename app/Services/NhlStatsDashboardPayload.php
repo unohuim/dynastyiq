@@ -624,8 +624,14 @@ class NhlStatsDashboardPayload
         return $id === null ? null : (int) $id;
     }
 
-    /** Prefer current SAT ratings, retaining legacy backfills only where no newer rating exists. */
-    private function scoredGoalPredictions(?int $model = null, ?array $gameIds = null): Builder
+    /**
+     * Prefer current SAT ratings, retaining legacy backfills only where no newer rating exists.
+     * Shared by public Leaders and homepage on-ice cards; this query never scores attempts.
+     *
+     * @param array<int,int>|null $gameIds
+     * @return Builder Normalized saved goal scores with xg, model and fact identities.
+     */
+    public function scoredGoalPredictions(?int $model = null, ?array $gameIds = null): Builder
     {
         $scores = DB::table('nhl_shot_attempt_model_scores')->where('prediction_target', 'goal')->where('is_scored', true)
             ->when($model !== null, fn ($query) => $query->where('expected_goals_model_id', $model))
@@ -644,8 +650,12 @@ class NhlStatsDashboardPayload
         return $scores->unionAll($legacy);
     }
 
-    /** Match existing Train/Test profiles: SOG-trained goal expectations count actual SOG only. */
-    private function historicalGoalExpectation(): string
+    /**
+     * Match existing Train/Test profiles: SOG-trained goal expectations count actual SOG only.
+     *
+     * @return string SQL expression requiring the shared p (score), m (model) and f (fact) aliases.
+     */
+    public function historicalGoalExpectation(): string
     {
         return "CASE WHEN p.xg IS NULL THEN NULL
             WHEN m.feature_config->>'sample_mode' = 'sog' AND NOT COALESCE(f.is_shot_on_goal, false) THEN 0

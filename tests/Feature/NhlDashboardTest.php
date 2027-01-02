@@ -602,19 +602,26 @@ it('uses on-ice attempt summaries independently of the players individual shots'
         ->where('dashboard.top_players.boards.last_night.skaters.8.player', null));
 });
 
-it('deduplicates on-ice xG links and requires complete saved scoring coverage', function (bool $scored): void {
+it('deduplicates on-ice xG links and reads current scores with canonical precedence and sample semantics', function (bool $scored, string $source, bool $legacy = false, bool $sogMiss = false, bool $mismatch = false): void {
     ($this->game)();
     $player = Player::create(['nhl_id' => 1, 'full_name' => 'On Ice Player']);
     ($this->box)(1);
     DB::table('nhl_player_game_strength_summaries')->insert(['nhl_game_id' => 2026020001, 'player_id' => $player->id,
-        'nhl_player_id' => 1, 'strength' => 'EV', 'toi' => 1200, 'satf' => 1, 'sata' => 0]);
+        'nhl_player_id' => 1, 'strength' => 'EV', 'toi' => 1200, 'satf' => $mismatch ? 0 : 1, 'sata' => 0]);
     $model = DB::table('nhl_expected_goals_models')->insertGetId(['name' => 'top-card-goals', 'version' => 'test',
-        'prediction_target' => 'goal', 'status' => 'draft', 'trained_at' => now()]);
-    $event = DB::table('play_by_plays')->insertGetId(['nhl_game_id' => 2026020001, 'type_desc_key' => 'shot-on-goal', 'period' => 1, 'period_type' => 'REG']);
+        'prediction_target' => 'goal', 'status' => 'draft', 'trained_at' => now(), 'feature_config' => json_encode(['sample_mode' => $sogMiss ? 'sog' : 'sat'])]);
+    $event = DB::table('play_by_plays')->insertGetId(['nhl_game_id' => 2026020001, 'type_desc_key' => $sogMiss ? 'missed-shot' : 'shot-on-goal', 'period' => 1, 'period_type' => 'REG']);
     $fact = DB::table('nhl_shot_attempts_facts')->insertGetId(['nhl_game_id' => 2026020001, 'play_by_play_id' => $event,
-        'team_id' => 10, 'opponent_team_id' => 6, 'shooter_player_id' => 1, 'period_type' => 'REG', 'attempt_result' => 'saved', 'is_shot_on_goal' => true]);
-    DB::table('nhl_shot_attempt_predictions')->insert(['nhl_game_id' => 2026020001, 'shot_attempt_fact_id' => $fact, 'play_by_play_id' => $event,
-        'expected_goals_model_id' => $model, 'prediction_target' => 'goal', 'is_scored' => $scored, 'xg' => .25]);
+        'team_id' => 10, 'opponent_team_id' => 6, 'shooter_player_id' => 1, 'period_type' => 'REG', 'attempt_result' => $sogMiss ? 'missed' : 'saved', 'is_shot_on_goal' => ! $sogMiss]);
+    if ($source === 'legacy' || $legacy) {
+        DB::table('nhl_shot_attempt_predictions')->insert(['nhl_game_id' => 2026020001, 'shot_attempt_fact_id' => $fact, 'play_by_play_id' => $event,
+            'expected_goals_model_id' => $model, 'prediction_target' => 'goal', 'is_scored' => $legacy || $scored, 'xg' => $legacy ? .99 : .25]);
+    }
+    if ($source === 'current') {
+        DB::table('nhl_shot_attempt_model_scores')->insert(['nhl_game_id' => 2026020001, 'shot_attempt_fact_id' => $fact, 'play_by_play_id' => $event,
+            'expected_goals_model_id' => $model, 'prediction_target' => 'goal', 'is_scored' => $scored, 'probability' => .25]);
+        $this->assertDatabaseHas('nhl_shot_attempt_model_scores', ['shot_attempt_fact_id' => $fact, 'is_scored' => $scored]);
+    }
     foreach (range(1, 2) as $index) {
         $unit = DB::table('nhl_units')->insertGetId(['team_abbrev' => 'TOR', 'unit_type' => 'F']);
         $shift = DB::table('nhl_unit_shifts')->insertGetId(['nhl_game_id' => 2026020001, 'unit_id' => $unit, 'team_id' => 10,
@@ -623,8 +630,17 @@ it('deduplicates on-ice xG links and requires complete saved scoring coverage', 
         DB::table('event_unit_shifts')->insert(['event_id' => $event, 'unit_shift_id' => $shift]);
     }
     $this->get(route('welcome'))->assertOk()->assertInertia(fn (Assert $page) => $page
-        ->where('dashboard.top_players.boards.last_night.skaters.8.value', fn ($value): bool => $scored ? (float) $value === .25 : $value === null));
-})->with([true, false]);
+        ->where('dashboard.top_players.boards.tonight.skaters.8.value', null)
+        ->where('dashboard.top_players.boards.trending.skaters.8.value', fn ($value): bool => $scored && ! $mismatch ? (float) $value === ($sogMiss ? 0.0 : .25) : $value === null));
+})->with([
+    'legacy score retained' => [true, 'legacy'],
+    'legacy unscored unavailable' => [false, 'legacy'],
+    'current scores without legacy rows' => [true, 'current'],
+    'current replaces legacy' => [true, 'current', true],
+    'current exclusion blocks legacy fallback' => [false, 'current', true],
+    'SOG sample gives non-SOG zero goal expectation' => [true, 'current', false, true],
+    'zero summary cannot hide positive event exposure' => [true, 'current', false, false, true],
+]);
 
 
 it('does not dispatch pregame or prediction jobs while reading Top Players', function (): void {
@@ -633,4 +649,48 @@ it('does not dispatch pregame or prediction jobs while reading Top Players', fun
     ($this->box)(1);
     $this->get(route('welcome'))->assertOk();
     \Illuminate\Support\Facades\Bus::assertNothingDispatched();
+});
+
+
+it('returns ten independent ranked players with matching per-game denominators', function (): void {
+    ($this->game)();
+    foreach (range(1, 12) as $id) {
+        ($this->box)($id, ['goals' => $id]);
+    }
+    $this->assertDatabaseCount('nhl_boxscores', 12);
+    $this->get(route('welcome'))->assertOk()->assertInertia(fn (Assert $page) => $page
+        ->where('dashboard.top_players.boards.trending.skaters.0.leaders', function ($leaders): bool {
+            $leaders = collect($leaders);
+            return $leaders->count() === 10 && $leaders->pluck('player.nhl_player_id')->all() === range(12, 3)
+                && (float) $leaders[0]['value'] === 12.0 && (float) $leaders[0]['per_game'] === 12.0;
+        })
+        ->where('dashboard.top_players.boards.trending.skaters.0.value', 12)
+        ->where('dashboard.top_players.boards.trending.skaters.0.per_game', fn ($value): bool => (float) $value === 12.0));
+});
+
+it('uses the actual sample for per-game totals without dividing goalie rates again', function (): void {
+    foreach ([[2026020001, '2026-10-21', 3], [2026020002, '2026-10-20', 1]] as [$id, $date, $goals]) {
+        ($this->game)($id, $date);
+        ($this->box)(1, ['goals' => $goals], $id);
+        ($this->box)(2, ['position' => 'G', 'saves' => 19, 'shots_against' => 20, 'goals_against' => 1, 'toi_seconds' => 3600], $id);
+    }
+    $this->get(route('welcome'))->assertOk()->assertInertia(fn (Assert $page) => $page
+        ->where('dashboard.top_players.boards.trending.skaters.0.value', 4)
+        ->where('dashboard.top_players.boards.trending.skaters.0.per_game', fn ($value): bool => (float) $value === 2.0)
+        ->where('dashboard.top_players.boards.trending.goalies.6.per_game', null)
+        ->where('dashboard.top_players.boards.trending.goalies.7.per_game', null));
+});
+
+
+it('keeps Tonight historical stats strictly before its slate even when a game has already finished', function (): void {
+    Player::create(['nhl_id' => 1, 'nhl_team_id' => 10, 'team_abbrev' => 'TOR', 'full_name' => 'Player One']);
+    ($this->game)(2026020300, '2026-10-22');
+    ($this->box)(1, ['goals' => 99], 2026020300);
+    foreach (range(0, 9) as $index) {
+        ($this->game)(2026020200 + $index, Carbon::parse('2026-10-21')->subDays($index)->toDateString());
+        ($this->box)(1, ['goals' => 1], 2026020200 + $index);
+    }
+    $this->get(route('welcome'))->assertOk()->assertInertia(fn (Assert $page) => $page
+        ->where('dashboard.top_players.boards.tonight.skaters.0.value', 10)
+        ->where('dashboard.top_players.boards.trending.skaters.0.value', 103));
 });

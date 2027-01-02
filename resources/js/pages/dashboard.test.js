@@ -16,16 +16,24 @@ describe('NHL dashboard', () => {
     const labels = ['G', 'A', 'PTS', 'SOG', 'Hits', 'Blocks', 'SATF', 'SATA', 'xGF', 'xGA'];
     const mount = () => {
         if (!data.top_players) {
-            const cards = metrics.map((metric, index) => ({ metric, label: labels[index], direction: ['sata', 'xga'].includes(metric) ? 'lowest' : 'highest', value: index + 1,
-                player: data.performers.length ? { ...data.performers[index % data.performers.length], sample_games: 1 } : null }));
+            const cards = metrics.map((metric, index) => {
+                const player = data.performers.length ? { ...data.performers[index % data.performers.length], sample_games: 5 } : null;
+                return { metric, label: labels[index], direction: ['sata', 'xga'].includes(metric) ? 'lowest' : 'highest', value: index + 1, per_game: (index + 1) / 5, player,
+                    leaders: player ? Array.from({ length: 10 }, (_, rank) => ({ value: 10 - rank, per_game: (10 - rank) / 5,
+                        player: { ...player, nhl_player_id: 100 + rank, name: `Leader ${rank + 1}` } })) : [] };
+            });
             const goalies = ['wins', 'gp', 'saves', 'sa', 'ga', 'toi', 'gaa', 'sv_pct', 'gsax'].map(metric => ({ metric,
                 label: metric, direction: ['ga', 'gaa'].includes(metric) ? 'lowest' : 'highest', value: metric === 'sv_pct' ? 38 / 39 : metric === 'toi' ? 3600 : 2,
                 player: { ...data.performers[0], name: 'Goalie Leader', position: 'G', sample_games: 5 } }));
-            data.top_players = { default_tab: 'last_night', date: '2026-10-22', last_night_date: '2026-10-21', filters: { games: 5, start: null, end: null },
+            data.top_players = { default_tab: 'tonight', date: '2026-10-22', last_night_date: '2026-10-21', filters: { games: 5, start: null, end: null },
                 boards: { last_night: { skaters: cards, goalies }, tonight: { skaters: cards, goalies }, trending: { skaters: cards, goalies } } };
         }
         app = createApp(Dashboard, { dashboard: data }); app.mount('#dashboard'); };
     beforeEach(() => {
+        for (const part of document.cookie.split(';')) {
+            const name = part.trim().split('=')[0];
+            if (name.startsWith('diq_tp_')) document.cookie = `${name}=; Max-Age=0; Path=/`;
+        }
         navigation.get.mockReset();
         document.body.innerHTML = '<div id="dashboard"></div>';
         data = {
@@ -99,7 +107,7 @@ describe('NHL dashboard', () => {
     it('shows the three Top Players periods and the server selected default', () => {
         mount();
         expect([...document.querySelectorAll('[aria-label="Top player period"] button')].map(button => button.textContent)).toEqual(['Last Night', 'Tonight', 'Trending']);
-        expect(document.querySelector('#top-tab-last_night').getAttribute('aria-selected')).toBe('true');
+        expect(document.querySelector('#top-tab-tonight').getAttribute('aria-selected')).toBe('true');
     });
     it('uses the server Tonight default and preserves manual period selection', async () => {
         data.top_players = { default_tab: 'tonight', date: '2026-10-22', filters: { games: 5 }, boards: {} };
@@ -111,7 +119,7 @@ describe('NHL dashboard', () => {
     it('renders one card per skater metric in the requested order', () => {
         mount(); expect([...document.querySelectorAll('[data-top-stat]')].map(card => card.dataset.topStat)).toEqual(metrics);
         expect(document.querySelectorAll('[data-top-stat]')).toHaveLength(10);
-        expect(section('Top Players').textContent).toContain('2026-10-21');
+        expect(section('Top Players').textContent).toContain('Oct 22, 2026');
     });
     it('switches to goalie cards and formats their rates and time', async () => {
         mount(); const filter = document.querySelector('[aria-label="Top player position"]'); filter.value = 'goalies'; filter.dispatchEvent(new Event('change')); await nextTick();
@@ -124,7 +132,7 @@ describe('NHL dashboard', () => {
         mount(); expect(document.querySelector('[aria-label="Trending game window"]')).toBeNull();
         document.querySelector('#top-tab-tonight').click(); await nextTick();
         expect(document.querySelector('[aria-label="Trending game window"]')).toBeNull();
-        expect(section('Top Players').textContent).toContain('L10');
+        expect(section('Top Players').textContent).toContain('Last 10');
         document.querySelector('#top-tab-trending').click(); await nextTick();
         expect(document.querySelector('[aria-label="Trending game window"]').value).toBe('5');
         expect(document.querySelector('[aria-label="Trending start date"]')).not.toBeNull();
@@ -156,6 +164,77 @@ describe('NHL dashboard', () => {
         data.performers = [data.performers[0]]; mount();
         expect(document.querySelectorAll('[data-top-stat] a')).toHaveLength(10);
         expect([...document.querySelectorAll('[data-top-stat] h3')].every(node => node.textContent === 'Player 1')).toBe(true);
+    });
+    it('restores Last Night player cards, scoring badges and original order without stat cards', async () => {
+        data.performers[1] = { ...data.performers[1], goalie: true, saves: 38, goals_against: 1, save_percentage: 38 / 39, badge: '38 saves' };
+        mount(); document.querySelector('#top-tab-last_night').click(); await nextTick();
+        expect(document.querySelectorAll('[data-top-stat]')).toHaveLength(0);
+        expect([...document.querySelectorAll('#top-performer-cards h3')].map(node => node.textContent)).toEqual(['Player 1', 'Player 2', 'Player 3', 'Player 4']);
+        expect(document.querySelector('#top-performer-cards').textContent).toContain('3-point night');
+        expect(document.querySelector('#top-performer-cards').textContent).toContain('38 SV');
+        expect(document.querySelector('#top-performer-cards').textContent).toContain('.974');
+        expect(document.querySelector('[aria-label="Top player position"]')).toBeNull();
+        expect(document.querySelector('[aria-label="View Top 10 G"]')).toBeNull();
+    });
+    it('shows totals and per-game rates in the stat-card footer with clean human-readable context', () => {
+        mount(); const card = document.querySelector('[data-top-stat="goals"]');
+        expect(card.querySelector('a > div:last-child').textContent).toContain('0.20/GP');
+        expect(card.querySelector('a > div:last-child').classList.contains('justify-between')).toBe(true);
+        expect(section('Top Players').textContent).toContain('Oct 22, 2026 · Last 10');
+        expect(section('Top Players').textContent).not.toContain('tonight’s teams');
+        expect(section('Top Players').textContent).not.toContain('actual stats');
+    });
+    it('opens a top-ten stat tab immediately after Tonight with ten independently keyed player cards', async () => {
+        mount(); document.querySelector('[aria-label="View Top 10 SOG"]').click(); await nextTick();
+        expect([...document.querySelectorAll('[aria-label="Top player period"] [role="tab"]')].map(node => node.textContent)).toEqual(['Last Night', 'Tonight', 'SOG', 'Trending']);
+        expect([...document.querySelectorAll('[data-top-stat]')].map(node => node.dataset.topStat)).toEqual(Array(10).fill('sog'));
+        expect(document.querySelector('#top-performer-cards h3').textContent).toBe('Leader 1');
+        expect([...document.querySelectorAll('#top-performer-cards h3')].at(-1).textContent).toBe('Leader 10');
+        expect(navigation.get).not.toHaveBeenCalled();
+    });
+    it('keeps multiple stat tabs and closes only the selected one', async () => {
+        mount(); document.querySelector('[aria-label="View Top 10 SOG"]').click(); await nextTick();
+        document.querySelector('#top-tab-tonight').click(); await nextTick();
+        document.querySelector('[aria-label="View Top 10 G"]').click(); await nextTick();
+        expect(document.querySelectorAll('[aria-label^="Close "]')).toHaveLength(2);
+        document.querySelector('[aria-label="Close G tab"]').click(); await nextTick();
+        expect(document.querySelector('[aria-label="Close SOG tab"]')).not.toBeNull();
+        expect(document.querySelector('#top-tab-tonight').getAttribute('aria-selected')).toBe('true');
+        expect(document.activeElement).toBe(document.querySelector('#top-tab-tonight'));
+    });
+    it('reuses the same stat and context tab instead of duplicating it', async () => {
+        mount(); document.querySelector('[aria-label="View Top 10 SOG"]').click(); await nextTick();
+        document.querySelector('#top-tab-tonight').click(); await nextTick();
+        document.querySelector('[aria-label="View Top 10 SOG"]').click(); await nextTick();
+        expect(document.querySelectorAll('[aria-label="Close SOG tab"]')).toHaveLength(1);
+    });
+    it('preserves open tabs and selected tab when the page remounts using session cookies', async () => {
+        mount(); document.querySelector('[aria-label="View Top 10 SOG"]').click(); await nextTick();
+        expect(document.cookie).toContain('diq_tp_tabs_0=');
+        expect(document.cookie).toContain('diq_tp_active=');
+        app.unmount(); mount(); await nextTick();
+        expect(document.querySelector('[aria-label="Close SOG tab"]')).not.toBeNull();
+        expect(document.querySelector('[role="tab"][aria-selected="true"]').textContent).toBe('SOG');
+        expect(document.querySelectorAll('[data-top-stat]')).toHaveLength(10);
+    });
+    it('restores a Trending stat tabs originating window instead of displaying the current wrong window', async () => {
+        mount(); document.querySelector('#top-tab-trending').click(); await nextTick();
+        document.querySelector('[aria-label="View Top 10 SOG"]').click(); await nextTick();
+        app.unmount(); data.top_players = { ...data.top_players, filters: { games: 20, start: null, end: null } }; mount(); await nextTick();
+        expect(navigation.get).toHaveBeenCalledWith(expect.any(String), { top_games: 5 }, expect.any(Object));
+        expect(document.querySelectorAll('[data-top-stat]')).toHaveLength(0);
+        expect(document.querySelector('#top-performer-cards').getAttribute('aria-busy')).toBe('true');
+    });
+    it('treats malformed session cookies as absent without hiding the main tabs', () => {
+        document.cookie = 'diq_tp_tabs_0=invalid-base64; Path=/';
+        document.cookie = 'diq_tp_active=invalid-json; Path=/';
+        mount(); expect(document.querySelectorAll('[aria-label="Top player period"] [role="tab"]')).toHaveLength(3);
+        expect(document.querySelector('#top-tab-tonight').getAttribute('aria-selected')).toBe('true');
+    });
+    it('does not divide already-rate goalie stats by games a second time', async () => {
+        mount(); const filter = document.querySelector('[aria-label="Top player position"]'); filter.value = 'goalies'; filter.dispatchEvent(new Event('change')); await nextTick();
+        expect(document.querySelector('[data-top-stat="gaa"] a > div:last-child').textContent).toBe('2.00');
+        expect(document.querySelector('[data-top-stat="sv_pct"] a > div:last-child').textContent).toBe('.974');
     });
     it('uses initials when a performer has no headshot', () => {
         data.performers[0].avatar = null; mount(); expect(section("Top Players").textContent).toContain('P1');

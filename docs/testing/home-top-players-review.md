@@ -1,5 +1,7 @@
 # Homepage Top Players
 
+Historical implementation review: Last Night presentation and xG selection are superseded by home-top-player-history-and-tabs-review.md. Canonical architecture/UI docs describe the current behavior.
+
 Implementation authored for human review. No test suite, build or production operation was executed.
 
 ## Files changed
