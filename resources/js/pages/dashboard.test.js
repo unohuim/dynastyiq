@@ -3,7 +3,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { createApp, nextTick } from 'vue';
 import Dashboard from './Dashboard/Index.vue';
 
-const navigation = vi.hoisted(() => ({ get: vi.fn() }));
+const navigation = vi.hoisted(() => ({ get: vi.fn(), reload: vi.fn() }));
 vi.mock('@inertiajs/vue3', () => ({ Head: { render: () => null }, router: navigation }));
 
 describe('NHL dashboard', () => {
@@ -35,6 +35,7 @@ describe('NHL dashboard', () => {
             if (name.startsWith('diq_tp_')) document.cookie = `${name}=; Max-Age=0; Path=/`;
         }
         navigation.get.mockReset();
+        navigation.reload.mockReset();
         document.body.innerHTML = '<div id="dashboard"></div>';
         data = {
             featured: [story(1), story(2), story(3)], headlines: [story(4), story(5), story(6), story(7), story(8), story(9)],
@@ -58,7 +59,7 @@ describe('NHL dashboard', () => {
             links: { news: 'https://www.nhl.com/news', line_combinations: '/stats/units', stats: '/stats', transactions: '/transactions', injuries: '/injuries', games: '/games' },
         };
     });
-    afterEach(() => { app?.unmount(); app = null; document.body.innerHTML = ''; });
+    afterEach(() => { app?.unmount(); app = null; document.body.innerHTML = ''; vi.useRealTimers(); });
 
     it('renders all fetched stories while reserving only the first three for desktop', () => {
         mount();
@@ -235,6 +236,25 @@ describe('NHL dashboard', () => {
         mount(); const filter = document.querySelector('[aria-label="Top player position"]'); filter.value = 'goalies'; filter.dispatchEvent(new Event('change')); await nextTick();
         expect(document.querySelector('[data-top-stat="gaa"] a > div:last-child').textContent).toBe('2.00');
         expect(document.querySelector('[data-top-stat="sv_pct"] a > div:last-child').textContent).toBe('.974');
+    });
+    it('keeps the homepage visible during preparation and polls without overlapping requests', async () => {
+        vi.useFakeTimers();
+        data.top_players = { default_tab: 'tonight', date: '2026-10-22', filters: { games: 5 }, boards: {}, preparation_status: 'preparing' };
+        mount(); expect(section('Top Players').textContent).toContain('Preparing player leaders');
+        expect(section('Team Trends')).toBeTruthy();
+        vi.advanceTimersByTime(5000); expect(navigation.reload).toHaveBeenCalledTimes(1);
+        vi.advanceTimersByTime(5000); expect(navigation.reload).toHaveBeenCalledTimes(1);
+        navigation.reload.mock.calls[0][0].onFinish();
+        vi.advanceTimersByTime(5000); expect(navigation.reload).toHaveBeenCalledTimes(2);
+        app.unmount(); app = null;
+        vi.advanceTimersByTime(10000); expect(navigation.reload).toHaveBeenCalledTimes(2);
+    });
+    it('retains cards without a loading notice during a background refresh', () => {
+        vi.useFakeTimers(); mount(); app.unmount();
+        data.top_players.preparation_status = 'refreshing'; mount();
+        expect(document.querySelectorAll('[data-top-stat]')).toHaveLength(10);
+        expect(section('Top Players').textContent).not.toContain('Preparing player leaders');
+        vi.advanceTimersByTime(5000); expect(navigation.reload).toHaveBeenCalledTimes(1);
     });
     it('uses initials when a performer has no headshot', () => {
         data.performers[0].avatar = null; mount(); expect(section("Top Players").textContent).toContain('P1');

@@ -1,5 +1,5 @@
 <script setup>
-import { computed, nextTick, onMounted, ref, watch } from 'vue';
+import { computed, nextTick, onMounted, onUnmounted, ref, watch } from 'vue';
 import { Head, router } from '@inertiajs/vue3';
 import DashboardSection from './Section.vue';
 
@@ -136,6 +136,21 @@ watch([topTab, topPosition], async () => {
 });
 watch(temporaryTabs, persistPlayerTabs, { deep: true });
 onMounted(ensureDetailWindow);
+let topPoll = null;
+let topPolling = false;
+function updateTopPolling() {
+    if (topPoll !== null) { clearInterval(topPoll); topPoll = null; }
+    if (!['preparing', 'refreshing'].includes(props.dashboard.top_players?.preparation_status)) return;
+    topPoll = setInterval(() => {
+        if (topPolling || topBusy.value || document.visibilityState === 'hidden') return;
+        topPolling = true;
+        router.reload({ only: ['dashboard'], preserveState: true, preserveScroll: true,
+            onFinish: () => { topPolling = false; } });
+    }, 5000);
+}
+watch(() => props.dashboard.top_players?.preparation_status, updateTopPolling);
+onMounted(updateTopPolling);
+onUnmounted(() => { if (topPoll !== null) clearInterval(topPoll); });
 const topValue = card => !Number.isFinite(card.value) ? '—' : card.metric === 'sv_pct' ? goaliePercentage(card.value)
     : card.metric === 'toi' ? toi(card.value) : ['xgf', 'xga', 'gaa', 'gsax'].includes(card.metric) ? decimal(card.value, 2) : String(card.value);
 const topPerGame = card => !Number.isFinite(card.per_game) ? '' : card.metric === 'toi' ? `${toi(Math.round(card.per_game))}/GP` : `${decimal(card.per_game, 2)}/GP`;
@@ -446,7 +461,7 @@ function navigateTabs(event, group) {
                         <rect :x="performerThumbLeft" y="3" :width="performerThumbWidth" height="6" rx="0.8" class="fill-slate-400 transition-colors duration-150 group-hover:fill-slate-500 motion-reduce:transition-none" />
                     </svg>
                 </div>
-                <p v-else class="flex flex-1 items-center justify-center py-4 text-center text-xs text-slate-500">{{ activeDetail ? 'No matching players have complete saved data for this stat.' : topTab === 'last_night' ? 'Player performances will appear when completed boxscores are available.' : 'Player leaders will appear when completed game facts are available.' }}</p>
+                <p v-else class="flex flex-1 items-center justify-center py-4 text-center text-xs text-slate-500">{{ topTab === 'last_night' ? 'Player performances will appear when completed boxscores are available.' : dashboard.top_players?.preparation_status === 'preparing' ? 'Preparing player leaders… The rest of the page is ready.' : dashboard.top_players?.preparation_status === 'failed' ? 'Player leaders could not be refreshed. Please try again later.' : activeDetail ? 'No matching players have complete saved data for this stat.' : 'Player leaders will appear when completed game facts are available.' }}</p>
             </DashboardSection>
 
             <DashboardSection title="Notable Signings & Moves" :href="dashboard.links.transactions" class="order-3 md:order-none xl:col-span-4">

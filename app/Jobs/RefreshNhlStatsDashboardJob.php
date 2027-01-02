@@ -96,6 +96,7 @@ class RefreshNhlStatsDashboardJob implements ShouldQueue, ShouldBeUnique
             }
         } elseif ($this->view === 'highlights') {
             app(NhlDashboardPayload::class)->refreshStatsHighlights();
+            app(NhlDashboardPayload::class)->queueTopPlayersRefresh();
         } elseif ($this->view === 'table') {
             $perspective = Perspective::query()->where('visibility', 'public_guest')->find($this->perspectiveId);
             if ($perspective !== null) {

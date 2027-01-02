@@ -28,6 +28,18 @@ beforeEach(function (): void {
     $this->feedItems = array_map($this->article, range(1, 8));
     $this->feedStatus = 200;
     Http::fake(fn () => Http::response(['items' => $this->feedItems], $this->feedStatus));
+    \Illuminate\Support\Facades\Bus::fake();
+    $this->prepareTop = function (array $query = []): void {
+        $at = Carbon::now('America/Toronto');
+        $date = ($at->hour < 3 ? $at->subDay() : $at)->toDateString();
+        $filters = ['games' => (int) ($query['top_games'] ?? 5), 'start' => $query['top_start'] ?? null, 'end' => $query['top_end'] ?? null];
+        for ($page = 0; $page < 2000; $page++) {
+            if (app(NhlDashboardPayload::class)->advanceTopPlayersPreparation($date, $filters)) {
+                return;
+            }
+        }
+        throw new \RuntimeException('Test preparation did not finish its bounded game pages.');
+    };
     $this->game = fn (int $id = 2026020001, string $date = '2026-10-21', string $state = 'OFF'): NhlGame => NhlGame::create([
         'nhl_game_id' => $id, 'season_id' => '20262027', 'game_type' => 2, 'game_date' => $date,
         'game_dow' => 'Wednesday', 'game_month' => 'October', 'game_state' => $state,
@@ -517,6 +529,7 @@ it('publishes one card per requested stat with independent leaders and honest mi
     ($this->box)(1, ['goals' => 3, 'assists' => 0, 'points' => 3, 'sog' => 4]);
     ($this->box)(2, ['goals' => 1, 'assists' => 4, 'points' => 5, 'sog' => 9, 'hits' => 7, 'blocks' => 4]);
     $this->assertDatabaseHas('nhl_boxscores', ['nhl_player_id' => 2, 'hits' => 7]);
+    ($this->prepareTop)();
     $this->get(route('welcome'))->assertOk()->assertInertia(fn (Assert $page) => $page
         ->where('dashboard.top_players.boards.last_night.skaters', function ($cards): bool {
             $cards = collect($cards);
@@ -533,12 +546,14 @@ it('selects Tonight by current membership and supported injuries while retaining
     Player::create(['nhl_id' => 2, 'nhl_team_id' => 28, 'team_abbrev' => 'SJS', 'full_name' => 'Traded Player']);
     ($this->box)(1, ['goals' => 1]);
     ($this->box)(2, ['goals' => 4]);
+    ($this->prepareTop)();
     $this->get(route('welcome'))->assertOk()->assertInertia(fn (Assert $page) => $page
         ->where('dashboard.top_players.boards.tonight.skaters.0.player.nhl_player_id', 1)
         ->where('dashboard.top_players.boards.last_night.skaters.0.player.nhl_player_id', 2));
     \App\Models\NhlPlayerInjury::create(['nhl_player_id' => 1, 'team_abbrev' => 'TOR', 'player_name' => 'Current Player',
         'availability' => 'out', 'evidence_level' => 'reported', 'sources' => [], 'first_observed_at' => now(), 'last_observed_at' => now(), 'last_seen_at' => now()]);
     Cache::flush();
+    ($this->prepareTop)();
     $this->get(route('welcome'))->assertOk()->assertInertia(fn (Assert $page) => $page
         ->where('dashboard.top_players.boards.tonight.skaters.0.player', null)
         ->where('dashboard.top_players.boards.last_night.skaters.0.player.nhl_player_id', 2));
@@ -552,9 +567,11 @@ it('filters Trending windows and dates without changing Tonights fixed ten appea
         ($this->game)($id, Carbon::parse('2026-10-21')->subDays($index)->toDateString());
         ($this->box)(1, ['goals' => $index < 5 ? 1 : 2], $id);
     }
+    ($this->prepareTop)(['top_games' => 5]);
     $this->get(route('welcome', ['top_games' => 5]))->assertOk()->assertInertia(fn (Assert $page) => $page
         ->where('dashboard.top_players.boards.trending.skaters.0.value', 5)
         ->where('dashboard.top_players.boards.tonight.skaters.0.value', 15));
+    ($this->prepareTop)(['top_games' => 20, 'top_start' => '2026-10-10', 'top_end' => '2026-10-12']);
     $this->get(route('welcome', ['top_games' => 20, 'top_start' => '2026-10-10', 'top_end' => '2026-10-12']))
         ->assertOk()->assertInertia(fn (Assert $page) => $page
             ->where('dashboard.top_players.default_tab', 'trending')
@@ -580,6 +597,7 @@ it('pools goalie save percentage and GAA by shots and seconds and uses recorded 
         ($this->box)(1, ['position' => 'G', 'toi_seconds' => $toi, 'shots_against' => $sa, 'saves' => $sa - $ga, 'goals_against' => $ga], $id);
         DB::table('nhl_game_summaries')->insert(['nhl_game_id' => $id, 'nhl_player_id' => $player->nhl_id, 'nhl_team_id' => 10, 'toi' => $toi, 'goalie_decision' => $decision]);
     }
+    ($this->prepareTop)();
     $cards = collect(app(NhlDashboardPayload::class)->build()['top_players']['boards']['trending']['goalies'])->keyBy('metric');
     expect((float) $cards['sv_pct']['value'])->toBe(37 / 40)
         ->and((float) $cards['gaa']['value'])->toBe(3 * 3600 / 4200)
@@ -595,6 +613,7 @@ it('uses on-ice attempt summaries independently of the players individual shots'
         DB::table('nhl_player_game_strength_summaries')->insert(['nhl_game_id' => 2026020001, 'player_id' => $player->id,
             'nhl_player_id' => 1, 'strength' => $strength, 'toi' => 500, 'satf' => $satf, 'sata' => $sata]);
     }
+    ($this->prepareTop)();
     $this->get(route('welcome'))->assertOk()->assertInertia(fn (Assert $page) => $page
         ->where('dashboard.top_players.boards.last_night.skaters.3.value', 2)
         ->where('dashboard.top_players.boards.last_night.skaters.6.value', 28)
@@ -629,6 +648,7 @@ it('deduplicates on-ice xG links and reads current scores with canonical precede
         DB::table('nhl_unit_shift_players')->insert(['unit_shift_id' => $shift, 'player_id' => $player->id]);
         DB::table('event_unit_shifts')->insert(['event_id' => $event, 'unit_shift_id' => $shift]);
     }
+    ($this->prepareTop)();
     $this->get(route('welcome'))->assertOk()->assertInertia(fn (Assert $page) => $page
         ->where('dashboard.top_players.boards.tonight.skaters.8.value', null)
         ->where('dashboard.top_players.boards.trending.skaters.8.value', fn ($value): bool => $scored && ! $mismatch ? (float) $value === ($sogMiss ? 0.0 : .25) : $value === null));
@@ -648,7 +668,9 @@ it('does not dispatch pregame or prediction jobs while reading Top Players', fun
     ($this->game)();
     ($this->box)(1);
     $this->get(route('welcome'))->assertOk();
-    \Illuminate\Support\Facades\Bus::assertNothingDispatched();
+    \Illuminate\Support\Facades\Bus::assertDispatchedTimes(\App\Jobs\RefreshNhlDashboardTopPlayersJob::class, 1);
+    expect(\Illuminate\Support\Facades\Bus::dispatched(\App\Jobs\RefreshNhlDashboardTopPlayersJob::class))->toHaveCount(1);
+    \Illuminate\Support\Facades\Bus::assertNotDispatched(\App\Jobs\RunNhlGamePredictionJob::class);
 });
 
 
@@ -658,6 +680,7 @@ it('returns ten independent ranked players with matching per-game denominators',
         ($this->box)($id, ['goals' => $id]);
     }
     $this->assertDatabaseCount('nhl_boxscores', 12);
+    ($this->prepareTop)();
     $this->get(route('welcome'))->assertOk()->assertInertia(fn (Assert $page) => $page
         ->where('dashboard.top_players.boards.trending.skaters.0.leaders', function ($leaders): bool {
             $leaders = collect($leaders);
@@ -674,6 +697,7 @@ it('uses the actual sample for per-game totals without dividing goalie rates aga
         ($this->box)(1, ['goals' => $goals], $id);
         ($this->box)(2, ['position' => 'G', 'saves' => 19, 'shots_against' => 20, 'goals_against' => 1, 'toi_seconds' => 3600], $id);
     }
+    ($this->prepareTop)();
     $this->get(route('welcome'))->assertOk()->assertInertia(fn (Assert $page) => $page
         ->where('dashboard.top_players.boards.trending.skaters.0.value', 4)
         ->where('dashboard.top_players.boards.trending.skaters.0.per_game', fn ($value): bool => (float) $value === 2.0)
@@ -690,7 +714,67 @@ it('keeps Tonight historical stats strictly before its slate even when a game ha
         ($this->game)(2026020200 + $index, Carbon::parse('2026-10-21')->subDays($index)->toDateString());
         ($this->box)(1, ['goals' => 1], 2026020200 + $index);
     }
+    ($this->prepareTop)();
     $this->get(route('welcome'))->assertOk()->assertInertia(fn (Assert $page) => $page
         ->where('dashboard.top_players.boards.tonight.skaters.0.value', 10)
         ->where('dashboard.top_players.boards.trending.skaters.0.value', 103));
+});
+
+
+it('returns a cold homepage without reading Top Players score tables and coalesces its background admission', function (): void {
+    ($this->game)(); ($this->box)(1);
+    DB::enableQueryLog();
+    $this->get(route('welcome'))->assertOk()->assertInertia(fn (Assert $page) => $page
+        ->has('dashboard.performers')->where('dashboard.top_players.preparation_status', 'preparing')
+        ->where('dashboard.top_players.boards', []));
+    $this->get(route('welcome'))->assertOk();
+    $queries = collect(DB::getQueryLog())->pluck('query');
+    DB::disableQueryLog();
+    expect($queries->filter(fn ($query): bool => str_contains($query, 'nhl_shot_attempt_model_scores')))->toHaveCount(0);
+    \Illuminate\Support\Facades\Bus::assertDispatchedTimes(\App\Jobs\RefreshNhlDashboardTopPlayersJob::class, 1);
+});
+
+it('retains stale cards during one background refresh instead of recalculating them on a visit', function (): void {
+    ($this->game)(); ($this->box)(1, ['goals' => 2]); ($this->prepareTop)();
+    $this->travel(6)->minutes();
+    DB::table('nhl_boxscores')->where('nhl_player_id', 1)->update(['goals' => 5]);
+    $this->get(route('welcome'))->assertOk()->assertInertia(fn (Assert $page) => $page
+        ->where('dashboard.top_players.preparation_status', 'refreshing')
+        ->where('dashboard.top_players.boards.trending.skaters.0.value', 2));
+    $this->get(route('welcome'))->assertOk();
+    \Illuminate\Support\Facades\Bus::assertDispatchedTimes(\App\Jobs\RefreshNhlDashboardTopPlayersJob::class, 1);
+});
+
+it('commits one source game per background step and publishes only after all steps finish', function (): void {
+    ($this->game)(); ($this->box)(1);
+    ($this->game)(2026020002, '2026-10-20'); ($this->box)(1, [], 2026020002);
+    $pages = app(NhlDashboardPayload::class);
+    $filters = ['games' => 5, 'start' => null, 'end' => null];
+    $key = $pages->topPlayersCacheKey('2026-10-22', $filters);
+    expect($pages->advanceTopPlayersPreparation('2026-10-22', $filters))->toBeFalse();
+    expect(Cache::get($key.':work')['cursor'])->toBe(0);
+    expect($pages->advanceTopPlayersPreparation('2026-10-22', $filters))->toBeFalse();
+    expect(Cache::get($key.':work')['cursor'])->toBe(1)->and(Cache::get($key))->toBeNull();
+    expect($pages->advanceTopPlayersPreparation('2026-10-22', $filters))->toBeFalse();
+    expect(Cache::get($key.':work')['cursor'])->toBe(2)->and(Cache::get($key))->toBeNull();
+    expect($pages->advanceTopPlayersPreparation('2026-10-22', $filters))->toBeTrue();
+    expect(Cache::get($key)['boards']['trending']['skaters'][0]['player']['sample_games'])->toBe(2);
+});
+
+it('retains published cards on failed refresh and pauses automatic retry admission during cooldown', function (): void {
+    ($this->game)(); ($this->box)(1); ($this->prepareTop)();
+    $pages = app(NhlDashboardPayload::class);
+    $pages->failTopPlayersPreparation('2026-10-22', ['games' => 5, 'start' => null, 'end' => null]);
+    $this->travel(6)->seconds();
+    $this->get(route('welcome'))->assertOk()->assertInertia(fn (Assert $page) => $page
+        ->where('dashboard.top_players.preparation_status', 'failed')->has('dashboard.top_players.boards.trending.skaters', 10));
+    \Illuminate\Support\Facades\Bus::assertNothingDispatched();
+});
+
+it('routes Top Players preparation asynchronously to leaderboard with stable unique scope', function (): void {
+    $filters = ['games' => 5, 'start' => null, 'end' => null];
+    $job = new \App\Jobs\RefreshNhlDashboardTopPlayersJob('2026-10-22', $filters);
+    expect($job->connection)->toBe('redis')->and($job->queue)->toBe('leaderboard')
+        ->and($job->uniqueId())->toBe((new \App\Jobs\RefreshNhlDashboardTopPlayersJob('2026-10-22', $filters))->uniqueId())
+        ->and($job->failOnTimeout)->toBeTrue()->and($job->maxExceptions)->toBe(3);
 });

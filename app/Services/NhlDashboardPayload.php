@@ -4,6 +4,7 @@ declare(strict_types=1);
 
 namespace App\Services;
 
+use App\Jobs\RefreshNhlDashboardTopPlayersJob;
 use App\Models\NhlGame;
 use App\Models\NhlPlayerInjury;
 use App\Models\NhlPlayerTransaction;
@@ -50,8 +51,20 @@ class NhlDashboardPayload
         }
         $filters = ['games' => (int) ($topFilters['top_games'] ?? 5),
             'start' => $topFilters['top_start'] ?? null, 'end' => $topFilters['top_end'] ?? null];
-        $topKey = 'nhl:dashboard:top-players:v2:'.$topDate->toDateString().':'.hash('sha256', json_encode($filters));
-        $top = Cache::remember($topKey, 300, fn (): array => $this->topPlayers($topDate->toDateString(), $filters));
+        $topKey = $this->topPlayersCacheKey($topDate->toDateString(), $filters);
+        $top = Cache::get($topKey);
+        if (! is_array($top)) {
+            // Retain any already-published cards from the previous reader without recalculation.
+            $top = Cache::get(str_replace(':v3:', ':v2:', $topKey));
+        }
+        $fresh = is_array($top) && is_int($top['prepared_epoch'] ?? null) && $top['prepared_epoch'] > now()->timestamp - 300;
+        if (! $fresh) {
+            $this->queueTopPlayersRefresh($topDate->toDateString(), $filters);
+        }
+        if (! is_array($top)) {
+            $top = ['date' => $topDate->toDateString(), 'last_night_date' => $facts['performance_date'], 'filters' => $filters, 'boards' => []];
+        }
+        $top['preparation_status'] = Cache::has($topKey.':error') ? 'failed' : ($fresh ? 'ready' : (empty($top['boards']) ? 'preparing' : 'refreshing'));
         $hour = Carbon::now('America/Toronto')->hour;
         $top['default_tab'] = $filters['start'] !== null || isset($topFilters['top_games'])
             ? 'trending' : ($hour >= 3 && $hour < 11 ? 'last_night' : 'tonight');
@@ -67,6 +80,89 @@ class NhlDashboardPayload
                 'stats' => route('stats.index'), 'transactions' => route('transactions.index'),
                 'injuries' => route('injuries.index'), 'games' => route('games.index')],
         ];
+    }
+
+    /** Stable public cache identity; source work and visitor reads share only this prepared result. */
+    public function topPlayersCacheKey(string $date, array $filters): string
+    {
+        return 'nhl:dashboard:top-players:v3:'.$date.':'.hash('sha256', json_encode($filters));
+    }
+
+    /** Admit background preparation without waiting for a build lock or running source queries. */
+    public function queueTopPlayersRefresh(?string $date = null, array $filters = ['games' => 5, 'start' => null, 'end' => null]): void
+    {
+        if ($date === null) {
+            $at = Carbon::now('America/Toronto');
+            $date = ($at->hour < 3 ? $at->subDay() : $at)->toDateString();
+        }
+        $key = $this->topPlayersCacheKey($date, $filters);
+        if (Cache::has($key.':error') || ! Cache::add($key.':requested', true, 300)) {
+            return;
+        }
+        try {
+            RefreshNhlDashboardTopPlayersJob::dispatch($date, $filters);
+        } catch (\Throwable $exception) {
+            Cache::forget($key.':requested');
+            $this->failTopPlayersPreparation($date, $filters);
+            report($exception);
+        }
+    }
+
+    /**
+     * Advance one completed game's saved expectations, then atomically replace the card bundle.
+     * Request handlers never call this method. Each committed page survives subsequent releases.
+     *
+     * @return bool Whether the complete replacement has been published.
+     */
+    public function advanceTopPlayersPreparation(string $date, array $filters): bool
+    {
+        $key = $this->topPlayersCacheKey($date, $filters);
+        $work = Cache::get($key.':work');
+        if (! is_array($work)) {
+            $ids = $this->topPlayers($date, $filters, selectionOnly: true)['game_ids'];
+            $work = ['ids' => $ids, 'cursor' => 0, 'model' => $this->topPlayerGoalModel($ids)];
+            Cache::put($key.':work', $work, 86400);
+            return false;
+        }
+        if ($work['cursor'] < count($work['ids'])) {
+            $id = $work['ids'][$work['cursor']];
+            $values = DB::transaction(function () use ($id, $work): array {
+                if (DB::getDriverName() === 'pgsql') {
+                    DB::statement("SET LOCAL statement_timeout = '8s'");
+                }
+                return $work['model'] === null ? [collect(), collect()] : $this->topPlayerExpectations([$id], $work['model']);
+            });
+            Cache::put($key.':game:'.$id, [$values[0]->all(), $values[1]->all()], 86400);
+            $work['cursor']++;
+            Cache::put($key.':work', $work, 86400);
+            return false;
+        }
+        $expected = $faced = [];
+        foreach ($work['ids'] as $index => $id) {
+            $page = Cache::get($key.':game:'.$id);
+            if (! is_array($page)) {
+                $work['cursor'] = $index;
+                Cache::put($key.':work', $work, 86400);
+                return false;
+            }
+            $expected += $page[0]; $faced += $page[1];
+        }
+        $prepared = $this->topPlayers($date, $filters, expectations: [collect($expected), collect($faced)]);
+        $prepared['prepared_at'] = now()->toIso8601String();
+        $prepared['prepared_epoch'] = now()->timestamp;
+        if (! Cache::put($key, $prepared, 86400)) {
+            throw new \RuntimeException('Unable to publish prepared homepage player cards.');
+        }
+        Cache::forget($key.':work');
+        Cache::forget($key.':requested');
+        Cache::forget($key.':error');
+        return true;
+    }
+
+    /** Keep successful cards on failure and cool down automatic retry admission. */
+    public function failTopPlayersPreparation(string $date, array $filters): void
+    {
+        Cache::put($this->topPlayersCacheKey($date, $filters).':error', true, 300);
     }
 
     /** Share existing factual dashboard comparisons without fetching editorial feeds. */
@@ -236,7 +332,7 @@ class NhlDashboardPayload
      * @param array{games:int,start:string|null,end:string|null} $filters
      * @return array<string,mixed>
      */
-    private function topPlayers(string $date, array $filters): array
+    private function topPlayers(string $date, array $filters, bool $selectionOnly = false, ?array $expectations = null): array
     {
         $results = $this->recentResults($date);
         $games = $results['finished']->keyBy('nhl_game_id');
@@ -263,13 +359,16 @@ class NhlDashboardPayload
         }
         $selected = collect($cohorts)->flatten(1)->unique(fn ($row): string => $row->nhl_game_id.':'.$row->nhl_player_id);
         $ids = $selected->pluck('nhl_game_id')->unique()->all();
+        if ($selectionOnly) {
+            return ['game_ids' => $ids];
+        }
         $onIce = $ids === [] ? collect() : DB::table('nhl_player_game_strength_summaries')
             ->whereIn('nhl_game_id', $ids)->whereIn('strength', ['EV', 'PP', 'PK'])
             ->groupBy('nhl_game_id', 'nhl_player_id')->selectRaw('nhl_game_id, nhl_player_id, SUM(satf) AS satf, SUM(sata) AS sata')
             ->get()->keyBy(fn ($row): string => $row->nhl_game_id.':'.$row->nhl_player_id);
         $decisions = $ids === [] ? collect() : DB::table('nhl_game_summaries')->whereIn('nhl_game_id', $ids)
             ->get(['nhl_game_id', 'nhl_player_id', 'goalie_decision'])->keyBy(fn ($row): string => $row->nhl_game_id.':'.$row->nhl_player_id);
-        [$expected, $faced] = $this->topPlayerExpectations($ids);
+        [$expected, $faced] = $expectations ?? [collect(), collect()];
         $boards = [];
         foreach ($cohorts as $view => $population) {
             $players = $population->groupBy('nhl_player_id')->map(function ($appearances) use ($games, $onIce, $decisions, $expected, $faced, $members, $view): array {
@@ -349,37 +448,65 @@ class NhlDashboardPayload
         return ['date' => $date, 'last_night_date' => $lastDate, 'filters' => $filters, 'boards' => $boards];
     }
 
+    /** Select from bounded scored game populations without a correlated UNION of historical tables. */
+    private function topPlayerGoalModel(array $gameIds): ?int
+    {
+        if ($gameIds === []) {
+            return null;
+        }
+        $models = DB::table('nhl_expected_goals_models')->where('prediction_target', 'goal')
+            ->orderByDesc('trained_at')->orderByDesc('id')->pluck('id');
+        foreach ($models as $model) {
+            $current = DB::table('nhl_shot_attempt_model_scores')->where('expected_goals_model_id', $model)
+                ->whereIn('nhl_game_id', $gameIds)->where('prediction_target', 'goal')->where('is_scored', true)->whereNotNull('probability')->exists();
+            if ($current) {
+                return (int) $model;
+            }
+            $legacy = DB::table('nhl_shot_attempt_predictions as old')->where('old.expected_goals_model_id', $model)
+                ->whereIn('old.nhl_game_id', $gameIds)->where('old.prediction_target', 'goal')->where('old.is_scored', true)->whereNotNull('old.xg')
+                ->whereNotExists(fn ($query) => $query->selectRaw('1')->from('nhl_shot_attempt_model_scores as newer')
+                    ->whereColumn('newer.expected_goals_model_id', 'old.expected_goals_model_id')
+                    ->whereColumn('newer.shot_attempt_fact_id', 'old.shot_attempt_fact_id'))->exists();
+            if ($legacy) {
+                return (int) $model;
+            }
+        }
+        return null;
+    }
+
     /**
      * Pool distinct saved event/player links with one scored model; never score new attempts on read.
      *
      * @param array<int,int> $gameIds
      * @return array{0:Collection,1:Collection} On-ice and individual-goalie expectations keyed by game/player.
      */
-    private function topPlayerExpectations(array $gameIds): array
+    private function topPlayerExpectations(array $gameIds, ?int $model): array
     {
         if ($gameIds === []) {
             return [collect(), collect()];
         }
         $reader = app(NhlStatsDashboardPayload::class);
-        $model = DB::table('nhl_expected_goals_models')->where('prediction_target', 'goal')
-            ->whereExists(fn ($query) => $query->selectRaw('1')->fromSub($reader->scoredGoalPredictions(null, $gameIds), 'p')
-                ->whereColumn('p.expected_goals_model_id', 'nhl_expected_goals_models.id')->whereNotNull('p.xg'))
-            ->orderByDesc('trained_at')->orderByDesc('id')->value('id');
         if ($model === null) {
             return [collect(), collect()];
         }
         $facts = DB::table('nhl_shot_attempts_facts as f')->join('play_by_plays as e', 'e.id', '=', 'f.play_by_play_id')
             ->join('nhl_expected_goals_models as m', fn ($join) => $join->where('m.id', $model))
-            ->leftJoinSub($reader->scoredGoalPredictions((int) $model, $gameIds), 'p', function ($join): void {
-                $join->on('p.shot_attempt_fact_id', '=', 'f.id');
+            ->leftJoin('nhl_shot_attempt_model_scores as current_score', function ($join) use ($model): void {
+                $join->on('current_score.shot_attempt_fact_id', '=', 'f.id')->where('current_score.expected_goals_model_id', $model)
+                    ->where('current_score.prediction_target', 'goal');
+            })->leftJoin('nhl_shot_attempt_predictions as legacy_score', function ($join) use ($model): void {
+                $join->on('legacy_score.shot_attempt_fact_id', '=', 'f.id')->where('legacy_score.expected_goals_model_id', $model)
+                    ->where('legacy_score.prediction_target', 'goal')->where('legacy_score.is_scored', true)
+                    ->whereNull('current_score.id');
             })->whereIn('f.nhl_game_id', $gameIds)->whereNull('e.withdrawn_at')
             ->whereColumn('e.nhl_game_id', 'f.nhl_game_id')->whereRaw(app(NhlPbpEventNormalizer::class)->shotAttemptSqlPredicate('e'))
             ->where(fn ($query) => $query->where('f.period_type', '!=', 'SO')->orWhereNull('f.period_type'));
-        $expectation = $reader->historicalGoalExpectation();
+        $score = 'CASE WHEN current_score.id IS NOT NULL THEN CASE WHEN current_score.is_scored THEN current_score.probability ELSE NULL END ELSE legacy_score.xg END';
+        $expectation = str_replace('p.xg', $score, $reader->historicalGoalExpectation());
         $faced = (clone $facts)->where('f.is_shot_on_goal', true)
             ->where(fn ($query) => $query->where('f.is_empty_net', false)->orWhereNull('f.is_empty_net'))
             ->groupBy('f.nhl_game_id', 'f.goalie_player_id')
-            ->selectRaw("f.nhl_game_id, f.goalie_player_id AS nhl_player_id, COUNT(*) AS attempts, COUNT(p.xg) AS scored, SUM({$expectation}) AS xga, SUM(CASE WHEN f.is_goal THEN 1 ELSE 0 END) AS goals")
+            ->selectRaw("f.nhl_game_id, f.goalie_player_id AS nhl_player_id, COUNT(*) AS attempts, COUNT({$score}) AS scored, SUM({$expectation}) AS xga, SUM(CASE WHEN f.is_goal THEN 1 ELSE 0 END) AS goals")
             ->get()->keyBy(fn ($row): string => $row->nhl_game_id.':'.$row->nhl_player_id);
         $links = (clone $facts)->join('event_unit_shifts as l', 'l.event_id', '=', 'f.play_by_play_id')
             ->join('nhl_unit_shifts as u', 'u.id', '=', 'l.unit_shift_id')

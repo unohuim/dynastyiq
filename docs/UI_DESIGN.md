@@ -1686,3 +1686,12 @@ open definitions and the active tab in session cookies across refreshes; restore
 matching data before showing a pinned window. Show local loading or validation
 failure for a missing requested context, never unrelated player data. Last Night
 has neither per-stat cards nor the new footer/actions or position selector.
+
+
+Top Players preparation never blocks the homepage. Render the last successful
+cards during background refresh without a loading notice, overlay or layout shift.
+On the initial empty Tonight/Trending view, show a small local Preparing player
+leaders message while the other homepage sections remain available. Background
+recovery polls only existing dashboard props every five seconds, with one request
+in flight, skips hidden documents, and stops at ready/failure or unmount. Existing
+filter actions, temporary tabs, session cookies and Last Night cards remain intact.

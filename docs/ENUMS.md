@@ -4093,3 +4093,11 @@ records. Per-stat payloads add `leaders` (up to ten ranked value/player/per_game
 entries) and `per_game` alongside the existing winning value/player. `per_game`
 is null for GP, GAA and SV%; time uses seconds/game and other additive totals
 use their original units/game. Last Night uses the existing `performers` payload.
+
+
+Homepage Top Players `preparation_status` is `preparing` (no snapshot yet),
+`refreshing` (retained cards), `ready` (fresh published cards), or `failed`
+(preparation failure/cooldown, with prior cards retained when available).
+`prepared_at` is the completed publication timestamp; `prepared_epoch` is the
+server freshness stamp. `RefreshNhlDashboardTopPlayersJob` uses existing
+`redis` / `leaderboard` capacity; it never uses the synchronous connection.
